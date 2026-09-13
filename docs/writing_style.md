@@ -16,6 +16,9 @@ Removing one costs the reader the link to a definition they can look up.
 ## Security
 
 - `trust root` — the root of a verification chain. Use it in place of `trust anchor`.
+- `TOFU` — Trust On First Use (as in SSH host-key pinning and RFC 7435): an operator
+  decision to pin an observed key, signer, or measurement without an existing trusted
+  reference.
 - `trust boundary` — the line between code that is verified and code that is not.
 - `attack surface` — the set of entry points an attacker can reach.
 - `defense in depth` — a check of a different kind that still provides security when another
