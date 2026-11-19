@@ -210,6 +210,7 @@ gateway), Tinfoil and Chutes.
 | `476a2997c62bccc7...` | 2.0.08 | Granite Rapids | shared list |
 | `685f891ea5c20e8f...` | 2.0.02 | Granite Rapids | shared list |
 | `2d2de102461684f1...` | 2.0.18 | Granite Rapids / Clearwater Forest | shared list |
+| `eddfa0c1750b39ba...` | 2.0.20 | Granite Rapids / Clearwater Forest | shared list (see below) |
 | `5b38e33a6487958b...` | 1.5.06 | Sapphire/Emerald Rapids | Chutes only |
 | `346bc77a1846cac2...` | 1.5.28 | Sapphire/Emerald Rapids | Chutes only |
 | `ab62561a173acbd1...` | 1.5.34 | Sapphire/Emerald Rapids | Chutes only |
@@ -221,6 +222,16 @@ gateway), Tinfoil and Chutes.
 `phalacloud`, which use the Chutes policy. Intel's table does not name the
 platform of a module; the platform of a Chutes-only module is that of the
 quotes that have it.
+
+For 2.0.20, Intel's hash table and the release notes of `TDX_MODULE_2.0.20`
+give `57a1a66f3704887a...`. The SHA-384 of the signed binary
+`separate_files/2.0/2.0.20/tdx_module_2.0.20.bin` in
+`intel/confidential-computing.tdx.tdx-module.binaries` (commit `73b2a66e`),
+and the MRSEAM in its sigstruct at offset 900, are `eddfa0c1750b39ba...`.
+The same two methods give the table's value for 2.0.08. Phala Cloud's
+`deepseek/deepseek-v4.1-flash-1017` model CVM reported `eddfa0c1...` on
+2026-11-19. The shared list has the value of the binary. Intel's table is
+the source for the other rows.
 
 A reasonable policy is to allow the set of non-deprecated module versions for
 your target platform family. This does not require provider cooperation.
@@ -259,6 +270,7 @@ dstack-mr measure
 | `df4d77c857de652b...` | dstack-nvidia-0.5.11 and 0.5.12 |
 | `7fe60787222bd394...` | dstack-0.5.12 (`Dstack-TEE/meta-dstack` `v0.5.12`, `is_dev: false`, `os_image_hash` `8db40cb23008d621...`) |
 | `e107136c99ae1745...` | dstack-nvidia-0.5.15 (`Dstack-TEE/meta-dstack` `v0.5.15`, `is_dev: false`, `os_image_hash` `3bb7d262416f47db...`) |
+| `83baf004a06c83f6...` | dstack-0.6.3, 0.6.4 and 0.6.5 |
 
 For dstack-0.5.12, MRTD (`7fe60787222bd394...`), RTMR0 (`d090162bff4b1d1d...`),
 RTMR1 (`4ae609807c765916...`), and RTMR2 (`764489f277a85401...`) were reproduced
@@ -270,6 +282,11 @@ deployment parameters (`--cpu 4 --memory 8589934592 --qemu-version 8.2.2
 --hotplug-off true`). NearCloud and ACI/1 gateway policies include the
 reproduced MRTD. The NearCloud gateway policy also includes the reproduced
 RTMR0, RTMR1, and RTMR2.
+
+The dstack 0.6 value is the TDX `MRTD` that dstack publishes for each
+image: `image-hashes.txt` of the `mkosi-os-v0.6.3` and `mkosi-os-v0.6.4`
+releases, and the release notes of `mkosi-os-v0.6.5`, at
+`github.com/Dstack-TEE/dstack/releases`.
 
 For dstack-nvidia-0.5.12, RTMR1 and RTMR2 are not allowed until they are
 computed with `mk-image-mr` from meta-dstack on the release files: no

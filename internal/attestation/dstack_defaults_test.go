@@ -6,8 +6,8 @@ import (
 )
 
 func TestDstackMRSEAMAllow(t *testing.T) {
-	if len(dstackMRSEAMAllow) != 7 {
-		t.Errorf("dstackMRSEAMAllow has %d entries, want 7", len(dstackMRSEAMAllow))
+	if len(dstackMRSEAMAllow) != 8 {
+		t.Errorf("dstackMRSEAMAllow has %d entries, want 8", len(dstackMRSEAMAllow))
 	}
 	// TDX modules 1.5.24 and 2.0.18, from Intel's table of module hashes.
 	for _, tc := range []struct{ name, value string }{
@@ -32,8 +32,8 @@ func TestDstackMRSEAMAllow(t *testing.T) {
 }
 
 func TestDstackMRTDAllow(t *testing.T) {
-	if len(dstackMRTDAllow) != 4 {
-		t.Errorf("dstackMRTDAllow has %d entries, want 4", len(dstackMRTDAllow))
+	if len(dstackMRTDAllow) != 5 {
+		t.Errorf("dstackMRTDAllow has %d entries, want 5", len(dstackMRTDAllow))
 	}
 	const dstack0515 = "e107136c99ae1745ab299e9462927890b7b1c984d5ef53fa5830584ad4246db663fdf96563b913e9e2471906b26f7aae"
 	if _, ok := dstackMRTDAllow[dstack0515]; !ok {
