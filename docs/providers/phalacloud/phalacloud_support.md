@@ -166,11 +166,16 @@ evidence request. teep does not verify `signature`: Chutes publishes no
 key for it.
 
 `aci_session_verified` (enforced) passes when at least one session passes.
-Its detail states what a pinned session proves: genuine TDX and GPU
-evidence with an allowed MRTD and MRSEAM, and states that the workload
-policy is not checked. Of that policy, the audit checks only RTMR1 and
-RTMR2 for the dstack 0.6 MRTD (check 6); RTMR0, RTMR3, the RTMRs of other
-images, the compose content and the container images are not checked.
+Its detail lists the checks that the audit made for every pinned session:
+the channel binding, the quote, online the collateral and TCB, the MRTD and
+MRSEAM against the built-in list of the upstream, REPORTDATA and the GPU
+evidence with the session nonce, and, when every pinned session is a Phala
+model CVM, the event-log replay and the compose binding, with RTMR1 and
+RTMR2 of a release image when every one has the dstack 0.6 MRTD (check 6).
+The rest of the workload policy of the upstream (RTMR0, RTMR3, the RTMRs of
+other images, the compose content and the container images) is not checked.
+These checks do not pass the factors of the inference host (see
+[Factor enforcement](#factor-enforcement)).
 The report and the authorization carry the ids of the passed sessions, and
 every Phala Cloud request carries them in `provider.aci_session_ids`; a
 request without a verified session is not sent, and a client's own `aci_`
@@ -437,6 +442,13 @@ Venice and NanoGPT (`ACIDefaultAllowFail`) without `tls_key_binding`, which
 is enforced, and with the GPU signature and nonce factors, because the
 report carries no GPU evidence, and `nonce_match` and
 `gateway_nonce_match`, because the report echoes no nonce.
+The report carries no quote of the inference host, so its factors (the
+`tee_*` factors, `compose_binding`, `event_log_integrity` and the `nvidia_*`
+factors) fail and are allowed, also when the session audit made a check of
+the same subject. The audit checks the MRTD and MRSEAM against a built-in
+list, not `mrtd_allow` and `mrseam_allow`, and the REPORTDATA and GPU
+evidence against the session nonce, not the client nonce. A user who
+enforces one of these factors blocks every Phala Cloud model.
 `aci_session_verified` and `aci_receipt_verified` are enforced.
 `aci_receipt_verified` is a deferred skip, which does not block, when there
 is no probe receipt to check: in `teep serve`, which checks the receipt of

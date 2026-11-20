@@ -39,36 +39,68 @@ type SessionAuditor struct {
 	Offline bool
 }
 
-// Audit returns nil when every check passes for s, a full session record.
-func (a SessionAuditor) Audit(ctx context.Context, s *aci.Session) error {
+// The checks that Audit names when they pass. They describe the session's
+// evidence, not the report factors of the same subject: the measurement
+// list is built in, and the nonce is the session's, not the client's.
+const (
+	auditCheckBinding      = "channel binding of the session key"
+	auditCheckQuote        = "TDX quote structure, certificate chain, signature and debug bit"
+	auditCheckTCB          = "Intel PCS collateral and TCB UpToDate"
+	auditCheckMeasurements = "MRTD and MRSEAM in the built-in list of the upstream (not mrtd_allow or mrseam_allow)"
+	auditCheckReportData   = "REPORTDATA with the session nonce (not the client nonce)"
+	auditCheckGPU          = "GPU evidence signatures and claims with the session nonce (no NRAS)"
+	auditCheckEventLog     = "event-log replay of RTMR0-3"
+	auditCheckCompose      = "compose binding (MRConfigID version 1 or 3)"
+	auditCheckImage        = "RTMR1 and RTMR2 of a dstack 0.6.3 or 0.6.4 release image"
+)
+
+// Audit returns the checks it made when every check passes for s, a full
+// session record.
+func (a SessionAuditor) Audit(ctx context.Context, s *aci.Session) ([]string, error) {
 	ev, err := sessionEvidenceOf(ctx, s)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	for _, path := range ev.unknown {
 		s.Unknown = append(s.Unknown, "evidence."+path)
 	}
-	return a.auditEvidence(ctx, s, ev)
+	checks, err := a.auditEvidence(ctx, s, ev)
+	if err != nil {
+		return nil, err
+	}
+	return append([]string{auditCheckBinding}, checks...), nil
 }
 
-func (a SessionAuditor) auditEvidence(ctx context.Context, s *aci.Session, ev *sessionEvidence) error {
+func (a SessionAuditor) auditEvidence(ctx context.Context, s *aci.Session, ev *sessionEvidence) ([]string, error) {
 	tdx := a.TDX(ctx, ev.raw.IntelQuote)
 	if err := a.checkQuote(tdx); err != nil {
-		return err
+		return nil, err
+	}
+	checks := []string{auditCheckQuote}
+	if !a.Offline {
+		checks = append(checks, auditCheckTCB)
 	}
 	if err := checkSessionMeasurements(tdx, sessionMeasurementPolicy(s)); err != nil {
-		return err
+		return nil, err
 	}
 	if _, err := ev.reportData.VerifyReportData(tdx.ReportData, ev.raw, ev.nonce); err != nil {
-		return fmt.Errorf("REPORTDATA: %w", err)
+		return nil, fmt.Errorf("REPORTDATA: %w", err)
 	}
 	if err := checkSessionGPU(ctx, ev); err != nil {
-		return err
+		return nil, err
 	}
-	if s.VerifierID == verifierPhalaDirect {
-		return checkModelCVMIntegrity(ev.raw, tdx)
+	checks = append(checks, auditCheckMeasurements, auditCheckReportData, auditCheckGPU)
+	if s.VerifierID != verifierPhalaDirect {
+		return checks, nil
 	}
-	return nil
+	if err := checkModelCVMIntegrity(ev.raw, tdx); err != nil {
+		return nil, err
+	}
+	checks = append(checks, auditCheckEventLog, auditCheckCompose)
+	if hex.EncodeToString(tdx.MRTD) == dstack06MRTD {
+		checks = append(checks, auditCheckImage)
+	}
+	return checks, nil
 }
 
 func (a SessionAuditor) checkQuote(tdx *attestation.TDXVerifyResult) error {

@@ -220,7 +220,7 @@ func AuditSessions(ctx context.Context, auditor SessionAuditor, raw *attestation
 		result.UnknownFields = append(result.UnknownFields, "aci_sessions."+path)
 	}
 	for _, s := range set.sessions {
-		err := auditor.Audit(ctx, s)
+		checks, err := auditor.Audit(ctx, s)
 		for _, path := range s.Unknown {
 			result.UnknownFields = append(result.UnknownFields, fmt.Sprintf("aci_sessions[%s].%s", s.ID[:min(len(s.ID), 12)], path))
 		}
@@ -228,6 +228,10 @@ func AuditSessions(ctx context.Context, auditor SessionAuditor, raw *attestation
 			result.Refused = append(result.Refused, attestation.ACISessionRefusal{ID: s.ID, VerifierID: s.VerifierID, Reason: err.Error()})
 			continue
 		}
+		if len(result.Pinned) > 0 {
+			checks = slices.DeleteFunc(checks, func(c string) bool { return !slices.Contains(result.Checked, c) })
+		}
+		result.Checked = checks
 		result.Pinned = append(result.Pinned, attestation.ACIPinnedSession{ID: s.ID, EstablishedAt: s.EstablishedAt, ExpiresAt: s.ExpiresAt})
 	}
 	return result

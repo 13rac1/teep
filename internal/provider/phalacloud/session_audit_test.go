@@ -35,7 +35,7 @@ func offlineAuditor(s *aci.Session) SessionAuditor {
 // replay.
 func TestSessionAuditPhalaModelCVM(t *testing.T) {
 	s := loadSession(t, "session_phala_direct.json", phalaDirectSessionID)
-	if err := offlineAuditor(s).Audit(context.Background(), s); err != nil {
+	if _, err := offlineAuditor(s).Audit(context.Background(), s); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -45,7 +45,7 @@ func TestSessionAuditPhalaModelCVM(t *testing.T) {
 // version 3.
 func TestSessionAuditPhalaModelCVMDstack063(t *testing.T) {
 	s := loadSession(t, "session_phala_direct_0_6_3.json", phalaDirect063SessionID)
-	if err := offlineAuditor(s).Audit(context.Background(), s); err != nil {
+	if _, err := offlineAuditor(s).Audit(context.Background(), s); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -53,7 +53,7 @@ func TestSessionAuditPhalaModelCVMDstack063(t *testing.T) {
 // The session of a Phala model CVM on dstack-0.6.4 passes every check.
 func TestSessionAuditPhalaModelCVMDstack064(t *testing.T) {
 	s := loadSession(t, "session_phala_direct_0_6_4.json", phalaDirect064SessionID)
-	if err := offlineAuditor(s).Audit(context.Background(), s); err != nil {
+	if _, err := offlineAuditor(s).Audit(context.Background(), s); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -340,7 +340,7 @@ func TestModelCVMComposeBindingRefusesVersion(t *testing.T) {
 // 1.4.x on TDX module 1.5.34), REPORTDATA, binding and GPU evidence.
 func TestSessionAuditChutes(t *testing.T) {
 	s := loadSession(t, "session_chutes.json", chutesSessionID)
-	if err := offlineAuditor(s).Audit(context.Background(), s); err != nil {
+	if _, err := offlineAuditor(s).Audit(context.Background(), s); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -382,7 +382,7 @@ func TestSessionAuditRefuses(t *testing.T) {
 			if tc.change != nil {
 				tc.change(ev)
 			}
-			err = tc.auditor.auditEvidence(context.Background(), s, ev)
+			_, err = tc.auditor.auditEvidence(context.Background(), s, ev)
 			if err == nil || !strings.Contains(err.Error(), tc.want) {
 				t.Fatalf("err = %v, want %q", err, tc.want)
 			}

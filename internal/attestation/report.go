@@ -1026,6 +1026,10 @@ type ACIKeysetResult struct {
 type ACISessionResult struct {
 	Pinned  []ACIPinnedSession
 	Refused []ACISessionRefusal
+	// Checked names the checks that the audit made for every pinned
+	// session. aci_session_verified lists them. They do not pass the
+	// factors of the inference host, which keep their own results.
+	Checked []string
 	// Err is set when the sessions could not be fetched or selected.
 	Err error
 	// UnknownFields holds the paths of the members of the session list,
@@ -2245,8 +2249,12 @@ func evalACIKeyCustody(in *ReportInput) []FactorResult {
 // evalACISessionVerified states whether at least one attested session of the
 // requested model passed every check of the session audit. The gateway
 // forwards a pinned request only through a pinned session, so the sessions
-// are the verified upstreams of the request. NotApplicable for every format
-// other than the canonical ACI/1 report; enforced for it.
+// are the verified upstreams of the request. The detail lists the checks
+// that the audit made for every pinned session. The factors of the inference
+// host do not take their result from these checks: the audit uses built-in
+// measurement lists and the session nonce, not the configured allowlists and
+// the client nonce. NotApplicable for every format other than the canonical
+// ACI/1 report; enforced for it.
 func evalACISessionVerified(in *ReportInput) []FactorResult {
 	if in.Raw == nil || !in.Raw.ACICanonicalReport {
 		return factor(TierBinding, FactorACISessionVerified, NotApplicable,
@@ -2265,7 +2273,8 @@ func evalACISessionVerified(in *ReportInput) []FactorResult {
 			fmt.Sprintf("no attested session passed the audit (%d refused%s)", len(s.Refused), refusalSummary(s.Refused)))
 	}
 	return factor(TierBinding, FactorACISessionVerified, Pass,
-		fmt.Sprintf("%d attested sessions pinned: genuine TDX and GPU with allowed MRTD/MRSEAM, workload policy not checked (%d refused%s)", len(s.Pinned), len(s.Refused), refusalSummary(s.Refused)))
+		fmt.Sprintf("%d attested sessions pinned (%d refused%s). The audit of each checked: %s. It checks no workload policy beyond these checks",
+			len(s.Pinned), len(s.Refused), refusalSummary(s.Refused), strings.Join(s.Checked, "; ")))
 }
 
 // evalACIReceiptVerified states whether the receipt of the teep verify
