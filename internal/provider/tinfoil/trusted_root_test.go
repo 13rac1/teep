@@ -61,7 +61,7 @@ func verifyFixtureBundle(t *testing.T, editBundle, editRoot func(map[string]any)
 		changed := editJSON(t, sigstoreTrustedRoot, editRoot)
 		sv.trustedRoot = func(context.Context) (*root.TrustedRoot, error) { return root.NewTrustedRootFromJSON(changed) }
 	}
-	_, _, _, err = sv.FetchAndVerify(t.Context(), "tinfoilsh/confidential-model-router")
+	_, _, _, err = sv.fetchAndVerifyAttestation(t.Context(), "tinfoilsh/confidential-model-router", "63ccf36e517f064725749c9feaf5c0521f4a4e8603398db9d7877f357757dfbc")
 	return err
 }
 
