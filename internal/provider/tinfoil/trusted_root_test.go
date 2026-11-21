@@ -30,7 +30,7 @@ func TestEmbeddedTrustedRoot(t *testing.T) {
 // A live verifier loads the root through TUF, so a canceled context stops it;
 // a replay verifier reads the embedded root.
 func TestTrustedRootSource(t *testing.T) {
-	t.Setenv("HOME", t.TempDir()) // The TUF client writes its cache there.
+	t.Setenv("HOME", t.TempDir())
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
 	if _, err := NewSigstoreVerifier(http.DefaultClient).trustedRoot(ctx); err == nil {
