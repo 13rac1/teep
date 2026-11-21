@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"regexp"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/13rac1/teep/internal/attestation"
@@ -65,10 +66,15 @@ type githubAttestation struct {
 type SigstoreVerifier struct {
 	client      *http.Client
 	trustedRoot func(context.Context) (*root.TrustedRoot, error)
+
+	// mu guards trusted, the root loaded on first use and kept for the
+	// verifier's life: one supply chain check verifies up to four bundles.
+	mu      sync.Mutex
+	trusted *root.TrustedRoot
 }
 
 // NewSigstoreVerifier returns a SigstoreVerifier using the given HTTP client.
-// It loads the Sigstore trusted root through TUF for each verification.
+// It loads the Sigstore trusted root through TUF once, on first use.
 func NewSigstoreVerifier(client *http.Client) *SigstoreVerifier {
 	return &SigstoreVerifier{client: client, trustedRoot: fetchTrustedRoot}
 }
@@ -97,10 +103,14 @@ func embeddedTrustedRoot(ctx context.Context) (*root.TrustedRoot, error) {
 	return root.NewTrustedRootFromJSON(sigstoreTrustedRoot)
 }
 
+// fetchTrustedRoot loads the root through TUF with no disk cache: teep runs
+// on read-only filesystems (a container with only /tmp writable), where the
+// default cache under $HOME/.sigstore cannot be created.
 func fetchTrustedRoot(ctx context.Context) (*root.TrustedRoot, error) {
 	client := tlsct.NewHTTPClient(30 * time.Second)
 	defer client.CloseIdleConnections()
-	return root.FetchTrustedRootWithOptions(tuf.DefaultOptions().WithFetcher(newTrustedRootFetcher(ctx, client)))
+	opts := tuf.DefaultOptions().WithFetcher(newTrustedRootFetcher(ctx, client)).WithDisableLocalCache()
+	return root.FetchTrustedRootWithOptions(opts)
 }
 
 // FreshnessWitnessSAN is the Fulcio identity of Tinfoil's freshness witness,
@@ -218,7 +228,7 @@ func (sv *SigstoreVerifier) verifyBundle(ctx context.Context, bundleJSON []byte,
 		return nil, "", SignerIdentity{}, time.Time{}, fmt.Errorf("parse DSSE bundle: %w", err)
 	}
 
-	trustedRoot, err := sv.trustedRoot(ctx)
+	trustedRoot, err := sv.loadRoot(ctx)
 	if err != nil {
 		return nil, "", SignerIdentity{}, time.Time{}, fmt.Errorf("load Sigstore trusted root: %w", err)
 	}
@@ -302,6 +312,22 @@ func (sv *SigstoreVerifier) verifyBundle(ctx context.Context, bundleJSON []byte,
 		}
 	}
 	return predicateJSON, statement.GetPredicateType(), signer, signedAt, nil
+}
+
+// loadRoot returns the trusted root of sv, loading it on first use. A
+// failed load is not kept.
+func (sv *SigstoreVerifier) loadRoot(ctx context.Context) (*root.TrustedRoot, error) {
+	sv.mu.Lock()
+	defer sv.mu.Unlock()
+	if sv.trusted != nil {
+		return sv.trusted, nil
+	}
+	trusted, err := sv.trustedRoot(ctx)
+	if err != nil {
+		return nil, err
+	}
+	sv.trusted = trusted
+	return trusted, nil
 }
 
 func githubProxyURL(pathFormat string, args ...any) string {
