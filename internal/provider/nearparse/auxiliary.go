@@ -1,6 +1,7 @@
 package nearparse
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 )
@@ -51,6 +52,7 @@ type ComposeManagerAttestation struct {
 	ReportData  string          `json:"report_data"`
 	VMConfig    string          `json:"vm_config"`
 	unknown     []string
+	served      []byte
 }
 
 // UnmarshalJSON validates the compose-manager attestation object and its bounded actions.
@@ -68,7 +70,7 @@ func (m *ComposeManagerAttestation) UnmarshalJSON(data []byte) error {
 		action := &out.Actions[i]
 		unknown = append(unknown, Prefix(fmt.Sprintf("compose_manager_attestation.actions[%d]", i), action.unknown)...)
 	}
-	out.unknown = unknown
+	out.unknown, out.served = unknown, bytes.Clone(data)
 	*m = ComposeManagerAttestation(out)
 	return nil
 }
@@ -79,6 +81,15 @@ func (m *ComposeManagerAttestation) UnknownFields(parent string) []string {
 		return nil
 	}
 	return Prefix(parent, m.unknown)
+}
+
+// Bytes returns the object as served, nil when absent.
+// attestation.VerifyComposeManager verifies these bytes.
+func (m *ComposeManagerAttestation) Bytes() []byte {
+	if m == nil {
+		return nil
+	}
+	return m.served
 }
 
 // ComposeAction holds one entry in compose_manager_attestation.actions.

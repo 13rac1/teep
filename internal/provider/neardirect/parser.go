@@ -65,6 +65,7 @@ func ParseAttestationResponse(_ context.Context, body []byte, model string) (*at
 	unknown = append(unknown, envelope.OHTTPAttestation.UnknownFields("neardirect")...)
 	unknown = append(unknown, envelope.ComposeManagerAttestation.UnknownFields("neardirect")...)
 	raw := flat.Raw(body)
+	raw.ComposeManagerAttestation = envelope.ComposeManagerAttestation.Bytes()
 	raw.Verified, raw.UnknownFields = envelope.Verified, unknown
 	raw.ModelNameMatch = string(match)
 	return raw, nil

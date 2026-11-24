@@ -266,6 +266,7 @@ func (m *Model) Raw(body []byte) *attestation.RawAttestation {
 		AppCompose: info.TCBInfo.AppCompose, AppName: info.AppName, ComposeHash: info.ComposeHash,
 		OSImageHash: info.OSImageHash, DeviceID: info.DeviceID,
 		EventLog: f.EventLog.Values(), EventLogCount: len(f.EventLog), RawBody: body,
+		ComposeManagerAttestation: m.composeManager.Bytes(),
 	}
 }
 
