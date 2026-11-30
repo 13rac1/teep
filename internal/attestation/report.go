@@ -456,6 +456,12 @@ var DefaultAllowFail = []string{
 // It enforces more factors than the global DefaultAllowFail, reflecting the
 // nearcloud provider's stronger attestation support.
 var NearcloudDefaultAllowFail = []string{
+	// NEAR does not publish authenticated MRSEAM/MRTD reference values
+	// in-band, and teep's allowlist changes only with a binary release.
+	// An unlisted measurement is reported and does not block requests
+	// until teep verifies allowlist updates out-of-band.
+	// SEE: docs/attestation_gaps/dstack_integrity.md
+	FactorTEEMeasurement,
 	FactorTEEHardwareConfig,
 	FactorTEEBootConfig,
 	FactorCPUGPUChain,
@@ -505,6 +511,12 @@ var VeniceDefaultAllowFail = append(slices.Clone(DefaultAllowFail),
 // list. It enforces more factors than the global DefaultAllowFail, reflecting
 // the neardirect provider's stronger attestation support.
 var NeardirectDefaultAllowFail = []string{
+	// NEAR does not publish authenticated MRSEAM/MRTD reference values
+	// in-band, and teep's allowlist changes only with a binary release.
+	// An unlisted measurement is reported and does not block requests
+	// until teep verifies allowlist updates out-of-band.
+	// SEE: docs/attestation_gaps/dstack_integrity.md
+	FactorTEEMeasurement,
 	FactorTEEHardwareConfig,
 	FactorTEEBootConfig,
 	FactorCPUGPUChain,
