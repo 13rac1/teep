@@ -45,6 +45,11 @@ e2ee = true
 api_key_env = "TINFOIL_API_KEY"
 e2ee = true
 
+[providers.trustedrouter]
+base_url = "https://api.trustedrouter.com"
+api_key_env = "TRUSTEDROUTER_API_KEY"
+e2ee = false
+
 # ---------------------------------------------------------------------------
 # Global Policy
 # ---------------------------------------------------------------------------
@@ -145,3 +150,10 @@ e2ee = true
 # gateway_rtmr0_allow = ["..."]
 # gateway_rtmr1_allow = ["..."]
 # gateway_rtmr2_allow = ["..."]
+
+# Example: trustedrouter Google Confidential Space gateway container digests
+# (overrides remote trust.trustedrouter.com/gcp-release.json; works offline)
+# [providers.trustedrouter.policy]
+# gateway_image_digest_allow = [
+#   "sha256:4d3779abfc121270efbc96b94a43c9273850f4b6ee61e0f8b2b5b53663796ea4",
+# ]

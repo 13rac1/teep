@@ -22,13 +22,14 @@ type ObservedMeasurements struct {
 	RTMR2  string
 	RTMR3  string
 
-	// Gateway fields (nearcloud only).
-	GatewayMRSeam string
-	GatewayMRTD   string
-	GatewayRTMR0  string
-	GatewayRTMR1  string
-	GatewayRTMR2  string
-	GatewayRTMR3  string
+	// Gateway fields (nearcloud, trustedrouter).
+	GatewayMRSeam      string
+	GatewayMRTD        string
+	GatewayRTMR0       string
+	GatewayRTMR1       string
+	GatewayRTMR2       string
+	GatewayRTMR3       string
+	GatewayImageDigest string
 }
 
 // UpdateConfig reads the TOML config at path, adds the observed measurement
@@ -102,12 +103,13 @@ type updatePolicy struct {
 	RTMR2Allow  []string `toml:"rtmr2_allow,omitempty"`
 	RTMR3Allow  []string `toml:"rtmr3_allow,omitempty"`
 
-	GatewayMRTDAllow   []string `toml:"gateway_mrtd_allow,omitempty"`
-	GatewayMRSEAMAllow []string `toml:"gateway_mrseam_allow,omitempty"`
-	GatewayRTMR0Allow  []string `toml:"gateway_rtmr0_allow,omitempty"`
-	GatewayRTMR1Allow  []string `toml:"gateway_rtmr1_allow,omitempty"`
-	GatewayRTMR2Allow  []string `toml:"gateway_rtmr2_allow,omitempty"`
-	GatewayRTMR3Allow  []string `toml:"gateway_rtmr3_allow,omitempty"`
+	GatewayMRTDAllow        []string `toml:"gateway_mrtd_allow,omitempty"`
+	GatewayMRSEAMAllow      []string `toml:"gateway_mrseam_allow,omitempty"`
+	GatewayRTMR0Allow       []string `toml:"gateway_rtmr0_allow,omitempty"`
+	GatewayRTMR1Allow       []string `toml:"gateway_rtmr1_allow,omitempty"`
+	GatewayRTMR2Allow       []string `toml:"gateway_rtmr2_allow,omitempty"`
+	GatewayRTMR3Allow       []string `toml:"gateway_rtmr3_allow,omitempty"`
+	GatewayImageDigestAllow []string `toml:"gateway_image_digest_allow,omitempty"`
 }
 
 // mergeObserved adds observed values into the provider policy, deduplicating.
@@ -126,6 +128,7 @@ func mergeObserved(p *updatePolicy, observed *ObservedMeasurements) {
 	p.GatewayRTMR1Allow = addUnique(p.GatewayRTMR1Allow, observed.GatewayRTMR1)
 	p.GatewayRTMR2Allow = addUnique(p.GatewayRTMR2Allow, observed.GatewayRTMR2)
 	// Gateway RTMR3 omitted for the same reason as RTMR3.
+	p.GatewayImageDigestAllow = addUnique(p.GatewayImageDigestAllow, observed.GatewayImageDigest)
 }
 
 // addUnique appends val to list if non-empty and not already present.
@@ -149,10 +152,11 @@ var knownProviderDefaults = map[string]struct {
 	keyEnvVar string
 	e2ee      bool
 }{
-	"venice":     {baseURL: "https://api.venice.ai", keyEnvVar: "VENICE_API_KEY", e2ee: true},
-	"neardirect": {baseURL: "https://completions.near.ai", keyEnvVar: "NEARAI_API_KEY", e2ee: true},
-	"nearcloud":  {baseURL: "https://cloud-api.near.ai", keyEnvVar: "NEARAI_API_KEY", e2ee: true},
-	"nanogpt":    {baseURL: "https://nano-gpt.com/api", keyEnvVar: "NANOGPT_API_KEY"},
+	"venice":        {baseURL: "https://api.venice.ai", keyEnvVar: "VENICE_API_KEY", e2ee: true},
+	"neardirect":    {baseURL: "https://completions.near.ai", keyEnvVar: "NEARAI_API_KEY", e2ee: true},
+	"nearcloud":     {baseURL: "https://cloud-api.near.ai", keyEnvVar: "NEARAI_API_KEY", e2ee: true},
+	"nanogpt":       {baseURL: "https://nano-gpt.com/api", keyEnvVar: "NANOGPT_API_KEY"},
+	"trustedrouter": {baseURL: "https://api.trustedrouter.com", keyEnvVar: "TRUSTEDROUTER_API_KEY"},
 }
 
 func writeConfig(path string, f *updateFile) error {

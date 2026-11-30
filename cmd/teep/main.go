@@ -541,6 +541,7 @@ func extractObserved(report *attestation.VerificationReport) config.ObservedMeas
 		GatewayRTMR1:  m["gateway_rtmr1"],
 		GatewayRTMR2:  m["gateway_rtmr2"],
 		// Gateway RTMR3 omitted for the same reason as RTMR3.
+		GatewayImageDigest: m["gateway_image_digest"],
 	}
 }
 

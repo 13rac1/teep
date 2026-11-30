@@ -24,6 +24,7 @@ New reports should follow [TEMPLATE.md](TEMPLATE.md).
 - [Phala Cloud Model Endpoints: No Endpoint Field in the Model List](phalacloud_model_endpoints.md)
 - [ACI/1 Gateway: Attested Gateway, Unattested Inference Host](aci_gateway.md)
 - [NanoGPT Chutes Evidence: No Nonce Binding, No Serving Instance](nanogpt_chutes_evidence.md)
+- [TrustedRouter Gateway: Attested Confidential Space Gateway, Unattested Inference Host](trustedrouter_gateway.md)
 
 NearCloud sends an authenticated model-key routing hint, but gateway behavior
 can ignore it and non-chat backend affinity is not established. Generic image

@@ -71,6 +71,7 @@ const (
 	FormatTinfoil BackendFormat = "tinfoil"
 	FormatGateway BackendFormat = "gateway"
 	FormatNear    BackendFormat = "near"
+	FormatGCPCS   BackendFormat = "gcp-cs"
 )
 
 // GPUEvidence is a single GPU's NVIDIA attestation entry: an X.509 certificate
@@ -272,6 +273,17 @@ type RawAttestation struct {
 	GatewayEventLog       []EventLogEntry `json:"-"`
 	GatewaySigningAddress string          `json:"-"`
 	GatewayTLSFingerprint string          `json:"-"`
+
+	// Google Confidential Space gateway fields — populated by providers whose
+	// gateway attests via a Google Confidential Computing OIDC EAT/JWT
+	// (e.g. TrustedRouter).
+	GatewayCSJWT          string `json:"-"` // raw compact RS256 JWT
+	GatewayCSCertSHA256   string `json:"-"` // live TLS peer leaf certificate SHA-256 hex
+	GatewayCSImageDigest  string `json:"-"` // submods.container.image_digest
+	GatewayCSImageRef     string `json:"-"` // submods.container.image_reference
+	GatewayCSHWModel      string `json:"-"` // hwmodel (e.g. "GCP_INTEL_TDX")
+	GatewayCSInstanceName string `json:"-"` // submods.gce.instance_name
+	GatewayCSZone         string `json:"-"` // submods.gce.zone
 
 	// ComposeManagerAttestation is the compose_manager_attestation member
 	// of a NEAR model entry as served, empty when absent. VerifyComposeManager

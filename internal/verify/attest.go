@@ -17,6 +17,7 @@ import (
 	"github.com/13rac1/teep/internal/provider"
 	"github.com/13rac1/teep/internal/provider/chutes"
 	"github.com/13rac1/teep/internal/provider/tinfoil"
+	"github.com/13rac1/teep/internal/provider/trustedrouter"
 )
 
 // fetchAttestation fetches raw attestation data from the provider with timing log.
@@ -199,6 +200,34 @@ func verifyGatewayTDX(
 	poc = checkPoC(ctx, raw.GatewayIntelQuote, client, offline, verificationTime)
 	slog.Debug("gateway TDX verification complete")
 	return tdx, compose, poc
+}
+
+// verifyGatewayGCPCS verifies a Google Cloud Confidential Space OIDC JWT for
+// providers that attest a Confidential Space gateway (trustedrouter).
+//
+// SYNC: proxy.verifyGatewayGCPCS does the same for teep serve.
+func verifyGatewayGCPCS(
+	ctx context.Context,
+	raw *attestation.RawAttestation,
+	nonce attestation.Nonce,
+	client *http.Client,
+	offline bool,
+	verifier *attestation.GCPCSVerifier,
+	releaseURL string,
+	gwPolicy attestation.MeasurementPolicy,
+	verificationTime time.Time,
+) *attestation.GCPCSVerifyResult {
+	if raw.GatewayCSJWT == "" {
+		return nil
+	}
+	if verifier == nil {
+		verifier = attestation.DefaultGCPCSVerifier()
+	}
+	policy := trustedrouter.BuildPolicy(ctx, client, releaseURL, gwPolicy, offline)
+	slog.DebugContext(ctx, "gateway Confidential Space verification starting", "jwt_len", len(raw.GatewayCSJWT))
+	res := verifier.Verify(ctx, raw.GatewayCSJWT, nonce, raw.GatewayCSCertSHA256, policy, offline, client, verificationTime)
+	slog.DebugContext(ctx, "gateway Confidential Space verification complete", "online_verified", res.OnlineVerified)
+	return res
 }
 
 // checkSigstore checks sigstore digests and fetches Rekor provenance for
