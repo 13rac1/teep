@@ -97,7 +97,9 @@ func integrationNearCloudE2EEConfig(t *testing.T) *config.Config {
 
 func postNearCloudContentChat(t *testing.T, proxyURL, model string, stream bool) *http.Response {
 	t.Helper()
-	body := fmt.Sprintf(`{"model":%q,"messages":[{"role":"user","content":%q}],"stream":%v,"max_tokens":64,"reasoning_effort":"none"}`,
+	// GLM-5.3-Flash chat_template.jinja accepts reasoning_effort in ['low', 'high']
+	// and falls back to 'max' for any other value (including 'none').
+	body := fmt.Sprintf(`{"model":%q,"messages":[{"role":"user","content":%q}],"stream":%v,"max_tokens":64,"reasoning_effort":"low"}`,
 		model, integrationPrompt, stream)
 	resp, err := integrationPostJSON(t, proxyURL+"/v1/chat/completions", body)
 	if err != nil {
@@ -373,7 +375,7 @@ func runNearCloudE2EEStreamingMultimodalContentArray(t *testing.T, proxyURL stri
 		}],
 		"stream": true,
 		"max_tokens": 50,
-		"reasoning_effort": "none"
+		"reasoning_effort": "low"
 	}`, model, testPNG())
 
 	resp, err := integrationPostJSON(t, proxyURL+"/v1/chat/completions", body)
@@ -399,7 +401,7 @@ func runNearCloudE2EENonStreamMultimodalContentArray(t *testing.T, proxyURL stri
 		}],
 		"stream": false,
 		"max_tokens": 50,
-		"reasoning_effort": "none"
+		"reasoning_effort": "low"
 	}`, model, testPNG())
 
 	resp, err := integrationPostJSON(t, proxyURL+"/v1/chat/completions", body)
@@ -533,7 +535,7 @@ func TestIntegration_NearCloud_VL(t *testing.T) {
 			}],
 			"stream": true,
 			"max_tokens": 50,
-			"reasoning_effort": "none"
+			"reasoning_effort": "low"
 		}`, model, testPNG())
 
 		resp, err := integrationPostJSON(t, proxySrv.URL+"/v1/chat/completions", body)

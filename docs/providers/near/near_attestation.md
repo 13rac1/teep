@@ -103,6 +103,10 @@ The gateway has its own signing-address scheme and TLS identity. Its evidence
 is validated separately, not compared with a repeated model report. Auxiliary
 OHTTP and compose-manager objects have their own typed schemas; their presence
 does not authorize inference or replace the model and gateway checks.
+An optional per-model `ohttp_key_config` must be a string or null. If a model
+has multiple instances, their decoded key configurations must agree.
+An NVIDIA EAT can omit per-GPU nonces. Each nonce it supplies must match the
+client nonce. Teep also checks the nonce in each signed GPU report.
 
 Exact-name and null-field handling use the shared
 [strict object decoder](../../../internal/jsonstrict/object.go). It re-encodes
@@ -236,8 +240,13 @@ without validating its chain to Fulcio, and does not independently verify the
 signed statement's subject against the image digest. It affects the older GLM
 captures too and is independent of the DeepSeek compose digest choice.
 
-The current NEAR policy sets `NoDSSE: true` for the launcher and
-compose-manager. The captured [Rekor DSSE records](https://github.com/sigstore/rekor/blob/2c0ee5be82d2b88ddf94d456a6d92f35d20fa45f/pkg/types/dsse/README.md)
+The NEAR policy uses this Rekor path for the launcher, compose-manager,
+`nearaidev/compose-manager-otelcol`, and keyless OpenTelemetry Collector
+Contrib releases. The model rules also apply to Venice dstack model
+evidence. The Collector Contrib rule retains the pinned signing key for
+static-key entries.
+
+These rules set `NoDSSE: true`. The captured [Rekor DSSE records](https://github.com/sigstore/rekor/blob/2c0ee5be82d2b88ddf94d456a6d92f35d20fa45f/pkg/types/dsse/README.md)
 contain `spec.signatures`,
 `payloadHash` and `envelopeHash`; they omit the full signed payload.
 Teep's `verifyDSSESignature` expects a complete envelope at
@@ -271,10 +280,13 @@ reported DeepSeek launcher mismatch.
 Missing log entries and search errors can therefore leave other components
 without provenance verification too.
 
-`gateway_tee_measurement` is in `NearcloudDefaultAllowFail` too: when the
-NearCloud gateway runs an MRTD that is not in the gateway measurement
-allowlist, teep reports the failure and does not block requests, until teep
-verifies an allowlist update without a release.
+`tee_measurement` is in `NeardirectDefaultAllowFail` and
+`NearcloudDefaultAllowFail`, and `gateway_tee_measurement` is in
+`NearcloudDefaultAllowFail`: NEAR does not publish authenticated MRSEAM/MRTD
+reference measurements in-band, so when a model or gateway CVM runs a
+measurement that is not in teep's compiled allowlist, teep reports the failure
+and does not block requests until teep verifies allowlist updates without a
+release (see [dstack boot-measurement gap](../../attestation_gaps/dstack_integrity.md)).
 
 Both `serve` and `verify` fetch Rekor provenance only for digests whose
 search succeeded. `build_transparency_log` and signer-recognition factors

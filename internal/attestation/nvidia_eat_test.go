@@ -6,6 +6,8 @@ import (
 	"os"
 	"strings"
 	"testing"
+
+	"github.com/13rac1/teep/internal/jsonstrict"
 )
 
 // fixtureNonce is the nonce embedded in the test fixture EAT.
@@ -54,6 +56,49 @@ func TestVerifyNVIDIAEAT_RealFixture(t *testing.T) {
 	}
 	if result.Format != "EAT" {
 		t.Errorf("Format: got %q, want %q", result.Format, "EAT")
+	}
+}
+
+func TestVerifyNVIDIAEAT_PerGPUNonce(t *testing.T) {
+	payload := loadEATFixture(t)
+	nonce := fixtureNonceBytes(t)
+
+	var eat nvidiaEAT
+	if err := json.Unmarshal([]byte(payload), &eat); err != nil {
+		t.Fatalf("unmarshal EAT fixture: %v", err)
+	}
+	for i := range eat.EvidenceList {
+		eat.EvidenceList[i].Nonce = json.RawMessage(`"` + fixtureNonce + `"`)
+	}
+	withNonces, err := json.Marshal(&eat)
+	if err != nil {
+		t.Fatalf("marshal EAT with per-GPU nonces: %v", err)
+	}
+
+	var parsed nvidiaEAT
+	unknown, _, err := jsonstrict.Unmarshal(withNonces, &parsed)
+	if err != nil {
+		t.Fatalf("strict unmarshal EAT with per-GPU nonces: %v", err)
+	}
+	if len(unknown) != 0 {
+		t.Fatalf("unexpected unknown fields with per-GPU nonces: %v", unknown)
+	}
+
+	result := verifyNVIDIAEAT(context.Background(), string(withNonces), nonce)
+	if result.SignatureErr != nil || result.ClaimsErr != nil {
+		t.Fatalf("verifyNVIDIAEAT with matching per-GPU nonces failed: sig=%v claims=%v", result.SignatureErr, result.ClaimsErr)
+	}
+
+	for _, badNonce := range []string{`"` + strings.Repeat("00", 32) + `"`, `""`, `null`, `7`} {
+		eat.EvidenceList[0].Nonce = json.RawMessage(badNonce)
+		badNonces, err := json.Marshal(&eat)
+		if err != nil {
+			t.Fatalf("marshal EAT with malformed per-GPU nonce: %v", err)
+		}
+		badResult := verifyNVIDIAEAT(t.Context(), string(badNonces), nonce)
+		if badResult.ClaimsErr == nil || badResult.SignaturesVerified {
+			t.Fatalf("verifyNVIDIAEAT with per-GPU nonce %s: expected claims failure, got %+v", badNonce, badResult)
+		}
 	}
 }
 

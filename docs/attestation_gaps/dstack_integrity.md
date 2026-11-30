@@ -346,14 +346,17 @@ When a provider supplies a quote, event log, and compose manifest, teep can chec
 
 - verify the TDX quote structure and PCS collateral
 - verify caller binding through `REPORTDATA` where the provider-specific protocol supports it
-- enforce `MRSEAM` and `MRTD` allowlists when configured (pinnable from Intel and dstack sources respectively)
-- enforce `RTMR0`–`RTMR2` allowlists when configured (pinnable from observed reports via `--update-config`)
+- check `MRSEAM` and `MRTD` against allowlists (enforced when the factor is absent from `allow_fail`) (pinnable from Intel and dstack sources respectively)
+- check `RTMR0`–`RTMR2` against allowlists (enforced when the factor is absent from `allow_fail`) (pinnable from observed reports via `--update-config`)
 - verify `MRCONFIGID` against the published compose manifest
 - replay the event log and check `RTMR3` consistency
 
-Boot-chain checks depend on the effective measurement policy. Verification of
-the bound compose does not establish approval of its application images; that
-requires separate publisher evidence.
+Boot-chain checks use the effective measurement policy. NearDirect and NearCloud
+report `tee_measurement` failures without blocking requests by default, even
+when operators configure custom lists. To enforce the check, omit the factor
+from the effective `allow_fail` list. NearCloud applies the same rule to
+`gateway_tee_measurement`. Approval of application images requires separate
+publisher evidence for the bound compose.
 
 Because providers do not publish authenticated measurement baselines in-band, teep operators must either derive values from source (feasible for `MRSEAM` and `MRTD`, difficult for `RTMR0`–`RTMR2` without hardware specs) or bootstrap them from observation (`teep verify --update-config`). Either way, the operator bears the burden of detecting and responding to legitimate infrastructure changes, with no automated mechanism to distinguish a routine dstack upgrade from a compromised lower stack.
 

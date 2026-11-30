@@ -21,9 +21,16 @@ func runReasoningResponseTests(t *testing.T, plainURL, e2eeURL, model string) {
 
 func requireReasoningResponse(t *testing.T, proxyURL, model string, stream bool) {
 	t.Helper()
+	requireReasoningAttempts(t, stream, func() *http.Response {
+		return postReasoningChat(t, proxyURL, model, stream)
+	})
+}
+
+func requireReasoningAttempts(t *testing.T, stream bool, post func() *http.Response) {
+	t.Helper()
 	const maxAttempts = 3
 	for attempt := 1; attempt <= maxAttempts; attempt++ {
-		resp := postReasoningChat(t, proxyURL, model, stream)
+		resp := post()
 		var reasoning, content string
 		func() {
 			defer resp.Body.Close()
@@ -44,8 +51,17 @@ func requireReasoningResponse(t *testing.T, proxyURL, model string, stream bool)
 func postReasoningChat(t *testing.T, proxyURL, model string, stream bool) *http.Response {
 	t.Helper()
 	const prompt = "Calculate 17 times 23 and explain the calculation briefly."
-	body := fmt.Sprintf(`{"model":%q,"messages":[{"role":"user","content":%q}],"stream":%v,"max_tokens":512,"temperature":0,"reasoning_effort":"high","chat_template_kwargs":{"thinking":true,"enable_thinking":true}}`,
-		model, prompt, stream)
+	var body string
+	if strings.Contains(strings.ToLower(model), "glm-5.3") {
+		// GLM-5.3-Flash chat_template.jinja defaults to Reasoning Effort: Max
+		// when reasoning_effort is omitted and ignores thinking/enable_thinking.
+		// Setting reasoning_effort="high" lets it skip thinking on simple arithmetic.
+		body = fmt.Sprintf(`{"model":%q,"messages":[{"role":"user","content":%q}],"stream":%v,"max_tokens":512,"temperature":0}`,
+			model, prompt, stream)
+	} else {
+		body = fmt.Sprintf(`{"model":%q,"messages":[{"role":"user","content":%q}],"stream":%v,"max_tokens":512,"temperature":0,"reasoning_effort":"high","chat_template_kwargs":{"thinking":true,"enable_thinking":true}}`,
+			model, prompt, stream)
+	}
 	resp, err := integrationPostJSON(t, proxyURL+"/v1/chat/completions", body)
 	if err != nil {
 		t.Fatalf("POST reasoning chat: %v", err)
@@ -61,13 +77,13 @@ func runGLMReasoningRepairTests(t *testing.T, proxyURL, model string) {
 			"messages": [
 				{"role":"user","content":"What is one plus one?"},
 				{"role":"assistant","reasoning_content":"I should add one and one.","content":"Two."},
-				{"role":"user","content":"Repeat that answer in one word."}
+				{"role":"user","content":"Multiply that previous answer by 19 and explain briefly."}
 			],
 			"max_tokens": 512
 		}`, model)
-		resp := postRawReasoningChat(t, proxyURL, body)
-		defer resp.Body.Close()
-		assertReasoningResponse(t, resp, false)
+		requireReasoningAttempts(t, false, func() *http.Response {
+			return postRawReasoningChat(t, proxyURL, body)
+		})
 	})
 	t.Run("TrailingUserAfterTool", func(t *testing.T) {
 		body := fmt.Sprintf(`{
@@ -76,13 +92,13 @@ func runGLMReasoningRepairTests(t *testing.T, proxyURL, model string) {
 				{"role":"user","content":"What is the weather in San Francisco?"},
 				{"role":"assistant","reasoning_content":"I should call the weather tool.","content":null,"tool_calls":[{"id":"call_weather","type":"function","function":{"name":"get_weather","arguments":"{\"location\":\"San Francisco\"}"}}]},
 				{"role":"tool","tool_call_id":"call_weather","content":"sunny"},
-				{"role":"user","content":"Answer with the weather in one word."}
+				{"role":"user","content":"Using that weather result, recommend two items to pack and explain briefly."}
 			],
 			"max_tokens": 512
 		}`, model)
-		resp := postRawReasoningChat(t, proxyURL, body)
-		defer resp.Body.Close()
-		assertReasoningResponse(t, resp, false)
+		requireReasoningAttempts(t, false, func() *http.Response {
+			return postRawReasoningChat(t, proxyURL, body)
+		})
 	})
 }
 
@@ -93,12 +109,6 @@ func postRawReasoningChat(t *testing.T, proxyURL, body string) *http.Response {
 		t.Fatalf("POST reasoning repair chat: %v", err)
 	}
 	return resp
-}
-
-func assertReasoningResponse(t *testing.T, resp *http.Response, stream bool) {
-	t.Helper()
-	reasoning, content := readReasoningResponse(t, resp, stream)
-	assertReasoningAndContent(t, reasoning, content)
 }
 
 func readReasoningResponse(t *testing.T, resp *http.Response, stream bool) (reasoningText, contentText string) {
@@ -178,17 +188,6 @@ func readReasoningStreamResponse(t *testing.T, resp *http.Response) (reasoningTe
 		content.WriteString(text)
 	}
 	return reasoning.String(), content.String()
-}
-
-func assertReasoningAndContent(t *testing.T, reasoning, content string) {
-	t.Helper()
-	if !isUsableReasoningText(reasoning) {
-		t.Fatalf("reasoning is empty or not valid printable UTF-8: length=%d", len(reasoning))
-	}
-	if !isUsableReasoningText(content) {
-		t.Fatalf("content is empty or not valid printable UTF-8: length=%d", len(content))
-	}
-	t.Logf("reasoning chat response: reasoning_bytes=%d content_bytes=%d", len(reasoning), len(content))
 }
 
 func isUsableReasoningText(text string) bool {

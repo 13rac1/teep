@@ -128,14 +128,17 @@ gateway_rtmr1_allow = ["..."]
 gateway_rtmr2_allow = ["..."]
 ```
 
-The ACI/1 gateway that Venice, Phala Cloud and NanoGPT share runs a
-dev-channel dstack image whose RTMR0-2 change with each redeploy, so its Go
-defaults (`aci.GatewayMeasurementPolicy`) enforce only MRTD/MRSEAM (the
-shared dstack base list) and the RTMR gateway factors are allowed to fail
-by default. An operator who wants RTMR enforcement pins the observed values
-in the policy section of each provider that uses the gateway (or in the
-global policy), and refreshes them when the gateway redeploys.
-SEE: docs/attestation_gaps/aci_gateway.md.
+The captured ACI/1 gateway evidence for Venice, Phala Cloud and NanoGPT
+matches the non-dev `dstack-0.5.12` release, so its Go defaults
+(`aci.GatewayMeasurementPolicy`) check MRTD/MRSEAM against the shared dstack
+gateway allowlist and omit RTMR0–2. `gateway_tee_measurement`,
+`gateway_tee_hardware_config`, and `gateway_tee_boot_config` are allowed to
+fail by default because the compiled allowlist changes only with a teep
+release. An operator who wants RTMR enforcement pins the approved values in
+the policy section of each provider that uses the gateway (or in the global
+policy), omits the corresponding factor from `allow_fail`, and refreshes them
+when the gateway redeploys. See [the ACI/1 gateway attestation
+gaps](attestation_gaps/aci_gateway.md).
 
 ### Merge order
 
@@ -245,10 +248,37 @@ dstack-mr measure
 | `b24d3b24e9e3c160...` | dstack-nvidia-0.5.4.1 |
 | `f06dfda6dce1cf90...` | dstack-nvidia-0.5.5 |
 | `df4d77c857de652b...` | dstack-nvidia-0.5.11 and 0.5.12 |
+| `7fe60787222bd394...` | dstack-0.5.12 (`Dstack-TEE/meta-dstack` `v0.5.12`, `is_dev: false`, `os_image_hash` `8db40cb23008d621...`) |
+| `e107136c99ae1745...` | dstack-nvidia-0.5.15 (`Dstack-TEE/meta-dstack` `v0.5.15`, `is_dev: false`, `os_image_hash` `3bb7d262416f47db...`) |
+
+For dstack-0.5.12, MRTD (`7fe60787222bd394...`), RTMR0 (`d090162bff4b1d1d...`),
+RTMR1 (`4ae609807c765916...`), and RTMR2 (`764489f277a85401...`) were reproduced
+with `dstack-mr measure` from `Dstack-TEE/dstack` `v0.6.5` on the published
+`dstack-0.5.12.tar.gz` asset (`sha256:e3037d99d99ec963...`, `metadata.json`
+`is_dev: false`, `ovmf_variant: pre202505`) using the NearCloud gateway
+deployment parameters (`--cpu 4 --memory 8589934592 --qemu-version 8.2.2
+--pci-hole64-size 1125899906842624 --num-gpus 0 --num-nvswitches 0
+--hotplug-off true`). NearCloud and ACI/1 gateway policies include the
+reproduced MRTD. The NearCloud gateway policy also includes the reproduced
+RTMR0, RTMR1, and RTMR2.
 
 For dstack-nvidia-0.5.12, RTMR1 and RTMR2 are not allowed until they are
 computed with `mk-image-mr` from meta-dstack on the release files: no
 published value exists for the nvidia image.
+
+For dstack-nvidia-0.5.15, MRTD (`e107136c99ae1745...`), RTMR1
+(`786417fa26b5d90d...`), and RTMR2 (`41800152afda6823...`) were reproduced
+with `dstack-mr measure` from `Dstack-TEE/dstack` `v0.5.15` on the published
+`dstack-nvidia-0.5.15.tar.gz` asset (`sha256:6dceb97c57cb2a87...`,
+`metadata.json` `is_dev: false`, `ovmf_variant: pre202505`) using the NEAR AI
+deployment parameters (`--cpu 64 --memory 2199023255552 --qemu-version 9.2.1
+--pci-hole64-size 1125899906842624 --num-gpus 8 --num-nvswitches 4
+--hotplug-off true`). Its MRTD is in the shared `dstackMRTDAllow` list
+(`DstackBaseMeasurementPolicy`) because reproduced non-dev `dstack-nvidia-*`
+releases from `Dstack-TEE/meta-dstack` apply to every dstack GPU provider,
+not only NEAR. Non-GPU `dstack-*` gateway MRTDs stay in
+`DstackGatewayMeasurementPolicy` so GPU model CVMs do not accept gateway-only
+firmware images.
 
 ### RTMR0 — Hardware Configuration
 

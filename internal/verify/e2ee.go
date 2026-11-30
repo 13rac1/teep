@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"mime"
 	"net/http"
 	"sort"
@@ -454,10 +455,70 @@ func doE2EEStreamTest(req *http.Request, session e2ee.Decryptor, version string)
 		resp.Body.Close()
 	}()
 
-	return verifyE2EEStreamResponse(resp, session, version)
+	return verifyE2EEStreamResponse(resp, session, version, slog.Default())
 }
 
-func verifyE2EEStreamResponse(resp *http.Response, session e2ee.Decryptor, version string) *attestation.E2EETestResult {
+type e2eeSSEChunk struct {
+	ID                string `json:"id"`
+	Object            string `json:"object"`
+	Created           int64  `json:"created"`
+	Model             string `json:"model"`
+	SystemFingerprint string `json:"system_fingerprint,omitempty"`
+	ServiceTier       any    `json:"service_tier,omitempty"`
+	KVTransferParams  any    `json:"kv_transfer_params,omitempty"`
+	PromptLogprobs    any    `json:"prompt_logprobs,omitempty"`
+	PromptText        any    `json:"prompt_text,omitempty"`
+	PromptTokenIDs    any    `json:"prompt_token_ids,omitempty"`
+	Choices           []struct {
+		Index          int `json:"index"`
+		Delta          any `json:"delta,omitempty"`
+		FinishReason   any `json:"finish_reason,omitempty"`
+		Logprobs       any `json:"logprobs,omitempty"`
+		StopReason     any `json:"stop_reason,omitempty"`
+		TokenIDs       any `json:"token_ids,omitempty"`
+		WeightVersions any `json:"weight_versions,omitempty"`
+		MatchedStop    any `json:"matched_stop,omitempty"`
+	} `json:"choices,omitempty"`
+	Error json.RawMessage `json:"error,omitempty"`
+	Usage any             `json:"usage,omitempty"`
+}
+
+type sseFieldDiagnostics struct {
+	paths     map[string]struct{}
+	truncated bool
+}
+
+func (d *sseFieldDiagnostics) add(fields []string) {
+	const maxPaths = 64
+	const maxPathBytes = 256
+	for _, field := range fields {
+		if _, seen := d.paths[field]; seen {
+			continue
+		}
+		if len(d.paths) == maxPaths || len(field) > maxPathBytes {
+			d.truncated = true
+			continue
+		}
+		if d.paths == nil {
+			d.paths = make(map[string]struct{})
+		}
+		d.paths[field] = struct{}{}
+	}
+}
+
+func (d *sseFieldDiagnostics) warn(logger *slog.Logger, msg string) {
+	if len(d.paths) == 0 && !d.truncated {
+		return
+	}
+	fields := make([]string, 0, len(d.paths))
+	for field := range d.paths {
+		fields = append(fields, field)
+	}
+	sort.Strings(fields)
+	logger.Warn(msg, "fields", fields, "truncated", d.truncated, "label", "e2ee SSE chunk")
+}
+
+func verifyE2EEStreamResponse(resp *http.Response, session e2ee.Decryptor, version string, logger *slog.Logger) *attestation.E2EETestResult {
 	if resp.StatusCode != http.StatusOK {
 		return &attestation.E2EETestResult{
 			Attempted: true,
@@ -470,6 +531,12 @@ func verifyE2EEStreamResponse(resp *http.Response, session e2ee.Decryptor, versi
 	encryptedCount := 0
 	chunkCount := 0
 	seenDone := false
+	var unknownFields, missingFields, unverifiedFields sseFieldDiagnostics
+	defer func() {
+		unknownFields.warn(logger, "unexpected JSON fields")
+		missingFields.warn(logger, "missing JSON fields")
+		unverifiedFields.warn(logger, "SSE probe did not verify encryption of response fields")
+	}()
 
 	for scanner.Scan() {
 		line := scanner.Text()
@@ -489,24 +556,19 @@ func verifyE2EEStreamResponse(resp *http.Response, session e2ee.Decryptor, versi
 		}
 		chunkCount++
 
-		var chunk struct {
-			ID                string `json:"id"`
-			Object            string `json:"object"`
-			Created           int64  `json:"created"`
-			Model             string `json:"model"`
-			SystemFingerprint string `json:"system_fingerprint,omitempty"`
-			Choices           []struct {
-				Index        int `json:"index"`
-				Delta        any `json:"delta,omitempty"`
-				FinishReason any `json:"finish_reason,omitempty"`
-			} `json:"choices,omitempty"`
-			Error json.RawMessage `json:"error,omitempty"`
-			Usage any             `json:"usage,omitempty"`
-		}
-		if _, _, err := jsonstrict.UnmarshalWarn([]byte(data), &chunk, "e2ee SSE chunk"); err != nil {
+		var chunk e2eeSSEChunk
+		unknown, missing, err := jsonstrict.Unmarshal([]byte(data), &chunk)
+		if err != nil {
 			return &attestation.E2EETestResult{
 				Attempted: true,
 				Err:       fmt.Errorf("parse SSE chunk %d: %w", chunkCount, err),
+			}
+		}
+		unknownFields.add(unknown)
+		missingFields.add(missing)
+		for i, choice := range chunk.Choices {
+			if choice.Logprobs != nil {
+				unverifiedFields.add([]string{fmt.Sprintf("choices[%d].logprobs", i)})
 			}
 		}
 		if len(chunk.Error) != 0 {

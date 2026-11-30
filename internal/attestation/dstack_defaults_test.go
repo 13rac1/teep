@@ -32,8 +32,12 @@ func TestDstackMRSEAMAllow(t *testing.T) {
 }
 
 func TestDstackMRTDAllow(t *testing.T) {
-	if len(dstackMRTDAllow) != 3 {
-		t.Errorf("dstackMRTDAllow has %d entries, want 3", len(dstackMRTDAllow))
+	if len(dstackMRTDAllow) != 4 {
+		t.Errorf("dstackMRTDAllow has %d entries, want 4", len(dstackMRTDAllow))
+	}
+	const dstack0515 = "e107136c99ae1745ab299e9462927890b7b1c984d5ef53fa5830584ad4246db663fdf96563b913e9e2471906b26f7aae"
+	if _, ok := dstackMRTDAllow[dstack0515]; !ok {
+		t.Error("dstack-nvidia-0.5.15 MRTD not in dstackMRTDAllow")
 	}
 	for h := range dstackMRTDAllow {
 		b, err := hex.DecodeString(h)
@@ -43,6 +47,16 @@ func TestDstackMRTDAllow(t *testing.T) {
 		if len(b) != 48 {
 			t.Errorf("dstackMRTDAllow entry %q decodes to %d bytes, want 48", h[:16], len(b))
 		}
+	}
+}
+
+func TestDstackGatewayMeasurementPolicy(t *testing.T) {
+	const gatewayMRTD = "7fe60787222bd394cb516abca2435f22f035ab2cc9c0a4b4b3b148e46297f3d931a237b72f359052c6e657d8c1409173"
+	if _, ok := DstackGatewayMeasurementPolicy().MRTDAllow[gatewayMRTD]; !ok {
+		t.Error("gateway MRTD is absent from the gateway policy")
+	}
+	if _, ok := DstackBaseMeasurementPolicy().MRTDAllow[gatewayMRTD]; ok {
+		t.Error("gateway MRTD is in the shared dstack policy")
 	}
 }
 

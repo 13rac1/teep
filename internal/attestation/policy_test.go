@@ -419,6 +419,52 @@ func TestSupplyChainOpenTelemetrySignerRecognition(t *testing.T) {
 	in.GatewayImageRepos = []string{"otel/opentelemetry-collector-contrib"}
 	attestation.AssertSingleFactorForTest(t, attestation.EvalProviderSignerRecognitionForTest(in), attestation.Pass)
 	attestation.AssertSingleFactorForTest(t, attestation.EvalComponentSignatureRecognitionForTest(in), attestation.Pass)
+
+	// Keyless Fulcio OIDC signing via GitHub Actions release tag workflow.
+	in.Rekor = []attestation.RekorProvenance{{
+		Digest:            digest,
+		HasCert:           true,
+		OIDCIssuer:        neardirect.GithubOIDC,
+		SubjectURI:        "https://github.com/open-telemetry/opentelemetry-collector-releases/.github/workflows/base-release.yaml@refs/tags/v0.165.0",
+		SourceRepo:        "open-telemetry/opentelemetry-collector-releases",
+		KeyFingerprint:    "f379ce1dd4188541000000000000000000000000000000000000000000000000",
+		SETVerified:       true,
+		InclusionVerified: true,
+	}}
+	attestation.AssertSingleFactorForTest(t, attestation.EvalBuildTransparencyLogForTest(in), attestation.Pass)
+	attestation.AssertSingleFactorForTest(t, attestation.EvalProviderSignerRecognitionForTest(in), attestation.Pass)
+	attestation.AssertSingleFactorForTest(t, attestation.EvalComponentSignatureRecognitionForTest(in), attestation.Pass)
+
+	// Negative: Fulcio cert from a branch (not a release tag) must fail closed.
+	in.Rekor[0].SubjectURI = "https://github.com/open-telemetry/opentelemetry-collector-releases/.github/workflows/base-release.yaml@refs/heads/main"
+	attestation.AssertSingleFactorForTest(t, attestation.EvalBuildTransparencyLogForTest(in), attestation.Fail)
+	attestation.AssertSingleFactorForTest(t, attestation.EvalProviderSignerRecognitionForTest(in), attestation.Fail)
+	attestation.AssertSingleFactorForTest(t, attestation.EvalComponentSignatureRecognitionForTest(in), attestation.Fail)
+
+	// Negative: raw key with unrecognized fingerprint must fail closed.
+	in.Rekor = []attestation.RekorProvenance{{
+		Digest:            digest,
+		HasCert:           false,
+		KeyFingerprint:    "0000000000000000000000000000000000000000000000000000000000000000",
+		SETVerified:       true,
+		InclusionVerified: true,
+	}}
+	attestation.AssertSingleFactorForTest(t, attestation.EvalBuildTransparencyLogForTest(in), attestation.Fail)
+	attestation.AssertSingleFactorForTest(t, attestation.EvalProviderSignerRecognitionForTest(in), attestation.Fail)
+	attestation.AssertSingleFactorForTest(t, attestation.EvalComponentSignatureRecognitionForTest(in), attestation.Fail)
+
+	// Negative: non-Fulcio X.509 cert must fail closed even if KeyFingerprint matches.
+	in.Rekor = []attestation.RekorProvenance{{
+		Digest:            digest,
+		HasCert:           false,
+		HasNonFulcioCert:  true,
+		KeyFingerprint:    otelKeyFingerprint,
+		SETVerified:       true,
+		InclusionVerified: true,
+	}}
+	attestation.AssertSingleFactorForTest(t, attestation.EvalBuildTransparencyLogForTest(in), attestation.Fail)
+	attestation.AssertSingleFactorForTest(t, attestation.EvalProviderSignerRecognitionForTest(in), attestation.Fail)
+	attestation.AssertSingleFactorForTest(t, attestation.EvalComponentSignatureRecognitionForTest(in), attestation.Fail)
 }
 
 func TestSupplyChainNearcloudAlpineSignerRecognition(t *testing.T) {

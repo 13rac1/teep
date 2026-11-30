@@ -63,7 +63,7 @@ For complete attestation of a dstack-based CVM — applicable to BOTH the gatewa
 
 The code supports an allowlist-based `MeasurementPolicy` for MRTD, MRSEAM, and RTMR0-3 for both the gateway and the model backend. If gateway inference provider does not publish authenticated measurement baselines in-band, teep provides Go-coded stopgap defaults and operator tooling to partially close this gap:
 
-**MRSEAM — Go-coded defaults from Intel releases.** `DstackBaseMeasurementPolicy()` in `internal/attestation/dstack_defaults.go` ships an allowlist of four Intel-published MRSEAM values corresponding to TDX module versions 1.5.08, 1.5.16, 2.0.08, and 2.0.02. The `tee_measurement` and `gateway_tee_measurement` factors are enforced by default for nearcloud (they are NOT in `NearcloudDefaultAllowFail`).
+**MRSEAM — Go-coded defaults from Intel releases.** See [Measurement allowlists](../../measurement_allowlists.md). The `tee_measurement` and `gateway_tee_measurement` checks are allowed to fail by default for nearcloud through `NearcloudDefaultAllowFail`.
 
 **MRTD — Go-coded defaults from dstack reproducible builds.** The same base policy ships two MRTD values corresponding to dstack-nvidia image versions 0.5.4.1 and 0.5.5. These apply to both the model backend and gateway CVMs.
 
@@ -91,7 +91,7 @@ The `tee_hardware_config` / `gateway_tee_hardware_config` (RTMR0) and `tee_boot_
 - MRCONFIGID is expected to be cryptographically checked via compose binding,
 - RTMR fields are expected to be consistency-checked via event log replay when event logs are present,
 - REPORTDATA is expected to be cryptographically verified via the nearai binding scheme (`sha256(signing_address + tls_fingerprint) + nonce`),
-- MRSEAM and MRTD are enforced by default via Go-coded allowlists — the `tee_measurement` factor is enforced (not in `NearcloudDefaultAllowFail`),
+- MRSEAM and MRTD are checked against allowlists through `tee_measurement`, which can fail without blocking requests by default,
 - RTMR0 is checked via `tee_hardware_config` against per-provider observed values — allowed to fail by default,
 - RTMR1 and RTMR2 are checked via `tee_boot_config` against per-provider observed values — allowed to fail by default,
 - MRSIGNERSEAM, MROWNER, MROWNERCONFIG are expected to be all-zeros.
@@ -100,7 +100,7 @@ The `tee_hardware_config` / `gateway_tee_hardware_config` (RTMR0) and `tee_boot_
 - MRCONFIGID is expected to be cryptographically checked via gateway compose binding,
 - RTMR fields are expected to be consistency-checked via gateway event log replay when gateway event logs are present,
 - REPORTDATA is expected to be cryptographically verified via the gateway binding scheme (`sha256(tls_fingerprint) + nonce` — note: no signing_address for the gateway),
-- MRSEAM and MRTD are enforced by default via the same Go-coded allowlists — `gateway_tee_measurement` is enforced,
+- MRSEAM and MRTD are checked against allowlists through `gateway_tee_measurement`, which can fail without blocking requests by default,
 - RTMR0 is checked via `gateway_tee_hardware_config` — allowed to fail by default,
 - RTMR1 and RTMR2 are checked via `gateway_tee_boot_config` — allowed to fail by default,
 - MRSIGNERSEAM, MROWNER, MROWNERCONFIG are expected to be all-zeros.

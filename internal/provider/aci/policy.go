@@ -4,14 +4,14 @@ import "github.com/13rac1/teep/internal/attestation"
 
 // GatewayMeasurementPolicy returns the default TDX measurement allowlists for
 // the private-ai-gateway CVM. The gateway runs a dstack image, so MRTD and
-// MRSEAM come from the shared dstack base list; gateway_tee_measurement
-// checks those and is allowed to fail by default, because the list changes
-// only with a teep release. gateway_tee_hardware_config
-// and gateway_tee_boot_config are waived by default (SEE:
-// attestation.ACIDefaultAllowFail) because the dev-channel gateway image
-// redeploys often and its RTMRs change with each image.
+// MRSEAM come from the shared dstack gateway allowlist; gateway_tee_measurement
+// checks those and is allowed to fail by default because the compiled allowlist
+// changes only with a teep release. gateway_tee_hardware_config and
+// gateway_tee_boot_config are allowed to fail by default (SEE:
+// attestation.ACIDefaultAllowFail) because the default gateway policy has no
+// RTMR0-2 allowlists.
 func GatewayMeasurementPolicy() attestation.MeasurementPolicy {
-	return attestation.DstackBaseMeasurementPolicy()
+	return attestation.DstackGatewayMeasurementPolicy()
 }
 
 // GatewayImages returns the supply chain policy entries for the images of

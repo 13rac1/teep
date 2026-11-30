@@ -456,6 +456,12 @@ var DefaultAllowFail = []string{
 // It enforces more factors than the global DefaultAllowFail, reflecting the
 // nearcloud provider's stronger attestation support.
 var NearcloudDefaultAllowFail = []string{
+	// NEAR does not publish authenticated MRSEAM/MRTD reference values
+	// in-band, and teep's allowlist changes only with a binary release.
+	// An unlisted measurement is reported and does not block requests
+	// until teep verifies allowlist updates out-of-band.
+	// SEE: docs/attestation_gaps/dstack_integrity.md
+	FactorTEEMeasurement,
 	FactorTEEHardwareConfig,
 	FactorTEEBootConfig,
 	FactorCPUGPUChain,
@@ -474,11 +480,10 @@ var NearcloudDefaultAllowFail = []string{
 	// SEE: docs/providers/near/near_attestation.md#supply-chain-image-index-and-platform-manifest
 	FactorSigstoreVerify,
 	// Gateway factors.
-	// The NEAR Cloud gateway runs an MRTD (7fe60787…) that is not in the
-	// gateway measurement allowlist of teep. The allowlist changes only
-	// with a teep release, so a gateway release makes this factor fail
-	// for every request. The failure is reported and does not block
-	// requests until teep verifies an allowlist update without a release.
+	// The gateway measurement allowlist changes only with a teep release, so
+	// an unlisted gateway release makes this factor fail for every request.
+	// Any unlisted measurement is reported and does not block requests until
+	// teep verifies an allowlist update without a release.
 	FactorGWMeasurement,
 	FactorGWHardwareConfig,
 	FactorGWBootConfig,
@@ -506,6 +511,12 @@ var VeniceDefaultAllowFail = append(slices.Clone(DefaultAllowFail),
 // list. It enforces more factors than the global DefaultAllowFail, reflecting
 // the neardirect provider's stronger attestation support.
 var NeardirectDefaultAllowFail = []string{
+	// NEAR does not publish authenticated MRSEAM/MRTD reference values
+	// in-band, and teep's allowlist changes only with a binary release.
+	// An unlisted measurement is reported and does not block requests
+	// until teep verifies allowlist updates out-of-band.
+	// SEE: docs/attestation_gaps/dstack_integrity.md
+	FactorTEEMeasurement,
 	FactorTEEHardwareConfig,
 	FactorTEEBootConfig,
 	FactorCPUGPUChain,
@@ -768,12 +779,11 @@ var ACIDefaultAllowFail = []string{
 	FactorGWBootConfig,
 	FactorGWCPUIDRegistry,
 
-	// The private-ai-gateway, which Venice, Phala Cloud and NanoGPT reach,
-	// runs an MRTD (7fe60787…) that is not in the gateway measurement
-	// allowlist of teep. The allowlist changes only
-	// with a teep release, so a gateway release makes this factor fail
-	// for every request. The failure is reported and does not block
-	// requests until teep verifies an allowlist update without a release.
+	// The gateway measurement allowlist for private-ai-gateway (reached by
+	// Venice, Phala Cloud, and NanoGPT) changes only with a teep release, so
+	// an unlisted gateway release makes this factor fail for every request.
+	// Any unlisted measurement is reported and does not block requests until
+	// teep verifies an allowlist update without a release.
 	FactorGWMeasurement,
 
 	// The gateway attests itself, not a backend for the requested model.
@@ -2559,15 +2569,15 @@ func classifyRekorEntry(r *RekorProvenance, img *ImageProvenance, imageRepo stri
 		if detail, failed := verifyFulcioEntry(r, img, imageRepo); failed {
 			return rekorFailed, detail
 		}
+		if !r.HasCert {
+			return rekorSigstore, ""
+		}
 		return rekorFulcio, ""
 
 	case img != nil:
 		if img.Provenance == SigstorePresent && img.KeyFingerprint != "" && r.KeyFingerprint != "" {
-			fpGot, errG := hex.DecodeString(r.KeyFingerprint)
-			fpWant, errW := hex.DecodeString(img.KeyFingerprint)
-			if errG != nil || errW != nil || subtle.ConstantTimeCompare(fpGot, fpWant) != 1 {
-				return rekorFailed, fmt.Sprintf("component %q: unexpected signing key fingerprint %s (expected %s)",
-					imageRepo, truncHex(r.KeyFingerprint), truncHex(img.KeyFingerprint))
+			if detail, failed := verifyKeyFingerprint(r, img, imageRepo); failed {
+				return rekorFailed, detail
 			}
 		}
 		return rekorSigstore, ""
@@ -2665,8 +2675,57 @@ func rekorProvenanceResult(in *ReportInput, scPolicy *SupplyChainPolicy) FactorR
 	return formatBuildTransparencyResult(scPolicy, fulcioVerified, sigstorePresent, setVerified, inclusionVerified, len(in.Rekor), detail)
 }
 
+// verifyKeyFingerprint compares a Rekor entry's raw signing key fingerprint
+// against the policy's pinned KeyFingerprint in constant time.
+func verifyKeyFingerprint(r *RekorProvenance, img *ImageProvenance, imageRepo string) (string, bool) {
+	if r.KeyFingerprint == "" {
+		return fmt.Sprintf("component %q: missing signing key fingerprint", imageRepo), true
+	}
+	fpGot, errG := hex.DecodeString(r.KeyFingerprint)
+	fpWant, errW := hex.DecodeString(img.KeyFingerprint)
+	if errG != nil || errW != nil || subtle.ConstantTimeCompare(fpGot, fpWant) != 1 {
+		return fmt.Sprintf("component %q: unexpected signing key fingerprint %s (expected %s)",
+			imageRepo, truncHex(r.KeyFingerprint), truncHex(img.KeyFingerprint)), true
+	}
+	return "", false
+}
+
+// verifyFulcioIdentity checks a Fulcio certificate's SAN URI against
+// OIDCIdentities, OIDCIdentity, or WorkflowPattern.
+func verifyFulcioIdentity(r *RekorProvenance, img *ImageProvenance, imageRepo string) (string, bool) {
+	subject := strings.TrimSpace(r.SubjectURI)
+	switch {
+	case len(img.OIDCIdentities) > 0:
+		if !containsFoldCT(subject, img.OIDCIdentities) {
+			return fmt.Sprintf("component %q: unexpected OIDC identity %q (expected one of %v)", imageRepo, r.SubjectURI, img.OIDCIdentities), true
+		}
+	case img.OIDCIdentity != "":
+		if subtle.ConstantTimeCompare(
+			[]byte(strings.ToLower(subject)),
+			[]byte(strings.ToLower(strings.TrimSpace(img.OIDCIdentity))),
+		) != 1 {
+			return fmt.Sprintf("component %q: unexpected OIDC identity %q (expected %q)", imageRepo, r.SubjectURI, img.OIDCIdentity), true
+		}
+	case img.WorkflowPattern != "":
+		re, err := regexp.Compile(img.WorkflowPattern)
+		if err != nil {
+			return fmt.Sprintf("component %q: invalid workflow pattern %q: %v", imageRepo, img.WorkflowPattern, err), true
+		}
+		if !re.MatchString(subject) {
+			return fmt.Sprintf("component %q: unexpected OIDC identity %q (expected pattern %q)", imageRepo, r.SubjectURI, img.WorkflowPattern), true
+		}
+	}
+	return "", false
+}
+
+// hasFulcioIdentityPolicy reports whether img constrains the Fulcio SAN URI.
+func hasFulcioIdentityPolicy(img *ImageProvenance) bool {
+	return img.OIDCIdentity != "" || len(img.OIDCIdentities) > 0 || img.WorkflowPattern != ""
+}
+
 // verifyFulcioEntry checks a single Rekor entry against a FulcioSigned policy.
-// Returns (detail, true) on failure.
+// When an entry has a raw key (no X.509 cert) and the policy also pins a static
+// KeyFingerprint, it verifies that static key instead. Returns (detail, true) on failure.
 func verifyFulcioEntry(r *RekorProvenance, img *ImageProvenance, imageRepo string) (string, bool) {
 	if r.SignatureErr != nil && !img.NoDSSE {
 		return fmt.Sprintf("component %q: DSSE envelope signature verification failed: %v", imageRepo, r.SignatureErr), true
@@ -2675,6 +2734,9 @@ func verifyFulcioEntry(r *RekorProvenance, img *ImageProvenance, imageRepo strin
 		return fmt.Sprintf("component %q: expected Fulcio certificate but entry has non-Fulcio X.509 cert (no OIDC issuer OID)", imageRepo), true
 	}
 	if !r.HasCert {
+		if img.KeyFingerprint != "" {
+			return verifyKeyFingerprint(r, img, imageRepo)
+		}
 		return fmt.Sprintf("component %q: expected Fulcio certificate but entry has raw key", imageRepo), true
 	}
 	if subtle.ConstantTimeCompare(
@@ -2683,15 +2745,8 @@ func verifyFulcioEntry(r *RekorProvenance, img *ImageProvenance, imageRepo strin
 	) != 1 {
 		return fmt.Sprintf("component %q: unexpected OIDC issuer %q (expected %q)", imageRepo, r.OIDCIssuer, img.OIDCIssuer), true
 	}
-	if len(img.OIDCIdentities) > 0 {
-		if !containsFoldCT(strings.TrimSpace(r.SubjectURI), img.OIDCIdentities) {
-			return fmt.Sprintf("component %q: unexpected OIDC identity %q (expected one of %v)", imageRepo, r.SubjectURI, img.OIDCIdentities), true
-		}
-	} else if img.OIDCIdentity != "" && subtle.ConstantTimeCompare(
-		[]byte(strings.ToLower(strings.TrimSpace(r.SubjectURI))),
-		[]byte(strings.ToLower(strings.TrimSpace(img.OIDCIdentity))),
-	) != 1 {
-		return fmt.Sprintf("component %q: unexpected OIDC identity %q (expected %q)", imageRepo, r.SubjectURI, img.OIDCIdentity), true
+	if detail, failed := verifyFulcioIdentity(r, img, imageRepo); failed {
+		return detail, true
 	}
 	repoID := strings.TrimSpace(r.SourceRepo)
 	repoURL := strings.TrimSpace(r.SourceRepoURL)
@@ -3025,16 +3080,7 @@ func verifyComponentSignature(r *RekorProvenance, img *ImageProvenance, repo str
 			}
 			return "", false
 		}
-		if r.KeyFingerprint == "" {
-			return fmt.Sprintf("component %q: missing signing key fingerprint", repo), true
-		}
-		fpGot, errG := hex.DecodeString(r.KeyFingerprint)
-		fpWant, errW := hex.DecodeString(img.KeyFingerprint)
-		if errG != nil || errW != nil || subtle.ConstantTimeCompare(fpGot, fpWant) != 1 {
-			return fmt.Sprintf("component %q: unexpected signing key fingerprint %s (expected %s)",
-				repo, truncHex(r.KeyFingerprint), truncHex(img.KeyFingerprint)), true
-		}
-		return "", false
+		return verifyKeyFingerprint(r, img, repo)
 	default:
 		return "", false
 	}
@@ -3588,7 +3634,7 @@ type ImageProvenance struct {
 	ModelTier      bool           // allowed in model compose
 	GatewayTier    bool           // allowed in gateway compose
 	Provenance     ProvenanceType // expected evidence level
-	KeyFingerprint string         // SHA-256 hex of PKIX public key; checked for SigstorePresent
+	KeyFingerprint string         // SHA-256 hex of PKIX public key; checked for SigstorePresent and raw-key FulcioSigned entries
 	OIDCIssuer     string         // required when Provenance == FulcioSigned
 	OIDCIdentity   string         // SAN URI (workflow identity); checked for FulcioSigned
 	OIDCIdentities []string       // optional allowlist of SAN URIs; if set, any matching identity is accepted
@@ -3599,10 +3645,9 @@ type ImageProvenance struct {
 	// with a key fingerprint are trusted provider-wide by default.
 	ProviderSignerTrusted bool
 	// WorkflowPattern is the Fulcio SAN identity regex expected for this
-	// component, enforced by tinfoilVerifySignerIdentity (SEE:
-	// GitHubReleaseWorkflowPattern). Empty for docker-compose-based
-	// providers, where the compose manifest binding plus Rekor/Sigstore
-	// digest lookup is the trust root instead.
+	// component (SEE: GitHubReleaseWorkflowPattern). Checked by
+	// tinfoilVerifySignerIdentity and by verifyFulcioEntry when OIDCIdentity
+	// and OIDCIdentities are empty.
 	WorkflowPattern string
 }
 
@@ -3738,7 +3783,7 @@ func (p *SupplyChainPolicy) TrustedProviderSigner(img *ImageProvenance) bool {
 	}
 	switch img.Provenance {
 	case FulcioSigned:
-		return img.OIDCIssuer != "" && (img.OIDCIdentity != "" || len(img.OIDCIdentities) > 0) && len(img.SourceRepos) > 0
+		return img.OIDCIssuer != "" && hasFulcioIdentityPolicy(img) && len(img.SourceRepos) > 0
 	case SigstorePresent:
 		return img.KeyFingerprint != ""
 	default:

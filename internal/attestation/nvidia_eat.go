@@ -47,9 +47,10 @@ type nvidiaEAT struct {
 
 // nvidiaGPUEvidence is one GPU's attestation entry within the EAT.
 type nvidiaGPUEvidence struct {
-	Arch        string `json:"arch"`
-	Certificate string `json:"certificate"`
-	Evidence    string `json:"evidence"`
+	Arch        string          `json:"arch"`
+	Certificate string          `json:"certificate"`
+	Evidence    string          `json:"evidence"`
+	Nonce       json.RawMessage `json:"nonce,omitempty"`
 }
 
 // verifyNVIDIAEAT parses an EAT JSON payload and verifies every GPU's
@@ -82,10 +83,16 @@ func verifyNVIDIAEAT(ctx context.Context, payload string, expectedNonce Nonce) *
 		"eat_nonce_matches", subtle.ConstantTimeCompare([]byte(eat.Nonce), []byte(expectedNonce.Hex())) == 1,
 	)
 
-	// Check top-level nonce.
+	// Check top-level nonce and any per-GPU nonce fields.
 	if subtle.ConstantTimeCompare([]byte(eat.Nonce), []byte(expectedNonce.Hex())) != 1 {
 		result.ClaimsErr = fmt.Errorf("EAT nonce mismatch: got %q, want %q", eat.Nonce, expectedNonce.Hex())
 		return result
+	}
+	for i, ev := range eat.EvidenceList {
+		if err := verifyGPUEvidenceNonce(ev.Nonce, expectedNonce); err != nil {
+			result.ClaimsErr = fmt.Errorf("EAT evidence_list[%d]: %w", i, err)
+			return result
+		}
 	}
 
 	// Load pinned root CA.
@@ -107,6 +114,24 @@ func verifyNVIDIAEAT(ctx context.Context, payload string, expectedNonce Nonce) *
 	result.SignaturesVerified = true
 	slog.DebugContext(ctx, "NVIDIA EAT verification complete", "gpu_count", len(eat.EvidenceList), "arch", eat.Arch)
 	return result
+}
+
+// verifyGPUEvidenceNonce permits omission. A present nonce must match the
+// client nonce, independent of the check on the signed SPDM evidence.
+func verifyGPUEvidenceNonce(raw json.RawMessage, expected Nonce) error {
+	if len(raw) == 0 {
+		return nil
+	}
+	var field struct {
+		Nonce string `json:"nonce"`
+	}
+	if _, _, err := jsonstrict.Unmarshal(append(append([]byte(`{"nonce":`), raw...), '}'), &field); err != nil {
+		return errors.New("per-GPU nonce must be a JSON string")
+	}
+	if subtle.ConstantTimeCompare([]byte(field.Nonce), []byte(expected.Hex())) != 1 {
+		return errors.New("per-GPU nonce does not match the client nonce")
+	}
+	return nil
 }
 
 // loadPinnedNVIDIARootCA loads the embedded NVIDIA root CA certificate and

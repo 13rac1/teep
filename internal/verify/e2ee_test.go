@@ -1,6 +1,7 @@
 package verify
 
 import (
+	"bytes"
 	"context"
 	"crypto/ecdh"
 	"crypto/ed25519"
@@ -13,6 +14,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -21,6 +23,7 @@ import (
 	"github.com/13rac1/teep/internal/attestation"
 	"github.com/13rac1/teep/internal/config"
 	"github.com/13rac1/teep/internal/e2ee"
+	"github.com/13rac1/teep/internal/jsonstrict"
 	"github.com/13rac1/teep/internal/provider"
 	"github.com/13rac1/teep/internal/tlsct"
 	"github.com/13rac1/teep/internal/tlsct/testtls"
@@ -47,6 +50,118 @@ func TestSafePrefix(t *testing.T) {
 		if got := safePrefix(tc.s, tc.n); got != tc.want {
 			t.Errorf("safePrefix(%q, %d) = %q, want %q", tc.s, tc.n, got, tc.want)
 		}
+	}
+}
+
+func TestE2EESSEChunk_KnownVLLMAndSGLangFields(t *testing.T) {
+	const raw = `{
+		"id": "chatcmpl-1",
+		"object": "chat.completion.chunk",
+		"created": 1796012000,
+		"model": "z-ai/glm-5.3-flash",
+		"kv_transfer_params": null,
+		"prompt_text": null,
+		"choices": [{
+			"index": 0,
+			"delta": {"content": "deadbeef"},
+			"finish_reason": null,
+			"logprobs": null,
+			"stop_reason": null,
+			"token_ids": null,
+			"weight_versions": null
+		}]
+	}`
+	var chunk e2eeSSEChunk
+	unknown, missing, err := jsonstrict.Unmarshal([]byte(raw), &chunk)
+	if err != nil {
+		t.Fatalf("jsonstrict.Unmarshal: %v", err)
+	}
+	if len(unknown) != 0 {
+		t.Errorf("unexpected unknown fields: %v", unknown)
+	}
+	if len(missing) != 0 {
+		t.Errorf("unexpected missing fields: %v", missing)
+	}
+}
+
+func TestVerifyE2EEStreamResponse_DeduplicatesUnknownFieldWarnings(t *testing.T) {
+	t.Parallel()
+
+	session, err := e2ee.NewVeniceSession()
+	if err != nil {
+		t.Fatalf("NewVeniceSession: %v", err)
+	}
+	defer session.Zero()
+	if err := session.SetModelKey(session.ClientPubKeyHex()); err != nil {
+		t.Fatalf("SetModelKey: %v", err)
+	}
+
+	ct1, err := e2ee.EncryptVenice([]byte("hello "), session.ModelPubKey())
+	if err != nil {
+		t.Fatalf("EncryptVenice chunk 1: %v", err)
+	}
+	ct2, err := e2ee.EncryptVenice([]byte("world"), session.ModelPubKey())
+	if err != nil {
+		t.Fatalf("EncryptVenice chunk 2: %v", err)
+	}
+
+	sseBody := fmt.Sprintf(
+		"data: {\"id\":\"c1\",\"object\":\"chat.completion.chunk\",\"created\":1,\"model\":\"m\",\"z_extra\":1,\"choices\":[{\"index\":0,\"delta\":{\"content\":%q},\"a_extra\":true}]}\n\n"+
+			"data: {\"id\":\"c1\",\"object\":\"chat.completion.chunk\",\"created\":1,\"model\":\"m\",\"z_extra\":2,\"m_extra\":3,\"choices\":[{\"index\":0,\"delta\":{\"content\":%q},\"a_extra\":false,\"logprobs\":{}}]}\n\n"+
+			"data: [DONE]\n\n",
+		ct1, ct2,
+	)
+
+	var logBuf bytes.Buffer
+	logger := slog.New(slog.NewTextHandler(&logBuf, &slog.HandlerOptions{Level: slog.LevelWarn}))
+
+	resp := &http.Response{
+		StatusCode: http.StatusOK,
+		Body:       io.NopCloser(strings.NewReader(sseBody)),
+	}
+	res := verifyE2EEStreamResponse(resp, session, "venice", logger)
+	if res == nil || !res.Attempted || res.Err != nil {
+		t.Fatalf("verifyE2EEStreamResponse = %+v, want Attempted=true Err=nil", res)
+	}
+
+	lines := strings.Split(strings.TrimSpace(logBuf.String()), "\n")
+	if len(lines) != 2 {
+		t.Fatalf("expected two warning lines, got %d:\n%s", len(lines), logBuf.String())
+	}
+	line := lines[0]
+	for _, want := range []string{
+		`level=WARN`,
+		`msg="unexpected JSON fields"`,
+		`fields="[choices[0].a_extra m_extra z_extra]"`,
+		`label="e2ee SSE chunk"`,
+	} {
+		if !strings.Contains(line, want) {
+			t.Errorf("warning line %q missing %q", line, want)
+		}
+	}
+	if !strings.Contains(lines[1], "SSE probe did not verify encryption of response fields") ||
+		!strings.Contains(lines[1], "choices[0].logprobs") {
+		t.Errorf("missing diagnostic for unverified logprobs: %q", lines[1])
+	}
+}
+
+func TestSSEFieldDiagnosticsLimits(t *testing.T) {
+	t.Parallel()
+
+	var diagnostics sseFieldDiagnostics
+	longPath := strings.Repeat("a", 257)
+	diagnostics.add([]string{longPath})
+	for i := range 65 {
+		diagnostics.add([]string{fmt.Sprintf("field_%d", i)})
+	}
+	var logs bytes.Buffer
+	logger := slog.New(slog.NewTextHandler(&logs, nil))
+	diagnostics.warn(logger, "unexpected JSON fields")
+	if _, found := diagnostics.paths[longPath]; found {
+		t.Error("diagnostics retained an oversized field path")
+	}
+	if len(diagnostics.paths) != 64 || !strings.Contains(logs.String(), "truncated=true") {
+		t.Fatalf("expected 64 retained paths and a truncation warning, got %d retained paths and %q", len(diagnostics.paths), logs.String())
 	}
 }
 

@@ -27,7 +27,10 @@ var dstackMRSEAMAllow = map[string]struct{}{
 }
 
 // dstackMRTDAllow contains the TD virtual firmware measurement hashes for
-// known dstack-nvidia image versions.
+// known non-dev dstack-nvidia GPU image versions. Reproduced official
+// Dstack-TEE/meta-dstack GPU releases belong here so all dstack GPU providers
+// share the same firmware baseline; non-GPU gateway MRTDs stay in
+// DstackGatewayMeasurementPolicy.
 var dstackMRTDAllow = map[string]struct{}{
 	// dstack-nvidia-0.5.4.1 (os_image_hash 9b69bb...)
 	"b24d3b24e9e3c16012376b52362ca09856c4adecb709d5fac33addf1c47e193da075b125b6c364115771390a5461e217": {},
@@ -35,6 +38,8 @@ var dstackMRTDAllow = map[string]struct{}{
 	"f06dfda6dce1cf904d4e2bab1dc370634cf95cefa2ceb2de2eee127c9382698090d7a4a13e14c536ec6c9c3c8fa87077": {},
 	// dstack-nvidia-0.5.11 (os_image_hash a6eafc...); 0.5.12 has the same MRTD
 	"df4d77c857de652bd0fafa343a2026b51071ee03773d076d283abf1a7d36ff91ffa279ee4a617ac664f7e2a2c8d5891b": {},
+	// dstack-nvidia-0.5.15 (Dstack-TEE/meta-dstack v0.5.15, is_dev: false, os_image_hash 3bb7d2..., reproduced with dstack-mr measure)
+	"e107136c99ae1745ab299e9462927890b7b1c984d5ef53fa5830584ad4246db663fdf96563b913e9e2471906b26f7aae": {},
 }
 
 // DstackBaseMeasurementPolicy returns a MeasurementPolicy with the shared
@@ -45,6 +50,15 @@ func DstackBaseMeasurementPolicy() MeasurementPolicy {
 		MRSeamAllow: copyMap(dstackMRSEAMAllow),
 		MRTDAllow:   copyMap(dstackMRTDAllow),
 	}
+}
+
+// DstackGatewayMeasurementPolicy adds the MRTD reproduced from the non-dev
+// dstack-0.5.12 release used by the NearCloud and private-ai-gateway CVMs.
+func DstackGatewayMeasurementPolicy() MeasurementPolicy {
+	p := DstackBaseMeasurementPolicy()
+	const gatewayMRTD = "7fe60787222bd394cb516abca2435f22f035ab2cc9c0a4b4b3b148e46297f3d931a237b72f359052c6e657d8c1409173"
+	p.MRTDAllow[gatewayMRTD] = struct{}{}
+	return p
 }
 
 // copyMap returns a shallow copy of m so callers cannot mutate the package-level maps.

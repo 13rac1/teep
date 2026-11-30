@@ -5380,6 +5380,49 @@ func TestGatewayMeasurementAllowed(t *testing.T) {
 	}
 }
 
+// A model MRTD that is not in the measurement allowlist fails tee_measurement.
+// NEAR Direct and NEAR Cloud report the failure and do not block on it. A list
+// without the allowance blocks.
+func TestNearTEEMeasurementAllowed(t *testing.T) {
+	build := func(provider string, allowFail []string) *VerificationReport {
+		return BuildReport(&ReportInput{
+			Provider:  provider,
+			Model:     "test-model",
+			Raw:       &RawAttestation{},
+			Nonce:     NewNonce(),
+			AllowFail: allowFail,
+			TDX:       &TDXVerifyResult{MRTD: make([]byte, 48)},
+			Policy: MeasurementPolicy{
+				MRTDAllow: map[string]struct{}{strings.Repeat("ab", 48): {}},
+			},
+		})
+	}
+	for _, tc := range []struct {
+		provider  string
+		allowFail []string
+	}{
+		{"neardirect", NeardirectDefaultAllowFail},
+		{"nearcloud", NearcloudDefaultAllowFail},
+	} {
+		t.Run(tc.provider, func(t *testing.T) {
+			if !slices.Contains(tc.allowFail, FactorTEEMeasurement) {
+				t.Fatalf("%s default allow_fail does not contain %s", tc.provider, FactorTEEMeasurement)
+			}
+			report := build(tc.provider, tc.allowFail)
+			f := findFactor(t, report, FactorTEEMeasurement)
+			if f.Status != Fail || f.Enforced {
+				t.Errorf("%s tee_measurement: status %s, enforced %v; want a failure that is not enforced", tc.provider, f.Status, f.Enforced)
+			}
+			if blocksOn(report, FactorTEEMeasurement) {
+				t.Errorf("%s: tee_measurement blocks the report", tc.provider)
+			}
+		})
+	}
+	if !blocksOn(build("chutes", ChutesDefaultAllowFail), FactorTEEMeasurement) {
+		t.Error("chutes: a tee_measurement failure does not block the report")
+	}
+}
+
 // A launcher digest without a Rekor entry fails sigstore_verification. The
 // Venice dstack format reports the failure and does not block on it. The
 // global default list has no such allowance and blocks.
