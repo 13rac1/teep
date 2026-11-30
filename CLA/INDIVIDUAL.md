@@ -166,7 +166,7 @@ The check asks the GitHub account of each commit author, except the accounts of
 the Licensees and of their tools.
 
 If you contribute for your employer, read section 4. Your employer can sign the
-[Corporate Contributor License Agreement](CORPORATE.md). If a Schedule A of
-that agreement names your account as the representative of a corporation when
-you post the comment, the comment also signs that agreement on behalf of the
-corporation.
+[Corporate Contributor License Agreement](CORPORATE.md). If a Schedule A that a
+Licensee recorded names your account as the representative of a corporation
+when you post the comment, the comment also signs that agreement on behalf of
+the corporation.

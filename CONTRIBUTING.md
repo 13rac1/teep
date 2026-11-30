@@ -86,7 +86,10 @@ If you contribute as part of your work, your employer can own the copyright in
 your contributions. Read section 4 of the individual agreement before you sign.
 If you need it, first ask your employer to sign the
 [Corporate Contributor License Agreement](CLA/CORPORATE.md) and to list you on
-its Schedule A. Then sign the individual agreement.
+its Schedule A. A representative of your employer signs through a public issue;
+[How to sign](CLA/CORPORATE.md#how-to-sign) gives the steps. After a copyright
+holder answers on the issue that the signature is recorded, sign the individual
+agreement.
 
 ### Versions of the agreement
 

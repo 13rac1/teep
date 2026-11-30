@@ -5,11 +5,13 @@ and Corporate Contributor License Agreement (v r190612)
 licensed under the Apache License, Version 2.0. The operative clauses keep
 the Apache wording. The changes are: the Licensees (the two copyright holders)
 replace the Foundation, the agreement covers past contributions, the nonprofit
-clause is removed, Schedule A is a file that records the GitHub account of the
-representative and of each designated employee, and a GitHub pull request
-comment replaces the signature block. Other changes: the text names teep and
-its repositories, and the telephone and e-mail of the contact, the name and
-title of the signer, and "Software Grant" in the title are removed.
+clause is removed, Schedule A is posted in a GitHub issue and gives the name and
+address of the corporation, the GitHub account of the representative, and the
+name and GitHub account of each designated employee, the representative is the
+Point of Contact, and a GitHub pull request comment replaces the signature
+block. Other changes: the text names teep and its repositories, and the
+telephone and e-mail of the contact, the name and title of the signer, and
+"Software Grant" in the title are removed.
 -->
 
 # Teep Corporate Contributor License Agreement
@@ -74,8 +76,9 @@ Agreement:
 
 - Corporation name
 - Corporation address
-- Representative: the GitHub account of the person who signs for the Corporation
-- Point of Contact: a GitHub account
+- Representative: the GitHub account of the person who signs for the Corporation.
+  The representative is also the Point of Contact.
+- Designated employees: the name and the GitHub account of each employee
 
 You accept and agree to the following terms and conditions for Your past,
 present and future Contributions submitted to the Licensees. Except for the
@@ -165,53 +168,71 @@ and to Your Contributions.
 
 ## How to sign
 
-An authorized representative of the Corporation signs this agreement in two
-steps:
+The issue in step 1 is public. It shows the company name and address, the GitHub
+account of the representative, and the name and GitHub account of each
+designated employee. Do not add other personal details to the issue or to its
+comments.
 
-1. The representative adds a Schedule A file to the signatures repository of
-   the Licensees, 13rac1/teep-cla-signatures, by pull request. That repository
-   is private. To get access, the representative asks in a pull request or an
-   issue of teep, and a Licensee gives access to the account.
-2. After a Licensee merges the Schedule A file, the representative posts this
-   comment from the account that Schedule A names, on a pull request to teep:
+An authorized representative of the Corporation signs this agreement:
+
+1. The representative opens an issue in https://github.com/13rac1/teep, from the
+   account that Schedule A names. The title is `Corporate CLA: <company>`. The
+   text is [Schedule A](#schedule-a).
+2. A Licensee records the Schedule A in the signatures repository, which is
+   private. The Licensee then answers on the issue that it is recorded. The
+   answer quotes the recorded text.
+3. After that answer, the representative posts this comment from the same
+   account, on an open pull request to teep. It can be the pull request of an
+   employee. The comment has no other text:
 
    ```
    I have read the teep Contributor License Agreement and I sign it.
    ```
 
-The account that posts the comment signs this agreement on behalf of the
-corporation that its Schedule A names. By the comment, the person who uses the
-account represents that the Corporation authorized them to sign this agreement.
-The date of this Agreement is the date of the comment. The comment also signs
-the [Individual Contributor License Agreement](INDIVIDUAL.md) for that person.
+4. The representative posts a link to that comment on the issue.
+5. A Licensee records the signature in the signatures repository, and answers on
+   the issue that it is recorded. The record has the account name, the account
+   ID, the link to the comment, the date of the comment, and the Schedule A.
 
-A Licensee records each corporate signature in the signatures repository: the
-account name, the account ID, the pull request number, the date and the
-Schedule A file.
+The comment signs this agreement on behalf of the Corporation that the recorded
+Schedule A names. By the comment, the person who uses the account represents
+that the Corporation authorized them to sign this agreement. The date of this
+Agreement is the date of the comment. The comment also signs the
+[Individual Contributor License Agreement](INDIVIDUAL.md) for that person. The
+CLA check records the comment only if that person is the author of a commit in
+the same pull request. Otherwise the check asks them to sign when they
+contribute.
 
 ## Schedule A
 
-Schedule A is one file for each corporation in the signatures repository. The
-representative updates it by pull request. A change is in force when a Licensee
-merges it. The file contains:
+Copy this text into the issue:
 
 ```
 Corporation name:
 Corporation address:
 Representative (GitHub account):
-Point of Contact (GitHub account):
 
 Designated employees:
+
 | Full name | GitHub account |
 |-----------|----------------|
 |           |                |
 ```
+
+To change Schedule A, the representative posts a new comment on the issue, from
+the account that Schedule A names. If the representative cannot do this, a new
+authorized representative does the steps in "How to sign" again. A change is in
+force on the date that a Licensee answers on the issue that it is recorded. The
+answer quotes the change. The Schedule A that a Licensee recorded applies, also
+if someone edits the issue or a comment later.
 
 The authorization of a designated employee is not tied to particular
 Contributions.
 
 ## Schedule B
 
-Identification of optional concurrent software grant. The representative adds
-it to the Schedule A file under the heading "Schedule B". If the file has no
+Identification of optional concurrent software grant. The representative adds it
+to the text of the issue, after Schedule A, under the heading "Schedule B". A
+Licensee records it with the Schedule A. To add it later, the representative
+follows the procedure for a change to Schedule A. If the recorded text has no
 such heading, there is no concurrent software grant.
