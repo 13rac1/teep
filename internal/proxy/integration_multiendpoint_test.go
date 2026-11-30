@@ -85,7 +85,7 @@ func TestIntegration_NearDirect_VL(t *testing.T) {
 		}],
 		"stream": false,
 		"max_tokens": 50,
-		"reasoning_effort": "none"
+		"reasoning_effort": "low"
 	}`, model, testPNG())
 
 	resp, err := integrationPostJSON(t, proxySrv.URL+"/v1/chat/completions", body)
@@ -129,7 +129,7 @@ func TestIntegration_NearDirect_VL_E2EE(t *testing.T) {
 		}],
 		"stream": true,
 		"max_tokens": 50,
-		"reasoning_effort": "none"
+		"reasoning_effort": "low"
 	}`, model, testPNG())
 
 	resp, err := integrationPostJSON(t, proxySrv.URL+"/v1/chat/completions", body)

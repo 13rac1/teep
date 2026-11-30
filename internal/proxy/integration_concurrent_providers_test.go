@@ -140,7 +140,7 @@ func selectConcurrentLiveModels(providerName string, chatModels []string) ([]str
 	if providerName == "nearcloud" || providerName == "neardirect" {
 		// Use general-purpose models. Catalog ordering can put specialized
 		// text models first, which does not establish chat suitability.
-		selected := []string{"z-ai/glm-5.3-flash", "deepseek-ai/DeepSeek-V4-Flash"}
+		selected := []string{"z-ai/glm-5.3-flash", "deepseek-ai/DeepSeek-V4.1-Flash-1017"}
 		for _, model := range selected {
 			if !slices.Contains(chatModels, model) {
 				return nil, fmt.Errorf("%s concurrency test requires catalog chat model %q", providerName, model)
@@ -157,8 +157,8 @@ func selectConcurrentLiveModels(providerName string, chatModels []string) ([]str
 func TestConcurrentLiveModelsSelection(t *testing.T) {
 	for _, name := range []string{"nearcloud", "neardirect"} {
 		t.Run(name, func(t *testing.T) {
-			catalog := []string{"openai/privacy-filter", "deepseek-ai/DeepSeek-V4-Flash", "z-ai/glm-5.3-flash"}
-			want := []string{"z-ai/glm-5.3-flash", "deepseek-ai/DeepSeek-V4-Flash"}
+			catalog := []string{"openai/privacy-filter", "deepseek-ai/DeepSeek-V4.1-Flash-1017", "z-ai/glm-5.3-flash"}
+			want := []string{"z-ai/glm-5.3-flash", "deepseek-ai/DeepSeek-V4.1-Flash-1017"}
 			for range catalog {
 				got, err := selectConcurrentLiveModels(name, catalog)
 				if err != nil || !slices.Equal(got, want) {
