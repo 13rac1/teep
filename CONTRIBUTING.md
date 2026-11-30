@@ -1,0 +1,96 @@
+# Contributing to teep
+
+Thank you for your interest in teep. This document tells you how to prepare a
+change and what you must agree to before we can merge it.
+
+## Before you start
+
+Read [AGENTS.md](AGENTS.md). It contains the rules for all code in this
+repository: teep fails closed, every forwarded request must have valid
+authorization from fully verified attestation, cryptographic comparisons are
+constant-time, and shared state must be safe for concurrent use. A change must
+not weaken or bypass the validation of a factor, except as AGENTS.md permits.
+
+For a large change, open an issue first and describe the problem and your
+plan.
+
+## Prepare a change
+
+1. Add unit tests for new code. Add a regression test for each bug fix and
+   each review finding.
+2. Run `make check` before each commit. It runs go vet, teeplint, the
+   go mod tidy check, gofmt, golangci-lint and the unit tests with the race
+   detector.
+3. For a major feature, also run `make integration` and `make reports`. The live
+   tests need provider API keys or a config file (see
+   [README.md](README.md#environment-variables)).
+4. In a pull request for a bug fix, change only the defect, its regression test
+   and the documentation that described the old behavior. Put other
+   improvements in their own pull requests.
+5. Update the documentation in the same change that alters behavior. AGENTS.md
+   lists which document holds which subject.
+6. Stage only the files that you changed. Do not use `git add .` or
+   `git add -A`.
+
+## Commits
+
+- Use one commit for each phase of a multi-phase change.
+- Write the commit subject in the imperative, for example
+  "Reject unknown fields in the Tinfoil report".
+- In the commit message, state the problem, why this change, its effect for
+  the user, and what a reviewer must check to verify it. Explain how the code
+  works in the code and its comments, not in the commit message.
+- Do not put audit identifiers in code or commit messages.
+
+## Writing style
+
+Write comments, commit messages and user-visible strings in Simplified
+Technical English (ASD-STE100): active voice, one meaning per word, the plain
+word for the thing. [AGENTS.md](AGENTS.md#writing-style) gives the rule for
+metaphors, and [docs/writing_style.md](docs/writing_style.md) lists the
+approved terms.
+
+## Licensing of contributions
+
+Teep is distributed under the [AGPL-3.0](LICENSE). The copyright holders,
+Bradley Erickson and Mike Perry, also offer teep under other terms. For
+this, they need a copyright and patent license from each contributor. The
+license passes to their successors and assigns, so that they can transfer it
+later without a new signature from you. We accept contributions only under the
+[Individual Contributor License Agreement](CLA/INDIVIDUAL.md) (CLA), version 1,
+tag `cla-v1`. You keep the copyright in your contributions.
+
+How to sign:
+
+1. Open your first pull request. Connect the e-mail address of each commit to
+   your GitHub account.
+2. The CLA check adds a comment with a link to the agreement. If your pull
+   request is older than the check, comment `recheck` first.
+3. Read the agreement. To sign it, post this comment on the pull
+   request, with no other text:
+
+   ```
+   I have read the teep Contributor License Agreement and I sign it.
+   ```
+
+You sign each version of the agreement one time. The CLA check then does not ask
+you again. Your signature also covers the contributions that you made before you
+signed.
+
+The CLA check stores a record of your signature in a private repository of the
+copyright holders. The [agreement](CLA/INDIVIDUAL.md#how-to-sign) lists what it
+records. When the pull request is closed, merged or not, the check locks its
+conversation.
+
+If you contribute as part of your work, your employer can own the copyright in
+your contributions. Read section 4 of the individual agreement before you sign.
+If you need it, first ask your employer to sign the
+[Corporate Contributor License Agreement](CLA/CORPORATE.md) and to list you on
+its Schedule A. Then sign the individual agreement.
+
+### Versions of the agreement
+
+Each version of the agreement has its own tag, such as `cla-v1`. A published
+version does not change. If we publish version 2, the check asks you to sign it
+on your next pull request. Your signature on version 1 stays in force for the
+contributions that it covers.

@@ -1,0 +1,64 @@
+# CLA check: asks each contributor to sign CLA/INDIVIDUAL.md with one
+# comment on a pull request, and fails the check until they sign.
+#
+# This workflow needs the following setup before it can run:
+# 1. The private repository 13rac1/teep-cla-signatures, with a main branch
+#    that is not protected, and in it the file signatures/v1/cla.json with
+#    the content {"signedContributors": []}. The action does not create the
+#    file: v2.6.1 compares the status 404 with a string.
+# 2. The repository secret CLA_SIGNATURES_TOKEN in 13rac1/teep: a token
+#    with write access to the contents of 13rac1/teep-cla-signatures.
+# 3. The tag cla-v1 in 13rac1/teep, on the commit with the agreements.
+#
+# A new version of the agreement needs a new tag in the document links and a
+# new path-to-signatures (signatures/v2/cla.json), so each author signs again.
+#
+# This workflow runs on pull_request_target, so it has a secret and a
+# token that can write to pull requests, actions and statuses. It does not
+# check out or run code from the pull request. Keep it that way.
+
+name: CLA
+
+on:
+  issue_comment:
+    types: [created]
+  pull_request_target:
+    types: [opened, closed, synchronize]
+
+permissions:
+  actions: write
+  contents: read
+  pull-requests: write
+  statuses: write
+
+jobs:
+  cla:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check CLA signatures
+        if: >-
+          github.event_name == 'pull_request_target' ||
+          (github.event.issue.pull_request &&
+            (github.event.comment.body == 'recheck' ||
+             github.event.comment.body == 'I have read the teep Contributor License Agreement and I sign it.'))
+        uses: contributor-assistant/github-action@v2.6.1
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PERSONAL_ACCESS_TOKEN: ${{ secrets.CLA_SIGNATURES_TOKEN }}
+        with:
+          remote-organization-name: 13rac1
+          remote-repository-name: teep-cla-signatures
+          branch: main
+          path-to-signatures: signatures/v1/cla.json
+          path-to-document: https://github.com/13rac1/teep/blob/cla-v1/CLA/INDIVIDUAL.md
+          # The two licensees, and the account that their tools use.
+          allowlist: 13rac1,mikeperry-tor,ai-13rac1
+          custom-notsigned-prcomment: >-
+            Thank you for this pull request. Before we can merge it, each
+            author must sign our [Contributor License Agreement](https://github.com/13rac1/teep/blob/cla-v1/CLA/INDIVIDUAL.md).
+            You keep the copyright in your work. The
+            [contributing guide](https://github.com/13rac1/teep/blob/main/CONTRIBUTING.md#licensing-of-contributions)
+            tells why we ask. To sign, post the comment below.
+          custom-pr-sign-comment: I have read the teep Contributor License Agreement and I sign it.
+          custom-allsigned-prcomment: All authors of this pull request have signed the CLA.
+          signed-commit-message: "Record a CLA signature for $owner/$repo"
