@@ -4,8 +4,10 @@ import (
 	"context"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	sevabi "github.com/google/go-sev-guest/abi"
@@ -436,7 +438,8 @@ func TestVerifySEVReportGuestPolicyExtracted(t *testing.T) {
 }
 
 // TestNewSEVVerifierOffline verifies that NewSEVVerifier in offline mode
-// returns a working verifier that does not require a getter.
+// returns a working verifier that does not require a getter, and that a nil
+// getter does not cause a panic in offline mode.
 func TestNewSEVVerifierOffline(t *testing.T) {
 	verifier := NewSEVVerifier(true, nil)
 	raw := makeSEVReport(t, nil)
@@ -451,6 +454,40 @@ func TestNewSEVVerifierOffline(t *testing.T) {
 	if result.TCBErr != nil {
 		t.Errorf("unexpected TCBErr: %v", result.TCBErr)
 	}
+}
+
+// requireSEVNilGetterPanic runs fn and fails the test unless fn panics with a
+// message that names a nil getter as a teep configuration error.
+func requireSEVNilGetterPanic(t *testing.T, fn func()) {
+	t.Helper()
+	defer func() {
+		t.Helper()
+		r := recover()
+		if r == nil {
+			t.Fatal("no panic; a nil SEV certificate getter must not reach the provider report")
+		}
+		msg := fmt.Sprint(r)
+		if !strings.Contains(msg, "teep configuration error") || !strings.Contains(msg, "SEV certificate getter") {
+			t.Fatalf("panic %q does not name a teep configuration error for the SEV certificate getter", msg)
+		}
+	}()
+	fn()
+}
+
+// TestNewSEVVerifierOnlineNilGetterPanics verifies that an online verifier
+// cannot be constructed without a certificate getter.
+func TestNewSEVVerifierOnlineNilGetterPanics(t *testing.T) {
+	requireSEVNilGetterPanic(t, func() { NewSEVVerifier(false, nil) })
+}
+
+// TestVerifySEVReportOnlineNilGetterPanics verifies that a nil getter is not
+// recorded as a provider rejection or a retrieval failure.
+func TestVerifySEVReportOnlineNilGetterPanics(t *testing.T) {
+	raw := makeSEVReport(t, nil)
+	requireSEVNilGetterPanic(t, func() {
+		result := VerifySEVReportOnline(context.Background(), raw, nil)
+		t.Errorf("result returned: chain=%v signature=%v fetch=%v", result.CertChainErr, result.SignatureErr, result.FetchErr)
+	})
 }
 
 // sevNoopGetter is a trust.HTTPSGetter that immediately returns an error.
