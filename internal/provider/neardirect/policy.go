@@ -37,7 +37,18 @@ func SupplyChainPolicy() *attestation.SupplyChainPolicy {
 		{Repo: "datadog/agent", ModelTier: true, Provenance: attestation.SigstorePresent,
 			KeyFingerprint: "25bcab4ec8eede1e3091a14692126798c23986832ae6e5948d6f7eb0a928ab0b"},
 		{Repo: "certbot/dns-cloudflare", ModelTier: true, Provenance: attestation.ComposeBindingOnly},
-		{Repo: "otel/opentelemetry-collector-contrib", ModelTier: true, Provenance: attestation.SigstorePresent,
+		{Repo: "otel/opentelemetry-collector-contrib", ModelTier: true, Provenance: attestation.FulcioSigned,
+			// OpenTelemetry switched collector-contrib releases from static-key
+			// Cosign signing to keyless Fulcio GitHub Actions OIDC signing.
+			// Rekor stores signatures and payload hashes, not the full DSSE envelope.
+			// KeyFingerprint retains the pinned static Cosign key for older images.
+			NoDSSE:          true,
+			OIDCIssuer:      GithubOIDC,
+			WorkflowPattern: `^https://github\.com/open-telemetry/opentelemetry-collector-releases/\.github/workflows/base-release\.yaml@refs/tags/[^/]+$`,
+			SourceRepos: []string{
+				"open-telemetry/opentelemetry-collector-releases",
+				"https://github.com/open-telemetry/opentelemetry-collector-releases",
+			},
 			KeyFingerprint: "a8bd282038915eaf2ca9ac7d4cc2605ce6e7ae8aed5b19b06370e285f8a9d72e"},
 		{Repo: "nearaidev/compose-manager", ModelTier: true, Provenance: attestation.FulcioSigned,
 			// Rekor stores signatures and payload hashes, but not the full
@@ -56,6 +67,18 @@ func SupplyChainPolicy() *attestation.SupplyChainPolicy {
 			}},
 		{Repo: "nearaidev/compose-manager-launcher", ModelTier: true, Provenance: attestation.FulcioSigned,
 			// The same Rekor envelope limitation applies to the launcher.
+			NoDSSE:     true,
+			OIDCIssuer: GithubOIDC,
+			OIDCIdentities: []string{
+				"https://github.com/nearai/compose-manager/.github/workflows/build.yml@refs/heads/master",
+				"https://github.com/nearai/compose-manager/.github/workflows/promote.yml@refs/heads/master",
+			},
+			SourceRepos: []string{
+				"nearai/compose-manager",
+				"https://github.com/nearai/compose-manager",
+			}},
+		{Repo: "nearaidev/compose-manager-otelcol", ModelTier: true, Provenance: attestation.FulcioSigned,
+			// Built and signed by the same nearai/compose-manager workflows.
 			NoDSSE:     true,
 			OIDCIssuer: GithubOIDC,
 			OIDCIdentities: []string{

@@ -88,8 +88,14 @@ func TestSupplyChainPolicyTrustsOpenTelemetrySigner(t *testing.T) {
 	if img == nil {
 		t.Fatal("OpenTelemetry collector component missing from policy")
 	}
-	if img.Provenance != attestation.SigstorePresent {
-		t.Fatalf("OpenTelemetry provenance = %v, want SigstorePresent", img.Provenance)
+	if img.Provenance != attestation.FulcioSigned {
+		t.Fatalf("OpenTelemetry provenance = %v, want FulcioSigned", img.Provenance)
+	}
+	if img.OIDCIssuer != neardirect.GithubOIDC {
+		t.Fatalf("OpenTelemetry OIDC issuer = %q, want %q", img.OIDCIssuer, neardirect.GithubOIDC)
+	}
+	if img.WorkflowPattern == "" {
+		t.Fatal("OpenTelemetry workflow pattern must be set")
 	}
 	const wantFingerprint = "a8bd282038915eaf2ca9ac7d4cc2605ce6e7ae8aed5b19b06370e285f8a9d72e"
 	if img.KeyFingerprint != wantFingerprint {
@@ -97,6 +103,26 @@ func TestSupplyChainPolicyTrustsOpenTelemetrySigner(t *testing.T) {
 	}
 	if !p.TrustedProviderSigner(img) {
 		t.Fatal("OpenTelemetry signer should be trusted provider-wide")
+	}
+}
+
+func TestSupplyChainPolicyTrustsComposeManagerOtelcol(t *testing.T) {
+	p := neardirect.SupplyChainPolicy()
+	img := p.Lookup("nearaidev/compose-manager-otelcol")
+	if img == nil {
+		t.Fatal("compose-manager-otelcol component missing from policy")
+	}
+	if !img.ModelTier || img.GatewayTier {
+		t.Fatalf("compose-manager-otelcol tiers: model=%v gateway=%v, want model only", img.ModelTier, img.GatewayTier)
+	}
+	if img.Provenance != attestation.FulcioSigned {
+		t.Fatalf("compose-manager-otelcol provenance = %v, want FulcioSigned", img.Provenance)
+	}
+	if img.OIDCIssuer != neardirect.GithubOIDC {
+		t.Fatalf("compose-manager-otelcol OIDC issuer = %q, want %q", img.OIDCIssuer, neardirect.GithubOIDC)
+	}
+	if !p.TrustedProviderSigner(img) {
+		t.Fatal("compose-manager-otelcol signer should be trusted provider-wide")
 	}
 }
 

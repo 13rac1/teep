@@ -367,7 +367,7 @@ func hasComponentSignaturePolicy(img *ImageProvenance) bool {
 	}
 	switch img.Provenance {
 	case FulcioSigned:
-		return img.OIDCIssuer != "" && (img.OIDCIdentity != "" || len(img.OIDCIdentities) > 0) && len(img.SourceRepos) > 0
+		return img.OIDCIssuer != "" && hasFulcioIdentityPolicy(img) && len(img.SourceRepos) > 0
 	case SigstorePresent:
 		return img.KeyFingerprint != ""
 	default:

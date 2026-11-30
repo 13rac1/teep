@@ -236,8 +236,13 @@ without validating its chain to Fulcio, and does not independently verify the
 signed statement's subject against the image digest. It affects the older GLM
 captures too and is independent of the DeepSeek compose digest choice.
 
-The current NEAR policy sets `NoDSSE: true` for the launcher and
-compose-manager. The captured [Rekor DSSE records](https://github.com/sigstore/rekor/blob/2c0ee5be82d2b88ddf94d456a6d92f35d20fa45f/pkg/types/dsse/README.md)
+The NEAR policy uses this Rekor path for the launcher, compose-manager,
+`nearaidev/compose-manager-otelcol`, and keyless OpenTelemetry Collector
+Contrib releases. The model rules also apply to Venice dstack model
+evidence. The Collector Contrib rule retains the pinned signing key for
+static-key entries.
+
+These rules set `NoDSSE: true`. The captured [Rekor DSSE records](https://github.com/sigstore/rekor/blob/2c0ee5be82d2b88ddf94d456a6d92f35d20fa45f/pkg/types/dsse/README.md)
 contain `spec.signatures`,
 `payloadHash` and `envelopeHash`; they omit the full signed payload.
 Teep's `verifyDSSESignature` expects a complete envelope at

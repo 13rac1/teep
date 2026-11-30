@@ -154,8 +154,11 @@ func TestSupplyChainPolicyTrustsOpenTelemetrySigner(t *testing.T) {
 	if !img.ModelTier || !img.GatewayTier {
 		t.Fatalf("OpenTelemetry component tiers: model=%v gateway=%v, want both", img.ModelTier, img.GatewayTier)
 	}
-	if img.Provenance != attestation.SigstorePresent {
-		t.Fatalf("OpenTelemetry provenance = %v, want SigstorePresent", img.Provenance)
+	if img.Provenance != attestation.FulcioSigned {
+		t.Fatalf("OpenTelemetry provenance = %v, want FulcioSigned", img.Provenance)
+	}
+	if img.WorkflowPattern == "" {
+		t.Fatal("OpenTelemetry workflow pattern must be set")
 	}
 	const wantFingerprint = "a8bd282038915eaf2ca9ac7d4cc2605ce6e7ae8aed5b19b06370e285f8a9d72e"
 	if img.KeyFingerprint != wantFingerprint {
