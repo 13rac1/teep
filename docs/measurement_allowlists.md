@@ -245,10 +245,20 @@ dstack-mr measure
 | `b24d3b24e9e3c160...` | dstack-nvidia-0.5.4.1 |
 | `f06dfda6dce1cf90...` | dstack-nvidia-0.5.5 |
 | `df4d77c857de652b...` | dstack-nvidia-0.5.11 and 0.5.12 |
+| `e107136c99ae1745...` | dstack-nvidia-0.5.15 (`Dstack-TEE/meta-dstack` `v0.5.15`, `is_dev: false`, `os_image_hash` `3bb7d262416f47db...`) |
 
 For dstack-nvidia-0.5.12, RTMR1 and RTMR2 are not allowed until they are
 computed with `mk-image-mr` from meta-dstack on the release files: no
 published value exists for the nvidia image.
+
+For dstack-nvidia-0.5.15, MRTD (`e107136c99ae1745...`), RTMR1
+(`786417fa26b5d90d...`), and RTMR2 (`41800152afda6823...`) were reproduced
+with `dstack-mr measure` from `Dstack-TEE/dstack` `v0.5.15` on the published
+`dstack-nvidia-0.5.15.tar.gz` asset (`sha256:6dceb97c57cb2a87...`,
+`metadata.json` `is_dev: false`, `ovmf_variant: pre202505`) using the NEAR AI
+deployment parameters (`--cpu 64 --memory 2199023255552 --qemu-version 9.2.1
+--pci-hole64-size 1125899906842624 --num-gpus 8 --num-nvswitches 4
+--hotplug-off true`).
 
 ### RTMR0 — Hardware Configuration
 

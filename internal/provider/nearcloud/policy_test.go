@@ -1,6 +1,7 @@
 package nearcloud_test
 
 import (
+	"encoding/hex"
 	"slices"
 	"testing"
 
@@ -21,6 +22,47 @@ func TestDefaultMeasurementPolicy(t *testing.T) {
 	}
 	t.Logf("MRSeamAllow: %d entries, RTMR0: %d, RTMR1: %d, RTMR2: %d",
 		len(p.MRSeamAllow), len(p.RTMRAllow[0]), len(p.RTMRAllow[1]), len(p.RTMRAllow[2]))
+}
+
+func TestDefaultMeasurementPolicyAcceptsDstack0515(t *testing.T) {
+	mustHex48 := func(s string) []byte {
+		t.Helper()
+		b, err := hex.DecodeString(s)
+		if err != nil || len(b) != 48 {
+			t.Fatalf("invalid 48-byte hex %q: len=%d err=%v", s, len(b), err)
+		}
+		return b
+	}
+
+	tdx := &attestation.TDXVerifyResult{
+		MRSeam: mustHex48("7bf063280e94fb051f5dd7b1fc59ce9aac42bb961df8d44b709c9b0ff87a7b4df648657ba6d1189589feab1d5a3c9a9d"),
+		MRTD:   mustHex48("e107136c99ae1745ab299e9462927890b7b1c984d5ef53fa5830584ad4246db663fdf96563b913e9e2471906b26f7aae"),
+	}
+	copy(tdx.RTMRs[0][:], mustHex48("bc122d143ab768565ba5c3774ff5f03a63c89a4df7c1f5ea38d3bd173409d14f8cbdcc36d40e703cccb996a9d9687590"))
+	copy(tdx.RTMRs[1][:], mustHex48("786417fa26b5d90d1289025506055e511ff09fd608f4727bb3cf159279a52af23117b6248024d0b186aceabebf6f86ec"))
+	copy(tdx.RTMRs[2][:], mustHex48("41800152afda682372d33b484e357002e2b179f64b7882e0f0529ad2373ad93898a3b4d3ffb9a433f406b986d4f4f291"))
+
+	report := attestation.BuildReport(&attestation.ReportInput{
+		Provider: "nearcloud",
+		Model:    "z-ai/glm-5.3-flash",
+		Raw:      &attestation.RawAttestation{IntelQuote: "00"},
+		TDX:      tdx,
+		Policy:   nearcloud.DefaultMeasurementPolicy(),
+	})
+
+	factors := make(map[string]attestation.FactorResult, len(report.Factors))
+	for _, f := range report.Factors {
+		factors[f.Name] = f
+	}
+	for _, name := range []string{"tee_measurement", "tee_hardware_config", "tee_boot_config"} {
+		f, ok := factors[name]
+		if !ok {
+			t.Fatalf("missing factor %q in report", name)
+		}
+		if f.Status != attestation.Pass {
+			t.Errorf("factor %q = %v (%s), want Pass", name, f.Status, f.Detail)
+		}
+	}
 }
 
 func TestDefaultGatewayMeasurementPolicy(t *testing.T) {
