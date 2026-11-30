@@ -225,7 +225,7 @@ attested CPU is the gateway's, and the GPUs are not in it.
 the requested model: the gateway variant names no model, and the Venice
 variant names one only as the provider's assertion, which the detail
 repeats. `gateway_tee_measurement` is in the list too: teep checks the
-gateway MRTD/MRSEAM against the dstack base allowlist
+gateway MRTD/MRSEAM against the dstack gateway allowlist
 (`aci.GatewayMeasurementPolicy`, shared by the three providers), and a
 gateway MRTD that is not in it fails the factor without blocking.
 `nvidia_signature` and `nvidia_nonce_client_bound` are in the Venice list
@@ -331,12 +331,14 @@ date.
    report it gateway-only. A third party cannot do this: passing the ACI/1
    list requires the real gateway's quote with the client nonce. Closing it
    needs a per-model expected-format pin.
-4. **Gateway measurements change with each redeploy.** The gateway image is
-   a dev channel (`dstack-dev-*`); RTMR0-2 change with each redeploy, so
-   `gateway_tee_hardware_config` and `gateway_tee_boot_config` are allowed
-   to fail. MRTD/MRSEAM come from the shared dstack base list, which
-   changes only with a teep release; `gateway_tee_measurement` is allowed
-   to fail until teep verifies an allowlist update without a release.
+4. **Gateway measurements change with each image update.** The captured gateway
+   reports match the reproduced MRTD for the non-dev `dstack-0.5.12` release in
+   `DstackGatewayMeasurementPolicy()`, which has no RTMR0–RTMR2 allowlists, so
+   `gateway_tee_hardware_config` and `gateway_tee_boot_config` are allowed to
+   fail. MRTD/MRSEAM come from the compiled gateway allowlist, which changes
+   only with a teep release; `gateway_tee_measurement` remains allowed to fail
+   until teep verifies an allowlist update without a release. See [measurement
+   allowlists](../measurement_allowlists.md).
 5. **The downstream TLS binding is reported, not compared.** teep reports
    the binding as `gateway_downstream_tls` metadata. For Venice and NanoGPT
    it names `api.redpill.ai`, a hostname teep does not connect to. The field

@@ -78,6 +78,50 @@ func TestDefaultGatewayMeasurementPolicy(t *testing.T) {
 	}
 }
 
+func TestDefaultGatewayMeasurementPolicyAcceptsDstack0512(t *testing.T) {
+	mustHex48 := func(s string) []byte {
+		t.Helper()
+		b, err := hex.DecodeString(s)
+		if err != nil || len(b) != 48 {
+			t.Fatalf("invalid 48-byte hex %q: len=%d err=%v", s, len(b), err)
+		}
+		return b
+	}
+
+	gwTDX := &attestation.TDXVerifyResult{
+		MRSeam: mustHex48("2d2de102461684f14c8d0984a09d895e3e9e15944ce020a03b977e1f114d5e1ed32ef666a47fd19a5851b3800eda3afa"),
+		MRTD:   mustHex48("7fe60787222bd394cb516abca2435f22f035ab2cc9c0a4b4b3b148e46297f3d931a237b72f359052c6e657d8c1409173"),
+	}
+	copy(gwTDX.RTMRs[0][:], mustHex48("d090162bff4b1d1dc74dc59dc548838efc4b811b173da8536efa8e2a9c045da70ee092301293ad90afebee448bcd0211"))
+	copy(gwTDX.RTMRs[1][:], mustHex48("4ae609807c765916a31d724786ed74bcb97e168a9d937b04936aeef2015c907eba5ac352c6bcd749c246fd62ffb659ec"))
+	copy(gwTDX.RTMRs[2][:], mustHex48("764489f277a8540189761e72b4238ba36d4d647e11bd958d8ab5522af2a4867b0ff63e06b0c4967f1857236244040a5d"))
+
+	report := attestation.BuildReport(&attestation.ReportInput{
+		Provider: "nearcloud",
+		Model:    "z-ai/glm-5.3-flash",
+		Raw: &attestation.RawAttestation{
+			IntelQuote:        "00",
+			GatewayIntelQuote: "00",
+		},
+		GatewayTDX:    gwTDX,
+		GatewayPolicy: nearcloud.DefaultGatewayMeasurementPolicy(),
+	})
+
+	factors := make(map[string]attestation.FactorResult, len(report.Factors))
+	for _, f := range report.Factors {
+		factors[f.Name] = f
+	}
+	for _, name := range []string{"gateway_tee_measurement", "gateway_tee_hardware_config", "gateway_tee_boot_config"} {
+		f, ok := factors[name]
+		if !ok {
+			t.Fatalf("missing factor %q in report", name)
+		}
+		if f.Status != attestation.Pass {
+			t.Errorf("factor %q = %v (%s), want Pass", name, f.Status, f.Detail)
+		}
+	}
+}
+
 func TestSupplyChainPolicy(t *testing.T) {
 	p := nearcloud.SupplyChainPolicy()
 	if p == nil {

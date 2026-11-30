@@ -202,11 +202,12 @@ func assertNearcloudReport(t *testing.T, report *attestation.VerificationReport)
 		"gateway_tee_cert_chain",
 		"gateway_tee_quote_signature",
 		"gateway_tee_debug_disabled",
+		"gateway_tee_measurement",
+		"gateway_tee_hardware_config",
+		"gateway_tee_boot_config",
 		"gateway_compose_binding",
 		"gateway_event_log_integrity",
 	})
-
-	assertAllowedFail(t, report, []string{"gateway_tee_measurement"}, "the gateway deployment of 2026-11-12 has an MRTD that is not in the dstack base allowlist; the factor is allowed to fail by default")
 
 	commonModelAssertions(t, report)
 

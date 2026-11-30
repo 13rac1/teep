@@ -474,11 +474,10 @@ var NearcloudDefaultAllowFail = []string{
 	// SEE: docs/providers/near/near_attestation.md#supply-chain-image-index-and-platform-manifest
 	FactorSigstoreVerify,
 	// Gateway factors.
-	// The NEAR Cloud gateway runs an MRTD (7fe60787…) that is not in the
-	// gateway measurement allowlist of teep. The allowlist changes only
-	// with a teep release, so a gateway release makes this factor fail
-	// for every request. The failure is reported and does not block
-	// requests until teep verifies an allowlist update without a release.
+	// The gateway measurement allowlist changes only with a teep release, so
+	// an unlisted gateway release makes this factor fail for every request.
+	// Any unlisted measurement is reported and does not block requests until
+	// teep verifies an allowlist update without a release.
 	FactorGWMeasurement,
 	FactorGWHardwareConfig,
 	FactorGWBootConfig,
@@ -768,12 +767,11 @@ var ACIDefaultAllowFail = []string{
 	FactorGWBootConfig,
 	FactorGWCPUIDRegistry,
 
-	// The private-ai-gateway, which Venice, Phala Cloud and NanoGPT reach,
-	// runs an MRTD (7fe60787…) that is not in the gateway measurement
-	// allowlist of teep. The allowlist changes only
-	// with a teep release, so a gateway release makes this factor fail
-	// for every request. The failure is reported and does not block
-	// requests until teep verifies an allowlist update without a release.
+	// The gateway measurement allowlist for private-ai-gateway (reached by
+	// Venice, Phala Cloud, and NanoGPT) changes only with a teep release, so
+	// an unlisted gateway release makes this factor fail for every request.
+	// Any unlisted measurement is reported and does not block requests until
+	// teep verifies an allowlist update without a release.
 	FactorGWMeasurement,
 
 	// The gateway attests itself, not a backend for the requested model.

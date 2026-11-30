@@ -51,12 +51,12 @@ func TestVerifyRun_PhalaCloudCanonical_Fixture(t *testing.T) {
 		"gateway_tee_cert_chain",
 		"gateway_tee_quote_signature",
 		"gateway_tee_debug_disabled",
+		"gateway_tee_measurement",
 		"gateway_tee_reportdata_binding",
 		"gateway_compose_binding",
 		"gateway_event_log_integrity",
 		"tls_key_binding",
 	})
-	assertAllowedFail(t, report, []string{"gateway_tee_measurement"}, "the gateway deployment of 2026-11-12 has an MRTD that is not in the dstack base allowlist; the factor is allowed to fail by default")
 	if f := findFactor(t, report, "tls_key_binding"); !f.Enforced {
 		t.Error("tls_key_binding is not enforced")
 	}

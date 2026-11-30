@@ -50,6 +50,16 @@ func TestDstackMRTDAllow(t *testing.T) {
 	}
 }
 
+func TestDstackGatewayMeasurementPolicy(t *testing.T) {
+	const gatewayMRTD = "7fe60787222bd394cb516abca2435f22f035ab2cc9c0a4b4b3b148e46297f3d931a237b72f359052c6e657d8c1409173"
+	if _, ok := DstackGatewayMeasurementPolicy().MRTDAllow[gatewayMRTD]; !ok {
+		t.Error("gateway MRTD is absent from the gateway policy")
+	}
+	if _, ok := DstackBaseMeasurementPolicy().MRTDAllow[gatewayMRTD]; ok {
+		t.Error("gateway MRTD is in the shared dstack policy")
+	}
+}
+
 func TestDstackBaseMeasurementPolicy(t *testing.T) {
 	p := DstackBaseMeasurementPolicy()
 	if !p.HasMRSeamPolicy() {

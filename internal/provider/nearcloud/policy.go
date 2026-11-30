@@ -34,18 +34,24 @@ func DefaultMeasurementPolicy() attestation.MeasurementPolicy {
 }
 
 // DefaultGatewayMeasurementPolicy returns the default TDX measurement
-// allowlists for the nearcloud gateway CVM. Gateway RTMR values are from
-// observed dstack gateway deployments (shared infrastructure with nanogpt).
+// allowlists for the nearcloud gateway CVM. MRTD and RTMR0-2 include
+// values reproduced from Dstack-TEE/meta-dstack releases.
 func DefaultGatewayMeasurementPolicy() attestation.MeasurementPolicy {
-	p := attestation.DstackBaseMeasurementPolicy()
+	p := attestation.DstackGatewayMeasurementPolicy()
 	p.RTMRAllow[0] = map[string]struct{}{
 		"fb14dc139f33d6fcf474bc8332cac001259fb31cfbcb6b34d4ceeb552a2c4466884a0cbde45ad98a05c5c060c23ad65a": {},
+		// dstack-0.5.12 (Dstack-TEE/meta-dstack v0.5.12, is_dev: false, 4 vCPU, 8 GiB, QEMU 8.2.2, 0 GPUs, reproduced with dstack-mr v0.6.5).
+		"d090162bff4b1d1dc74dc59dc548838efc4b811b173da8536efa8e2a9c045da70ee092301293ad90afebee448bcd0211": {},
 	}
 	p.RTMRAllow[1] = map[string]struct{}{
 		"a7b523278d4f914ee8df0ec80cd1c3d498cbf1152b0c5eaf65bad9425072874a3fcf891e8b01713d3d9937e3e0d26c15": {},
+		// dstack-0.5.12 (Dstack-TEE/meta-dstack v0.5.12, is_dev: false, os_image_hash 8db40c..., reproduced with dstack-mr measure).
+		"4ae609807c765916a31d724786ed74bcb97e168a9d937b04936aeef2015c907eba5ac352c6bcd749c246fd62ffb659ec": {},
 	}
 	p.RTMRAllow[2] = map[string]struct{}{
 		"24847f5c5a2360d030bc4f7b8577ce32e87c4d051452c937e91220cab69542daef83433947c492b9c201182fc9769bbe": {},
+		// dstack-0.5.12 (Dstack-TEE/meta-dstack v0.5.12, is_dev: false, os_image_hash 8db40c..., reproduced with dstack-mr measure).
+		"764489f277a8540189761e72b4238ba36d4d647e11bd958d8ab5522af2a4867b0ff63e06b0c4967f1857236244040a5d": {},
 	}
 	return p
 }
