@@ -276,6 +276,9 @@ attestation and inference for every requested model; all attestation, TLS, and
 E2EE checks still apply. The `/v1/models` catalog remains gateway-provided.
 `teep verify` does not send its chat probe to the five NEAR models that serve
 another endpoint; see [models the probe does not cover](providers/near/near_attestation.md#models-the-probe-does-not-cover).
+The streaming chat probe checks encryption in the response delta and warns
+if the response also supplies log probabilities. The inference relay checks
+log probability fields against the provider's encryption policy.
 
 **E2EE protocol:** Ed25519/X25519 ECDH + XChaCha20-Poly1305 (field-level encryption).
 

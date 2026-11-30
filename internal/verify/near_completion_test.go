@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"strings"
 	"testing"
@@ -74,7 +75,7 @@ func TestStandaloneNearSSECompletion(t *testing.T) {
 			if tc.readFailure {
 				body = io.MultiReader(body, nearCompletionReadFailure{})
 			}
-			result := verifyE2EEStreamResponse(&http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(body)}, session, "nearcloud")
+			result := verifyE2EEStreamResponse(&http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(body)}, session, "nearcloud", slog.Default())
 			if (result.Err != nil) != tc.wantErr {
 				t.Fatalf("completion error: %v", result.Err)
 			}
