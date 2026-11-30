@@ -99,10 +99,6 @@ func TestCloudModelInstances(t *testing.T) {
 			{glm, "19aea1693533dc2d529db03e3f725f20bde8d66d", glmKey, "null", ""},
 			{glm, "a8a25faab3ef437d2da809382e05e59e3c55a0f5", glmKey, "", ""},
 		}, glmKey},
-		{"OHTTP key of another JSON type on every instance", glm, []instanceEntry{
-			{glm, "19aea1693533dc2d529db03e3f725f20bde8d66d", glmKey, "number", ""},
-			{glm, "a8a25faab3ef437d2da809382e05e59e3c55a0f5", glmKey, "number", ""},
-		}, glmKey},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			_, raw, err := nearcloud.ParseGatewayResponse(t.Context(), cloudModelsResponse(t, instanceEntries(t, tc.entries...)), tc.requested)
@@ -162,5 +158,75 @@ func TestCloudModelInstancesRefused(t *testing.T) {
 				t.Fatalf("err = %v, want %q", err, tc.want)
 			}
 		})
+	}
+}
+
+func TestCloudModelRejectsNonstringOHTTPKeyConfig(t *testing.T) {
+	const model = "z-ai/glm-5.3-flash"
+	entries := instanceEntries(t, instanceEntry{model: model, signingKey: glmKey, ohttpKeyConfig: "number"})
+	_, _, err := nearcloud.ParseGatewayResponse(t.Context(), cloudModelsResponse(t, entries), model)
+	if err == nil || !strings.Contains(err.Error(), "ohttp_key_config") {
+		t.Fatalf("expected an error for numeric ohttp_key_config, got %v", err)
+	}
+}
+
+func TestCloudModelAuxiliaryFields(t *testing.T) {
+	const m = "z-ai/glm-5.3-flash"
+	makeResp := func(extraCompose, extraOHTTP map[string]any) []byte {
+		t.Helper()
+		base := maps.Clone(cloudFixture(t)["model_attestations"].([]any)[0].(map[string]any))
+		base["model_name"] = m
+		cma := map[string]any{
+			"actions":      []any{},
+			"actions_hash": "hash",
+			"nonce":        "abcd",
+			"nonce_source": "client",
+			"quote":        "quote",
+			"event_log":    "[]",
+			"report_data":  "data",
+			"vm_config":    "{}",
+		}
+		maps.Copy(cma, extraCompose)
+		ohttp := map[string]any{
+			"signing_algo": "ed25519",
+			"signing_key":  "abcd",
+			"key_config":   glmOHTTP,
+			"signature":    "sig",
+		}
+		maps.Copy(ohttp, extraOHTTP)
+		base["compose_manager_attestation"] = cma
+		base["ohttp_attestation"] = ohttp
+		base["ohttp_key_config"] = glmOHTTP
+		entries, err := json.Marshal([]any{base})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return cloudModelsResponse(t, entries)
+	}
+
+	_, raw, err := nearcloud.ParseGatewayResponse(t.Context(), makeResp(nil, nil), m)
+	if err != nil {
+		t.Fatalf("ParseGatewayResponse with known auxiliary fields: %v", err)
+	}
+	if len(raw.UnknownFields) != 0 {
+		t.Fatalf("UnknownFields = %v, want empty", raw.UnknownFields)
+	}
+
+	_, rawWithUnknown, err := nearcloud.ParseGatewayResponse(
+		t.Context(),
+		makeResp(map[string]any{"extra_cma": true}, map[string]any{"extra_ohttp": true}),
+		m,
+	)
+	if err != nil {
+		t.Fatalf("ParseGatewayResponse with unknown nested auxiliary fields: %v", err)
+	}
+	joined := strings.Join(rawWithUnknown.UnknownFields, ",")
+	for _, want := range []string{
+		"nearcloud.model_attestations[0].compose_manager_attestation.extra_cma",
+		"nearcloud.model_attestations[0].ohttp_attestation.extra_ohttp",
+	} {
+		if !strings.Contains(joined, want) {
+			t.Errorf("UnknownFields = %v, want %q", rawWithUnknown.UnknownFields, want)
+		}
 	}
 }
