@@ -1268,7 +1268,7 @@ CPU identity binding:
 CPU-to-GPU binding:
 
 - **`cpu_gpu_chain`** — `Fail` for every provider in
-  [`report.go` `evalCPUGPUChain`](../../internal/attestation/report.go#L2355-L2361);
+  [`report.go` `evalCPUGPUChain`](../../internal/attestation/report.go#L2365-L2371);
   its `Pass` branch needs a Tinfoil GPU hash binding, which teep does not
   verify yet
 
