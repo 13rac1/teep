@@ -230,10 +230,10 @@ The factors that describe the inference host are allowed to fail. On
 2026-11-14 the eleven `tee_*` factors, `intel_pcs_collateral`,
 `measured_model_weights`, `event_log_integrity` and `cpu_id_registry` failed
 or were skipped. Of the model-tier supply-chain factors, `compose_binding`
-and `component_recognition` failed; the others passed or did not apply. `gateway_cpu_id_registry` is in the list too: a Proof of
-Cloud outage must not block the gateway. On 2026-11-14 a Proof of Cloud peer
-served an expired certificate, so the factor was skipped on every ACI/1
-report. `cpu_gpu_chain`
+and `component_recognition` failed; the others passed or did not apply.
+`gateway_cpu_id_registry` is in the list too: a Proof of Cloud outage must
+not block the gateway. On 2026-11-14 a Proof of Cloud peer served an expired
+certificate, so the factor was skipped on every ACI/1 report. `cpu_gpu_chain`
 fails because the GPUs cannot be bound to any attested CPU: the only
 attested CPU is the gateway's, and the GPUs are not in it.
 `aci_backend_named` fails because no attested evidence binds a backend for
@@ -415,7 +415,8 @@ date.
     operator of the downstream inference host and Venice, which builds the
     response. Some Venice responses leave out the GPU evidence (2 of the 6
     Venice ACI/1 models that answered on 2026-11-14: `e2ee-glm-5-2-p` and
-    `e2ee-gpt-oss-120b-p`), so a prompt to those models can be served on any machine, with or without
+    `e2ee-gpt-oss-120b-p`), so a prompt to those models can be served on any
+    machine, with or without
     confidential GPUs, and nothing in the evidence shows it. The user keeps
     the guarantee about the gateway and the key that teep encrypts to, and
     loses the proof that real GPUs answered the request. Nothing stops it
@@ -559,16 +560,16 @@ which no `allow_fail` entry can suppress.
 
 **Host evidence:** The eleven core `tee_*` factors and
 `intel_pcs_collateral`, `measured_model_weights`, `event_log_integrity`,
-`cpu_id_registry`, `cpu_gpu_chain`,
-`aci_backend_named` and the model-tier supply-chain factors (of which
-`compose_binding` and `component_recognition` failed on 2026-11-14) are in
-`ACIDefaultAllowFail`, which an ACI/1 response selects for Venice,
+`cpu_id_registry`, `cpu_gpu_chain`, `aci_backend_named` and the model-tier
+supply-chain factors (of which `compose_binding` and `component_recognition`
+failed on 2026-11-14) are in `ACIDefaultAllowFail`, which an ACI/1 response
+selects for Venice,
 Phala Cloud and NanoGPT; the Venice list adds `nvidia_signature` and
 `nvidia_nonce_client_bound` (residual exposure 11). Their other formats
 keep their own lists. `gateway_cpu_id_registry` is in the same list, so a
-Proof of Cloud outage does not block the gateway. For Phala Cloud, `aci_session_verified` and
-`aci_receipt_verified` are not in `PhalaCloudACIDefaultAllowFail`, so they
-are enforced.
+Proof of Cloud outage does not block the gateway. For Phala Cloud,
+`aci_session_verified` and `aci_receipt_verified` are not in
+`PhalaCloudACIDefaultAllowFail`, so they are enforced.
 
 **E2EE:** `provider.GatewayBindsE2EEKey` returns true for an ACI/1
 response of Venice, Phala Cloud and NanoGPT, so their E2EE authorization
