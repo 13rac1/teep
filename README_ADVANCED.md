@@ -307,3 +307,37 @@ Standalone NEAR TLS-only chat probes add an operational `tls_inference` result.
 An attempted failure blocks verification and cannot be listed in `allow_fail`.
 This result is separate from the provider's E2EE factors and does not claim
 E2EE success. See [standalone modes and captures](docs/providers/near/near_attestation.md#standalone-inference-and-captures).
+
+## Re-verify a Capture
+
+`teep verify PROVIDER --model MODEL --capture DIR` saves the requests and
+responses of a verification. `teep verify --reverify DIR` verifies a saved
+capture again with this teep:
+
+1. Build teep with `make build`, so that the report names its version and
+   commit.
+2. Configure the provider of the capture. The API key can be a placeholder:
+   a replay sends no request to the provider.
+3. Run the command:
+
+   ```sh
+   NEARAI_API_KEY=placeholder ./teep verify --reverify DIR > reverified.txt
+   ```
+
+The output is a header and the new report. The header holds the version and
+the commit of teep, the capture time and the verification time. A replay that
+ends with an error prints the error text in place of the report. teep then
+compares the report or the error text, without the header, with the
+`report.txt` of the capture. It prints a difference to stderr and exits 1.
+
+A new report has these limits:
+
+- The allowlists, the policy and the TOML configuration are those of the
+  teep that runs now, not of the capture.
+- The verification time is the end of the capture. It applies to the Intel
+  certificates, collateral and TCB status, to the NRAS and Proof of Cloud
+  tokens, and to the ACI/1 keyset. A revocation after the capture is not
+  seen. The AMD SEV-SNP and NVIDIA device certificates and the Sigstore
+  trusted root use the current time.
+- The E2EE probe does not run. A capture of a blocked verification holds no
+  probe result, so `e2ee_usable` stays skipped.

@@ -22,6 +22,7 @@ import (
 	"slices"
 	"strings"
 	"syscall"
+	"time"
 
 	"github.com/peterbourgon/ff/v4"
 
@@ -457,25 +458,56 @@ func runVerify(ctx context.Context, provider, model, captureDir string, offline,
 
 // runReverify re-verifies attestation from a previously captured directory.
 // All HTTP traffic is served from the saved responses via a replay transport.
+// It prints the new report, under a header that names this teep and the times
+// of the capture, and then compares the report, or the error text of a replay
+// that ended with an error, with the captured one. The header is not part of
+// the comparison.
 func runReverify(ctx context.Context, captureDir string) error {
-	report, reverifyText, err := verify.Replay(ctx, captureDir, loadConfig)
-	if err != nil {
-		return fmt.Errorf("replay verification failed: %w", err)
+	result, replayErr := verify.Replay(ctx, captureDir, loadConfig)
+	if replayErr != nil {
+		replayErr = fmt.Errorf("replay verification failed: %w", replayErr)
 	}
+	if result == nil {
+		return replayErr
+	}
+	fmt.Print(reverifyHeader(result) + result.Text)
 
 	capturedText, err := capture.LoadReport(captureDir)
 	if err != nil {
-		return fmt.Errorf("read captured report: %w", err)
+		return errors.Join(replayErr, fmt.Errorf("read captured report: %w", err))
 	}
-	if err := verify.CompareReports(capturedText, reverifyText); err != nil {
-		return fmt.Errorf("report comparison failed: %w", err)
+	if err := verify.CompareReports(capturedText, result.Text); err != nil {
+		return errors.Join(replayErr, fmt.Errorf("report comparison failed: %w", err))
 	}
-
-	fmt.Print(reverifyText)
-	if report.Blocked() {
+	if replayErr != nil {
+		return replayErr
+	}
+	if result.Report.Blocked() {
 		return errSilentExit
 	}
 	return nil
+}
+
+// reverifyHeader states which teep re-verified a capture, and the times that
+// the result depends on.
+func reverifyHeader(result *verify.ReplayResult) string {
+	return fmt.Sprintf("Re-verified by:    %s\nCapture time:      %s\nVerification time: %s\n\n",
+		buildIdentity(), formatReplayTime(result.CapturedAt), formatReplayTime(result.VerificationTime))
+}
+
+// buildIdentity names the version and the commit that the build recorded.
+func buildIdentity() string {
+	if !versionSet() || !commitSet() {
+		return "teep built without version information (build it with make)"
+	}
+	return "teep " + Version + " (commit " + Commit + ")"
+}
+
+func formatReplayTime(t time.Time) string {
+	if t.IsZero() {
+		return "not recorded; the current time is used"
+	}
+	return t.UTC().Format(time.RFC3339)
 }
 
 // runVerification loads config then delegates to verify.Run.

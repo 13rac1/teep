@@ -98,12 +98,12 @@ func copyChutesCapture(t *testing.T, withModels bool) string {
 func TestChutesReplayResolvesModelFromCapture(t *testing.T) {
 	dir := copyChutesCapture(t, true)
 	ctx, dials := noDialContext(t)
-	report, _, err := Replay(ctx, dir, chutesReplayLoader)
+	result, err := Replay(ctx, dir, chutesReplayLoader)
 	if err != nil {
 		t.Fatalf("Replay: %v", err)
 	}
-	if report == nil || report.Model == "" {
-		t.Fatalf("Replay returned no report: %+v", report)
+	if result.Report == nil || result.Report.Model == "" {
+		t.Fatalf("Replay returned no report: %+v", result)
 	}
 	if n := dials.Load(); n != 0 {
 		t.Fatalf("replay opened %d network connections", n)
@@ -116,9 +116,13 @@ func TestChutesReplayResolvesModelFromCapture(t *testing.T) {
 func TestChutesReplayWithoutModelListFails(t *testing.T) {
 	dir := copyChutesCapture(t, false)
 	ctx, dials := noDialContext(t)
-	_, _, err := Replay(ctx, dir, chutesReplayLoader)
+	result, err := Replay(ctx, dir, chutesReplayLoader)
 	if err == nil {
 		t.Fatal("Replay succeeded without the /v1/models exchange")
+	}
+	// The result holds the text that a capture of this error stores.
+	if result == nil || result.Report != nil || "replay verification: "+strings.TrimPrefix(strings.TrimSuffix(result.Text, "\n"), "Error: ") != err.Error() {
+		t.Errorf("result = %+v, want no report and the error text of %q", result, err)
 	}
 	for _, want := range []string{"resolve model", "https://llm.chutes.ai/v1/models", "replay: no matching entry"} {
 		if !strings.Contains(err.Error(), want) {

@@ -835,7 +835,12 @@ Optional flags:
                     metadata. Use --reverify to re-verify from a capture.
   --reverify DIR    Re-verify attestation from a previously captured directory.
                     All HTTP traffic is served from saved responses. E2EE
-                    connectivity test is skipped (no live server).
+                    connectivity test is skipped (no live server). Prints a
+                    header (teep version and commit, capture time,
+                    verification time) and the new report, then compares the
+                    report with the captured one. Prints a difference to
+                    stderr and exits 1. The provider must be configured; the
+                    API key can be a placeholder.
   --offline         Skip external verification (Intel PCS collateral,
                     Proof of Cloud registry, Certificate Transparency).
                     PPID is still extracted locally.
@@ -848,7 +853,8 @@ Optional flags:
 
 Exit codes:
   0   All enforced factors passed (or no factors are enforced).
-  1   At least one enforced factor failed, or a fatal error occurred.
+  1   At least one enforced factor failed, a fatal error occurred, or a
+      re-verified report differs from the captured one.
 
 Examples:
   teep verify venice --model e2ee-deepseek-r1-0528
