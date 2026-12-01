@@ -1,4 +1,4 @@
-# NEAR DeepSeek Image Provenance: Platform Digest Discovery Gap
+# NEAR Image Provenance: Platform Digest Discovery Gap
 
 NEAR's model deployments do not provide a reliable way to find NEAR's signed
 build records for the deployed launcher image. On 2026-11-14 every captured
