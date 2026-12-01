@@ -24,7 +24,7 @@ Accepting unrecognized values restores service while removing that check
 against compromised software.
 
 Application-image discovery has a separate limitation; see
-[NEAR DeepSeek image provenance](near_image_provenance.md).
+[NEAR image provenance](near_image_provenance.md).
 
 ## Impact
 
