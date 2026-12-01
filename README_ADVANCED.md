@@ -233,13 +233,16 @@ exposes none, and the core `tee_*` factors state that.
 could not verify, in one of these cases:
 
 - The reason is in teep. For example, teep does not implement a check, a list
-  in teep is not updated, or teep did not run the E2EE probe.
+  in teep is not updated, or teep did not run the E2EE probe. The probe also
+  does not run for some refused results: the result stays refused, and the
+  label is the cause of the missing E2EE result.
 - The cause is not decided: it can be in teep or at the provider.
 
 The label does not say that the provider passed or failed, and it is not a
 refusal of the provider. It is also not a factor result: each factor stays
 PASS, FAIL or SKIP, and teep still blocks requests when an enforced factor
-fails. `teep verify` does not print this label.
+fails. The label is applied to a result when it is published from captures;
+teep prints factor results only.
 
 ## TOML Configuration
 
