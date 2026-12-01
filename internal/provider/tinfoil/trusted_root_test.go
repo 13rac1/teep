@@ -103,9 +103,10 @@ func changeChar(m map[string]any, key string, n int) {
 	m[key] = string(b)
 }
 
-// Each check that uses a key of the embedded root is required: the recorded
-// bundle verifies, and fails when a signature that such a key makes is changed
-// or absent, or when the root has no such key.
+// The checks that use the Fulcio, Rekor v1 and CT log keys of the embedded
+// root are required: the recorded bundle verifies, and fails when a Rekor
+// signature is changed or the log entry is absent, or when the root has no
+// key of the kind. The bundle uses no Rekor v2 and no timestamp authority key.
 func TestEmbeddedRootChecksRequired(t *testing.T) {
 	entry := func(b map[string]any) map[string]any {
 		return b["verificationMaterial"].(map[string]any)["tlogEntries"].([]any)[0].(map[string]any)

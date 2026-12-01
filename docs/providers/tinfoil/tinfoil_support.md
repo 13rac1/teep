@@ -1681,8 +1681,11 @@ client of sigstore-go on 2026-12-01, sha256
 - A bundle that needs a Fulcio, Rekor or CT key that is newer than the
   embedded root does not verify. Its replay needs a newer teep.
 - The removal of a key from the root reaches a replay only with a newer teep.
-- A live `teep verify --offline` and `teep serve --offline` send no Sigstore
-  request and do not use the embedded root.
+- The self-check of `--capture` then fails after a live verification that
+  passed, with "reverify report differs from capture".
+- A `--reverify` pass is not evidence that a key is still in the Sigstore root.
+- A live `teep verify --offline` sends no Sigstore request. Neither it nor
+  `teep serve` uses the embedded root.
 - A replay logs a warning that it uses the embedded root.
 
 #### Step 4: Extract Code Measurements
