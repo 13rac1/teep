@@ -10,13 +10,13 @@ its repositories, and the personal details of the signer and the privacy
 notice are removed.
 -->
 
-# Teep Individual Contributor License Agreement
+# TEE Proof (teep) Individual Contributor License Agreement
 
 Version 1
 
 ## Why we ask for this agreement
 
-Teep (TEE Proof) is distributed under the GNU Affero General Public License,
+TEE Proof (teep) is distributed under the GNU Affero General Public License,
 version 3 (AGPL-3.0). The copyright holders of teep, Bradley Erickson and Mike
 Perry (the Licensees), also offer teep under other terms, for example to
 customers who cannot use AGPL-3.0 software. The Licensees can do this only
