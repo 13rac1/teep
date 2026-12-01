@@ -148,13 +148,17 @@ func TestDefaultMeasurementPolicyValuesAreSHA384(t *testing.T) {
 	}
 }
 
-// TDX modules 1.5.28 and 1.5.34 are allowed for Chutes only.
+// TDX modules 1.5.06, 1.5.28, 1.5.34, 2.0.12, 2.0.14 and 2.0.16 are allowed
+// for Chutes only.
 func TestChutesOnlyTDXModules(t *testing.T) {
 	shared := attestation.DstackBaseMeasurementPolicy().MRSeamAllow
 	for _, tc := range []struct{ name, value string }{
 		{"1.5.06", "5b38e33a6487958b72c3c12a938eaa5e3fd4510c51aeeab58c7d5ecee41d7c436489d6c8e4f92f160b7cad34207b00c1"},
 		{"1.5.28", "346bc77a1846cac214dd2e8edeb9ee4349449d6c3f9ff2c52149a634c27b7fd1bd314c2ef6b973eeebd55742952531a1"},
 		{"1.5.34", "ab62561a173acbd18ee50ff37750db44184c6cf5e886df74247cc575e163b04c34b9e18374757c235affa614d4127f6b"},
+		{"2.0.12", "87bdf50356b95e264a5d0807016b9b8ab7568d0857d27eddbe847f98184a786e0f3eecf2fabd3b6d23f71f2ae50300f4"},
+		{"2.0.14", "aef4ed3e686fe6cf44c9a8d1cc63105443b558ac4f40c282abf78271e9a4586c50408c8584c7b43fd21edb736700ba5f"},
+		{"2.0.16", "f40772d82608da5443887dd7247be3e0092927e62409a9bb8da98eaed9017704be075466a13d3ca30501000d69407495"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if _, ok := Sek8sMRSEAMAllow[tc.value]; !ok {
@@ -241,9 +245,9 @@ func TestSek8sMRSEAMAllow(t *testing.T) {
 			extra++
 		}
 	}
-	// 1.5.06, 1.5.28 and 1.5.34.
-	if extra != 3 {
-		t.Errorf("expected 3 chutes-specific MRSEAM entries, got %d", extra)
+	// 1.5.06, 1.5.28, 1.5.34, 2.0.12, 2.0.14 and 2.0.16.
+	if extra != 6 {
+		t.Errorf("expected 6 chutes-specific MRSEAM entries, got %d", extra)
 	}
 }
 

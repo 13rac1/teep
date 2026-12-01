@@ -19,9 +19,11 @@ import (
 
 // Sek8sMRSEAMAllow extends the shared dstack MRSEAM allowlist with additional TDX
 // module versions observed on the Chutes sek8s fleet. These module versions
-// are only allowed for Chutes, not for dstack providers. Version labels and
+// are allowed for Chutes instances only: the chutes provider and the Chutes
+// sessions of phalacloud, not dstack providers. Version labels and
 // values are from Intel, "TDX Module Releases and Hashes"
-// (github.com/intel/confidential-computing.tdx.tdx-module).
+// (github.com/intel/confidential-computing.tdx.tdx-module). The 2.0.x values
+// added here are from its README at commit 859989ac.
 var Sek8sMRSEAMAllow = func() map[string]struct{} {
 	base := attestation.DstackBaseMeasurementPolicy()
 	m := base.MRSeamAllow // already a copy
@@ -31,6 +33,12 @@ var Sek8sMRSEAMAllow = func() map[string]struct{} {
 	m["346bc77a1846cac214dd2e8edeb9ee4349449d6c3f9ff2c52149a634c27b7fd1bd314c2ef6b973eeebd55742952531a1"] = struct{}{}
 	// TDX module 1.5.34 — Sapphire/Emerald Rapids (observed on Chutes sek8s fleet)
 	m["ab62561a173acbd18ee50ff37750db44184c6cf5e886df74247cc575e163b04c34b9e18374757c235affa614d4127f6b"] = struct{}{}
+	// TDX module 2.0.12 — Granite Rapids (observed on Chutes sek8s fleet)
+	m["87bdf50356b95e264a5d0807016b9b8ab7568d0857d27eddbe847f98184a786e0f3eecf2fabd3b6d23f71f2ae50300f4"] = struct{}{}
+	// TDX module 2.0.14 — Granite Rapids (observed on Chutes sek8s fleet)
+	m["aef4ed3e686fe6cf44c9a8d1cc63105443b558ac4f40c282abf78271e9a4586c50408c8584c7b43fd21edb736700ba5f"] = struct{}{}
+	// TDX module 2.0.16 — Granite Rapids (observed on Chutes sek8s fleet)
+	m["f40772d82608da5443887dd7247be3e0092927e62409a9bb8da98eaed9017704be075466a13d3ca30501000d69407495"] = struct{}{}
 	return m
 }()
 
