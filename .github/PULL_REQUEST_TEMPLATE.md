@@ -24,3 +24,4 @@
 - [ ] `make check` passes.
 - [ ] For a major feature: `make integration` and `make reports` pass.
 - [ ] I updated the documentation that this change affects.
+- [ ] I signed the [Contributor License Agreement](https://github.com/13rac1/teep/blob/cla-v1/CLA/INDIVIDUAL.md), or I will sign it in a comment on this pull request.
