@@ -100,7 +100,7 @@ Run a standalone check against any configured provider:
 teep verify venice --model e2ee-qwen3-5-122b-a10b
 ```
 
-Teep checks up to 53 factors across hardware, encryption, and supply chain, then prints which pass, fail, or skip. Factors that skip are typically optional policy checks not configured for your setup. Factors that fail are known current limitations — see [attestation gaps](docs/attestation_gaps/) for details.
+Teep checks up to 53 factors across hardware, encryption, and supply chain, then prints which pass, fail, or skip. Factors that skip are typically optional policy checks not configured for your setup. Factors that fail are known current limitations — see [attestation gaps](docs/attestation_gaps/) for details. A published result can also have the label ["Not yet handled by TEE Proof"](README_ADVANCED.md#published-results-not-yet-handled-by-tee-proof).
 
 Exits with code 1 if any enforced factor fails. For the full factor list, see [Verification Factors](#verification-factors).
 
