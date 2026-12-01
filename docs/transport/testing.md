@@ -60,6 +60,7 @@ tests.
 
 | Additional regression | Tests |
 | --- | --- |
+| A Tinfoil capture replays without a network connection with the embedded trusted root; a changed bundle, a changed signature of a root key, or a root without that key fails; a live verification loads the root through TUF | `TestTinfoilReplayWithoutNetwork`, `TestTinfoilReplayRefusesChangedBundle`, `TestEmbeddedRootChecksRequired`, `TestSigstoreVerifierFor`, `TestTrustedRootSource`, `TestEmbeddedTrustedRoot` |
 | TUF verification cancellation reaches headers, body reads, and subsequent downloads without canceling other operations | `TestTrustedRootVerificationCancellation` |
 | Captured backend and gateway SEV evidence passes production verification | `TestVerifyRun_Tinfoil_Fixture` |
 | Tinfoil delayed discovery callers reuse a newly published mapping | `TestDiscoveryDelayedRefresh` in Tinfoil |

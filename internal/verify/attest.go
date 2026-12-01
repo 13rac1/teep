@@ -269,6 +269,9 @@ func checkSigstore(
 // providerName determines which Sigstore repo to verify against:
 // tinfoil_v3_cloud attests the router enclave (confidential-model-router),
 // while tinfoil_v3_direct attests per-model inference enclaves.
+//
+// newVerifier selects the source of the Sigstore trusted root: TUF for a live
+// verification, the embedded root for a replay (SEE: sigstoreVerifierFor).
 func verifyTinfoilSupplyChain(
 	ctx context.Context,
 	raw *attestation.RawAttestation,
@@ -278,6 +281,7 @@ func verifyTinfoilSupplyChain(
 	policy attestation.MeasurementPolicy,
 	offline bool,
 	client *http.Client,
+	newVerifier func(*http.Client) *tinfoil.SigstoreVerifier,
 ) *attestation.TinfoilSupplyChainResult {
 	if raw.BackendFormat != attestation.FormatTinfoil {
 		return nil
@@ -330,7 +334,7 @@ func verifyTinfoilSupplyChain(
 	if client == nil {
 		client = config.NewAttestationClient(offline)
 	}
-	sv := tinfoil.NewSigstoreVerifier(client)
+	sv := newVerifier(client)
 	predicateBytes, predicateType, signer, err := sv.FetchAndVerify(ctx, sigstoreRepo)
 	if err != nil {
 		result.SigstoreErr = err
@@ -409,6 +413,15 @@ func verifyTinfoilSupplyChain(
 
 	slog.Debug("Tinfoil supply chain verification complete", "elapsed", time.Since(start))
 	return result
+}
+
+// sigstoreVerifierFor returns the constructor of the Sigstore verifier of a
+// run. Only a replay uses the embedded trusted root.
+func sigstoreVerifierFor(opts *Options) func(*http.Client) *tinfoil.SigstoreVerifier {
+	if opts.replay {
+		return tinfoil.NewReplaySigstoreVerifier
+	}
+	return tinfoil.NewSigstoreVerifier
 }
 
 // truncTo returns the first n characters of s, or s itself if shorter.

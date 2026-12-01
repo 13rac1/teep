@@ -1668,6 +1668,23 @@ The proxy is only the fetch transport. Teep verifies the DSSE bundle with the
 Sigstore trusted root and rejects branch refs, pull-request refs, repository
 mismatches, missing transparency evidence, and digest mismatches.
 
+#### Replay of a Capture
+
+A live verification loads the Sigstore trusted root through TUF. A capture
+holds no trusted root, so `teep verify --reverify` and the self-check of
+`--capture` use a root that is embedded in teep
+(`internal/provider/tinfoil/certs/sigstore_trusted_root.json`). It is the
+`trusted_root.json` target of `tuf-repo-cdn.sigstore.dev`, fetched with the TUF
+client of sigstore-go on 2026-12-01, sha256
+`6494e21ea73fa7ee769f85f57d5a3e6a08725eae1e38c755fc3517c9e6bc0b66`.
+
+- A bundle that needs a Fulcio, Rekor or CT key that is newer than the
+  embedded root does not verify. Its replay needs a newer teep.
+- The removal of a key from the root reaches a replay only with a newer teep.
+- A live `teep verify --offline` and `teep serve --offline` send no Sigstore
+  request and do not use the embedded root.
+- A replay logs a warning that it uses the embedded root.
+
 #### Step 4: Extract Code Measurements
 
 The verified DSSE bundle contains an in-toto statement with a predicate. The
