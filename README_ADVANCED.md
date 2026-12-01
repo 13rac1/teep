@@ -337,7 +337,8 @@ A new report has these limits:
 - The verification time is the end of the capture. It applies to the Intel
   certificates, collateral and TCB status, to the NRAS and Proof of Cloud
   tokens, and to the ACI/1 keyset. A revocation after the capture is not
-  seen. The AMD SEV-SNP and NVIDIA device certificates and the Sigstore
-  trusted root use the current time.
+  seen. The AMD SEV-SNP and NVIDIA device certificates use the current time.
+- The source of the Sigstore trusted root is in
+  [Tinfoil provider support](docs/providers/tinfoil/tinfoil_support.md).
 - The E2EE probe does not run. A capture of a blocked verification holds no
   probe result, so `e2ee_usable` stays skipped.
