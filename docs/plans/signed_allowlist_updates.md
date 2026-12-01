@@ -82,7 +82,8 @@ from its bundle, with no query to Rekor.
   `tuf-repo-cdn.sigstore.dev` at each fetch, as Tinfoil does.
 - An allowlist file that verifies and whose `version` is higher than the
   current one replaces the current list. It can add and remove values,
-  including values of the embedded file; a removal is a revocation.
+  including values of the embedded file. A removal applies to the next
+  admission ([File format](#file-format)).
 - teep refuses a lower `version` as a rollback and logs it at warn level.
   An equal `version` with the same digest is no change. teep refuses an
   equal `version` with a different digest and logs it at error level: it
@@ -95,6 +96,106 @@ from its bundle, with no query to Rekor.
   TOML sets replaces the fetched list for that field, so the installation
   gets neither new values nor removals for it.
 - `--offline` sends no fetch. Which list it uses depends on Open decision 7.
+
+### File format
+
+The file is one JSON document. teep verifies the bundle of a fetched or
+stored file first, and reads the file only from verified bytes. The embedded
+file is part of the release.
+
+- `format` is the version of the format, an integer. It is separate from
+  `version`, which numbers the content. A change of values never changes
+  `format`.
+- `version` and the date of publication are defined in
+  [Publication](#publication).
+- `sections` holds one named section per kind of value. A new kind of value
+  is a new section. It is not a new file and not a new signing path. The
+  sections of the first format are the measurement allowlists of the model
+  hosts and those of the gateways, by provider. The Phala Cloud session
+  audit uses one of two lists, selected by the upstream verifier, and no
+  local TOML policy applies to them (`sessionMeasurementPolicy` in
+  `internal/provider/phalacloud/session_audit.go`). Phase 1 gives both lists
+  a place in the file.
+- A register list holds values. Each is 48 bytes in lowercase hex, with its
+  source if Open decision 5 requires one. Open decision 5 is settled before
+  the first format, because a member added later needs a new format version.
+
+teep decodes the file with `internal/jsonstrict`, and refuses a file with a
+malformed value, a duplicate member, or a member of the wrong type. It reads
+`format` before it decodes the rest.
+
+**Format version.** teep reads one format version. It refuses a file of any
+other format version, keeps its current list, and logs at warn level with
+both format versions, the same as a failed fetch. A refused file does not
+change the current `version`. The type and place of `format` never change,
+so each teep can read it in every later format.
+
+**Unknown section.** teep does not use a section that it does not know. It
+logs the name at warn level and uses the other sections. This is less strict
+than `response_schema`, which fails on an unknown member of an attestation
+response and blocks the request where it is enforced (Tinfoil). A provider
+that teep does not know, as a key inside a known section, follows the same
+rule.
+
+**Any other unknown member.** Except for an unknown section name or provider
+name, teep refuses a file with a member that it does not know, and keeps its
+current list. A member that teep ignored could narrow the value next to it,
+for example to one register combination. teep would then accept more than
+the file says. Such a member needs a new format version.
+
+**Missing section, provider or list.** teep refuses a file that lacks a
+section, a provider or a register list that its current file or its embedded
+file holds, and keeps its current list. Without this rule, the omission
+would be read as a removal or as no policy. The removal of a section, a
+provider or a list needs a new format version.
+
+**Empty list.** An empty list is a removal of each value: an evaluator that
+reads the list fails every value of that register. Today the code reads an
+empty list as no policy (`MeasurementPolicy` in
+`internal/attestation/measurement_policy.go`): an empty MRTD list beside an
+MRSEAM list with values passes `tee_measurement` with no MRTD check. Phase 1
+makes "no list" and "empty list" distinct in `MeasurementPolicy`, its
+evaluators, and the parsing and merge of the local policy
+(`normalizeAllowlist` and `mergeAllowlists` in `internal/config/config.go`).
+There, a field that the TOML does not set is "no list". The TOML refuses an
+empty list, as today.
+
+**Embedded file.** The code names the sections, providers and register lists
+that the build reads. teep does not start when its embedded file breaks a
+rule above, has an unknown section or provider, or lacks one of these. Each
+is a defect of the build.
+
+What an unknown section means for an older teep:
+
+| Change in a section that the older teep does not know | Effect on the older teep |
+| --- | --- |
+| The section adds values | None. The factor keeps the values that the older teep has. |
+| The section removes values | None. The removal does not reach it, and it accepts the value if its own list holds it. |
+| Values move there from a known section | The known section loses the values, so it is a removal. At the next admission, the older teep fails the factor for them, and blocks where the factor is enforced. |
+
+A removal applies to the next admission. An authorization that teep already
+holds stays valid until it is invalidated or evicted or the process exits
+([approval withdrawal](../transport/README.md#approval-withdrawal)). Open
+decision 13 asks whether a removal also evicts the authorizations that used
+the value.
+
+A section whose effect is only to add values can be added without a new
+format version. Its later removals reach only a teep that knows the section.
+A section that must not be ignored, for example a list of refused values,
+needs a new format version, or must be in the first format.
+
+A new format version does not deliver that section to an older teep; only a
+newer teep applies it. Unless the project also publishes the previous format
+(Open decision 10), it stops every update to the older teep: later
+additions, and later removals in the sections that it knows, do not reach it
+until it is upgraded.
+
+**Limit on the content.** The signer of the file controls what each section
+makes teep accept. For a measurement, that is the firmware, the kernel and
+the TDX module that a confidential VM runs on. For a signer identity, a key-releasing authority or an application id, it is the
+party that teep trusts. Each new kind of value needs this question answered
+first. A kind of the second sort stays out of the file until a review for it
+is defined, as Open decision 8 recommends for the gateway identity pins.
 
 ### Verification of the bundle
 
@@ -267,7 +368,91 @@ Checked on 2026-11-10. Source and date per item.
    each release for replay and `--offline`. This is the same decision as
    for Tinfoil's bundles.
 
+10. **Older installations after a new format version.** Options: none, so an
+    older teep keeps its list until it is upgraded; publish the previous
+    format beside the new one for a stated time; or make a newer format
+    version an error-level log, or a failure of the factors that use the
+    list, after a stated time. Publishing both formats delivers the removals
+    of the known sections to older installations. It does not deliver a
+    section that the older format cannot hold. Each format then has its own
+    file name, which a teep build fixes. Both files carry the same
+    `version` and come from one commit and one workflow run, and the rule on
+    an equal `version` compares digests only within one format. teep reads
+    one format only, so the code keeps no compatibility; the cost is that
+    the workflow generates, and the review covers, two files for that time.
+    Recommended: publish both for a stated time. After it, an installation
+    that is not upgraded gets no removals, and the maximum age of Open
+    decision 6, as recommended, only logs that.
+11. **Stored file of another format.** With persistence (Open decision 7),
+    an upgraded or downgraded teep can find a stored file of another format
+    version, with a `version` above the embedded one. Options: use the
+    embedded file, which accepts again the values that were removed since it
+    was made; or fail the factors that use the list until a fetch succeeds
+    or a release embeds at least that `version`. In both, the stored
+    `version` stays the lowest that a fetched file may have. Recommended:
+    fail the factors. The first option is a fallback to a less strict check,
+    which [AGENTS.md](../../AGENTS.md) does not permit. The cost is an outage
+    of the enforced factors after a format change without network.
+12. **Removal of a value that a local policy accepts.** A field of the local
+    TOML policy replaces the list, so a removal in the file does not reach
+    it (Fetch and use). A local decision of the attestation cache proposal
+    (Relation to other work) could keep a removed value accepted in the same
+    way. Options: keep local precedence for removals too, with a warn-level
+    log that names the removed value that the local policy still accepts; or
+    a section of refused values that local policy cannot override. That
+    section can be in the first format without a new format version, because
+    no teep reads the file yet. The log of the first option needs a record
+    of removed values in the file: without it, the log ends at a restart or
+    an upgrade, when no file that teep holds names the value. Decide this
+    before the first format is fixed.
+13. **Cached authorizations after a removal.** Options: a removal applies
+    only to the next admission, and an operator restarts teep to withdraw an
+    approval, as today; or teep also evicts each authorization that used the
+    removed value, so the next request needs full verification. The second
+    option changes the approval-withdrawal rule of
+    [AGENTS.md](../../AGENTS.md), the code-review instructions and the
+    transport reference. Without it, a removal reaches no authorization that
+    a running teep holds.
+
 ## Relation to other work
+
+- **Attestation cache proposal.** A proposal that is not merged
+  ([pull request 158](https://github.com/13rac1/teep/pull/158)) adds
+  `teep cache --update-whitelist`, which records an operator's local
+  decisions: pins of observed values, trusted on first use, and exceptions
+  for selected failures. Published sections can reduce its use. A value in
+  the file is a reviewed reference with a recorded source. A pin is the
+  choice of one operator: it records the observed evidence and a reason, and
+  no trusted reference established the value before. The local policy keeps
+  precedence over the fetched file; Open decision 12 asks whether that holds
+  for a value that the file removes.
+
+  The list is from the inventory of its decisions (its section 5a), read at
+  commit `d8c529d7`. It is a proposal, so its kinds can change.
+
+  | Kind in the proposal | As a section of the file |
+  | --- | --- |
+  | Unlisted TDX MRSEAM, MRTD and RTMR values | Yes. The first sections hold these kinds of value, as a list per register. A pin of the proposal matches a combination of registers, which these lists cannot express. |
+  | Unlisted SEV launch measurement | Possible, in the MRTD list, but no default list holds one today. Only Tinfoil serves SEV evidence. Its gateway check reads the list (`evalGatewaySEVMeasurement`); its model check passes on the signed code reference before it reads the list (`evalTEEMeasurement`). |
+  | Recognized image repository | Candidate. The proposal says that recognition alone grants no signature trust. Open decision 8 comes first. |
+  | Component or provider signer (OIDC identity or key fingerprint) | No, until Open decision 8 is answered for it. The value names whom teep trusts. |
+  | Venice ACI/1 KMS root and gateway application id | No. These are the pins of Open decision 8. |
+  | Compose hash or image digest | Not examined. The proposal says that the current image policy has no universal list of expected digests. |
+  | Measurement that a signed reference does not cover, missing provenance, tag-only image (as a pin of the configuration), outdated TCB, revoked or expired material, unregistered hardware | No. The proposal classes each as an elevated-risk decision of one operator. In the file it would waive a check for every installation. |
+  | Failures that the proposal does not support as decisions, for example an invalid signature | No. |
+
+  This plan does not examine the other parts of the proposal: the stored
+  evidence, the collateral, and the trust metadata. Three of its rules
+  depend on how the two designs meet:
+
+  - It resolves the base policy before it applies decisions, and a changed
+    configured list makes a pending decision proposal stale. It does not
+    state whether a fetched list is part of that base policy.
+  - Its running service does not reload policy, while this plan replaces the
+    list of a running teep. The transport reference says that teep has no
+    live policy reload; phase 3 changes it.
+  - It replaces the `--update-config` flag with its decision workflow. The
+    Measurement allowlists item then changes.
 
 - **Fixtures.** The repository keeps one current capture per provider and
   attestation format, in `internal/integration/testdata/current/`, and
@@ -296,14 +481,21 @@ Checked on 2026-11-10. Source and date per item.
 
 ## Phases (one commit each, after the decisions)
 
-1. The allowlist file format, the embedded file generated from it, and the
-   merge order; no fetch. The Go-coded defaults move into the file.
+1. The allowlist file format with its section rules, the embedded file, and
+   the merge order; no fetch. The Go-coded defaults move into the embedded
+   file. "No list" and "empty list" become distinct. Tests cover the parsing
+   rules of File format, an empty list in each evaluator, and a TOML field
+   that is not set.
 2. The signing workflow, run on a test file, and the bundle verification
    with sigstore-go and the pinned identity; unit tests with bundles
    recorded from that workflow and with changed bundles (signature,
    identity, checkpoint, inclusion proof, timestamp, SCT).
-3. The fetch, the `version` rule, the failure behavior, and the decisions
-   on the maximum age and persistence; concurrency tests for the
-   replacement of the list under load.
+3. The fetch, the `version` rule, the failure behavior, the rules of File
+   format that keep the current list, and the decisions on the maximum age,
+   persistence and Open decisions 10 to 13; concurrency tests for the
+   replacement of the list under load. The same commit updates the
+   transport reference (approval withdrawal, live policy reload), and
+   AGENTS.md and the code-review instructions if Open decision 13 changes
+   their rule.
 4. The publication of the allowlist file; documentation in
    `measurement_allowlists.md`.
