@@ -2,6 +2,7 @@ package tinfoil
 
 import (
 	"context"
+	_ "embed"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -68,12 +69,44 @@ type githubAttestation struct {
 
 // SigstoreVerifier fetches and verifies Sigstore attestations from GitHub.
 type SigstoreVerifier struct {
-	client *http.Client
+	client      *http.Client
+	trustedRoot func(context.Context) (*root.TrustedRoot, error)
 }
 
 // NewSigstoreVerifier returns a SigstoreVerifier using the given HTTP client.
+// It loads the Sigstore trusted root through TUF for each verification.
 func NewSigstoreVerifier(client *http.Client) *SigstoreVerifier {
-	return &SigstoreVerifier{client: client}
+	return &SigstoreVerifier{client: client, trustedRoot: fetchTrustedRoot}
+}
+
+// NewReplaySigstoreVerifier returns a SigstoreVerifier for the replay of a
+// capture. It uses the embedded Sigstore trusted root, because a capture
+// holds none and TUF needs the network. A bundle that needs a key that is
+// newer than the embedded root does not verify.
+//
+// DANGER: only a replay may use it. A live verification must load the root
+// through TUF, which delivers the removal of a key.
+func NewReplaySigstoreVerifier(client *http.Client) *SigstoreVerifier {
+	return &SigstoreVerifier{client: client, trustedRoot: embeddedTrustedRoot}
+}
+
+// sigstoreTrustedRoot is the trusted_root.json target of the TUF repository
+// of the public Sigstore instance, fetched with the TUF client of sigstore-go
+// on 2026-12-01 (sha256 6494e21e...). SEE: TestEmbeddedTrustedRoot.
+//
+//go:embed certs/sigstore_trusted_root.json
+var sigstoreTrustedRoot []byte
+
+func embeddedTrustedRoot(ctx context.Context) (*root.TrustedRoot, error) {
+	slog.WarnContext(ctx, "replay uses the embedded Sigstore trusted root; a key that Sigstore removed or added later is not applied",
+		"fetched", "2026-12-01")
+	return root.NewTrustedRootFromJSON(sigstoreTrustedRoot)
+}
+
+func fetchTrustedRoot(ctx context.Context) (*root.TrustedRoot, error) {
+	client := tlsct.NewHTTPClient(30 * time.Second)
+	defer client.CloseIdleConnections()
+	return root.FetchTrustedRootWithOptions(tuf.DefaultOptions().WithFetcher(newTrustedRootFetcher(ctx, client)))
 }
 
 // FetchAndVerify fetches the latest release of the given repo, retrieves the
@@ -159,13 +192,9 @@ func (sv *SigstoreVerifier) fetchAndVerifyAttestation(ctx context.Context, repo,
 		return nil, "", SignerIdentity{}, fmt.Errorf("parse DSSE bundle: %w", err)
 	}
 
-	// Get trusted root from Sigstore TUF.
-	rootClient := tlsct.NewHTTPClient(30 * time.Second)
-	defer rootClient.CloseIdleConnections()
-	rootFetcher := newTrustedRootFetcher(ctx, rootClient)
-	trustedRoot, err := root.FetchTrustedRootWithOptions(tuf.DefaultOptions().WithFetcher(rootFetcher))
+	trustedRoot, err := sv.trustedRoot(ctx)
 	if err != nil {
-		return nil, "", SignerIdentity{}, fmt.Errorf("fetch Sigstore trusted root: %w", err)
+		return nil, "", SignerIdentity{}, fmt.Errorf("load Sigstore trusted root: %w", err)
 	}
 
 	// Build verification policy.

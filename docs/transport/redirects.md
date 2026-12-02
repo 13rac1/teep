@@ -27,8 +27,9 @@ it is not an inference transport exception.
 
 `sigstore-go` uses the `go-tuf` fetcher to retrieve its trusted root. Teep
 supplies a separate Teep client that enforces CT through `WithFetcher`. TUF
-retrieval remains independent of attestation capture and replay. Teep does not
-modify a global HTTP client.
+retrieval remains independent of attestation capture. A replay does not use
+TUF: it reads the [embedded trusted root](../providers/tinfoil/tinfoil_support.md#replay-of-a-capture).
+Teep does not modify a global HTTP client.
 
 The Google TDX and SEV verification packages expose default HTTP getters, but
 Teep supplies its own collateral and certificate getters. They use the
