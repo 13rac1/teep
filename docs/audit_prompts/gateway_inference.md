@@ -166,7 +166,7 @@ Sek8s uses standard Intel TDX registers, but the measurements reflect a differen
 
 | Register | Sek8s behavior | Difference from dstack |
 |----------|---------------|------------------------|
-| **MRSEAM** | Same Intel TDX module values | Fleet may include different TDX module versions (1.5.06, 1.5.28, 1.5.34) |
+| **MRSEAM** | Same Intel TDX module values | Fleet may include different TDX module versions (1.5.06, 1.5.28, 1.5.34, 2.0.12, 2.0.14, 2.0.16) |
 | **MRTD** | Sek8s-specific OVMF firmware image | Different firmware image; distinct MRTD value |
 | **RTMR0** | ACPI tables, early boot; sek8s host-tools fix memory/vCPU/GPU sizing for determinism | Deterministic per deployment class (e.g., 8×H200) |
 | **RTMR1** | Kernel + initramfs per sek8s image build | Different kernel; deterministic per build |
@@ -196,7 +196,7 @@ For sek8s-based CVMs, the verification process differs from dstack in several im
 
 2. **MRTD, RTMR0-2 are the primary verification surface**: Since compose binding and event log replay are unavailable, the MRTD and RTMR0-2 measurement allowlists are the most important client-side controls. These are pinned from known-good Chutes deployments in `internal/provider/chutes/policy.go`.
 
-3. **MRSEAM allowlist extended for sek8s fleet**: The sek8s fleet runs TDX module versions (1.5.06, 1.5.28, 1.5.34) that may differ from the dstack fleet. These are included in the chutes measurement policy.
+3. **MRSEAM allowlist extended for sek8s fleet**: The sek8s fleet runs TDX module versions (1.5.06, 1.5.28, 1.5.34, 2.0.12, 2.0.14, 2.0.16) that may differ from the dstack fleet. These are included in the chutes measurement policy.
 
 4. **RTMR3 verified server-side only**: The Chutes validator verifies RTMR3 against reference baselines as part of LUKS boot enforcement. Teep cannot independently replay RTMR3.
 
@@ -236,7 +236,7 @@ The `tee_hardware_config` / `gateway_tee_hardware_config` (RTMR0) and `tee_boot_
 
 Chutes uses a separate set of Go-coded measurement defaults, defined in `internal/provider/chutes/policy.go`:
 
-**MRSEAM** — Extended allowlist including TDX module versions 1.5.06, 1.5.28 and 1.5.34, in addition to the dstack fleet versions. These are observed from the Chutes sek8s fleet.
+**MRSEAM** — Extended allowlist including TDX module versions 1.5.06, 1.5.28, 1.5.34, 2.0.12, 2.0.14 and 2.0.16, in addition to the dstack fleet versions. These are observed from the Chutes sek8s fleet.
 
 **MRTD** — The sek8s OVMF firmware images, distinct from dstack's OVMF: sek8s 1.3.0, and 1.3.1/1.4.0/1.4.1, which share one value.
 
@@ -384,7 +384,7 @@ The audit MUST verify:
 > **Known divergence: Chutes/Sek8s.** Chutes uses a fundamentally different measurement model:
 > - **MRCONFIGID is not used.** Sek8s does not bind compose hashes. The `compose_binding` factor returns `Skip` with explanation.
 > - **RTMR3 is not client-verifiable.** No event log is exposed; `event_log_integrity` returns `Skip`.
-> - **Separate MRSEAM allowlist.** Chutes includes TDX module versions 1.5.06, 1.5.28 and 1.5.34 not present in the dstack allowlist.
+> - **Separate MRSEAM allowlist.** Chutes includes TDX module versions 1.5.06, 1.5.28, 1.5.34, 2.0.12, 2.0.14 and 2.0.16 not present in the dstack allowlist.
 > - **Separate MRTD value.** Sek8s OVMF firmware is distinct from dstack OVMF.
 > - **MRTD and MRSEAM are the enforcement surface.** Compose binding and event log replay are unavailable, and the RTMR0-2 checks (`tee_hardware_config`, `tee_boot_config`) are allowed to fail for Chutes by default. The audit MUST state that a Chutes instance with an unlisted RTMR0-2 is served.
 > - **REPORTDATA binding scheme differs.** `SHA256(nonce_hex + e2e_pubkey_base64)` — no signing_address or tls_fingerprint.

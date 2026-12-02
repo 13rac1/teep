@@ -181,7 +181,8 @@ image or provider.
 **Primary source:** Intel publishes MRSEAM hashes in "TDX Module Releases and
 Hashes":
 - Repository: `github.com/intel/confidential-computing.tdx.tdx-module`, the
-  README of the default branch `intel_tdx_module_overview`
+  README of the default branch `intel_tdx_module_overview` (2.0.12, 2.0.14
+  and 2.0.16: commit `859989ac`)
 - Each release tag repeats the MRSEAM hash for that version
 
 **Secondary source:** Tinfoil maintains a curated list of accepted MRSEAM values:
@@ -212,6 +213,14 @@ gateway), Tinfoil and Chutes.
 | `5b38e33a6487958b...` | 1.5.06 | Sapphire/Emerald Rapids | Chutes only |
 | `346bc77a1846cac2...` | 1.5.28 | Sapphire/Emerald Rapids | Chutes only |
 | `ab62561a173acbd1...` | 1.5.34 | Sapphire/Emerald Rapids | Chutes only |
+| `87bdf50356b95e26...` | 2.0.12 | Granite Rapids | Chutes only |
+| `aef4ed3e686fe6cf...` | 2.0.14 | Granite Rapids | Chutes only |
+| `f40772d82608da54...` | 2.0.16 | Granite Rapids | Chutes only |
+
+"Chutes only" is the `chutes` provider and the Chutes sessions of
+`phalacloud`, which use the Chutes policy. Intel's table does not name the
+platform of a module; the platform of a Chutes-only module is that of the
+quotes that have it.
 
 A reasonable policy is to allow the set of non-deprecated module versions for
 your target platform family. This does not require provider cooperation.
