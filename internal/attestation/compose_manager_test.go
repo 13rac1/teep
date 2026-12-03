@@ -363,6 +363,10 @@ func TestComposeManagerComposeImages(t *testing.T) {
 		{"extends", "services:\n  a:\n    image: " + pinned + "\n    extends: {file: b.yaml, service: a}\n", "uses extends"},
 		{"include", "include: [b.yaml]\nservices:\n  a:\n    image: " + pinned + "\n", "include"},
 		{"no services", "volumes: {}\n", "no services"},
+		{"leading marker", "---\nservices:\n  a:\n    image: " + pinned + "\n", ""},
+		{"end marker", "services:\n  a:\n    image: " + pinned + "\n...\n", ""},
+		{"second document", "services:\n  a:\n    image: " + pinned + "\n---\nservices:\n  b:\n    build: .\n", "more than one YAML document"},
+		{"empty second document", "services:\n  a:\n    image: " + pinned + "\n---\n", "more than one YAML document"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			err := checkComposeImages([]byte(tc.yaml))
@@ -397,7 +401,15 @@ func TestComposeManagerDeploymentsRules(t *testing.T) {
 		{"up without hash", []ComposeManagerAction{{Action: "compose_up", Commit: commit, File: "a"}, started}, "file_sha256"},
 		{"uppercase hash", []ComposeManagerAction{{Action: "compose_up", Commit: commit, File: "a", FileSHA256: strings.ToUpper(sha)}, started}, "file_sha256"},
 		{"tag as commit", []ComposeManagerAction{{Action: "compose_up", Commit: "v0.0.620", File: "a", FileSHA256: sha}, started}, "commit"},
-		{"no file", []ComposeManagerAction{{Action: "compose_up", Commit: commit, FileSHA256: sha}, started}, "no file"},
+		{"no file", []ComposeManagerAction{{Action: "compose_up", Commit: commit, FileSHA256: sha}, started}, "file"},
+		{"parent element", []ComposeManagerAction{{Action: "compose_up", Commit: commit, File: "prod/../a.yaml", FileSHA256: sha}, started}, "file"},
+		{"dot element", []ComposeManagerAction{{Action: "compose_up", Commit: commit, File: "./a.yaml", FileSHA256: sha}, started}, "file"},
+		{"absolute", []ComposeManagerAction{{Action: "compose_up", Commit: commit, File: "/a.yaml", FileSHA256: sha}, started}, "file"},
+		{"empty element", []ComposeManagerAction{{Action: "compose_up", Commit: commit, File: "prod//a.yaml", FileSHA256: sha}, started}, "file"},
+		{"query", []ComposeManagerAction{{Action: "compose_up", Commit: commit, File: "a.yaml?x=1", FileSHA256: sha}, started}, "file"},
+		{"fragment", []ComposeManagerAction{{Action: "compose_up", Commit: commit, File: "a.yaml#x", FileSHA256: sha}, started}, "file"},
+		{"encoded parent", []ComposeManagerAction{{Action: "compose_up", Commit: commit, File: "%2e%2e/a.yaml", FileSHA256: sha}, started}, "file"},
+		{"backslash", []ComposeManagerAction{{Action: "compose_up", Commit: commit, File: "..\\a.yaml", FileSHA256: sha}, started}, "file"},
 		{"image by tag", []ComposeManagerAction{{Action: "compose_manager_started", Image: "nearaidev/compose-manager:latest"}}, "not nearaidev/compose-manager pinned by digest"},
 		{"foreign compose-manager", []ComposeManagerAction{{Action: "compose_manager_started", Image: "attacker/compose-manager@sha256:" + sha}}, "not nearaidev/compose-manager"},
 	} {
@@ -512,5 +524,88 @@ func TestComposeSourcesConcurrentCheck(t *testing.T) {
 	srv.Close()
 	if err := sources.Check(t.Context(), deps); err != nil {
 		t.Fatalf("accepted files fetched again: %v", err)
+	}
+}
+
+// TestComposeManagerDeploymentsLimit refuses a log that names more distinct
+// files than maxComposeDeployments, before any fetch.
+func TestComposeManagerDeploymentsLimit(t *testing.T) {
+	sha := strings.Repeat("ab", 32)
+	actions := make([]ComposeManagerAction, 0, maxComposeDeployments+2)
+	actions = append(actions, ComposeManagerAction{Action: "compose_manager_started", Image: "nearaidev/compose-manager@sha256:" + sha})
+	for i := range maxComposeDeployments + 1 {
+		actions = append(actions, ComposeManagerAction{Action: "compose_up", Commit: strings.Repeat("c", 40), File: fmt.Sprintf("prod/%d.yaml", i), FileSHA256: sha})
+	}
+	if _, _, err := ComposeManagerDeployments(actions[:maxComposeDeployments+1]); err != nil {
+		t.Fatalf("%d files: %v", maxComposeDeployments, err)
+	}
+	if _, _, err := ComposeManagerDeployments(actions); err == nil || !strings.Contains(err.Error(), "more than") {
+		t.Fatalf("err = %v, want more than %d", err, maxComposeDeployments)
+	}
+}
+
+// TestComposeManagerRecordedFileNames accepts every file name of the
+// recorded logs.
+func TestComposeManagerRecordedFileNames(t *testing.T) {
+	f, _ := loadComposeManagerFixture(t)
+	for _, inst := range f.Instances {
+		_, actions, _, err := parseComposeManager(inst.ComposeManager)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, a := range actions {
+			if a.File != "" {
+				if err := checkComposeFileName(a.File); err != nil {
+					t.Errorf("%s: %v", a.File, err)
+				}
+			}
+		}
+	}
+}
+
+// TestComposeSourcesDeadline stops a fetch that does not answer at the
+// deadline of Check, although the caller's context has none.
+func TestComposeSourcesDeadline(t *testing.T) {
+	release := make(chan struct{})
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case <-r.Context().Done():
+		case <-release:
+		}
+	}))
+	t.Cleanup(srv.Close)
+	t.Cleanup(func() { close(release) })
+	sources := newComposeSources(srv.URL, srv.Client(), false)
+	sources.timeout = 100 * time.Millisecond
+	d := ComposeDeployment{strings.Repeat("c", 40), "a.yaml", strings.Repeat("ab", 32)}
+	start := time.Now()
+	err := sources.Check(context.Background(), []ComposeDeployment{d})
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("err = %v, want deadline exceeded", err)
+	}
+	if time.Since(start) > 10*time.Second {
+		t.Fatalf("Check took %v", time.Since(start))
+	}
+}
+
+// TestComposeSourcesCacheLimit keeps at most maxAccepted files.
+func TestComposeSourcesCacheLimit(t *testing.T) {
+	srv := serveComposeFiles(t, nil)
+	sources := onlineSources(srv)
+	sources.maxAccepted = 2
+	_, cm, _ := passingInstance(t)
+	_, actions, _, err := parseComposeManager(cm)
+	if err != nil {
+		t.Fatal(err)
+	}
+	deps, _, err := ComposeManagerDeployments(actions)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := sources.Check(t.Context(), deps); err != nil {
+		t.Fatal(err)
+	}
+	if n := len(sources.accepted); n > 2 {
+		t.Fatalf("%d accepted files, more than 2", n)
 	}
 }

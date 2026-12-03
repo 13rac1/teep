@@ -14,7 +14,9 @@ import (
 	"net/http"
 	"regexp"
 	"slices"
+	"strings"
 	"sync"
+	"time"
 
 	"go.yaml.in/yaml/v3"
 
@@ -232,6 +234,18 @@ const rawGitHubURL = "https://raw.githubusercontent.com"
 // maxComposeFileBytes bounds one fetched compose file.
 const maxComposeFileBytes = 4 << 20
 
+// maxComposeDeployments bounds the distinct files of one action log, each
+// one fetch. Instance 7bb9af0a in testdata/near_compose_manager.json names
+// 22.
+const maxComposeDeployments = 128
+
+// composeCheckTimeout bounds one ComposeSources.Check, inside the longer
+// deadline of the verification that calls it.
+const composeCheckTimeout = 30 * time.Second
+
+// maxAcceptedComposeFiles bounds the files that one ComposeSources keeps.
+const maxAcceptedComposeFiles = 4096
+
 // composeManagerImageRE matches the compose-manager image the measured
 // launcher may run: its repository, pinned by digest.
 var composeManagerImageRE = regexp.MustCompile(`^nearaidev/compose-manager@sha256:[0-9a-f]{64}$`)
@@ -243,7 +257,21 @@ var composeImageRE = regexp.MustCompile(`^[^\s$@]+@sha256:[0-9a-f]{64}$`)
 var (
 	hex40RE = regexp.MustCompile(`^[0-9a-f]{40}$`)
 	hex64RE = regexp.MustCompile(`^[0-9a-f]{64}$`)
+	// pathElementRE matches one element of a file path that goes into the
+	// URL unchanged: no "/", "%", "?", "#" or "\\".
+	pathElementRE = regexp.MustCompile(`^[A-Za-z0-9._-]+$`)
 )
+
+// checkComposeFileName requires file to be a relative path of plain
+// elements, none of them "." or "..".
+func checkComposeFileName(file string) error {
+	for elem := range strings.SplitSeq(file, "/") {
+		if !pathElementRE.MatchString(elem) || elem == "." || elem == ".." {
+			return fmt.Errorf("file %q is not a relative path of plain elements", file)
+		}
+	}
+	return nil
+}
 
 // ComposeDeployment is a compose file that the action log stages or brings up.
 type ComposeDeployment struct {
@@ -272,11 +300,14 @@ func ComposeManagerDeployments(actions []ComposeManagerAction) (deps []ComposeDe
 			if !hex64RE.MatchString(a.FileSHA256) {
 				return nil, nil, fmt.Errorf("actions[%d] %s: file_sha256 %q is not 32 bytes of lowercase hex", i, a.Action, a.FileSHA256)
 			}
-			if a.File == "" {
-				return nil, nil, fmt.Errorf("actions[%d] %s: no file", i, a.Action)
+			if err := checkComposeFileName(a.File); err != nil {
+				return nil, nil, fmt.Errorf("actions[%d] %s: %w", i, a.Action, err)
 			}
 			d := ComposeDeployment{a.Commit, a.File, a.FileSHA256}
 			if !slices.Contains(deps, d) {
+				if len(deps) == maxComposeDeployments {
+					return nil, nil, fmt.Errorf("the action log names more than %d compose files", maxComposeDeployments)
+				}
 				deps = append(deps, d)
 			}
 		case "compose_manager_started":
@@ -301,14 +332,16 @@ func ComposeManagerDeployments(actions []ComposeManagerAction) (deps []ComposeDe
 }
 
 // ComposeSources checks compose files of ComposeFilesRepo against the rule
-// and keeps the files that pass for its lifetime. Content at a commit does
-// not change. It is safe for concurrent use.
+// and keeps up to maxAccepted files that pass. Content at a commit does not
+// change. It is safe for concurrent use.
 type ComposeSources struct {
-	baseURL  string
-	client   *http.Client
-	offline  bool
-	mu       sync.Mutex
-	accepted map[ComposeDeployment]struct{}
+	baseURL     string
+	client      *http.Client
+	offline     bool
+	timeout     time.Duration
+	maxAccepted int
+	mu          sync.Mutex
+	accepted    map[ComposeDeployment]struct{}
 }
 
 // NewComposeSources returns a ComposeSources that fetches files from
@@ -318,15 +351,19 @@ func NewComposeSources(client *http.Client, offline bool) *ComposeSources {
 }
 
 func newComposeSources(baseURL string, client *http.Client, offline bool) *ComposeSources {
-	return &ComposeSources{baseURL: baseURL, client: client, offline: offline, accepted: make(map[ComposeDeployment]struct{})}
+	return &ComposeSources{baseURL: baseURL, client: client, offline: offline, timeout: composeCheckTimeout,
+		maxAccepted: maxAcceptedComposeFiles, accepted: make(map[ComposeDeployment]struct{})}
 }
 
 // Check applies the rule to every deployment, stopping at the first that
 // fails: the file at that commit of ComposeFilesRepo is published and hashes
 // to file_sha256, and every service in it runs an image pinned by digest
 // (checkComposeImages). Offline, or with GitHub unreachable, a deployment not
-// already accepted fails.
+// already accepted fails. Check stops at its own deadline. When the kept
+// files reach maxAccepted, it forgets them all.
 func (c *ComposeSources) Check(ctx context.Context, deps []ComposeDeployment) error {
+	ctx, cancel := context.WithTimeout(ctx, c.timeout)
+	defer cancel()
 	for _, d := range deps {
 		c.mu.Lock()
 		_, ok := c.accepted[d]
@@ -341,6 +378,9 @@ func (c *ComposeSources) Check(ctx context.Context, deps []ComposeDeployment) er
 			return fmt.Errorf("%s at %s: %w", d.File, d.Commit, err)
 		}
 		c.mu.Lock()
+		if len(c.accepted) >= c.maxAccepted {
+			clear(c.accepted)
+		}
 		c.accepted[d] = struct{}{}
 		c.mu.Unlock()
 	}
@@ -382,14 +422,20 @@ func (c *ComposeSources) checkSource(ctx context.Context, d ComposeDeployment) e
 // checkComposeImages requires every service of a compose file to run an image
 // pinned by digest, so the file names what runs. It refuses a build (the
 // image would be whatever the build produces), extends and include (another
-// file decides), and interpolation in an image (unlogged env decides).
+// file decides), interpolation in an image (unlogged env decides), and a
+// second YAML document, which yaml.Unmarshal would not read.
 func checkComposeImages(data []byte) error {
 	var doc struct {
 		Include  any                       `yaml:"include"`
 		Services map[string]map[string]any `yaml:"services"`
 	}
-	if err := yaml.Unmarshal(data, &doc); err != nil {
+	dec := yaml.NewDecoder(bytes.NewReader(data))
+	if err := dec.Decode(&doc); err != nil {
 		return fmt.Errorf("compose file: %w", err)
+	}
+	var next yaml.Node
+	if err := dec.Decode(&next); !errors.Is(err, io.EOF) {
+		return errors.New("compose file has more than one YAML document")
 	}
 	if doc.Include != nil {
 		return errors.New("compose file uses include")

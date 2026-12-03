@@ -164,7 +164,10 @@ action log and a second TDX quote, whose REPORTDATA is
   nearai/compose-manager workflows. `compose_down`, `docker_restart`,
   `docker_clean`, `docker_evict`, `launcher_restart`, `dstack_agent_*`,
   `kernel_algif_blacklist_*` and `env_override_set`/`unset` start nothing;
-  any other action fails.
+  any other action fails. A `file` must be a relative path of plain elements
+  (letters, digits, `.`, `_`, `-`; no `.` or `..` element), a log may name at
+  most 128 distinct files, and a compose file must hold exactly one YAML
+  document.
 
 `compose_manager_quote` and `compose_manager_tcb` are enforced.
 `compose_manager_actions` is reported and is in the default `allow_fail` list
@@ -172,8 +175,10 @@ of `neardirect` and `nearcloud`, because most recorded logs fail it; see
 [NEAR compose-manager deployments](../../attestation_gaps/near_compose_manager.md).
 A configured `allow_fail` list without it enforces it. The rule has no list to maintain: a NEAR release at
 any public commit that pins its images passes as soon as it is deployed. An
-accepted file is not fetched again by the same proxy or `teep verify` run;
-offline, or with GitHub unreachable, a file not yet accepted fails, and
+accepted file is not fetched again by the same proxy or `teep verify` run,
+which keeps up to 4,096 accepted files and then forgets them all. The fetches
+of one report stop after 30 seconds. Offline, or with GitHub unreachable, a
+file not yet accepted fails, and
 `--offline` allows the factor to fail. The check covers every deployment
 the log reports, not only the one running: compose-manager runs every file
 under one Compose project by default, the log does not record the project,
