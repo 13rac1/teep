@@ -708,11 +708,16 @@ var TinfoilCloudDefaultAllowFail = []string{
 // per-model enclave exposes the hardware platform measurements (MRTD + RTMR0
 // for TDX) that must match the Sigstore-signed platform release in
 // tinfoilsh/cvmimage, and the cloud router exposes none.
+// nvidia_nonce_client_bound and nvidia_nras_verified were inapplicable to
+// Tinfoil before teep read the GPU evidence of an enclave. They are allowed
+// to fail until a separate change enforces them.
 var TinfoilDirectDefaultAllowFail = []string{
 	FactorCPUIDRegistry,
 	FactorIntelPCSCollateral,
 	FactorNVSwitchBinding,
 	FactorComponentRecognition,
+	FactorNvidiaClientNonce,
+	FactorNvidiaNRAS,
 }
 
 // VeniceACIDefaultAllowFail is the default allow_fail list for the ACI/1
