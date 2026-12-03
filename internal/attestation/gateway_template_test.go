@@ -322,7 +322,7 @@ func TestGatewayComposeTemplateRefusals(t *testing.T) {
 		})
 	}
 
-	// The 21 Oct compose allowed DSTACK_ROOT_PUBLIC_KEY; today's table refuses it.
+	// The 22 Oct compose allowed DSTACK_ROOT_PUBLIC_KEY; today's table refuses it.
 	g := newFakeGitHub(t, []string{now.Commit}).sources(time.Now)
 	got := evalGatewayComposeBinding(gatewayInput(t, g, &rels[5], gatewayRulePolicy(t, []string{gatewayTemplateNow}, rels)))[0]
 	if got.Status != Fail || !strings.Contains(got.Detail, "gateway_compose_template_allow") {

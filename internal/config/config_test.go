@@ -1673,6 +1673,42 @@ func TestLoadTOMLGatewayComposeTemplateHalfSet(t *testing.T) {
 	}
 }
 
+// The gateway compose keys merge as one: a provider layer that sets only
+// gateway_compose_hash_allow replaces the template rule of the global layer,
+// and a provider layer without them keeps it.
+func TestMergedGatewayComposeKeysReplaceAsOne(t *testing.T) {
+	hash := strings.Repeat("ab", 32)
+	toml := `
+[policy]
+gateway_compose_template_allow = ["` + strings.Repeat("cd", 32) + `"]
+gateway_launcher_digest_allow = ["` + strings.Repeat("ef", 32) + `"]
+gateway_min_commit = "` + strings.Repeat("e", 40) + `"
+
+[providers.phalacloud]
+base_url = "https://example.com"
+
+[providers.phalacloud.policy]
+gateway_compose_hash_allow = ["` + hash + `"]
+
+[providers.venice]
+base_url = "https://example.com"
+`
+	path := writeConfigFile(t, toml, 0o600)
+	setenv(t, "TEEP_CONFIG", path)
+	cfg, err := Load()
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	phala := MergedGatewayMeasurementPolicy("phalacloud", cfg, attestation.MeasurementPolicy{})
+	if !phala.HasComposeHashPolicy() || phala.HasComposeTemplatePolicy() || phala.Compose.MinCommit != "" || len(phala.Compose.LauncherDigestAllow) != 0 {
+		t.Errorf("phalacloud: %+v, want only the hash list of the provider layer", phala.Compose)
+	}
+	venice := MergedGatewayMeasurementPolicy("venice", cfg, attestation.MeasurementPolicy{})
+	if venice.HasComposeHashPolicy() || !venice.HasComposeTemplatePolicy() || venice.Compose.MinCommit == "" {
+		t.Errorf("venice: %+v, want the rule of the global layer", venice.Compose)
+	}
+}
+
 func TestLoadTOMLGatewayMinCommitInvalid(t *testing.T) {
 	for _, commit := range []string{strings.Repeat("E", 40), strings.Repeat("e", 39), strings.Repeat("e", 64), "HEAD"} {
 		path := writeConfigFile(t, `[policy]
