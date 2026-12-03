@@ -64,8 +64,9 @@ type ComposeManagerResult struct {
 	Err error
 	// Quote is the verification of the compose-manager quote.
 	Quote *TDXVerifyResult
-	// TDErr is set when the quote is not from the TD of the instance quote.
-	TDErr error
+	// MeasurementErr is set when the instance quote is not verified, or when
+	// a TD measurement of the quote differs from the instance quote.
+	MeasurementErr error
 	// BindErr is set when REPORTDATA is not sha256(actions) || nonce.
 	BindErr error
 	// Actions is the action log that the quote binds when BindErr is nil.
@@ -79,10 +80,12 @@ type ComposeManagerResult struct {
 }
 
 // VerifyComposeManager verifies the compose_manager_attestation of a NEAR
-// model entry: the quote with verify, the same TD as instance (the verified
-// quote of the entry), and REPORTDATA = sha256(canonical actions) || nonce.
-// When those hold, it checks what the log runs against the rule of
-// sources. It returns nil for every other backend format.
+// model entry: the quote with verify, the measurements of instance (the
+// verified quote of the entry), and REPORTDATA = sha256(canonical actions)
+// || nonce. Only when composeManagerQuoteErr finds no failure does it check
+// what the log runs against the rule of sources, so an unverified log
+// causes no request to GitHub. It returns nil for every other backend
+// format.
 func VerifyComposeManager(ctx context.Context, raw *RawAttestation, instance *TDXVerifyResult, nonce Nonce, verify TDXVerifier, sources *ComposeSources) *ComposeManagerResult {
 	if raw.BackendFormat != FormatNear {
 		return nil
@@ -95,13 +98,13 @@ func VerifyComposeManager(ctx context.Context, raw *RawAttestation, instance *TD
 	if r.Quote.ParseErr != nil {
 		return r
 	}
-	r.TDErr = sameTD(instance, r.Quote)
+	r.MeasurementErr = sameMeasurements(instance, r.Quote)
 	want := append(digest[:], nonce[:]...)
 	if subtle.ConstantTimeCompare(r.Quote.ReportData[:], want) != 1 {
 		r.BindErr = fmt.Errorf("REPORTDATA %s is not sha256(actions) %s || nonce %s",
 			hex.EncodeToString(r.Quote.ReportData[:]), hex.EncodeToString(digest[:]), nonce.Hex())
 	}
-	if r.TDErr != nil || r.BindErr != nil {
+	if composeManagerQuoteErr(r) != nil {
 		return r
 	}
 	r.Deployments, r.Images, r.SourceErr = ComposeManagerDeployments(actions)
@@ -173,12 +176,23 @@ func canonicalJSON(data []byte) ([]byte, error) {
 	return bytes.TrimSuffix(buf.Bytes(), []byte("\n")), nil
 }
 
-// sameTD returns an error unless cm has every TD measurement of instance:
-// MRTD, MRSEAM, MRCONFIGID, MROWNER, MROWNERCONFIG and RTMR0-3. RTMR3
-// carries the instance-id event, so it separates two instances of one image.
-func sameTD(instance, cm *TDXVerifyResult) error {
-	if instance == nil || instance.ParseErr != nil {
+// sameMeasurements returns an error unless instance is a verified quote and
+// cm has every TD measurement and attribute of it: MRTD, MRSEAM,
+// MRSIGNERSEAM, MRCONFIGID, MROWNER, MROWNERCONFIG, RTMR0-3,
+// TD_ATTRIBUTES, XFAM and TEE_TCB_SVN. RTMR3 carries the instance-id event,
+// so it separates two instances of one image. Equal measurements do not
+// prove one TD: dstack derives the instance id from a seed that the host
+// supplies.
+func sameMeasurements(instance, cm *TDXVerifyResult) error {
+	switch {
+	case instance == nil || instance.ParseErr != nil:
 		return errors.New("the instance quote did not parse")
+	case instance.CertChainErr != nil:
+		return fmt.Errorf("the instance quote certificate chain: %w", instance.CertChainErr)
+	case instance.SignatureErr != nil:
+		return fmt.Errorf("the instance quote signature: %w", instance.SignatureErr)
+	case instance.DebugEnabled:
+		return errors.New("the instance quote has the TD debug bit set")
 	}
 	fields := []struct {
 		name string
@@ -186,9 +200,13 @@ func sameTD(instance, cm *TDXVerifyResult) error {
 	}{
 		{"MRTD", instance.MRTD, cm.MRTD},
 		{"MRSEAM", instance.MRSeam, cm.MRSeam},
+		{"MRSIGNERSEAM", instance.MRSignerSeam, cm.MRSignerSeam},
 		{"MRCONFIGID", instance.MRConfigID, cm.MRConfigID},
 		{"MROWNER", instance.MROwner, cm.MROwner},
 		{"MROWNERCONFIG", instance.MROwnerConfig, cm.MROwnerConfig},
+		{"TD_ATTRIBUTES", instance.TDAttributes, cm.TDAttributes},
+		{"XFAM", instance.XFAM, cm.XFAM},
+		{"TEE_TCB_SVN", instance.TeeTCBSVN, cm.TeeTCBSVN},
 	}
 	for i := range instance.RTMRs {
 		fields = append(fields, struct {

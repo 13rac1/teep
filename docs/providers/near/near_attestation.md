@@ -140,16 +140,18 @@ the inference proxy (which holds the model key and decrypts E2EE) and the
 model server from files of `nearai/cvm-compose-files`, after boot, so neither
 is in RTMR3 or MRConfigID. Their only record is the
 `compose_manager_attestation` member of each model entry: compose-manager's
-action log and a second TDX quote from the same TD, whose REPORTDATA is
+action log and a second TDX quote, whose REPORTDATA is
 `sha256(canonical actions) ‖ client nonce` (`canonicalize_actions` and
 `attestation_binding` in nearai/compose-manager `src/main.rs`).
 
 - `compose_manager_quote` verifies that quote (Intel chain, signature, debug
-  off), requires MRTD, MRSEAM, MRCONFIGID, MROWNER, MROWNERCONFIG and RTMR0-3
-  to equal the instance quote, and recomputes REPORTDATA from the served
-  action list (JSON, keys sorted, no whitespace) and teep's nonce. RTMR3
-  carries the instance-id event, so the quote of another instance of the
-  same model fails.
+  off), requires the instance quote to pass the same three checks, requires
+  MRTD, MRSEAM, MRSIGNERSEAM, MRCONFIGID, MROWNER, MROWNERCONFIG, RTMR0-3,
+  TD_ATTRIBUTES, XFAM and TEE_TCB_SVN to equal the instance quote, and
+  recomputes REPORTDATA from the served action list (JSON, keys sorted, no
+  whitespace) and teep's nonce. RTMR3 carries the instance-id event, so the
+  quote of another instance with a different instance id fails. teep
+  requests no compose file before these checks pass.
 - `compose_manager_tcb` checks its Intel PCS collateral; TCB must be UpToDate.
 - `compose_manager_actions` reads the bound log and applies a rule to what it
   runs. Each `compose_up` or `compose_stage` names a file at a commit: the
@@ -177,9 +179,6 @@ the log reports, not only the one running: compose-manager runs every file
 under one Compose project by default, the log does not record the project,
 and anything it started in the TD had Docker access. Limits:
 
-- The log is compose-manager's own claim. It is as good as the
-  compose-manager images, which have `docker.sock`, `dstack.sock` and
-  `pid: host`.
 - compose-manager prunes entries older than seven days unless they anchor a
   deployed record, so a log does not show everything the TD ever ran.
 - Env values are not logged: neither a `compose_up` request's `env` nor
@@ -191,6 +190,11 @@ and anything it started in the TD had Docker access. Limits:
   the TD. NEAR also exposes it to its privileged inference proxies and,
   through a GetQuote-only filter, to a third-party container; any of them can
   produce a log and a quote that bind as above.
+- Equal measurements do not prove that the two quotes come from one TD. dstack
+  derives the instance id in RTMR3 from `instance_id_seed`, which the host
+  supplies in `.instance_info` when the CVM has a key provider
+  (`dstack-util/src/system_setup.rs`). A host that gives two TDs of one
+  compose the same seed gives them equal measurements.
 
 ## Supply chain: image index and platform manifest
 

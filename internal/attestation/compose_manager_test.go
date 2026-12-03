@@ -4,6 +4,7 @@ import (
 	"compress/gzip"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"maps"
@@ -12,6 +13,7 @@ import (
 	"os"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -55,9 +57,16 @@ type composeFilesFixture struct {
 	Files map[string]string `json:"files"`
 }
 
+// composeFilesServer is a TLS test server of GitHub's raw files that counts
+// the requests it receives.
+type composeFilesServer struct {
+	*httptest.Server
+	requests atomic.Int32
+}
+
 // serveComposeFiles serves GitHub's raw files from the fixture, edited by
 // edit, and returns the server.
-func serveComposeFiles(t *testing.T, edit func(*composeFilesFixture)) *httptest.Server {
+func serveComposeFiles(t *testing.T, edit func(*composeFilesFixture)) *composeFilesServer {
 	t.Helper()
 	f, err := os.Open("testdata/near_compose_files.json.gz")
 	if err != nil {
@@ -75,7 +84,9 @@ func serveComposeFiles(t *testing.T, edit func(*composeFilesFixture)) *httptest.
 	if edit != nil {
 		edit(&fx)
 	}
-	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := &composeFilesServer{}
+	srv.Server = httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		srv.requests.Add(1)
 		body, ok := fx.Files[strings.TrimPrefix(r.URL.Path, "/"+ComposeFilesRepo+"/")]
 		if !ok {
 			http.NotFound(w, r)
@@ -88,7 +99,7 @@ func serveComposeFiles(t *testing.T, edit func(*composeFilesFixture)) *httptest.
 }
 
 // onlineSources returns a ComposeSources that fetches from srv.
-func onlineSources(srv *httptest.Server) *ComposeSources {
+func onlineSources(srv *composeFilesServer) *ComposeSources {
 	return newComposeSources(srv.URL, srv.Client(), false)
 }
 
@@ -196,8 +207,92 @@ func TestComposeManagerOtherInstance(t *testing.T) {
 	f, nonce := loadComposeManagerFixture(t)
 	a, b := f.Instances[0], f.Instances[1]
 	factors := cmReport(t, nil, a.IntelQuote, b.ComposeManager, nonce)
-	wantStatus(t, factors, FactorCMQuote, Fail, "not from the instance TD")
+	wantStatus(t, factors, FactorCMQuote, Fail, "MRCONFIGID differs from the instance quote")
 	wantStatus(t, factors, FactorCMActions, Fail, "not bound")
+}
+
+// TestComposeManagerQuoteCheckedBeforeFetch gives the passing instance a
+// compose-manager quote or an instance quote that fails one check. The
+// factors fail, and GitHub receives no request for the files that the
+// unverified log names.
+func TestComposeManagerQuoteCheckedBeforeFetch(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		instance bool
+		edit     func(*TDXVerifyResult)
+		want     string
+	}{
+		{"chain", false, func(r *TDXVerifyResult) { r.CertChainErr = errors.New("bad chain") }, "certificate chain"},
+		{"signature", false, func(r *TDXVerifyResult) { r.SignatureErr = errors.New("bad signature") }, "signature"},
+		{"debug", false, func(r *TDXVerifyResult) { r.DebugEnabled = true }, "debug"},
+		{"instance chain", true, func(r *TDXVerifyResult) { r.CertChainErr = errors.New("bad chain") }, "instance quote"},
+		{"instance signature", true, func(r *TDXVerifyResult) { r.SignatureErr = errors.New("bad signature") }, "instance quote"},
+		{"instance debug", true, func(r *TDXVerifyResult) { r.DebugEnabled = true }, "instance quote"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := serveComposeFiles(t, nil)
+			quote, cm, nonce := passingInstance(t)
+			instance := offlineVerifier(t.Context(), quote)
+			verify := offlineVerifier
+			if tc.instance {
+				tc.edit(instance)
+			} else {
+				verify = func(ctx context.Context, q string) *TDXVerifyResult {
+					r := offlineVerifier(ctx, q)
+					tc.edit(r)
+					return r
+				}
+			}
+			raw := &RawAttestation{BackendFormat: FormatNear, ComposeManagerAttestation: cm}
+			r := VerifyComposeManager(t.Context(), raw, instance, nonce, verify, onlineSources(srv))
+			in := &ReportInput{Raw: raw, ComposeManager: r}
+			factors := map[string]FactorResult{}
+			for _, eval := range []evaluatorFunc{evalComposeManagerQuote, evalComposeManagerActions} {
+				f := eval(in)[0]
+				factors[f.Name] = f
+			}
+			wantStatus(t, factors, FactorCMQuote, Fail, tc.want)
+			wantStatus(t, factors, FactorCMActions, Fail, "not bound")
+			if n := srv.requests.Load(); n != 0 {
+				t.Fatalf("GitHub received %d requests for an unverified log", n)
+			}
+		})
+	}
+}
+
+// TestComposeManagerSameMeasurements changes each compared measurement of
+// a copy of the instance quote, one at a time.
+func TestComposeManagerSameMeasurements(t *testing.T) {
+	quote, _, _ := passingInstance(t)
+	instance := offlineVerifier(t.Context(), quote)
+	if err := sameMeasurements(instance, instance); err != nil {
+		t.Fatalf("same quote: %v", err)
+	}
+	for name, field := range map[string]func(*TDXVerifyResult) []byte{
+		"MRTD":          func(r *TDXVerifyResult) []byte { return r.MRTD },
+		"MRSEAM":        func(r *TDXVerifyResult) []byte { return r.MRSeam },
+		"MRSIGNERSEAM":  func(r *TDXVerifyResult) []byte { return r.MRSignerSeam },
+		"MRCONFIGID":    func(r *TDXVerifyResult) []byte { return r.MRConfigID },
+		"MROWNER":       func(r *TDXVerifyResult) []byte { return r.MROwner },
+		"MROWNERCONFIG": func(r *TDXVerifyResult) []byte { return r.MROwnerConfig },
+		"TD_ATTRIBUTES": func(r *TDXVerifyResult) []byte { return r.TDAttributes },
+		"XFAM":          func(r *TDXVerifyResult) []byte { return r.XFAM },
+		"TEE_TCB_SVN":   func(r *TDXVerifyResult) []byte { return r.TeeTCBSVN },
+		"RTMR0":         func(r *TDXVerifyResult) []byte { return r.RTMRs[0][:] },
+		"RTMR3":         func(r *TDXVerifyResult) []byte { return r.RTMRs[3][:] },
+	} {
+		t.Run(name, func(t *testing.T) {
+			cm := offlineVerifier(t.Context(), quote)
+			b := field(cm)
+			if len(b) == 0 {
+				t.Fatal("empty measurement")
+			}
+			b[len(b)-1] ^= 1
+			if err := sameMeasurements(instance, cm); err == nil || !strings.HasPrefix(err.Error(), name+" differs") {
+				t.Fatalf("err = %v, want %s differs", err, name)
+			}
+		})
+	}
 }
 
 // passingInstance is the captured instance whose log the rule accepts.

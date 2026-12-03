@@ -501,10 +501,13 @@ var factorRegistry = []factorInfo{
 			"so neither is in RTMR3 or MRConfigID. compose_manager_attestation " +
 			"is a second TDX quote from compose-manager. This factor verifies " +
 			"its Intel certificate chain and signature and the debug bit, " +
-			"requires MRTD, MRSEAM, MRCONFIGID, MROWNER, MROWNERCONFIG and " +
-			"RTMR0-3 to equal the instance quote, and requires REPORTDATA to be " +
-			"sha256(canonical action log) followed by the client nonce. Not " +
-			"applicable to other providers.",
+			"requires the instance quote to pass the same checks, requires " +
+			"MRTD, MRSEAM, MRSIGNERSEAM, MRCONFIGID, MROWNER, MROWNERCONFIG, " +
+			"RTMR0-3, TD_ATTRIBUTES, XFAM and TEE_TCB_SVN to equal the instance " +
+			"quote, and requires REPORTDATA to be sha256(canonical action log) " +
+			"followed by the client nonce. Equal measurements do not prove one " +
+			"TD: dstack derives the instance id in RTMR3 from a seed that the " +
+			"host supplies. Not applicable to other providers.",
 	},
 	{
 		Name:    attestation.FactorCMTCB,
@@ -527,8 +530,10 @@ var factorRegistry = []factorInfo{
 			"(compose_manager_started) must be nearaidev/compose-manager " +
 			"pinned by digest. Unknown actions fail. Needs GitHub; offline, " +
 			"a file not yet accepted fails. Allowed to fail by default for " +
-			"neardirect and nearcloud. The log is compose-manager's own " +
-			"record: it is as good as the compose-manager images.",
+			"neardirect and nearcloud. Other holders of dstack GetQuote in " +
+			"the TD (NEAR's inference proxies, and a third-party container " +
+			"through a GetQuote-only filter) can produce a log and a quote " +
+			"that pass compose_manager_quote.",
 	},
 	// Tier 4: Gateway Attestation (nearcloud only)
 	{

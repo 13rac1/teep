@@ -4308,8 +4308,8 @@ func composeManagerQuoteErr(r *ComposeManagerResult) error {
 		return fmt.Errorf("compose-manager quote signature: %w", q.SignatureErr)
 	case q.DebugEnabled:
 		return errors.New("compose-manager quote has the TD debug bit set")
-	case r.TDErr != nil:
-		return fmt.Errorf("compose-manager quote is not from the instance TD: %w", r.TDErr)
+	case r.MeasurementErr != nil:
+		return fmt.Errorf("compose-manager quote does not have the measurements of a verified instance quote: %w", r.MeasurementErr)
 	case r.BindErr != nil:
 		return r.BindErr
 	}
@@ -4318,7 +4318,7 @@ func composeManagerQuoteErr(r *ComposeManagerResult) error {
 
 // evalComposeManagerQuote checks the compose-manager quote of a NEAR model
 // entry: Intel certificate chain and signature, debug off, every TD
-// measurement equal to the instance quote, and REPORTDATA equal to
+// measurement equal to the verified instance quote, and REPORTDATA equal to
 // sha256(canonical action log) || client nonce.
 func evalComposeManagerQuote(in *ReportInput) []FactorResult {
 	if f := composeManagerPending(in, FactorCMQuote); f != nil {
@@ -4328,7 +4328,7 @@ func evalComposeManagerQuote(in *ReportInput) []FactorResult {
 		return factor(TierSupplyChain, FactorCMQuote, Fail, err.Error())
 	}
 	return factor(TierSupplyChain, FactorCMQuote, Pass, fmt.Sprintf(
-		"compose-manager quote: Intel chain and signature valid, debug off, same TD as the instance quote (MRTD, MRSEAM, MRCONFIGID, MROWNER, MROWNERCONFIG, RTMR0-3), REPORTDATA = sha256(%d actions) || client nonce",
+		"compose-manager quote: Intel chain and signature valid, debug off, same measurements as the verified instance quote (MRTD, MRSEAM, MRSIGNERSEAM, MRCONFIGID, MROWNER, MROWNERCONFIG, RTMR0-3, TD_ATTRIBUTES, XFAM, TEE_TCB_SVN), REPORTDATA = sha256(%d actions) || client nonce",
 		len(in.ComposeManager.Actions)))
 }
 
