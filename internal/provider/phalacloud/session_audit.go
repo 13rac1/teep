@@ -183,13 +183,24 @@ func checkModelCVMIntegrity(raw *attestation.RawAttestation, tdx *attestation.TD
 			return fmt.Errorf("event log does not reproduce RTMR%d of the quote", i)
 		}
 	}
-	if len(tdx.MRConfigID) > 0 && tdx.MRConfigID[0] == 3 {
-		err = attestation.VerifyComposeBindingV3(raw.AppCompose, raw.EventLog, true, tdx.MRConfigID)
-	} else {
-		err = attestation.VerifyComposeBinding(raw.AppCompose, tdx.MRConfigID)
-	}
-	if err != nil {
+	if err := checkModelCVMComposeBinding(raw, tdx.MRConfigID); err != nil {
 		return fmt.Errorf("compose binding: %w", err)
 	}
 	return nil
+}
+
+// checkModelCVMComposeBinding verifies an MRConfigID of version 1 or 3 and
+// refuses every other version. The dstack guest also accepts version 2 and
+// an MRConfigID of zero bytes, which bind no compose that teep can check.
+func checkModelCVMComposeBinding(raw *attestation.RawAttestation, mrConfigID []byte) error {
+	if len(mrConfigID) == 0 {
+		return errors.New("MRConfigID is empty")
+	}
+	switch mrConfigID[0] {
+	case 1:
+		return attestation.VerifyComposeBinding(raw.AppCompose, mrConfigID)
+	case 3:
+		return attestation.VerifyComposeBindingV3(raw.AppCompose, raw.EventLog, true, mrConfigID)
+	}
+	return fmt.Errorf("MRConfigID version %d is not supported, only 1 and 3", mrConfigID[0])
 }

@@ -2,7 +2,9 @@ package phalacloud
 
 import (
 	"context"
+	"encoding/hex"
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -116,6 +118,55 @@ func TestComposeBindingV3Refuses(t *testing.T) {
 				t.Fatalf("err = %v, want %q", err, tc.want)
 			}
 		})
+	}
+}
+
+// A refused version 3 binding names the expected and the actual
+// MRConfigID and copies no app_compose or document text into the error.
+func TestComposeBindingV3RefusalIsBounded(t *testing.T) {
+	s := loadSession(t, "session_phala_direct_0_6_3.json", phalaDirect063SessionID)
+	ev, err := sessionEvidenceOf(context.Background(), s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tdx := offlineAuditor(s).TDX(context.Background(), ev.raw.IntelQuote)
+	err = attestation.VerifyComposeBindingV3(ev.raw.AppCompose, ev.raw.EventLog, false, tdx.MRConfigID)
+	if err == nil {
+		t.Fatal("binding without the GPU policy hash passed")
+	}
+	msg := err.Error()
+	if !strings.Contains(msg, "actual="+hex.EncodeToString(tdx.MRConfigID)) || !strings.Contains(msg, "expected=03") {
+		t.Errorf("err = %q, want the expected and actual MRConfigID", msg)
+	}
+	if strings.ContainsAny(msg, "{}\"") {
+		t.Errorf("err copies document text: %q", msg)
+	}
+}
+
+// The model CVM audit verifies an MRConfigID of version 1 or 3 and refuses
+// every other first byte by name, including version 2 and a value of zero
+// bytes, which the dstack guest accepts.
+func TestModelCVMComposeBindingRefusesVersion(t *testing.T) {
+	s := loadSession(t, "session_phala_direct_0_6_3.json", phalaDirect063SessionID)
+	ev, err := sessionEvidenceOf(context.Background(), s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tdx := offlineAuditor(s).TDX(context.Background(), ev.raw.IntelQuote)
+	if err := checkModelCVMComposeBinding(ev.raw, tdx.MRConfigID); err != nil {
+		t.Fatal(err)
+	}
+	if err := checkModelCVMComposeBinding(ev.raw, nil); err == nil || err.Error() != "MRConfigID is empty" {
+		t.Errorf("empty MRConfigID: err = %v", err)
+	}
+	for _, version := range []byte{0, 2, 4, 0xff} {
+		id := slices.Clone(tdx.MRConfigID)
+		id[0] = version
+		err := checkModelCVMComposeBinding(ev.raw, id)
+		want := fmt.Sprintf("MRConfigID version %d is not supported", version)
+		if err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("version %d: err = %v, want %q", version, err, want)
+		}
 	}
 }
 

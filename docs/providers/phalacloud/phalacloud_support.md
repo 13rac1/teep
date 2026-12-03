@@ -138,7 +138,10 @@ one is not pinned:
    log (`attestation.VerifyComposeBindingV3`). app_compose must name
    `key_provider` and give `manifest_version` as a string. dstack also
    reads a compose without `key_provider` (from `kms_enabled`) or with a
-   numeric version; teep refuses those.
+   numeric version; teep refuses those. teep refuses every other
+   MRConfigID version by name, including version 2 and an MRConfigID of
+   zero bytes, which the dstack guest accepts. A refusal names the expected
+   and the actual MRConfigID.
 
 The parts of a session's evidence must have exactly the members that teep
 reads. For a Chutes bundle these include the newer members of the Chutes
@@ -513,7 +516,8 @@ stream failed.
   [pin tests](../../../internal/provider/aci/pin_test.go).
 - `TestSessionAuditPhalaModelCVM`, `TestSessionAuditPhalaModelCVMDstack063`,
   `TestDstack06MRTDOnlyInModelCVMPolicy`,
-  `TestComposeBindingV3Refuses`, `TestSessionAuditChutes` and
+  `TestComposeBindingV3Refuses`, `TestComposeBindingV3RefusalIsBounded`,
+  `TestModelCVMComposeBindingRefusesVersion`, `TestSessionAuditChutes` and
   `TestSessionAuditRefuses` in
   [session audit tests](../../../internal/provider/phalacloud/session_audit_test.go);
   `TestFetchSessionsSelectsBoundedBundles` and `TestSelectBundles` in

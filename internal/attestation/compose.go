@@ -344,7 +344,7 @@ func VerifyComposeBindingV3(appCompose string, events []EventLogEntry, gpu bool,
 	expected[0] = 3
 	copy(expected[1:], digest[:])
 	if subtle.ConstantTimeCompare(mrConfigID, expected) != 1 {
-		return fmt.Errorf("MRConfigID %s does not bind the MrConfigV3 document %s", hex.EncodeToString(mrConfigID), document)
+		return fmt.Errorf("MRConfigID does not bind the MrConfigV3 document (expected=%s, actual=%s)", hex.EncodeToString(expected), hex.EncodeToString(mrConfigID))
 	}
 	return checkAppComposeObject(appCompose)
 }
