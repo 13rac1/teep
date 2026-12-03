@@ -522,11 +522,15 @@ var factorRegistry = []factorInfo{
 		Summary: "compose-manager deployments follow the rule",
 		Description: "NEAR-specific. Reads the action log that " +
 			"compose_manager_quote binds. Every compose file that the log " +
-			"stages or brings up (compose_stage, compose_up) must be published " +
-			"at its commit of nearai/cvm-compose-files (any branch), hash " +
-			"to its logged file_sha256 there, and run every service from an " +
-			"image pinned by digest, with no build, extends, include or " +
-			"interpolated image. Every compose-manager it records starting " +
+			"stages or brings up (compose_stage, compose_up) must be served by " +
+			"raw.githubusercontent.com at its commit under " +
+			"nearai/cvm-compose-files, hash to its logged file_sha256 there, " +
+			"and run every service from an image pinned by digest, with no " +
+			"build, extends, include or interpolated image. GitHub also serves " +
+			"a fork's commit under that path, so a pass does not show that " +
+			"NEAR published the file. The rule does not read command, " +
+			"entrypoint, volumes, privileged, a docker.sock mount or the image " +
+			"repository. Every compose-manager it records starting " +
 			"(compose_manager_started) must be nearaidev/compose-manager " +
 			"pinned by digest. Unknown actions fail. Needs GitHub; offline, " +
 			"a file not yet accepted fails. Allowed to fail by default for " +

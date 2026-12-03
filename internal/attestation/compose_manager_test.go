@@ -146,7 +146,7 @@ func editActions(t *testing.T, cm []byte, edit func(map[string]any)) []byte {
 }
 
 // TestComposeManagerCapturedInstances applies the rule to both instances of
-// the captured response. Instance fccd496a deployed only published files that
+// the captured response. Instance fccd496a deployed only served files that
 // pin every image; instance 7bb9af0a still reports a GLM deployment of
 // 5 Sep whose file builds its server image in the CVM.
 func TestComposeManagerCapturedInstances(t *testing.T) {
@@ -158,7 +158,7 @@ func TestComposeManagerCapturedInstances(t *testing.T) {
 			wantStatus(t, factors, FactorCMQuote, Pass, "REPORTDATA = sha256(")
 			wantStatus(t, factors, FactorCMTCB, Skip, "offline")
 			if strings.HasPrefix(inst.InstanceID, "fccd496a") {
-				wantStatus(t, factors, FactorCMActions, Pass, "7 compose files, each published at its commit of nearai/cvm-compose-files")
+				wantStatus(t, factors, FactorCMActions, Pass, "7 compose files, each served by GitHub at its commit under nearai/cvm-compose-files")
 			} else {
 				wantStatus(t, factors, FactorCMActions, Fail, "prod/GLM-5.3-Flash-SGL-TP4.yaml at 3e3fa7cb0a55")
 				wantStatus(t, factors, FactorCMActions, Fail, "uses build")
@@ -323,7 +323,7 @@ func TestComposeManagerRuleRefusals(t *testing.T) {
 		{"file not published", func(fx *composeFilesFixture) { delete(fx.Files, file) }, "HTTP 404"},
 		{"foreign image", func(fx *composeFilesFixture) {
 			fx.Files[file] = strings.Replace(fx.Files[file], proxy, "attacker/proxy@sha256:"+strings.Repeat("0", 64), 1)
-		}, "published file hashes to"},
+		}, "served file hashes to"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			quote, cm, nonce := passingInstance(t)
@@ -452,6 +452,7 @@ func TestComposeManagerEvidenceParse(t *testing.T) {
 		{"unknown action member", evidence(`[{"timestamp":"t","action":"compose_down","env":"x"}]`, ""), "unknown members"},
 		{"unknown member", evidence(`[]`, `,"extra":1`), "unknown members"},
 		{"duplicate member", evidence(`[{"timestamp":"t","action":"compose_down","action":"compose_up"}]`, ""), "duplicate"},
+		{"invalid UTF-8", evidence("[{\"timestamp\":\"t\xff\",\"action\":\"compose_down\"}]", ""), "UTF-8"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			_, _, _, err := parseComposeManager(tc.data)
@@ -607,5 +608,24 @@ func TestComposeSourcesCacheLimit(t *testing.T) {
 	}
 	if n := len(sources.accepted); n > 2 {
 		t.Fatalf("%d accepted files, more than 2", n)
+	}
+}
+
+// TestComposeManagerRunningImage names the image of the last
+// compose_manager_started entry, after A, B, A.
+func TestComposeManagerRunningImage(t *testing.T) {
+	a := "nearaidev/compose-manager@sha256:" + strings.Repeat("aa", 32)
+	b := "nearaidev/compose-manager@sha256:" + strings.Repeat("bb", 32)
+	actions := []ComposeManagerAction{
+		{Action: "compose_manager_started", Image: a},
+		{Action: "compose_manager_started", Image: b},
+		{Action: "compose_manager_started", Image: a},
+	}
+	_, running, err := ComposeManagerDeployments(actions)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if running != a {
+		t.Fatalf("running = %s, want %s", running, a)
 	}
 }

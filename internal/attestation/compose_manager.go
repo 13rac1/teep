@@ -73,11 +73,12 @@ type ComposeManagerResult struct {
 	BindErr error
 	// Actions is the action log that the quote binds when BindErr is nil.
 	Actions []ComposeManagerAction
-	// Deployments and Images are what the bound log runs, and SourceErr why
-	// they fail the rule of ComposeSources.Check, when the quote binds the log
-	// to the instance and the nonce.
+	// Deployments are the compose files of the bound log, Running is the
+	// image of its last compose_manager_started entry, and SourceErr is why
+	// they fail the rule, when the quote binds the log to the instance and
+	// the nonce.
 	Deployments []ComposeDeployment
-	Images      []string
+	Running     string
 	SourceErr   error
 }
 
@@ -109,7 +110,7 @@ func VerifyComposeManager(ctx context.Context, raw *RawAttestation, instance *TD
 	if composeManagerQuoteErr(r) != nil {
 		return r
 	}
-	r.Deployments, r.Images, r.SourceErr = ComposeManagerDeployments(actions)
+	r.Deployments, r.Running, r.SourceErr = ComposeManagerDeployments(actions)
 	if r.SourceErr == nil {
 		r.SourceErr = sources.Check(ctx, r.Deployments)
 	}
@@ -130,10 +131,14 @@ func parseComposeManager(data []byte) (quote string, actions []ComposeManagerAct
 	if len(unknown) != 0 {
 		return "", nil, digest, fmt.Errorf("compose_manager_attestation has unknown members %v", unknown)
 	}
-	var items []json.RawMessage
-	if err = json.Unmarshal(ev.Actions, &items); err != nil || items == nil {
+	var list struct {
+		Items []json.RawMessage `json:"items"`
+	}
+	wrapped := append(append([]byte(`{"items":`), ev.Actions...), '}')
+	if _, _, err = jsonstrict.Unmarshal(wrapped, &list); err != nil || list.Items == nil {
 		return "", nil, digest, errors.New("compose_manager_attestation.actions: expected an array")
 	}
+	items := list.Items
 	if len(items) > maxComposeManagerActions {
 		return "", nil, digest, fmt.Errorf("compose_manager_attestation.actions: %d entries, more than %d", len(items), maxComposeManagerActions)
 	}
@@ -278,8 +283,9 @@ type ComposeDeployment struct {
 	Commit, File, FileSHA256 string
 }
 
-// ComposeManagerDeployments returns the compose files that the log stages or
-// brings up, and the compose-manager images it records starting. Every
+// ComposeManagerDeployments returns the distinct compose files that the log
+// stages or brings up, and the image of its last compose_manager_started
+// entry. Every
 // action that can run code names what it runs: compose_up and compose_stage
 // (which pulls and builds) a file at a commit, compose_manager_started the
 // image. The other actions compose-manager records start nothing new:
@@ -289,46 +295,44 @@ type ComposeDeployment struct {
 // env_override_set/unset (key names only; see the README on env values). Any
 // other action fails, and a log without a compose_manager_started entry does
 // not attest the running compose-manager.
-func ComposeManagerDeployments(actions []ComposeManagerAction) (deps []ComposeDeployment, images []string, err error) {
+func ComposeManagerDeployments(actions []ComposeManagerAction) (deps []ComposeDeployment, running string, err error) {
 	for i := range actions {
 		a := &actions[i]
 		switch a.Action {
 		case "compose_up", "compose_stage":
 			if !hex40RE.MatchString(a.Commit) {
-				return nil, nil, fmt.Errorf("actions[%d] %s: commit %q is not 40 lowercase hex", i, a.Action, a.Commit)
+				return nil, "", fmt.Errorf("actions[%d] %s: commit %q is not 40 lowercase hex", i, a.Action, a.Commit)
 			}
 			if !hex64RE.MatchString(a.FileSHA256) {
-				return nil, nil, fmt.Errorf("actions[%d] %s: file_sha256 %q is not 32 bytes of lowercase hex", i, a.Action, a.FileSHA256)
+				return nil, "", fmt.Errorf("actions[%d] %s: file_sha256 %q is not 32 bytes of lowercase hex", i, a.Action, a.FileSHA256)
 			}
 			if err := checkComposeFileName(a.File); err != nil {
-				return nil, nil, fmt.Errorf("actions[%d] %s: %w", i, a.Action, err)
+				return nil, "", fmt.Errorf("actions[%d] %s: %w", i, a.Action, err)
 			}
 			d := ComposeDeployment{a.Commit, a.File, a.FileSHA256}
 			if !slices.Contains(deps, d) {
 				if len(deps) == maxComposeDeployments {
-					return nil, nil, fmt.Errorf("the action log names more than %d compose files", maxComposeDeployments)
+					return nil, "", fmt.Errorf("the action log names more than %d compose files", maxComposeDeployments)
 				}
 				deps = append(deps, d)
 			}
 		case "compose_manager_started":
 			if !composeManagerImageRE.MatchString(a.Image) {
-				return nil, nil, fmt.Errorf("actions[%d] compose_manager_started: image %q is not nearaidev/compose-manager pinned by digest", i, a.Image)
+				return nil, "", fmt.Errorf("actions[%d] compose_manager_started: image %q is not nearaidev/compose-manager pinned by digest", i, a.Image)
 			}
-			if !slices.Contains(images, a.Image) {
-				images = append(images, a.Image)
-			}
+			running = a.Image
 		case "compose_down", "docker_restart", "docker_clean", "docker_evict", "launcher_restart",
 			"dstack_agent_start", "dstack_agent_stop", "dstack_agent_restart", "dstack_agent_status",
 			"kernel_algif_blacklist_ok", "kernel_algif_blacklist_script_failed", "kernel_algif_blacklist_invocation_failed",
 			"env_override_set", "env_override_unset":
 		default:
-			return nil, nil, fmt.Errorf("actions[%d]: unknown action %q", i, a.Action)
+			return nil, "", fmt.Errorf("actions[%d]: unknown action %q", i, a.Action)
 		}
 	}
-	if len(images) == 0 {
-		return nil, nil, errors.New("the action log has no compose_manager_started entry")
+	if running == "" {
+		return nil, "", errors.New("the action log has no compose_manager_started entry")
 	}
-	return deps, images, nil
+	return deps, running, nil
 }
 
 // ComposeSources checks compose files of ComposeFilesRepo against the rule
@@ -356,7 +360,8 @@ func newComposeSources(baseURL string, client *http.Client, offline bool) *Compo
 }
 
 // Check applies the rule to every deployment, stopping at the first that
-// fails: the file at that commit of ComposeFilesRepo is published and hashes
+// fails: raw.githubusercontent.com serves the file at that commit under
+// ComposeFilesRepo, it hashes
 // to file_sha256, and every service in it runs an image pinned by digest
 // (checkComposeImages). Offline, or with GitHub unreachable, a deployment not
 // already accepted fails. Check stops at its own deadline. When the kept
@@ -387,7 +392,9 @@ func (c *ComposeSources) Check(ctx context.Context, deps []ComposeDeployment) er
 	return nil
 }
 
-// A public commit pinned by hash identifies what ran, whatever branch holds it.
+// checkSource fetches the file at its commit under ComposeFilesRepo. GitHub
+// also serves a commit of a fork of the repository under this path, so the
+// fetch does not show that the commit is on a branch of ComposeFilesRepo.
 func (c *ComposeSources) checkSource(ctx context.Context, d ComposeDeployment) error {
 	url := fmt.Sprintf("%s/%s/%s/%s", c.baseURL, ComposeFilesRepo, d.Commit, d.File)
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, http.NoBody)
@@ -414,7 +421,7 @@ func (c *ComposeSources) checkSource(ctx context.Context, d ComposeDeployment) e
 		return err
 	}
 	if got := sha256.Sum256(body); subtle.ConstantTimeCompare(got[:], want) != 1 {
-		return fmt.Errorf("published file hashes to %x, the log says %s", got, d.FileSHA256)
+		return fmt.Errorf("served file hashes to %x, the log says %s", got, d.FileSHA256)
 	}
 	return checkComposeImages(body)
 }

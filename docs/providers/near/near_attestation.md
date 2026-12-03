@@ -155,10 +155,10 @@ action log and a second TDX quote, whose REPORTDATA is
 - `compose_manager_tcb` checks its Intel PCS collateral; TCB must be UpToDate.
 - `compose_manager_actions` reads the bound log and applies a rule to what it
   runs. Each `compose_up` or `compose_stage` names a file at a commit: the
-  file at that commit of `nearai/cvm-compose-files`
-  (raw.githubusercontent.com), on any branch, must hash to the logged `file_sha256`,
-  and every service in it must run an image pinned by digest, with no
-  `build`, `extends`, `include` or interpolation in `image`. Each
+  file that raw.githubusercontent.com serves at that commit under
+  `nearai/cvm-compose-files` must hash to the logged `file_sha256`, and every
+  service in it must run an image pinned by digest, with no `build`,
+  `extends`, `include` or interpolation in `image`. Each
   `compose_manager_started` image must be `nearaidev/compose-manager` pinned
   by digest; the measured launcher only swaps to images signed by
   nearai/compose-manager workflows. `compose_down`, `docker_restart`,
@@ -173,8 +173,9 @@ action log and a second TDX quote, whose REPORTDATA is
 `compose_manager_actions` is reported and is in the default `allow_fail` list
 of `neardirect` and `nearcloud`, because most recorded logs fail it; see
 [NEAR compose-manager deployments](../../attestation_gaps/near_compose_manager.md).
-A configured `allow_fail` list without it enforces it. The rule has no list to maintain: a NEAR release at
-any public commit that pins its images passes as soon as it is deployed. An
+A configured `allow_fail` list without it enforces it. The rule has no list to maintain: a file at
+any commit that GitHub serves and that pins its images passes as soon as it
+is deployed. An
 accepted file is not fetched again by the same proxy or `teep verify` run,
 which keeps up to 4,096 accepted files and then forgets them all. The fetches
 of one report stop after 30 seconds. Offline, or with GitHub unreachable, a
@@ -184,6 +185,18 @@ the log reports, not only the one running: compose-manager runs every file
 under one Compose project by default, the log does not record the project,
 and anything it started in the TD had Docker access. Limits:
 
+- GitHub serves a commit of a fork of `nearai/cvm-compose-files` under the
+  path of the repository. The fetch shows that the commit exists in the
+  repository's fork network, not that it is on a branch of the repository or
+  that NEAR published it.
+- The rule reads `image`, `build`, `extends` and `include`. It does not read
+  `command`, `entrypoint`, `volumes`, `privileged`, a `docker.sock` mount, or
+  the repository of an image, so a pinned image does not name all the code
+  that runs. See
+  [NEAR compose-manager deployments](../../attestation_gaps/near_compose_manager.md).
+- teep checks the log once, when it verifies the instance. An authorization
+  has no expiry, so a deployment after that check is not seen until teep
+  verifies the instance again.
 - compose-manager prunes entries older than seven days unless they anchor a
   deployed record, so a log does not show everything the TD ever ran.
 - Env values are not logged: neither a `compose_up` request's `env` nor

@@ -4351,9 +4351,9 @@ func evalComposeManagerTCB(in *ReportInput) []FactorResult {
 }
 
 // evalComposeManagerActions checks what the bound action log runs: every
-// compose file it stages or brings up hashes to the file published at its
-// commit of nearai/cvm-compose-files, and pins
-// every service image by digest; every compose-manager it starts is
+// compose file it stages or brings up hashes to the file that GitHub serves
+// at its commit under nearai/cvm-compose-files, and pins every service
+// image by digest; every compose-manager it starts is
 // nearaidev/compose-manager pinned by digest.
 func evalComposeManagerActions(in *ReportInput) []FactorResult {
 	if f := composeManagerPending(in, FactorCMActions); f != nil {
@@ -4367,6 +4367,6 @@ func evalComposeManagerActions(in *ReportInput) []FactorResult {
 		return factor(TierSupplyChain, FactorCMActions, Fail, r.SourceErr.Error())
 	}
 	return factor(TierSupplyChain, FactorCMActions, Pass, fmt.Sprintf(
-		"%d actions bound by the compose-manager quote; %d compose files, each published at its commit of %s with its bytes and every image pinned by digest; running %s",
-		len(r.Actions), len(r.Deployments), ComposeFilesRepo, r.Images[len(r.Images)-1]))
+		"%d actions bound by the compose-manager quote; %d compose files, each served by GitHub at its commit under %s (a fork's commit included) with its bytes and every service image pinned by digest (command, entrypoint, volumes, privileges and image repository not checked); last started %s",
+		len(r.Actions), len(r.Deployments), ComposeFilesRepo, r.Running))
 }
