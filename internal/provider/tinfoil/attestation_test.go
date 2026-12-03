@@ -654,6 +654,28 @@ func TestReadReleases(t *testing.T) {
 			}
 		})
 	}
+
+	// A repeated entry, or a member that teep does not define or that is
+	// absent, fails the document instead of being dropped.
+	code1 := entry("code", sigstoreCodeV1Format, "tinfoilsh/confidential-x", "v0.0.1+b200", digest)
+	fresh := v3Collateral{ID: "code-freshness", Role: roleReferenceValues, Format: sigstoreFreshnessV1Format, Data: json.RawMessage(`{"sigstore_bundle":{}}`)}
+	for name, tc := range map[string]struct {
+		entries []v3Collateral
+		want    string
+	}{
+		"repeated code":      {[]v3Collateral{code1, entry("code", sigstoreCodeV1Format, "tinfoilsh/confidential-x", "v0.0.2+b200", digest)}, "repeated"},
+		"repeated freshness": {[]v3Collateral{fresh, fresh}, "repeated"},
+		"unknown member": {[]v3Collateral{{ID: "code", Role: roleReferenceValues, Format: sigstoreCodeV1Format,
+			Data: json.RawMessage(`{"repo":"tinfoilsh/x","tag":"v1","digest":"` + digest + `","sigstore_bundle":{},"latest":true}`)}}, "schema mismatch"},
+		"absent member": {[]v3Collateral{{ID: "code-freshness", Role: roleReferenceValues, Format: sigstoreFreshnessV1Format,
+			Data: json.RawMessage(`{}`)}}, "schema mismatch"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			if _, _, err := readReleases(tc.entries); err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Errorf("readReleases err = %v, want %q", err, tc.want)
+			}
+		})
+	}
 }
 
 func TestParseV3Document_RejectsOversizeCPUQuote(t *testing.T) {

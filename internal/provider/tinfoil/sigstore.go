@@ -2,6 +2,7 @@ package tinfoil
 
 import (
 	"context"
+	"crypto/subtle"
 	_ "embed"
 	"encoding/hex"
 	"encoding/json"
@@ -16,6 +17,7 @@ import (
 	"time"
 
 	"github.com/13rac1/teep/internal/attestation"
+	"github.com/13rac1/teep/internal/jsonstrict"
 	"github.com/13rac1/teep/internal/provider"
 	"github.com/13rac1/teep/internal/tlsct"
 	"github.com/sigstore/sigstore-go/pkg/bundle"
@@ -130,7 +132,9 @@ type freshnessPredicate struct {
 	Endorses struct {
 		Repo    string `json:"repo"`
 		Tag     string `json:"tag"`
+		Commit  string `json:"commit"`
 		Subject struct {
+			Name   string `json:"name"`
 			Digest string `json:"digest"`
 		} `json:"subject"`
 	} `json:"endorses"`
@@ -152,6 +156,9 @@ type freshnessPredicate struct {
 // must verify and be signed within FreshnessWindow of now, so an enclave
 // cannot name a release Tinfoil stopped witnessing more than a window ago.
 func (sv *SigstoreVerifier) VerifyRelease(ctx context.Context, rel attestation.TinfoilRelease, now time.Time) (predicateBytes []byte, predicateType string, signer SignerIdentity, err error) {
+	if len(rel.Freshness) == 0 {
+		return nil, "", SignerIdentity{}, fmt.Errorf("release %s@%s: the enclave serves no freshness witness", rel.Repo, rel.Tag)
+	}
 	predicateBytes, predicateType, signer, err = sv.fetchAndVerifyAttestation(ctx, rel.Repo, rel.Digest)
 	if err != nil {
 		return nil, "", SignerIdentity{}, err
@@ -185,11 +192,16 @@ func (sv *SigstoreVerifier) checkFreshness(ctx context.Context, rel attestation.
 // checkWitness checks a verified freshness witness's predicate and age.
 func checkWitness(predicateBytes []byte, rel attestation.TinfoilRelease, signedAt, now time.Time) error {
 	var pred freshnessPredicate
-	if err := json.Unmarshal(predicateBytes, &pred); err != nil {
+	unknown, missing, err := jsonstrict.Unmarshal(predicateBytes, &pred)
+	if err != nil {
 		return fmt.Errorf("unmarshal freshness witness: %w", err)
 	}
+	if len(unknown) > 0 || len(missing) > 0 {
+		return fmt.Errorf("freshness witness schema mismatch: unexpected %v, absent %v", unknown, missing)
+	}
 	e := pred.Endorses
-	if pred.Format != PredicateFreshnessWitness || e.Repo != rel.Repo || e.Tag != rel.Tag || e.Subject.Digest != "sha256:"+rel.Digest {
+	if pred.Format != PredicateFreshnessWitness || e.Repo != rel.Repo || e.Tag != rel.Tag ||
+		subtle.ConstantTimeCompare([]byte(e.Subject.Digest), []byte("sha256:"+rel.Digest)) != 1 {
 		return fmt.Errorf("freshness witness endorses %s@%s (%s), not this release", e.Repo, e.Tag, e.Subject.Digest)
 	}
 	if age := now.Sub(signedAt); age > FreshnessWindow || age < -time.Hour {

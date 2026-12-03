@@ -6,9 +6,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"regexp"
+	"slices"
 	"strings"
 
 	"github.com/13rac1/teep/internal/attestation"
+	"github.com/13rac1/teep/internal/jsonstrict"
 )
 
 // Predicate type URIs for Tinfoil Sigstore attestations.
@@ -140,12 +143,23 @@ func CompareMultiPlatformSEVSNP(code *CodeMeasurements, enclave *EnclaveMeasurem
 	return nil
 }
 
+// unreadPlatformMemberRE matches the members of a platform-endorsements/v1
+// predicate that teep does not read: the machine list, the per-machine
+// policies (SEE: tinfoil_support.md, Points of discussion) and the shape of
+// each measurement entry.
+var unreadPlatformMemberRE = regexp.MustCompile(`^(machines|policies|measurements\.[^.]+\.shape)$`)
+
 // ParsePlatformMeasurements extracts the machine-shape measurements from a
 // platform-endorsements/v1 predicate.
 func ParsePlatformMeasurements(predicateBytes []byte) (map[string]HardwareMeasurementEntry, error) {
 	var pred platformEndorsementsPredicate
-	if err := json.Unmarshal(predicateBytes, &pred); err != nil {
+	unknown, missing, err := jsonstrict.Unmarshal(predicateBytes, &pred)
+	if err != nil {
 		return nil, fmt.Errorf("unmarshal platform endorsements predicate: %w", err)
+	}
+	unread := slices.DeleteFunc(unknown, func(path string) bool { return unreadPlatformMemberRE.MatchString(path) })
+	if len(unread) > 0 || len(missing) > 0 {
+		return nil, fmt.Errorf("platform endorsements predicate schema mismatch: unexpected %v, absent %v", unread, missing)
 	}
 	if pred.Format != PredicatePlatformEndorsements {
 		return nil, fmt.Errorf("platform endorsements format %q, want %q", pred.Format, PredicatePlatformEndorsements)

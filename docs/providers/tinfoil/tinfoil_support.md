@@ -2184,8 +2184,14 @@ Releases fetched through `github-proxy.tinfoil.sh`.
 **Implementation**:
 
 1. **GitHub Release Fetcher**:
-   - Fetch latest release tag through `github-proxy.tinfoil.sh`.
-   - Fetch `tinfoil.hash` artifact from the release.
+   - Read the release that the enclave names in its `code` and `platform`
+     collateral (`repo`, `tag`, `digest`), and the freshness witness of
+     each. teep decodes each collateral entry and each signed predicate
+     with `internal/jsonstrict` and refuses unknown and absent members; the
+     platform predicate accepts unknown members only at `machines`,
+     `policies` and the `shape` of each entry, which teep does not read. A
+     repeated `code`, `platform` or freshness entry fails the document.
+   - Without a freshness witness, fail before any request.
    - Fetch Sigstore attestation bundle from
      `repos/{repo}/attestations/sha256:{digest}`.
 
