@@ -5,7 +5,10 @@ shared, hardware-attested gateway that forwards each prompt to a separate
 inference service. The gateway is well attested, but the machine that runs
 the model is not attested to the client, so whoever operates that machine
 can read prompts and responses. This document records the evidence, what
-teep verifies and allows, and what remains for each provider.
+teep verifies and allows, and what remains for each provider. The limits
+of the ACI/1 protocol itself, which apply to every deployment, are in
+[ACI/1 Specification: Assurance Limits and Deployment Requirements](aci_specification.md);
+this document covers what these deployments add or lack.
 
 ## The Problem
 
@@ -399,14 +402,15 @@ date.
    over TLS to `nano-gpt.com`, which no attestation covers, and forward it
    to the gateway. E2EE is off by default for NanoGPT, so they read the
    whole request. With `e2ee = true` they would relay the message content
-   and the generated content as ciphertext, but they see the other request fields
-   and choose the gateway hostname, and they can forge, drop, reorder or
+   as ciphertext, but they see the other request fields and choose the
+   gateway hostname, they can read the generated content by replacing
+   teep's public key in the request, and they can forge, drop, reorder or
    repeat response content (residual exposure 10).
    In the 2026-10-29 capture, NanoGPT fetched the attestation report
    through `api.redpill.ai`, which is not TEE-only; the hostname of its
    inference requests is not observed. NanoGPT does not forward E2EE v2:
    a live E2EE v2 request on 2026-10-30 (`TEE/gemma-4-26b-a4b-uncensored`) received an SSE stream whose second chunk carried `choices.0.delta.content` in plaintext. teep refused the response (`e2ee_usable` failed: "expected encrypted string but not recognised"). The request content left teep as ciphertext. The gateway did not encrypt the response: this is consistent with NanoGPT not forwarding the E2EE v2 headers, or not forwarding the request to the gateway; a changed model would have made the gateway refuse the request instead. Until NanoGPT forwards E2EE v2, a NanoGPT ACI/1 model does not serve while E2EE is enabled.
-10. **E2EE v2 responses are not authenticated.** E2EE v2 makes the content confidential against a relay, not authenticated against it. The gateway encrypts each response field to teep's public key with a fresh ephemeral key, and the associated data is public, so a relay (NanoGPT, or a party on the TLS path) can encrypt fields of its own, drop, reorder or repeat chunks, append `[DONE]`, and set the role, `finish_reason`, usage, id and other clear fields; teep then decrypts the forged fields and reports `e2ee_usable` passed. The specification authenticates the response through the signed ACI receipt (e2ee-v2 §3.2 and §7, ACI/1 §7). For Phala Cloud, `teep serve` verifies the receipt of every successful response and `teep verify` the receipt of its probe ([Receipts](../providers/phalacloud/phalacloud_support.md#receipts)); a stream reaches the client before the check. teep pins the response id of a stream and requires `[DONE]`; these checks detect only an honest error, not a relay.
+10. **E2EE v2 responses are not authenticated.** E2EE v2 makes the content confidential against a relay, not authenticated against it. The gateway encrypts each response field to teep's public key with a fresh ephemeral key, and the associated data is public, so a relay (NanoGPT, or a party on the TLS path) can encrypt fields of its own, drop, reorder or repeat chunks, append `[DONE]`, and set the role, `finish_reason`, usage, id and other clear fields; teep then decrypts the forged fields and reports `e2ee_usable` passed. The specification authenticates the response through the signed ACI receipt (e2ee-v2 §3.2 and §7, ACI/1 §7). For Phala Cloud, `teep serve` verifies the receipt of every successful response and `teep verify` the receipt of its probe ([Receipts](../providers/phalacloud/phalacloud_support.md#receipts)); a stream reaches the client before the check. teep pins the response id of a stream and requires `[DONE]`; these checks detect only an honest error, not a relay. The associated data also does not bind `X-Client-Pub-Key` (e2ee-v2 §6), so a relay that replaces teep's public key with its own receives each response field encrypted to its own key and can read it ([ACI/1 specification, Gap 2](aci_specification.md)). Venice's and NanoGPT's servers are such relays; only the receipt shows the change.
     Under ACI/1 §7.6 a receipt is fetched with the API key that made the
     request. For Phala Cloud, teep holds that key and can fetch the
     receipt; for NanoGPT, NanoGPT made the gateway request with its own key,

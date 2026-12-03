@@ -13,19 +13,26 @@ This document lists security properties that the attested inference
 specification does not require. For each one, it states what the
 specification defines, what a deployment must add to get the property, and
 what a verifier cannot assume when the deployment does not add it.
+It covers the protocol only. What the deployments that teep verifies
+(Venice, Phala Cloud and NanoGPT) add or lack is in
+[ACI/1 Gateway: Attested Gateway, Unattested Inference Host](aci_gateway.md).
 
 ## The Problem
 
-Four kinds of party can attack a user of an attested AI service that passes
+Four parties can attack a user of an attested AI service that passes
 prompts on to other machines: the service operator, the operators of those
 next-hop machines, a reseller between the user and the service, and anyone
 who can intercept the user's connection. Through the gaps below they can
 get prompts onto a next-hop machine that nobody checked recently or that the
-service chose without proof, onto an older version of the service, or onto
-a copy of the service whose key service the user cannot check. A user whose
-client follows the protocol keeps encryption that ends only inside the
-proven service, and can limit the next hop to machines that the client
-checked itself; each gap below is something it does not keep.
+service chose without proof, onto an older release of the service, or onto
+a copy of the service under a key service that the user cannot check. A key
+service gives a workload its private keys only after it checks the
+workload's attestation; for dstack it is the dstack KMS.
+
+A user whose client follows the protocol and pins the service's TLS key
+keeps encryption that ends only inside the proven service, and can limit
+the next hop to machines that the client checked itself; each gap below is
+something it does not keep.
 
 ## Impact
 
@@ -47,16 +54,29 @@ protocol does not require it.
 
 **Gap 2: no role for a reseller.**
 
-- **Who:** a reseller that buys the service under its own account, sells
-  it to users, and ends their encrypted connection at its own server.
-- **What they do:** decrypts each request and forwards it to the service.
-- **What they get:** every prompt and answer of a user whose client sends
-  through it.
-- **What stops it today:** a client that follows the protocol refuses to
-  send to a server outside the proof. A reseller that passes the
-  encryption through reads nothing, but its users cannot fetch the
-  service's signed record of each request, so they cannot prove that an
-  answer was changed on the way.
+- **Who:** a reseller that buys the service under its own account and
+  sells it to users.
+- **What they do:** ends the users' connections at its own server and
+  forwards each request to the service. When the client uses E2EE, the
+  reseller replaces the client's public key in the request with its own.
+- **What they get:** every answer, and every prompt that the client does
+  not encrypt. The service encrypts each answer to the key that the
+  request names, and nothing signed binds that key to the client.
+- **What stops it today:** only a client that pins the service's TLS key,
+  so that the reseller can only pass the TLS connection through. E2EE
+  alone does not stop it.
+
+A client can verify the service's proof through a reseller: the proof
+answers the client's own challenge, so it does not matter who relays it,
+and the client gets the service's encryption key from it. With E2EE, the
+reseller cannot read the encrypted prompt and cannot replay a request. It
+reads the fields that E2EE leaves in the clear: the model name, the
+parameters such as the token limit, the tool definitions, the sizes and the
+timing. It can change every clear field except the model name. It can also
+forge the answer, or drop, reorder or repeat parts of a stream. The
+service's signed record of each request would show these changes, but only
+the account that made the request can fetch it, and that account is the
+reseller's.
 
 **Gap 3: where a prompt goes is not part of the proof.**
 
@@ -72,16 +92,24 @@ protocol does not require it.
   itself and allows only those, or that asks for TEE-protected machines
   only; the proven code then refuses every other machine.
 
-**Gap 4: an older version can come back.**
+The user cannot encrypt a prompt to one next-hop machine: the user's
+encryption ends at the service, which decrypts the prompt and sends it on
+over its own connection.
+
+**Gap 4: the operator can deploy again a release that a security fix replaced.**
 
 - **Who:** the service operator.
-- **What they do:** after a security fix, deploys an older version of the
-  service that verifiers still accept and whose keys have not expired.
-- **What they get:** users keep sending prompts to a version with the known
-  defect.
-- **What stops it today:** only a verifier that requires the fixed version.
-  The protocol defines no order between versions and no way to publish a
-  list of withdrawn versions or keys.
+- **What they do:** after a security fix, deploys the older release again:
+  its deployment file and container images, on genuine TEE hardware. This
+  is not a replay of an old proof: the older release answers each new
+  challenge with a new proof of its own code, under keys that have not
+  expired.
+- **What they get:** a verifier whose list of accepted releases still
+  holds the older one accepts the proof, and its users send prompts to a
+  release with the known defect.
+- **What stops it today:** only a verifier that removed the older release
+  from its list. The protocol defines no order between releases and no way
+  to publish a list of withdrawn releases or keys.
 
 A leaked key also stays usable until its expiry for every verifier that has
 not heard of the leak.
@@ -100,13 +128,15 @@ not heard of the leak.
   service. A verifier that remembers the key service it saw first is
   exposed only on that first contact.
 
-**Gap 6: limits that the protocol states.**
+**Gap 6: no proof that the GPU belongs to the checked machine, no proof
+of the model weights, and no independent time on the records.**
 
 - **Who:** the operator of the machine that runs the model.
-- **What they do:** runs the model on a GPU that the proof does not tie to
-  the checked machine, or with other model weights.
-- **What they get:** the proof covers neither the work on the GPU nor which
-  model answered, so the user cannot detect either change.
+- **What they do:** runs the model on a genuine GPU that is not in the
+  checked machine, or with other model weights.
+- **What they get:** the GPU proof shows a genuine GPU but not which machine
+  it is in, and no proof shows which weights answered, so the user cannot
+  detect either change.
 - **What stops it today:** nothing; the protocol states these limits.
 
 The service's signed records of each request carry no independent time, so
@@ -135,7 +165,7 @@ the service can also withhold or reorder them without anyone seeing it.
   of each.
 
 **Operational impact.** The protocol leaves the choice of trusted key
-services, accepted versions and withdrawal lists to each verifier, so two
+services, accepted releases and withdrawal lists to each verifier, so two
 verifiers can reach different results for the same service.
 
 ---
@@ -230,8 +260,9 @@ does not make the evidence newer.
 
 ### Gap 2: No role for an intermediary that is not an ACI service
 
-**What the specification defines.** The protocol has two roles on the
-serving side: an ACI service and an aggregator, which "is itself the
+**What the specification defines.** The report is a public GET whose quote
+answers the client's nonce (§4, §3.2), so a client can verify it whoever
+relays it. The protocol has two roles on the serving side: an ACI service and an aggregator, which "is itself the
 client-facing workload" (§1.2). A client must "Send sensitive data only over
 channels bound to the attested keyset" (§1.4 item 9). The `Authorization`
 header "binds the receipt to this credential" (§5.1), and a receipt "is
@@ -247,6 +278,12 @@ unchanged (§1.4 item 9). The report and the sessions stay available to the
 client from the service. No defined mechanism lets a user fetch a receipt
 for a request that the reseller made under its own key (§7.6), or lets the
 reseller pass receipts on.
+
+E2EE v2 does not bind `X-Client-Pub-Key` or the clear request fields other
+than `model` into the associated data (e2ee-v2 §6), and the receipt hashes
+the restored request body, not the headers (e2ee-v2 §8). A reseller that
+forwards E2EE can therefore direct each answer to a key of its own; only
+the `response.returned` hash shows it.
 
 **What a deployment must add.** The reseller must run as an attested ACI
 service itself, or the protocol must define an intermediary role (see
@@ -269,6 +306,9 @@ aggregator, the session list "shows which upstreams currently back a model.
 Verify the ones you would accept (§9.2) before you send, and pin them with
 `aci_session_ids` (§5.3)" (§9.1). For a dishonest service, "the fail-closed
 rule (§1.2) rests on the attested code" (§9.3 step 6).
+
+Client E2EE "terminates at an aggregator" (e2ee-v2 §2): no defined
+mechanism lets a client encrypt to an upstream's key.
 
 **The gap.** The specification requires the code to be measured, but it
 does not require measurement of the configuration that tells that code
@@ -383,7 +423,7 @@ chain against different roots. A verifier that takes the root from the
 evidence itself, without a configured or independently authenticated root,
 accepts whichever authority signed the chain.
 
-### Gap 6: Limits that the specification states
+### Gap 6: No CPU-GPU binding, no model proof, no independent receipt time
 
 **What the specification defines.** `gpu_attested` "attests the GPU exists
 and is genuine. It does not by itself prove the GPU is bound to the serving
@@ -486,7 +526,9 @@ smaller change: require `established_at` to be the evidence collection
 time, and require a session for each verification round that authorizes a
 request, so that the snapshot a receipt cites is the round that admitted it.
 
-**Gap 2: intermediaries.** Define an intermediary role: it forwards the
+**Gap 2: intermediaries.** Bind `X-Client-Pub-Key` into the request
+associated data, so that a relay cannot direct the answer to its own key.
+Define an intermediary role: it forwards the
 service's report unchanged, passes receipt and session lookups through for
 its own users' requests (or lets the service bind a receipt to a user-held
 token in addition to the API key), and states in an attested or signed
@@ -496,7 +538,10 @@ document which service and format answer each model it lists.
 upstream mapping and the upstream verification policy are either part of
 the measured workload, or published as a content-addressed document whose
 digest the receipt or the session cites, so that a client can see the
-routing state that applied to its request.
+routing state that applied to its request. A stronger change: let a client
+encrypt to an upstream E2EE key that a session it verified records, so that
+the prompt is unreadable on any other upstream. E2EE v2 ends client
+encryption at the aggregator (e2ee-v2 §2), so this needs a new extension.
 
 **Gap 4: order and deny-lists.** The security rollback is between
 families, so the remedy is an order between families: for example a
@@ -572,47 +617,72 @@ teep verifies the ACI/1 responses of Venice, Phala Cloud and NanoGPT
 (`internal/provider/aci`). Phala Cloud answers with the canonical report of
 `/v1/aci/attestation`; Venice and NanoGPT answer on a compatibility route
 whose quote binds the signing key and the client nonce, not the §3.2
-statement. The gaps of these deployments are in
-[ACI/1 Gateway: Attested Gateway, Unattested Inference Host](aci_gateway.md).
-teep's behavior for each gap:
+statement.
 
-- **Gap 1:** for Phala Cloud, teep lists the sessions of the model, fetches
+For each gap: what teep does, and why it does not do more. The reasons are:
+the protocol defines no way to check it; the check would block most or all
+requests; the check would cost too much on each verification; or teep does
+not implement it yet.
+
+- **Gap 1.** For Phala Cloud, teep lists the sessions of the model, fetches
   and audits a bounded set (`aci_session_verified`, enforced), pins the
   verified sessions on every request (`aci_session_ids`), and checks that
   each receipt cites a pinned session whose period holds `served_at`. The
-  evidence is still a snapshot: it answers the gateway's nonce, not the
-  client's. For Venice and NanoGPT teep fetches no sessions. Since
-  2026-11-12 the Venice response carries no GPU evidence, so the GPU
-  factors fail and are allowed for Venice.
-- **Gap 2:** NanoGPT is the reseller case. It makes the gateway request
-  under its own API key, so teep cannot fetch the receipts of NanoGPT
-  requests. It did not forward E2EE v2 on 2026-10-30, so teep sends
-  NanoGPT requests without E2EE by default and NanoGPT reads them.
-- **Gap 3:** for Phala Cloud, the session pins limit routing to upstreams
-  that teep verified. For Venice and NanoGPT teep cannot observe the
-  routing configuration; it reports the measured gateway compose through
-  `gateway_compose_binding`.
-- **Gap 4:** teep ends an ACI/1 authorization at the keyset `not_after` on
+  evidence is still a snapshot that answers the gateway's nonce. *Why not
+  more:* the protocol defines no upstream evidence that answers the
+  client's nonce, and Phala Cloud sends none; requiring it would block
+  every request. For Venice and NanoGPT, teep fetches no sessions: not
+  implemented yet. Since 2026-11-12 the Venice response carries no GPU
+  evidence, so the GPU factors fail and are allowed for Venice.
+- **Gap 2.** NanoGPT is the reseller case. It makes the gateway request
+  under its own API key, and it did not forward E2EE v2 on 2026-10-30, so
+  teep sends NanoGPT requests without E2EE by default and NanoGPT reads
+  them. *Why not more:* teep cannot fetch the receipts of NanoGPT requests,
+  because §7.6 ties each receipt to the API key that made the request, and
+  that key is NanoGPT's. Refusing NanoGPT's ACI/1 route without E2EE would
+  block all of its requests. E2EE would not keep the answers from NanoGPT
+  either (Gap 2).
+- **Gap 3.** For Phala Cloud, the session pins limit routing to upstreams
+  that teep verified. For Venice and NanoGPT, teep reports the measured
+  gateway compose through `gateway_compose_binding` and cannot observe the
+  routing configuration. *Why not more:* teep does not pin sessions on the
+  compatibility route, and has not checked whether Venice and NanoGPT serve
+  sessions there. The protocol defines no way to encrypt to an upstream
+  key.
+- **Gap 4.** teep ends an ACI/1 authorization at the keyset `not_after` on
   every route, and rejects a `not_after` more than 365 days ahead. For
   Phala Cloud the §3.2 statement binds `not_after`; on the compatibility
   route of Venice and NanoGPT it is self-asserted (residual exposure 7 of
-  the [gateway document](aci_gateway.md)). teep has no provenance ordering
-  and no deny-list source.
-- **Gap 5:** teep pins the dstack-KMS roots and gateway app ids it accepts
+  the [gateway document](aci_gateway.md)). teep pins the gateway app ids
+  and the image names of the gateway compose, not a compose hash or image
+  digests, so it accepts an older release of the same app with the same
+  image names and does not report it. *Why not more:* a compiled
+  compose-hash list would block every request each time the gateway
+  redeploys, until a teep release or an operator's configuration updated
+  it. A common order or deny-list: the protocol defines neither. A
+  deny-list source of teep's own: not implemented yet.
+- **Gap 5.** teep pins the dstack-KMS roots and gateway app ids it accepts
   (`aci.GatewayPins`). The pair of the 2026-11-12 deployment was read once
-  from Phala's KMS contract; teep does not read the contract itself
-  (residual exposure 2 of the gateway document).
-- **Gap 6:** `cpu_gpu_chain` and `measured_model_weights` fail and are
-  allowed by default for ACI/1. teep verifies Phala Cloud receipts but
-  keeps no record of them.
-- **Gap 7:** teep checks the receipt of every Phala Cloud stream after it
-  ends and ends the shared authorization on a failure; the check is
-  reactive (residual exposure 12 of the gateway document). It holds a
-  non-stream response until its receipt verifies.
-- **Gap 8:** teep fetches the Phala model CVM bundles first, then Chutes
-  bundles within its own bound of 8 MiB, and rebuilds the sessions of a
-  fetched bundle from one full record; it pins only the sessions it
-  verified.
+  from Phala's KMS contract (residual exposure 2 of the gateway document).
+  *Why not more:* reading the contract at run time is not implemented yet.
+- **Gap 6.** `cpu_gpu_chain` and `measured_model_weights` fail and are
+  allowed by default for ACI/1, and teep verifies Phala Cloud receipts but
+  keeps no record of them. *Why not more:* the protocol defines no evidence
+  for either factor, and no ACI/1 deployment sends any; enforcing the two
+  factors would block every ACI/1 request.
+- **Gap 7.** teep checks the receipt of every Phala Cloud stream after it
+  ends and ends the shared authorization on a failure (residual exposure 12
+  of the gateway document); it holds a non-stream response until its
+  receipt verifies. *Why not more:* the protocol defines no signature over
+  part of a stream. Holding each stream until its receipt verifies would
+  deliver no chunk before the stream ends, so clients would lose
+  streaming.
+- **Gap 8.** teep fetches the Phala model CVM bundles first, then Chutes
+  bundles within its own bound of 8 MiB, rebuilds the sessions of a fetched
+  bundle from one full record, and pins only the sessions it verified.
+  *Why not more:* fetching every record would cost about 39 MB on each full
+  verification (10 bundles of 3.9 MB on 2026-10-31), and the protocol sets
+  no limit.
 
 teep's report for an ACI/1 response says which of these limits apply on
 every request, because the allowed factors render as failed, not skipped.
