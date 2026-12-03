@@ -19,7 +19,7 @@ import (
 //
 //  1. the TDX quote: structure, Intel certificate chain, signature, debug
 //     off, and online a TCB that is UpToDate (not revoked);
-//  2. MRTD and MRSEAM: the Phala model CVM against the dstack base list,
+//  2. MRTD and MRSEAM: the Phala model CVM against modelCVMMeasurementPolicy,
 //     a Chutes instance against the Chutes list;
 //  3. REPORTDATA with the format's scheme and the session's own nonce;
 //  4. the channel binding and, for the Phala model CVM, the identity name
@@ -101,7 +101,18 @@ func sessionMeasurementPolicy(s *aci.Session) attestation.MeasurementPolicy {
 	if s.VerifierID == verifierChutes {
 		return chutes.DefaultMeasurementPolicy()
 	}
-	return attestation.DstackBaseMeasurementPolicy()
+	return modelCVMMeasurementPolicy()
+}
+
+// modelCVMMeasurementPolicy adds to the dstack base list the MRTD of the
+// non-GPU dstack-0.6.3 and 0.6.4 images (os_image_hash 38a6f9... and
+// feff36...), which the Phala model CVMs run. Only this session audit
+// accepts it.
+func modelCVMMeasurementPolicy() attestation.MeasurementPolicy {
+	p := attestation.DstackBaseMeasurementPolicy()
+	const dstack06MRTD = "83baf004a06c83f6371d4d9e19c8bb1ead734ba7696e56d6b52271011394a6f24efecc27af3b5c1da41594dbfa706e97"
+	p.MRTDAllow[dstack06MRTD] = struct{}{}
+	return p
 }
 
 func checkSessionMeasurements(tdx *attestation.TDXVerifyResult, policy attestation.MeasurementPolicy) error {

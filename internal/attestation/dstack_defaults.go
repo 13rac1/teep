@@ -44,10 +44,6 @@ var dstackMRTDAllow = map[string]struct{}{
 	"df4d77c857de652bd0fafa343a2026b51071ee03773d076d283abf1a7d36ff91ffa279ee4a617ac664f7e2a2c8d5891b": {},
 	// dstack-nvidia-0.5.15 (Dstack-TEE/meta-dstack v0.5.15, is_dev: false, os_image_hash 3bb7d2..., reproduced with dstack-mr measure)
 	"e107136c99ae1745ab299e9462927890b7b1c984d5ef53fa5830584ad4246db663fdf96563b913e9e2471906b26f7aae": {},
-	// dstack-0.6.3, 0.6.4 and 0.6.5 (os_image_hash 38a6f9..., feff36...,
-	// 4771a2...): the TDX MRTD that the mkosi-os-v0.6.3, v0.6.4 and v0.6.5
-	// releases publish
-	"83baf004a06c83f6371d4d9e19c8bb1ead734ba7696e56d6b52271011394a6f24efecc27af3b5c1da41594dbfa706e97": {},
 }
 
 // DstackBaseMeasurementPolicy returns a MeasurementPolicy with the shared

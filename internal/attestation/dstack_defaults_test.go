@@ -32,8 +32,8 @@ func TestDstackMRSEAMAllow(t *testing.T) {
 }
 
 func TestDstackMRTDAllow(t *testing.T) {
-	if len(dstackMRTDAllow) != 5 {
-		t.Errorf("dstackMRTDAllow has %d entries, want 5", len(dstackMRTDAllow))
+	if len(dstackMRTDAllow) != 4 {
+		t.Errorf("dstackMRTDAllow has %d entries, want 4", len(dstackMRTDAllow))
 	}
 	const dstack0515 = "e107136c99ae1745ab299e9462927890b7b1c984d5ef53fa5830584ad4246db663fdf96563b913e9e2471906b26f7aae"
 	if _, ok := dstackMRTDAllow[dstack0515]; !ok {

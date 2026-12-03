@@ -270,7 +270,7 @@ dstack-mr measure
 | `df4d77c857de652b...` | dstack-nvidia-0.5.11 and 0.5.12 |
 | `7fe60787222bd394...` | dstack-0.5.12 (`Dstack-TEE/meta-dstack` `v0.5.12`, `is_dev: false`, `os_image_hash` `8db40cb23008d621...`) |
 | `e107136c99ae1745...` | dstack-nvidia-0.5.15 (`Dstack-TEE/meta-dstack` `v0.5.15`, `is_dev: false`, `os_image_hash` `3bb7d262416f47db...`) |
-| `83baf004a06c83f6...` | dstack-0.6.3, 0.6.4 and 0.6.5 |
+| `83baf004a06c83f6...` | dstack-0.6.3 and 0.6.4 (`Dstack-TEE/dstack` `mkosi-os-v0.6.3` and `mkosi-os-v0.6.4`, `is_dev: false`, `os_image_hash` `38a6f97b60e47eb9...` and `feff3645893ad910...`); Phala Cloud session audit only |
 
 For dstack-0.5.12, MRTD (`7fe60787222bd394...`), RTMR0 (`d090162bff4b1d1d...`),
 RTMR1 (`4ae609807c765916...`), and RTMR2 (`764489f277a85401...`) were reproduced
@@ -283,10 +283,40 @@ deployment parameters (`--cpu 4 --memory 8589934592 --qemu-version 8.2.2
 reproduced MRTD. The NearCloud gateway policy also includes the reproduced
 RTMR0, RTMR1, and RTMR2.
 
-The dstack 0.6 value is the TDX `MRTD` that dstack publishes for each
-image: `image-hashes.txt` of the `mkosi-os-v0.6.3` and `mkosi-os-v0.6.4`
-releases, and the release notes of `mkosi-os-v0.6.5`, at
-`github.com/Dstack-TEE/dstack/releases`.
+For dstack-0.6.3, the MRTD `83baf004a06c83f6...` is reproduced from
+`ovmf.fd` (`sha256:ca9f1ac2ff25096f...`) of the published
+`dstack-0.6.3.tar.gz` asset (`sha256:c37744eb421bb64b...`, `metadata.json`
+`is_dev: false`, `ovmf_variant: pre202505`), with the single-pass page order
+of `dstack-mr`:
+
+```sh
+# Dstack-TEE/dstack c5df598f (mkosi-os-v0.6.3)
+dstack-mr measure --two-pass-add-pages false dstack-0.6.3/metadata.json
+```
+
+The single-pass order is the `dstack-mr` default for QEMU 9.0 and later. The
+MRTD depends only on `ovmf.fd` and this order, not on the CPU, memory or GPU
+parameters. The value was computed with a port of the MRTD code of
+`dstack-mr`. It is also the `tdx_mrtd` of `image-hashes.txt` of the
+`mkosi-os-v0.6.3` release (`sha256:1bcec55ac0ff7a40...`, `git_revision`
+`c5df598f`). For dstack-0.6.4 the value is the `tdx_mrtd` of
+`image-hashes.txt` of `mkosi-os-v0.6.4` (`sha256:c7d2768aac9cc556...`,
+`git_revision` `bb800914`); its firmware was not measured. The captured Phala
+model CVM sessions run these two images.
+
+The MRTD does not exclude a dstack 0.6 dev image. The releases publish no
+dev image to measure, but at `c5df598f` the OVMF build
+(`os/mkosi/components/ovmf/ovmf-build.sh`) reads only `OVMF_REVISION` and
+`OVMF_VARIANT`, and the image flavor does not change its input. A dev image
+built from the same source therefore has the same `ovmf.fd` and MRTD. A dev
+image has a different root file system, and the kernel command line that
+RTMR2 measures holds its dm-verity hash (`dstack.rootfs_hash`,
+`os/image/kernel-cmdline.sh`). The session audit has no RTMR2 allowlist.
+
+This MRTD is not in the shared `dstackMRTDAllow` list. It is the MRTD of a
+non-GPU `dstack-*` image, and only the Phala Cloud session audit of the Phala
+model CVM accepts it (`modelCVMMeasurementPolicy` in
+`internal/provider/phalacloud/session_audit.go`).
 
 For dstack-nvidia-0.5.12, RTMR1 and RTMR2 are not allowed until they are
 computed with `mk-image-mr` from meta-dstack on the release files: no

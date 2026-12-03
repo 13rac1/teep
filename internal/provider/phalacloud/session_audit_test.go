@@ -10,6 +10,10 @@ import (
 
 	"github.com/13rac1/teep/internal/attestation"
 	"github.com/13rac1/teep/internal/provider/aci"
+	"github.com/13rac1/teep/internal/provider/nanogpt"
+	"github.com/13rac1/teep/internal/provider/nearcloud"
+	"github.com/13rac1/teep/internal/provider/neardirect"
+	"github.com/13rac1/teep/internal/provider/venice"
 	"github.com/google/go-tdx-guest/pcs"
 )
 
@@ -36,6 +40,34 @@ func TestSessionAuditPhalaModelCVMDstack063(t *testing.T) {
 	s := loadSession(t, "session_phala_direct_0_6_3.json", phalaDirect063SessionID)
 	if err := offlineAuditor(s).Audit(context.Background(), s); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// Only the Phala session audit allows the dstack-0.6 MRTD: the dstack
+// providers that use the base list refuse the same quote.
+func TestDstack06MRTDOnlyInModelCVMPolicy(t *testing.T) {
+	s := loadSession(t, "session_phala_direct_0_6_3.json", phalaDirect063SessionID)
+	ev, err := sessionEvidenceOf(context.Background(), s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tdx := offlineAuditor(s).TDX(context.Background(), ev.raw.IntelQuote)
+	if err := checkSessionMeasurements(tdx, sessionMeasurementPolicy(s)); err != nil {
+		t.Fatal(err)
+	}
+	for name, policy := range map[string]attestation.MeasurementPolicy{
+		"dstack base":       attestation.DstackBaseMeasurementPolicy(),
+		"dstack gateway":    attestation.DstackGatewayMeasurementPolicy(),
+		"venice":            venice.DefaultMeasurementPolicy(),
+		"nanogpt":           nanogpt.DefaultMeasurementPolicy(),
+		"neardirect":        neardirect.DefaultMeasurementPolicy(),
+		"nearcloud model":   nearcloud.DefaultMeasurementPolicy(),
+		"nearcloud gateway": nearcloud.DefaultGatewayMeasurementPolicy(),
+	} {
+		err := checkSessionMeasurements(tdx, policy)
+		if err == nil || !strings.Contains(err.Error(), "MRTD 83baf004") {
+			t.Errorf("%s policy: err = %v, want MRTD refusal", name, err)
+		}
 	}
 }
 
