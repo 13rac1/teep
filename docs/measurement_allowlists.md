@@ -194,7 +194,14 @@ Hashes":
 
 **Procedure:** take the full hash of the module version from Intel's table,
 check its prefix against the MRSEAM of a captured quote, and add it with its
-version label to the shared list (`internal/attestation/dstack_defaults.go`)
+version label. Intel's signed binary is the source only when a captured
+quote reports a value that the table does not give for that version: the
+value must be the SHA-384 of `tdx_module_<version>.bin` in
+`intel/confidential-computing.tdx.tdx-module.binaries` and equal bytes
+900-947 of its `tdx_module_<version>.sigstruct`, and both methods must give
+the table's value for another version. The comment of the entry and its row
+in the table below name the binary as the source. Add the value to the
+shared list (`internal/attestation/dstack_defaults.go`)
 or to the Chutes extension (`internal/provider/chutes/policy.go`). The
 shared list reaches Venice, NanoGPT, NEAR Direct, NEAR Cloud (model and
 gateway), Tinfoil and Chutes.
@@ -230,7 +237,8 @@ give `57a1a66f3704887a...`. The SHA-384 of the signed binary
 and the MRSEAM in its sigstruct at offset 900, are `eddfa0c1750b39ba...`.
 The same two methods give the table's value for 2.0.08. Phala Cloud's
 `deepseek/deepseek-v4.1-flash-1017` model CVM reported `eddfa0c1...` on
-2026-11-19. The shared list has the value of the binary. Intel's table is
+2026-11-19. The shared list has the value of the binary, by the procedure
+above; the signature of the sigstruct was not verified. Intel's table is
 the source for the other rows.
 
 A reasonable policy is to allow the set of non-deprecated module versions for
