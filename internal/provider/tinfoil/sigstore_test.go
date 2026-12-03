@@ -3,11 +3,15 @@ package tinfoil
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/sigstore/sigstore-go/pkg/root"
 
 	"github.com/13rac1/teep/internal/attestation"
 )
@@ -204,12 +208,14 @@ func TestCheckWitness(t *testing.T) {
 		signedAt time.Time
 		want     string
 	}{
-		"stale":        {ok, now.Add(-FreshnessWindow - time.Minute), "outside"},
-		"future":       {ok, now.Add(2 * time.Hour), "outside"},
-		"other tag":    {witnessPredicate(rel.Repo, "v0.0.9+b300", digest), now, "not this release"},
-		"other repo":   {witnessPredicate("tinfoilsh/confidential-y", rel.Tag, digest), now, "not this release"},
-		"other digest": {witnessPredicate(rel.Repo, rel.Tag, strings.Repeat("cd", 32)), now, "not this release"},
-		"not json":     {[]byte("x"), now, "unmarshal"},
+		"stale":          {ok, now.Add(-FreshnessWindow - time.Minute), "outside"},
+		"future":         {ok, now.Add(2 * time.Hour), "outside"},
+		"other tag":      {witnessPredicate(rel.Repo, "v0.0.9+b300", digest), now, "not this release"},
+		"other repo":     {witnessPredicate("tinfoilsh/confidential-y", rel.Tag, digest), now, "not this release"},
+		"other digest":   {witnessPredicate(rel.Repo, rel.Tag, strings.Repeat("cd", 32)), now, "not this release"},
+		"not json":       {[]byte("x"), now, "unmarshal"},
+		"unknown member": {[]byte(strings.Replace(string(ok), `"commit"`, `"extra":1,"commit"`, 1)), now, "schema mismatch"},
+		"absent member":  {[]byte(strings.Replace(string(ok), `"commit":"005539a0",`, ``, 1)), now, "schema mismatch"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			err := checkWitness(tc.pred, rel, tc.signedAt, now)
@@ -225,6 +231,50 @@ func TestCheckFreshness_NoWitness(t *testing.T) {
 	err := (&SigstoreVerifier{}).checkFreshness(context.Background(), attestation.TinfoilRelease{Repo: "tinfoilsh/x", Tag: "v1.0.0"}, time.Now())
 	if err == nil || !strings.Contains(err.Error(), "no freshness witness") {
 		t.Errorf("checkFreshness err = %v", err)
+	}
+}
+
+// A release without a freshness witness fails before teep fetches its
+// bundle.
+func TestVerifyRelease_NoWitnessNoRequest(t *testing.T) {
+	var requests atomic.Int64
+	client := &http.Client{Transport: roundTripFunc(func(*http.Request) (*http.Response, error) {
+		requests.Add(1)
+		return nil, errors.New("no network in this test")
+	})}
+	rel := attestation.TinfoilRelease{Repo: "tinfoilsh/confidential-x", Tag: "v1.0.0", Digest: strings.Repeat("ab", 32)}
+	_, _, _, err := NewSigstoreVerifier(client).VerifyRelease(context.Background(), rel, time.Now())
+	if err == nil || !strings.Contains(err.Error(), "no freshness witness") || requests.Load() != 0 {
+		t.Errorf("err = %v after %d requests, want the missing witness and no request", err, requests.Load())
+	}
+}
+
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+// The verifier keeps a trusted root that loaded, and loads again after a
+// failure.
+func TestLoadRootKeepsOnlySuccess(t *testing.T) {
+	calls := 0
+	sv := NewReplaySigstoreVerifier(http.DefaultClient)
+	sv.trustedRoot = func(context.Context) (*root.TrustedRoot, error) {
+		calls++
+		if calls == 1 {
+			return nil, errors.New("TUF down")
+		}
+		return root.NewTrustedRootFromJSON(sigstoreTrustedRoot)
+	}
+	if _, err := sv.loadRoot(context.Background()); err == nil {
+		t.Fatal("first load: want the error")
+	}
+	for range 2 {
+		if _, err := sv.loadRoot(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if calls != 2 {
+		t.Errorf("trusted root loaded %d times, want 2", calls)
 	}
 }
 

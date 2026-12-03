@@ -1,6 +1,7 @@
 package tinfoil
 
 import (
+	"crypto/subtle"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
@@ -93,22 +94,30 @@ var releaseTagRE = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._+-]{0,127}$`)
 // each with its freshness witness bundle. An absent entry leaves its field
 // empty; supply chain verification then fails with the reason.
 func readReleases(entries []v3Collateral) (code, platform attestation.TinfoilRelease, err error) {
-	for _, e := range entries {
-		if e.Format == sigstoreFreshnessV1Format && (e.ID == collateralIDCode+"-freshness" || e.ID == collateralIDPlatform+"-freshness") {
-			var c struct {
-				SigstoreBundle json.RawMessage `json:"sigstore_bundle"`
-			}
-			if err := json.Unmarshal(e.Data, &c); err != nil {
-				return code, platform, fmt.Errorf("tinfoil: collateral %q: %w", e.ID, err)
-			}
-			if e.ID == collateralIDCode+"-freshness" {
-				code.Freshness = c.SigstoreBundle
-			} else {
-				platform.Freshness = c.SigstoreBundle
-			}
+	seen := map[string]bool{}
+	for i := range entries {
+		e := &entries[i]
+		if e.Format != sigstoreFreshnessV1Format || (e.ID != collateralIDCode+"-freshness" && e.ID != collateralIDPlatform+"-freshness") {
+			continue
+		}
+		if seen[e.ID] {
+			return code, platform, fmt.Errorf("tinfoil: collateral %q is repeated", e.ID)
+		}
+		seen[e.ID] = true
+		var c struct {
+			SigstoreBundle json.RawMessage `json:"sigstore_bundle"`
+		}
+		if err := unmarshalCollateral(e, &c); err != nil {
+			return code, platform, err
+		}
+		if e.ID == collateralIDCode+"-freshness" {
+			code.Freshness = c.SigstoreBundle
+		} else {
+			platform.Freshness = c.SigstoreBundle
 		}
 	}
-	for _, e := range entries {
+	for i := range entries {
+		e := &entries[i]
 		var dst *attestation.TinfoilRelease
 		switch {
 		case e.ID == collateralIDCode && e.Format == sigstoreCodeV1Format:
@@ -118,9 +127,13 @@ func readReleases(entries []v3Collateral) (code, platform attestation.TinfoilRel
 		default:
 			continue
 		}
+		if seen[e.ID] {
+			return code, platform, fmt.Errorf("tinfoil: collateral %q is repeated", e.ID)
+		}
+		seen[e.ID] = true
 		var c v3ReleaseCollateral
-		if err := json.Unmarshal(e.Data, &c); err != nil {
-			return code, platform, fmt.Errorf("tinfoil: collateral %q: %w", e.ID, err)
+		if err := unmarshalCollateral(e, &c); err != nil {
+			return code, platform, err
 		}
 		if !isValidSigstoreRepo(c.Repo) || !releaseTagRE.MatchString(c.Tag) {
 			return code, platform, fmt.Errorf("tinfoil: collateral %q names an invalid release %q@%q", e.ID, c.Repo, c.Tag)
@@ -131,6 +144,19 @@ func readReleases(entries []v3Collateral) (code, platform attestation.TinfoilRel
 		dst.Repo, dst.Tag, dst.Digest = c.Repo, c.Tag, c.Digest
 	}
 	return code, platform, nil
+}
+
+// unmarshalCollateral decodes the data of a collateral entry and refuses
+// members that v is missing or does not define.
+func unmarshalCollateral(e *v3Collateral, v any) error {
+	unknown, missing, err := jsonstrict.Unmarshal(e.Data, v)
+	if err != nil {
+		return fmt.Errorf("tinfoil: collateral %q: %w", e.ID, err)
+	}
+	if len(unknown) > 0 || len(missing) > 0 {
+		return fmt.Errorf("tinfoil: collateral %q schema mismatch: unexpected %v, absent %v", e.ID, unknown, missing)
+	}
+	return nil
 }
 
 // supersededMembers are top-level members of the attestation document teep
@@ -542,7 +568,7 @@ func readDeviceEvidence(sectionBytes []byte, challengeNonce string) (string, err
 			return "", fmt.Errorf("tinfoil: GPU evidence %q schema mismatch: unexpected %v, absent %v",
 				item.ID, unknown, missing)
 		}
-		if gpu.Nonce != challengeNonce {
+		if subtle.ConstantTimeCompare([]byte(gpu.Nonce), []byte(challengeNonce)) != 1 {
 			return "", fmt.Errorf("tinfoil: GPU evidence %q nonce %q is not the challenge nonce",
 				item.ID, attestation.NoncePrefix(gpu.Nonce))
 		}

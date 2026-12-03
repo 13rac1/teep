@@ -160,11 +160,11 @@ func TestCompareMultiPlatformSEVSNP_Mismatch(t *testing.T) {
 }
 
 // The platform-endorsements/v1 predicate lists each machine shape's MRTD and
-// RTMR0 under "measurements", beside fields teep does not read.
+// RTMR0 under "measurements", beside members teep decodes and does not read.
 func TestParsePlatformMeasurements(t *testing.T) {
 	data := []byte(`{"format":"` + PredicatePlatformEndorsements + `","measurements":{` +
 		`"hw-1":{"mrtd":"` + makeHex48(0x01) + `","rtmr0":"` + makeHex48(0x02) + `","shape":{"gpus":4}},` +
-		`"hw-2":{"mrtd":"` + makeHex48(0x03) + `","rtmr0":"` + makeHex48(0x04) + `"}},` +
+		`"hw-2":{"mrtd":"` + makeHex48(0x03) + `","rtmr0":"` + makeHex48(0x04) + `","shape":{}}},` +
 		`"machines":{},"policies":{}}`)
 	entries, err := ParsePlatformMeasurements(data)
 	if err != nil {
@@ -177,9 +177,12 @@ func TestParsePlatformMeasurements(t *testing.T) {
 
 func TestParsePlatformMeasurements_Rejects(t *testing.T) {
 	for name, data := range map[string]string{
-		"invalid json":    `not json`,
-		"other format":    `{"format":"https://tinfoil.sh/predicate/hardware-measurements/v1","measurements":{"a":{}}}`,
-		"no measurements": `{"format":"` + PredicatePlatformEndorsements + `","measurements":{}}`,
+		"invalid json":     `not json`,
+		"other format":     `{"format":"https://tinfoil.sh/predicate/hardware-measurements/v1","measurements":{"a":{}}}`,
+		"no measurements":  `{"format":"` + PredicatePlatformEndorsements + `","measurements":{}}`,
+		"unknown member":   `{"format":"` + PredicatePlatformEndorsements + `","measurements":{"a":{"mrtd":"","rtmr0":"","shape":{}}},"machines":{},"policies":{},"extra":1}`,
+		"unknown in entry": `{"format":"` + PredicatePlatformEndorsements + `","measurements":{"a":{"mrtd":"","rtmr0":"","rtmr1":""}}}`,
+		"no rtmr0":         `{"format":"` + PredicatePlatformEndorsements + `","measurements":{"a":{"mrtd":"","shape":{}}},"machines":{},"policies":{}}`,
 	} {
 		t.Run(name, func(t *testing.T) {
 			if _, err := ParsePlatformMeasurements([]byte(data)); err == nil {
