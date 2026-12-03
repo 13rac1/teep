@@ -10,16 +10,19 @@ func TestVerificationErrorsPreserveNetworkCauses(t *testing.T) {
 	cause := errors.New("temporary resource exhaustion")
 	wrapped := fmt.Errorf("fetch evidence: %w", cause)
 	for name, input := range map[string]*ReportInput{
-		"backend PCS": {TDX: &TDXVerifyResult{CollateralErr: wrapped}},
-		"gateway PCS": {GatewayTDX: &TDXVerifyResult{CollateralErr: wrapped}},
-		"backend KDS": {SEV: &SEVVerifyResult{CertChainErr: wrapped}},
-		"gateway KDS": {GatewaySEV: &SEVVerifyResult{CertChainErr: wrapped}},
-		"NRAS":        {NvidiaNRAS: &NvidiaVerifyResult{SignatureErr: wrapped}},
-		"PoC":         {PoC: &PoCResult{Err: wrapped}},
-		"gateway PoC": {GatewayPoC: &PoCResult{Err: wrapped}},
-		"Sigstore":    {Sigstore: []SigstoreResult{{Err: wrapped}}},
-		"Rekor":       {Rekor: []RekorProvenance{{Err: wrapped}}},
-		"Tinfoil":     {TinfoilSC: &TinfoilSupplyChainResult{Components: []TinfoilComponentResult{{SigstoreErr: wrapped}}}},
+		"backend PCS":            {TDX: &TDXVerifyResult{CollateralErr: wrapped}},
+		"gateway PCS":            {GatewayTDX: &TDXVerifyResult{CollateralErr: wrapped}},
+		"backend KDS":            {SEV: &SEVVerifyResult{CertChainErr: wrapped}},
+		"gateway KDS":            {GatewaySEV: &SEVVerifyResult{CertChainErr: wrapped}},
+		"NRAS":                   {NvidiaNRAS: &NvidiaVerifyResult{SignatureErr: wrapped}},
+		"PoC":                    {PoC: &PoCResult{Err: wrapped}},
+		"gateway PoC":            {GatewayPoC: &PoCResult{Err: wrapped}},
+		"Sigstore":               {Sigstore: []SigstoreResult{{Err: wrapped}}},
+		"Rekor":                  {Rekor: []RekorProvenance{{Err: wrapped}}},
+		"Tinfoil":                {TinfoilSC: &TinfoilSupplyChainResult{Components: []TinfoilComponentResult{{SigstoreErr: wrapped}}}},
+		"compose-manager PCS":    {ComposeManager: &ComposeManagerResult{Quote: &TDXVerifyResult{CollateralErr: wrapped}}},
+		"compose-manager GitHub": {ComposeManager: &ComposeManagerResult{Quote: &TDXVerifyResult{}, SourceErr: wrapped}},
+		"compose-manager parse":  {ComposeManager: &ComposeManagerResult{Err: wrapped}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			if !errors.Is(input.VerificationErrors(), cause) {
