@@ -57,7 +57,7 @@ func TestAuthorizedAcquisitionFailureLogsPhase(t *testing.T) {
 	logs := captureAuthorizationDiagnostics(t, server.authorizations)
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()
-	out := server.handleAuthorizedEndpoint(ctx, newInferenceRecorder(), &authorizedRequest{provider: &provider.Provider{Name: "neardirect"}, route: route, key: key})
+	out := server.handleAuthorizedEndpoint(ctx, newInferenceRecorder(), &authorizedRequest{provider: &provider.Provider{Name: "neardirect", AuthorizationKey: provider.AuthorizationKeyNearModel, ReportRoute: provider.ReportRouteEstablished}, route: route, key: key})
 	if out.status != "authorization_failed" {
 		t.Fatalf("status=%s", out.status)
 	}

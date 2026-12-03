@@ -9,6 +9,7 @@ import (
 	"github.com/13rac1/teep/internal/attestation"
 	"github.com/13rac1/teep/internal/config"
 	"github.com/13rac1/teep/internal/provider"
+	"github.com/13rac1/teep/internal/provider/tinfoil"
 )
 
 // The proxy and the verify command assemble reports through separate code
@@ -40,9 +41,11 @@ func TestFetchAndVerify_VerifiesGatewayEvidence(t *testing.T) {
 		GatewayNonceHex:       nonce.Hex(),
 	}
 	prov := &provider.Provider{
-		Name:              "tinfoil_v3_cloud",
-		Attester:          &mockAttesterWithRaw{raw: raw},
-		SupplyChainPolicy: attestation.NoSupplyChainPolicy(),
+		Name:                 "tinfoil_v3_cloud",
+		SEVCertsFromProvider: true,
+		Inapplicable:         tinfoil.InapplicableFactors(),
+		Attester:             &mockAttesterWithRaw{raw: raw},
+		SupplyChainPolicy:    attestation.NoSupplyChainPolicy(),
 		// Reaches the Tinfoil supply chain path, which compares the signed
 		// reference values against the report that describes the enclave the
 		// document came from. For a gateway provider that is the gateway
@@ -95,10 +98,12 @@ func TestFetchAndVerify_GatewaySuppliesSupplyChainResult(t *testing.T) {
 		GatewayNonceHex:       nonce.Hex(),
 	}
 	prov := &provider.Provider{
-		Name:              "tinfoil_v3_cloud",
-		Attester:          &mockAttesterWithRaw{raw: raw},
-		SupplyChainPolicy: attestation.NoSupplyChainPolicy(),
-		StaticRoute:       gatewaySupplyChainRoute(t),
+		Name:                 "tinfoil_v3_cloud",
+		SEVCertsFromProvider: true,
+		Inapplicable:         tinfoil.InapplicableFactors(),
+		Attester:             &mockAttesterWithRaw{raw: raw},
+		SupplyChainPolicy:    attestation.NoSupplyChainPolicy(),
+		StaticRoute:          gatewaySupplyChainRoute(t),
 	}
 
 	report, _ := s.fetchAndVerify(context.Background(), prov, "test-model")
@@ -142,11 +147,13 @@ func TestFetchAndVerify_GatewayProviderActivatesE2EE(t *testing.T) {
 		GatewayNonceHex:       nonce.Hex(),
 	}
 	prov := &provider.Provider{
-		Name:              "tinfoil_v3_cloud",
-		E2EE:              true,
-		Attester:          &mockAttesterWithRaw{raw: raw},
-		SupplyChainPolicy: attestation.NoSupplyChainPolicy(),
-		StaticRoute:       gatewaySupplyChainRoute(t),
+		Name:                 "tinfoil_v3_cloud",
+		SEVCertsFromProvider: true,
+		Inapplicable:         tinfoil.InapplicableFactors(),
+		E2EE:                 true,
+		Attester:             &mockAttesterWithRaw{raw: raw},
+		SupplyChainPolicy:    attestation.NoSupplyChainPolicy(),
+		StaticRoute:          gatewaySupplyChainRoute(t),
 	}
 
 	report, _ := s.fetchAndVerify(context.Background(), prov, "test-model")

@@ -27,7 +27,7 @@ func TestFetchVerifiedGatewayOnce(t *testing.T) {
 	}
 	raw := instance("quote-a", "19ae")
 	raw.Replicas = []*attestation.RawAttestation{instance("quote-b", "a8a2"), instance("quote-c", "cc79")}
-	prov := &provider.Provider{Name: "nearcloud", SupplyChainPolicy: attestation.NoSupplyChainPolicy(),
+	prov := &provider.Provider{Name: "nearcloud", AuthorizationKey: provider.AuthorizationKeyNearModel, RoutesByModelKey: true, ReportRoute: provider.ReportRouteStatic, SupplyChainPolicy: attestation.NoSupplyChainPolicy(),
 		Attester: &mockAttesterWithRaw{raw: raw}}
 	if _, _, _, err := s.fetchVerified(t.Context(), prov, "m", func(string, error) {}); err != nil {
 		t.Fatal(err)
@@ -57,7 +57,7 @@ func TestFetchVerifiedReplicaFailure(t *testing.T) {
 	}
 	verify := func(raw *attestation.RawAttestation) *attestation.VerificationReport {
 		t.Helper()
-		prov := &provider.Provider{Name: "nearcloud", SupplyChainPolicy: attestation.NoSupplyChainPolicy(),
+		prov := &provider.Provider{Name: "nearcloud", AuthorizationKey: provider.AuthorizationKeyNearModel, RoutesByModelKey: true, ReportRoute: provider.ReportRouteStatic, SupplyChainPolicy: attestation.NoSupplyChainPolicy(),
 			Attester: &mockAttesterWithRaw{raw: raw}}
 		report, _, _, err := s.fetchVerified(t.Context(), prov, "m", func(string, error) {})
 		if err != nil {

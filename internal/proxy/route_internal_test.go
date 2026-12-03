@@ -13,7 +13,7 @@ func TestResolveRequestRouteUsesOneSnapshot(t *testing.T) {
 		t.Fatal(err)
 	}
 	calls := 0
-	prov := &provider.Provider{Name: "neardirect", ResolveRoute: func(context.Context, string) (provider.ResolvedRoute, error) {
+	prov := &provider.Provider{Name: "neardirect", AuthorizationKey: provider.AuthorizationKeyNearModel, ReportRoute: provider.ReportRouteEstablished, ResolveRoute: func(context.Context, string) (provider.ResolvedRoute, error) {
 		calls++
 		return route, nil
 	}}

@@ -104,6 +104,33 @@ func GatewayBindsE2EEKey(name string, format attestation.BackendFormat) bool {
 	return name == "tinfoil_v3_cloud"
 }
 
+// ReportRouteKind selects the route of a report request without authority.
+type ReportRouteKind int
+
+const (
+	// ReportRouteResolve resolves the route as a request does.
+	ReportRouteResolve ReportRouteKind = iota
+	// ReportRouteEstablished uses the route that the attester established
+	// for the model, and fails without one.
+	ReportRouteEstablished
+	// ReportRouteStatic uses StaticRoute.
+	ReportRouteStatic
+)
+
+// AuthorizationKeyKind is the kind of E2EE key of an authorization.
+type AuthorizationKeyKind int
+
+const (
+	// AuthorizationKeyNone accepts no key.
+	AuthorizationKeyNone AuthorizationKeyKind = iota
+	// AuthorizationKeyNearModel is a NEAR Ed25519 model key.
+	AuthorizationKeyNearModel
+	// AuthorizationKeyEHBP is an X25519 HPKE key of EHBP.
+	AuthorizationKeyEHBP
+	// AuthorizationKeyACIv2 is a secp256k1 key of E2EE v2.
+	AuthorizationKeyACIv2
+)
+
 // Provider is a fully constructed TEE-capable AI backend. It combines the data from
 // config.Provider with the behavioral interfaces Attester and Preparer.
 //
@@ -186,6 +213,40 @@ type Provider struct {
 
 	// StaticRoute is the validated origin for a static TLS-binding provider.
 	StaticRoute ResolvedRoute
+
+	// ReportRoute selects the route of a report request that names no
+	// authority. The zero value resolves the route as a request does.
+	ReportRoute ReportRouteKind
+
+	// AuthorizationKey is the kind of E2EE key that an authorization of a
+	// TLS-binding provider checks. The zero value accepts no key.
+	AuthorizationKey AuthorizationKeyKind
+
+	// RoutesByModelKey states that the gateway routes a request by the
+	// attested model key, also with E2EE off: the authorization checks the
+	// key, and HTTP 421 on chat completions is a stale-key rejection.
+	RoutesByModelKey bool
+
+	// ACISessions states that the provider serves each request through
+	// attested ACI/1 sessions with signed receipts: teep audits the sessions,
+	// checks the receipt of every HTTP 200 response, refuses another 2xx
+	// status, and reads a stream to its end after the client leaves.
+	ACISessions bool
+
+	// ValidateModel checks a model name before routing. Nil means no check
+	// beyond the provider's model resolution.
+	ValidateModel func(string) error
+
+	// SEVCertsFromProvider states that the SEV-SNP certificates come from the
+	// provider's proxy of AMD KDS in place of AMD KDS. The verification
+	// policy is the same.
+	SEVCertsFromProvider bool
+
+	// Inapplicable lists the factors that do not apply to the provider's
+	// evidence, with the reason. Construction sets it for every provider
+	// (teeplint checks this); attestation.BuildReport replaces nil with
+	// DefaultInapplicableFactors and logs a warning.
+	Inapplicable attestation.InapplicableFactors
 
 	// ResolveRoute selects one immutable route before authorization access.
 	ResolveRoute func(context.Context, string) (ResolvedRoute, error)

@@ -624,7 +624,7 @@ func TestEnforceReport_BlockedLogsFailingFactor(t *testing.T) {
 
 func TestRecordNegativeCacheLogsContext(t *testing.T) {
 	s := newMinimalServer()
-	prov := &provider.Provider{Name: "neardirect"}
+	prov := &provider.Provider{Name: "neardirect", AuthorizationKey: provider.AuthorizationKeyNearModel, ReportRoute: provider.ReportRouteEstablished}
 	report := blockedReport()
 	report.Provider = "neardirect"
 	report.Model = "z-ai/glm-5.2"
@@ -658,7 +658,7 @@ func TestRecordNegativeCacheLogsContext(t *testing.T) {
 func TestRecordNegativeCacheLogsCacheModelWithZeroTTL(t *testing.T) {
 	s := newMinimalServer()
 	s.negCache = attestation.NewNegativeCache(0)
-	prov := &provider.Provider{Name: "neardirect"}
+	prov := &provider.Provider{Name: "neardirect", AuthorizationKey: provider.AuthorizationKeyNearModel, ReportRoute: provider.ReportRouteEstablished}
 	ctx := withCacheModel(t.Context(), "z-ai/glm-5.2@glm-5-2.completions.near.ai")
 
 	logs := captureSlog(t, func() {
@@ -690,7 +690,7 @@ func TestRecordNegativeCacheNilProviderPanics(t *testing.T) {
 
 func TestLogNegativeCacheHitLogsContext(t *testing.T) {
 	s := newMinimalServer()
-	prov := &provider.Provider{Name: "neardirect"}
+	prov := &provider.Provider{Name: "neardirect", AuthorizationKey: provider.AuthorizationKeyNearModel, ReportRoute: provider.ReportRouteEstablished}
 	report := blockedReport()
 	report.Provider = "neardirect"
 	report.Model = "z-ai/glm-5.2"

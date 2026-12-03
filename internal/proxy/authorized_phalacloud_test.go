@@ -245,7 +245,7 @@ func TestAuthorizedPhalaCloudRequiresPinnedSessions(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	prov := &provider.Provider{Name: "phalacloud", E2EE: true, Encryptor: aci.NewE2EE(), Preparer: phalacloud.NewPreparer("test")}
+	prov := &provider.Provider{Name: "phalacloud", ACISessions: true, AuthorizationKey: provider.AuthorizationKeyACIv2, E2EE: true, Encryptor: aci.NewE2EE(), Preparer: phalacloud.NewPreparer("test")}
 	_, _, err = provider.PrepareInference(t.Context(), prov, route, &provider.InferenceInput{Body: []byte(`{"model":"m","messages":[]}`), Path: "/v1/chat/completions", ContentType: "application/json"})
 	if err == nil || !strings.Contains(err.Error(), "no verified attested session") {
 		t.Fatalf("err = %v, want the missing pin", err)
@@ -540,7 +540,7 @@ func testAuthorizedPhalaCloud(t *testing.T, authority *testtls.Authority, tc *ph
 	if err != nil {
 		t.Fatal(err)
 	}
-	prov := &provider.Provider{Name: "phalacloud", BaseURL: upstream.URL, APIKey: "test", StaticRoute: route, UsesTLSBinding: true, E2EE: true, Encryptor: aci.NewE2EE(), Preparer: phalacloud.NewPreparer("test")}
+	prov := &provider.Provider{Name: "phalacloud", ACISessions: true, AuthorizationKey: provider.AuthorizationKeyACIv2, BaseURL: upstream.URL, APIKey: "test", StaticRoute: route, UsesTLSBinding: true, E2EE: true, Encryptor: aci.NewE2EE(), Preparer: phalacloud.NewPreparer("test")}
 	key, err := route.AuthorizationKey(prov.Name, "model")
 	if err != nil {
 		t.Fatal(err)
@@ -554,7 +554,7 @@ func testAuthorizedPhalaCloud(t *testing.T, authority *testtls.Authority, tc *ph
 		TLSAuthority:      route.Authority(), TLSKeyFP: hex.EncodeToString(fingerprint[:]),
 		Factors: []attestation.FactorResult{{Name: attestation.FactorTEEReportData, Status: attestation.Pass}, {Name: attestation.FactorE2EEUsable, Status: attestation.Skip}},
 	}
-	candidate, err := newAuthorization(key, report, gw.PubKeyHex(), true, false)
+	candidate, err := newAuthorization(key, report, gw.PubKeyHex(), true, false, testKeyPolicy(key.ProviderName()))
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -757,6 +757,7 @@ func fromConfig(
 	}
 	switch cp.Name {
 	case "venice":
+		p.Inapplicable = attestation.DefaultInapplicableFactors()
 		p.ChatPath = "/api/v1/chat/completions"
 		p.Attester = venice.NewAttester(cp.BaseURL, cp.APIKey, offline)
 		p.Preparer = venice.NewPreparer(cp.APIKey)
@@ -768,6 +769,10 @@ func fromConfig(
 		p.SupplyChainPolicy = venice.SupplyChainPolicy()
 		p.ModelLister = venice.NewModelLister(cp.BaseURL, cp.APIKey, config.NewAttestationClient(offline))
 	case "neardirect":
+		p.Inapplicable = attestation.DefaultInapplicableFactors()
+		p.AuthorizationKey = provider.AuthorizationKeyNearModel
+		p.ValidateModel = nearroute.ValidateModel
+		p.ReportRoute = provider.ReportRouteEstablished
 		if _, err := nearroute.ParseOrigin(cp.BaseURL); err != nil {
 			return nil, err
 		}
@@ -798,6 +803,11 @@ func fromConfig(
 			config.NewAttestationClient(offline), "nearai",
 		)
 	case "nearcloud":
+		p.Inapplicable = attestation.DefaultInapplicableFactors()
+		p.AuthorizationKey = provider.AuthorizationKeyNearModel
+		p.RoutesByModelKey = true
+		p.ValidateModel = nearroute.ValidateModel
+		p.ReportRoute = provider.ReportRouteStatic
 		p.ChatPath = "/v1/chat/completions"
 		p.ImagesPath = "/v1/images/generations"
 		p.EmbeddingsPath = "/v1/embeddings"
@@ -827,6 +837,7 @@ func fromConfig(
 			config.NewAttestationClient(offline), "nearai",
 		)
 	case "nanogpt":
+		p.Inapplicable = attestation.DefaultInapplicableFactors()
 		p.ChatPath = "/v1/chat/completions"
 		p.Attester = nanogpt.NewAttester(cp.BaseURL, cp.APIKey, offline)
 		p.ModelLister = nanogpt.NewModelLister(cp.BaseURL, cp.APIKey, config.NewAttestationClient(offline))
@@ -842,6 +853,9 @@ func fromConfig(
 		p.GatewayReportDataVerifier = venice.ReportDataVerifier{}
 		p.SupplyChainPolicy = nanogpt.SupplyChainPolicy()
 	case "phalacloud":
+		p.Inapplicable = attestation.DefaultInapplicableFactors()
+		p.AuthorizationKey = provider.AuthorizationKeyACIv2
+		p.ACISessions = true
 		u, err := url.Parse(cp.BaseURL)
 		if err != nil || u.Scheme == "" || u.Host == "" {
 			return nil, fmt.Errorf("phalacloud base_url %q is invalid: must be an absolute URL", cp.BaseURL)
@@ -884,6 +898,7 @@ func fromConfig(
 		}
 		p.StaticRoute = route
 	case "chutes":
+		p.Inapplicable = chutesProvider.InapplicableFactors()
 		p.BaseURL = chutesProvider.DefaultLLMBaseURL
 		p.ChatPath = "/v1/chat/completions"
 		p.EmbeddingsPath = "/v1/embeddings"
@@ -901,6 +916,9 @@ func fromConfig(
 			cp.BaseURL, cp.APIKey, attester.Resolver(), config.NewAttestationClient(offline),
 		)
 	case "tinfoil_v3_cloud":
+		p.Inapplicable = tinfoil.InapplicableFactors()
+		p.AuthorizationKey = provider.AuthorizationKeyEHBP
+		p.SEVCertsFromProvider = true
 		p.ChatPath = "/v1/chat/completions"
 		p.EmbeddingsPath = "/v1/embeddings"
 		p.AudioPath = "/v1/audio/transcriptions"
@@ -927,6 +945,9 @@ func fromConfig(
 		)
 
 	case "tinfoil_v3_direct":
+		p.Inapplicable = tinfoil.InapplicableFactors()
+		p.AuthorizationKey = provider.AuthorizationKeyEHBP
+		p.SEVCertsFromProvider = true
 		resolver := tinfoil.NewDirectResolver(cp.APIKey, offline)
 		p.BaseURL = tinfoil.DefaultBaseURL // fallback for model discovery
 		p.ChatPath = "/v1/chat/completions"
@@ -1143,7 +1164,7 @@ func (s *Server) verifyAttestation(ctx context.Context, prov *provider.Provider,
 		ACIKeyset:              aci.VerifyKeyset(raw, time.Time{}, aci.GatewayPins()),
 		ACISessions:            s.auditACISessions(ctx, prov, raw),
 		E2EEConfigured:         prov.E2EE,
-		Inapplicable:           inapplicableForProvider(prov.Name),
+		Inapplicable:           prov.Inapplicable,
 		ProviderUsesTLSBinding: prov.UsesTLSBinding,
 		E2EEKeyBoundByGateway:  provider.GatewayBindsE2EEKey(prov.Name, raw.BackendFormat),
 	}
@@ -1159,7 +1180,7 @@ func (s *Server) verifyAttestation(ctx context.Context, prov *provider.Provider,
 // of Phala Cloud with the server's quote verifier. It returns nil for every
 // other provider and format.
 func (s *Server) auditACISessions(ctx context.Context, prov *provider.Provider, raw *attestation.RawAttestation) *attestation.ACISessionResult {
-	if prov.Name != "phalacloud" || !raw.ACICanonicalReport {
+	if !prov.ACISessions || !raw.ACICanonicalReport {
 		return nil
 	}
 	return phalacloud.AuditSessions(ctx, phalacloud.SessionAuditor{TDX: s.verifyQuote, Offline: s.cfg.Offline}, raw)
@@ -1351,19 +1372,6 @@ func (s *Server) verifyNVIDIAOnline(
 		return result, dur
 	}
 	return nil, 0
-}
-
-func inapplicableForProvider(provName string) attestation.InapplicableFactors {
-	switch provName {
-	case "venice", "neardirect", "nearcloud", "nanogpt", "phalacloud":
-		return attestation.DefaultInapplicableFactors()
-	case "tinfoil_v3_cloud", "tinfoil_v3_direct":
-		return tinfoil.InapplicableFactors()
-	case "chutes":
-		return chutesProvider.InapplicableFactors()
-	default:
-		return attestation.DefaultInapplicableFactors()
-	}
 }
 
 // verifyPoC runs the Proof of Cloud check against quorum peers.
@@ -1889,8 +1897,8 @@ func (s *Server) endpointHandler(ep *endpointConfig, observe func(*attestation.V
 		}
 
 		prov, upstreamModel, ok := s.resolveModel(model)
-		if prov != nil && (prov.Name == "neardirect" || prov.Name == "nearcloud") {
-			if err := nearroute.ValidateModel(upstreamModel); err != nil {
+		if prov != nil && prov.ValidateModel != nil {
+			if err := prov.ValidateModel(upstreamModel); err != nil {
 				s.logInferenceBlock(ctx, "validate_model", ep.name, prov.Name, "", http.StatusBadRequest, err)
 				writeRouteError(w, err)
 				return
@@ -3432,7 +3440,7 @@ func (s *Server) handleReport(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case selected.Authority() != "":
 			key, err = selected.AuthorizationKey(provName, model)
-		case provName == "neardirect":
+		case prov.ReportRoute == provider.ReportRouteEstablished:
 			lookup, exists := prov.Attester.(interface {
 				LookupRoute(string) (provider.ResolvedRoute, bool)
 			})
@@ -3446,7 +3454,7 @@ func (s *Server) handleReport(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			key, err = route.AuthorizationKey(provName, model)
-		case provName == "nearcloud":
+		case prov.ReportRoute == provider.ReportRouteStatic:
 			key, err = prov.StaticRoute.AuthorizationKey(provName, model)
 		default:
 			_, key, err = resolveRequestRoute(r.Context(), prov, model)
@@ -3473,10 +3481,8 @@ func (s *Server) handleReport(w http.ResponseWriter, r *http.Request) {
 
 // sevVerifierFor selects the collateral source without changing verification policy.
 func (s *Server) sevVerifierFor(prov *provider.Provider) attestation.SEVVerifier {
-	switch prov.Name {
-	case "tinfoil_v3_cloud", "tinfoil_v3_direct":
+	if prov.SEVCertsFromProvider {
 		return s.tinfoilSEVVerifier
-	default:
-		return s.sevVerifier
 	}
+	return s.sevVerifier
 }

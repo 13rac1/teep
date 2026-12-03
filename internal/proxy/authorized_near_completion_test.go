@@ -121,14 +121,14 @@ func nearCompletionAuthorization(t *testing.T, name, origin, fp string) (*Server
 		t.Fatal(err)
 	}
 	defer clear(private)
-	prov := &provider.Provider{Name: name, BaseURL: origin, StaticRoute: route, UsesTLSBinding: true, E2EE: true, Encryptor: neardirect.NewE2EE(), Preparer: neardirect.NewPreparer("test"), Attester: &mockAttester{err: errors.New("unexpected re-attestation")}}
+	prov := &provider.Provider{Name: name, AuthorizationKey: provider.AuthorizationKeyNearModel, RoutesByModelKey: name == "nearcloud", BaseURL: origin, StaticRoute: route, UsesTLSBinding: true, E2EE: true, Encryptor: neardirect.NewE2EE(), Preparer: neardirect.NewPreparer("test"), Attester: &mockAttester{err: errors.New("unexpected re-attestation")}}
 	if name == "nearcloud" {
 		prov.Preparer = nearcloud.NewPreparer("test")
 	}
 	// This negative test isolates response failure policy with an authenticated
 	// key. Fixture and live integration suites validate complete evidence.
 	report := &attestation.VerificationReport{Provider: name, Model: key.Model(), TLSAuthority: route.Authority(), TLSKeyFP: fp, Factors: []attestation.FactorResult{{Name: attestation.FactorTEEReportData, Status: attestation.Pass}, {Name: attestation.FactorE2EEUsable, Status: attestation.Skip}}}
-	candidate, err := newAuthorization(key, report, hex.EncodeToString(public), true, false)
+	candidate, err := newAuthorization(key, report, hex.EncodeToString(public), true, false, testKeyPolicy(key.ProviderName()))
 	if err != nil {
 		t.Fatal(err)
 	}

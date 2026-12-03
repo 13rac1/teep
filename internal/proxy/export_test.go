@@ -58,7 +58,7 @@ func (s *Server) PutAuthorizationForTest(ctx context.Context, name, model string
 	if err != nil {
 		return err
 	}
-	value, err := newAuthorization(key, report, signingKey, s.providers[name].E2EE, false)
+	value, err := newAuthorization(key, report, signingKey, s.providers[name].E2EE, false, testKeyPolicy(key.ProviderName()))
 	if err != nil {
 		return err
 	}

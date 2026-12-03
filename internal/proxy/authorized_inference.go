@@ -116,7 +116,7 @@ func (s *Server) authorizedRoundtrip(ctx context.Context, input *authorizedReque
 	// A Phala Cloud stream is read to its end after the client leaves
 	// (drainable), so its upstream request also outlives a caller deadline,
 	// by the drain bound.
-	drainable := input.provider.Name == "phalacloud" && input.stream
+	drainable := input.provider.ACISessions && input.stream
 	attemptDeadline := time.Now().Add(s.attemptTimeout(input.stream))
 	callerBound := false
 	if clientDeadline, ok := ctx.Deadline(); ok && clientDeadline.Before(attemptDeadline) {
@@ -220,12 +220,12 @@ func (s *Server) authorizedAttempt(ctx context.Context, input *authorizedRequest
 	result.outcome.summary = append(result.outcome.summary, slog.Int("upstream_status_code", ur.Resp.StatusCode))
 	if tlsct.IsRedirectStatus(ur.Resp.StatusCode) {
 		err = errors.New("upstream returned an unexpected redirect")
-	} else if ur.Session != nil || ur.EHBP != nil || input.provider.Name == "phalacloud" || (input.provider.Name == "nearcloud" && input.path == "/v1/chat/completions" && ur.Resp.StatusCode == http.StatusMisdirectedRequest) {
+	} else if ur.Session != nil || ur.EHBP != nil || input.provider.ACISessions || (input.provider.RoutesByModelKey && input.path == "/v1/chat/completions" && ur.Resp.StatusCode == http.StatusMisdirectedRequest) {
 		var rejected bool
 		rejected, err = provider.KeyRejection(ur.Resp, input.provider.Name, input.path)
 		if rejected {
 			reason := "model_key_rejected"
-			if input.provider.Name == "phalacloud" {
+			if input.provider.ACISessions {
 				reason = "session_not_accepted"
 			}
 			removed := s.authorizations.deleteGeneration(input.key, value.generation)
@@ -236,7 +236,7 @@ func (s *Server) authorizedAttempt(ctx context.Context, input *authorizedRequest
 			}
 			cleanupAuthorized(ur)
 			result.upstream = nil
-			if input.provider.Name == "phalacloud" {
+			if input.provider.ACISessions {
 				return result, true, errors.New("upstream refused the pinned attested sessions")
 			}
 			return result, true, errors.New("upstream rejected the attested model key")
@@ -276,7 +276,7 @@ func (s *Server) refuseUncheckedSuccess(ctx context.Context, input *authorizedRe
 // status other than 200 from an E2EE provider or from Phala Cloud, with or
 // without E2EE.
 func refusesUncheckedSuccess(p *provider.Provider, status int) bool {
-	return (p.E2EE || p.Name == "phalacloud") && isUncheckedSuccess(status)
+	return (p.E2EE || p.ACISessions) && isUncheckedSuccess(status)
 }
 
 // isUncheckedSuccess reports whether status is a 2xx status other than 200.
@@ -442,7 +442,7 @@ func (s *Server) relayAuthorized(clientCtx, ctx context.Context, w http.Response
 		body = plain
 	}
 	var receipt *receiptRelay
-	if input.key.ProviderName() == "phalacloud" && resp.StatusCode == http.StatusOK {
+	if input.provider.ACISessions && resp.StatusCode == http.StatusOK {
 		// Every successful Phala Cloud response must have a receipt that
 		// verifies; a non-stream response is held until it does.
 		receipt, err = newReceiptRelay(resp.Header, body)

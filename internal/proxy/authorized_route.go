@@ -107,7 +107,7 @@ func (s *Server) loadAuthorization(ctx context.Context, prov *provider.Provider,
 			recordFailure("factor_failed", errors.New("enforced attestation factor failed"))
 			return authorizationVerification{blocked: report}, nil
 		}
-		candidate, err := newAuthorization(key, report, raw.SigningKey, scoped.E2EE, s.cfg.Force)
+		candidate, err := newAuthorization(key, report, raw.SigningKey, scoped.E2EE, s.cfg.Force, keyPolicyOf(scoped))
 		if err != nil {
 			recordFailure("invalid_authorization", err)
 			return authorizationVerification{}, fmt.Errorf("construct authorization: %w", err)

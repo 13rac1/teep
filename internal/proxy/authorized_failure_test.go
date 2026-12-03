@@ -32,14 +32,14 @@ func authorizedFailureFixture(t *testing.T, upstream *httptest.Server, private *
 	if err != nil {
 		t.Fatal(err)
 	}
-	prov := &provider.Provider{Name: "tinfoil_v3_cloud", BaseURL: upstream.URL, StaticRoute: route, UsesTLSBinding: true, E2EE: true, Encryptor: tinfoil.NewE2EE(), Preparer: tinfoil.NewPreparer("test")}
+	prov := &provider.Provider{Name: "tinfoil_v3_cloud", AuthorizationKey: provider.AuthorizationKeyEHBP, SEVCertsFromProvider: true, BaseURL: upstream.URL, StaticRoute: route, UsesTLSBinding: true, E2EE: true, Encryptor: tinfoil.NewE2EE(), Preparer: tinfoil.NewPreparer("test")}
 	key, err := route.AuthorizationKey(prov.Name, "model")
 	if err != nil {
 		t.Fatal(err)
 	}
 	fp := sha256.Sum256(upstream.Certificate().RawSubjectPublicKeyInfo)
 	report := &attestation.VerificationReport{Provider: prov.Name, Model: key.Model(), TLSAuthority: route.Authority(), TLSKeyFP: hex.EncodeToString(fp[:]), Factors: []attestation.FactorResult{{Name: attestation.FactorTEEReportData, Status: attestation.Pass}, {Name: attestation.FactorE2EEUsable, Status: attestation.Skip}}}
-	candidate, err := newAuthorization(key, report, hex.EncodeToString(private.PublicKey().Bytes()), true, false)
+	candidate, err := newAuthorization(key, report, hex.EncodeToString(private.PublicKey().Bytes()), true, false, testKeyPolicy(key.ProviderName()))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -247,7 +247,7 @@ func TestAuthorizedConcurrentProviderModelMetrics(t *testing.T) {
 				}
 				report := original.report.Clone()
 				report.Provider, report.Model = name, model
-				candidate, err := newAuthorization(key, report, original.signingKey, true, false)
+				candidate, err := newAuthorization(key, report, original.signingKey, true, false, testKeyPolicy(key.ProviderName()))
 				if err != nil {
 					t.Fatal(err)
 				}

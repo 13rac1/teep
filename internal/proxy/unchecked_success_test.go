@@ -22,12 +22,12 @@ func TestRefusesUncheckedSuccess(t *testing.T) {
 		status int
 		want   bool
 	}{
-		{"phalacloud without E2EE, 201", provider.Provider{Name: "phalacloud"}, http.StatusCreated, true},
-		{"phalacloud with E2EE, 203", provider.Provider{Name: "phalacloud", E2EE: true}, http.StatusNonAuthoritativeInfo, true},
-		{"phalacloud, 200", provider.Provider{Name: "phalacloud"}, http.StatusOK, false},
-		{"phalacloud, 500", provider.Provider{Name: "phalacloud"}, http.StatusInternalServerError, false},
+		{"phalacloud without E2EE, 201", provider.Provider{Name: "phalacloud", ACISessions: true, AuthorizationKey: provider.AuthorizationKeyACIv2}, http.StatusCreated, true},
+		{"phalacloud with E2EE, 203", provider.Provider{Name: "phalacloud", ACISessions: true, AuthorizationKey: provider.AuthorizationKeyACIv2, E2EE: true}, http.StatusNonAuthoritativeInfo, true},
+		{"phalacloud, 200", provider.Provider{Name: "phalacloud", ACISessions: true, AuthorizationKey: provider.AuthorizationKeyACIv2}, http.StatusOK, false},
+		{"phalacloud, 500", provider.Provider{Name: "phalacloud", ACISessions: true, AuthorizationKey: provider.AuthorizationKeyACIv2}, http.StatusInternalServerError, false},
 		{"other E2EE provider, 204", provider.Provider{Name: "venice", E2EE: true}, http.StatusNoContent, true},
-		{"other provider without E2EE, 201", provider.Provider{Name: "neardirect"}, http.StatusCreated, false},
+		{"other provider without E2EE, 201", provider.Provider{Name: "neardirect", AuthorizationKey: provider.AuthorizationKeyNearModel, ReportRoute: provider.ReportRouteEstablished}, http.StatusCreated, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if got := refusesUncheckedSuccess(&tc.p, tc.status); got != tc.want {

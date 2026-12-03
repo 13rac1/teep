@@ -58,7 +58,7 @@ func TestAuthorizedSSEFailureClassification(t *testing.T) {
 					session = other
 					data = fmt.Sprintf(`{"choices":[{"delta":{"content":%q}}]}`, ciphertext)
 				}
-				input := &authorizedRequest{provider: &provider.Provider{Name: "neardirect", E2EE: true}, key: key, endpoint: e2ee.EndpointChat, stream: stream}
+				input := &authorizedRequest{provider: &provider.Provider{Name: "neardirect", AuthorizationKey: provider.AuthorizationKeyNearModel, ReportRoute: provider.ReportRouteEstablished, E2EE: true}, key: key, endpoint: e2ee.EndpointChat, stream: stream}
 				prefix := "data: "
 				if strings.HasSuffix(kind, "_no_space") {
 					prefix = "data:"

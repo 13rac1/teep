@@ -32,7 +32,7 @@ func nearKeyCandidate(t *testing.T, name, model string) *authorization {
 	}
 	defer clear(private)
 	report := &attestation.VerificationReport{Provider: name, Model: model, TLSAuthority: route.Authority(), TLSKeyFP: strings.Repeat("ab", 32), Factors: []attestation.FactorResult{{Name: attestation.FactorTEEReportData, Status: attestation.Pass}}}
-	candidate, err := newAuthorization(key, report, hex.EncodeToString(public), true, false)
+	candidate, err := newAuthorization(key, report, hex.EncodeToString(public), true, false, testKeyPolicy(key.ProviderName()))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -140,7 +140,7 @@ func TestNearCloudTLSOnlyRequiresBoundRoutingKey(t *testing.T) {
 			case "invalid key":
 				key = "invalid"
 			}
-			result, err := newAuthorization(candidate.key, report, key, false, false)
+			result, err := newAuthorization(candidate.key, report, key, false, false, testKeyPolicy(candidate.key.ProviderName()))
 			if kind != "valid" {
 				if err == nil || result != nil {
 					t.Fatal("TLS-only authorization accepted unauthenticated routing key")

@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/13rac1/teep/internal/e2ee"
+	"github.com/13rac1/teep/internal/provider"
 )
 
 type cancelFailedResponseWriter struct {
@@ -42,7 +43,7 @@ func TestAuthorizedDownstreamFailureSurvivesCancellation(t *testing.T) {
 			server := newTLSBindingTestServerHandle()
 			defer server.Close()
 			key, value := testAuthorizationCandidate(t, "model")
-			input := &authorizedRequest{key: key, stream: flush, endpoint: e2ee.EndpointChat}
+			input := &authorizedRequest{provider: &provider.Provider{Name: key.ProviderName()}, key: key, stream: flush, endpoint: e2ee.EndpointChat}
 			body := "{}"
 			if flush {
 				body = "data: {}\n\ndata: [DONE]\n\n"
