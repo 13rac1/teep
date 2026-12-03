@@ -138,6 +138,7 @@ func TestUpdateConfigPreservesGatewayComposeHashAllow(t *testing.T) {
 gateway_compose_hash_allow = ["`+hash+`"]
 gateway_compose_template_allow = ["`+hash+`"]
 gateway_launcher_digest_allow = ["`+hash+`"]
+gateway_min_commit = "`+strings.Repeat("e", 40)+`"
 `), 0o600)
 
 	obs := ObservedMeasurements{GatewayMRTD: strings.Repeat("cd", 48)}
@@ -152,8 +153,8 @@ gateway_launcher_digest_allow = ["`+hash+`"]
 		t.Errorf("gateway_compose_hash_allow lost: %v", got)
 	}
 	p := f.Providers["phalacloud"].Policy
-	if len(p.GatewayComposeTemplateAllow) != 1 || len(p.GatewayLauncherDigestAllow) != 1 {
-		t.Errorf("gateway compose rule lost: %v %v", p.GatewayComposeTemplateAllow, p.GatewayLauncherDigestAllow)
+	if len(p.GatewayComposeTemplateAllow) != 1 || len(p.GatewayLauncherDigestAllow) != 1 || p.GatewayMinCommit != strings.Repeat("e", 40) {
+		t.Errorf("gateway compose rule lost: %v %v %q", p.GatewayComposeTemplateAllow, p.GatewayLauncherDigestAllow, p.GatewayMinCommit)
 	}
 }
 

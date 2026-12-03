@@ -1629,6 +1629,7 @@ base_url = "https://example.com"
 [providers.phalacloud.policy]
 gateway_compose_template_allow = ["` + tmpl + `"]
 gateway_launcher_digest_allow = ["` + launcher + `"]
+gateway_min_commit = "` + strings.Repeat("e", 40) + `"
 `
 	path := writeConfigFile(t, toml, 0o600)
 	setenv(t, "TEEP_CONFIG", path)
@@ -1643,14 +1644,45 @@ gateway_launcher_digest_allow = ["` + launcher + `"]
 	if _, ok := merged.Compose.LauncherDigestAllow[launcher]; !ok || len(merged.Compose.LauncherDigestAllow) != 1 {
 		t.Errorf("LauncherDigestAllow = %v, want only %s", merged.Compose.LauncherDigestAllow, launcher)
 	}
+	if merged.Compose.MinCommit != strings.Repeat("e", 40) {
+		t.Errorf("MinCommit = %q", merged.Compose.MinCommit)
+	}
 }
 
 func TestLoadTOMLGatewayComposeTemplateHalfSet(t *testing.T) {
-	for _, key := range []string{"gateway_compose_template_allow", "gateway_launcher_digest_allow"} {
-		path := writeConfigFile(t, "[policy]\n"+key+` = ["`+strings.Repeat("ab", 32)+`"]`+"\n", 0o600)
+	keys := map[string]string{
+		"gateway_compose_template_allow": `["` + strings.Repeat("ab", 32) + `"]`,
+		"gateway_launcher_digest_allow":  `["` + strings.Repeat("ab", 32) + `"]`,
+		"gateway_min_commit":             `"` + strings.Repeat("e", 40) + `"`,
+	}
+	for omit := range keys {
+		for only := range keys {
+			var body strings.Builder
+			body.WriteString("[policy]\n")
+			for k, v := range keys {
+				if k != omit && (only == omit || k == only) {
+					body.WriteString(k + " = " + v + "\n")
+				}
+			}
+			path := writeConfigFile(t, body.String(), 0o600)
+			setenv(t, "TEEP_CONFIG", path)
+			if _, err := Load(); err == nil || !strings.Contains(err.Error(), "set together") {
+				t.Errorf("%q: want a set-together error, got %v", body.String(), err)
+			}
+		}
+	}
+}
+
+func TestLoadTOMLGatewayMinCommitInvalid(t *testing.T) {
+	for _, commit := range []string{strings.Repeat("E", 40), strings.Repeat("e", 39), strings.Repeat("e", 64), "HEAD"} {
+		path := writeConfigFile(t, `[policy]
+gateway_compose_template_allow = ["`+strings.Repeat("ab", 32)+`"]
+gateway_launcher_digest_allow = ["`+strings.Repeat("ab", 32)+`"]
+gateway_min_commit = "`+commit+`"
+`, 0o600)
 		setenv(t, "TEEP_CONFIG", path)
-		if _, err := Load(); err == nil || !strings.Contains(err.Error(), "set together") {
-			t.Errorf("%s alone: want a set-together error, got %v", key, err)
+		if _, err := Load(); err == nil || !strings.Contains(err.Error(), "gateway_min_commit") {
+			t.Errorf("gateway_min_commit %q: want an error, got %v", commit, err)
 		}
 	}
 }

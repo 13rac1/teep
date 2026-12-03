@@ -3627,7 +3627,7 @@ func gatewayComposeRuleDetail(r *GatewaySourceResult) (string, error) {
 		return "", r.Err
 	}
 	t := r.Template
-	return fmt.Sprintf("template %s in gateway_compose_template_allow; launcher sha256:%s in gateway_launcher_digest_allow; gateway OS listed; commit %s on the default branch of github.com/%s",
+	return fmt.Sprintf("template %s in gateway_compose_template_allow; launcher sha256:%s in gateway_launcher_digest_allow; gateway OS listed; commit %s on the default branch of github.com/%s and not older than gateway_min_commit",
 		t.Hash, t.LauncherDigest, t.Commit, t.Repo), nil
 }
 

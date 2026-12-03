@@ -12,11 +12,13 @@ type MeasurementPolicy struct {
 
 // GatewayComposePolicy lists what the gateway's app_compose may be: its
 // sha256 (HashAllow), or by rule its template and launcher image digest
-// (TemplateAllow, LauncherDigestAllow; SEE: ParseGatewayComposeTemplate).
+// (TemplateAllow, LauncherDigestAllow; SEE: ParseGatewayComposeTemplate) and
+// the oldest gateway commit accepted (MinCommit, required with the rule).
 type GatewayComposePolicy struct {
 	HashAllow           map[string]struct{}
 	TemplateAllow       map[string]struct{}
 	LauncherDigestAllow map[string]struct{}
+	MinCommit           string
 }
 
 // HasComposeTemplatePolicy reports whether a compose template allowlist is

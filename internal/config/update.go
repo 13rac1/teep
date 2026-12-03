@@ -112,6 +112,7 @@ type updatePolicy struct {
 	GatewayComposeHashAllow     []string `toml:"gateway_compose_hash_allow,omitempty"`
 	GatewayComposeTemplateAllow []string `toml:"gateway_compose_template_allow,omitempty"`
 	GatewayLauncherDigestAllow  []string `toml:"gateway_launcher_digest_allow,omitempty"`
+	GatewayMinCommit            string   `toml:"gateway_min_commit,omitempty"`
 }
 
 // mergeObserved adds observed values into the provider policy, deduplicating.
