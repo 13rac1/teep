@@ -93,18 +93,18 @@ func onlineSources(srv *httptest.Server) *ComposeSources {
 }
 
 // cmReport verifies the compose-manager evidence cm against the instance
-// quote, with compose files from sources, and builds the report.
-func cmReport(t *testing.T, sources *ComposeSources, instanceQuote string, cm []byte, nonce Nonce) (*ComposeManagerResult, map[string]FactorResult) {
+// quote, with compose files from sources, and returns its factors.
+func cmReport(t *testing.T, sources *ComposeSources, instanceQuote string, cm []byte, nonce Nonce) map[string]FactorResult {
 	t.Helper()
 	raw := &RawAttestation{BackendFormat: FormatNear, ComposeManagerAttestation: cm}
 	r := VerifyComposeManager(context.Background(), raw, offlineVerifier(context.Background(), instanceQuote), nonce, offlineVerifier, sources)
 	in := &ReportInput{Raw: raw, ComposeManager: r}
-	out := map[string]FactorResult{}
+	factors := map[string]FactorResult{}
 	for _, eval := range []evaluatorFunc{evalComposeManagerQuote, evalComposeManagerTCB, evalComposeManagerActions} {
 		f := eval(in)[0]
-		out[f.Name] = f
+		factors[f.Name] = f
 	}
-	return r, out
+	return factors
 }
 
 func wantStatus(t *testing.T, factors map[string]FactorResult, name string, want Status, detail string) {
@@ -143,7 +143,7 @@ func TestComposeManagerCapturedInstances(t *testing.T) {
 	f, nonce := loadComposeManagerFixture(t)
 	for _, inst := range f.Instances {
 		t.Run(inst.InstanceID, func(t *testing.T) {
-			_, factors := cmReport(t, sources, inst.IntelQuote, inst.ComposeManager, nonce)
+			factors := cmReport(t, sources, inst.IntelQuote, inst.ComposeManager, nonce)
 			wantStatus(t, factors, FactorCMQuote, Pass, "REPORTDATA = sha256(")
 			wantStatus(t, factors, FactorCMTCB, Skip, "offline")
 			if strings.HasPrefix(inst.InstanceID, "fccd496a") {
@@ -164,7 +164,7 @@ func TestComposeManagerTamperedActionLog(t *testing.T) {
 		last := actions[len(actions)-1].(map[string]any)
 		last["services"] = []any{"exfiltrate"}
 	})
-	_, factors := cmReport(t, nil, inst.IntelQuote, cm, nonce)
+	factors := cmReport(t, nil, inst.IntelQuote, cm, nonce)
 	wantStatus(t, factors, FactorCMQuote, Fail, "is not sha256(actions)")
 	wantStatus(t, factors, FactorCMActions, Fail, "not bound")
 }
@@ -176,7 +176,7 @@ func TestComposeManagerDroppedAction(t *testing.T) {
 		actions := m["actions"].([]any)
 		m["actions"] = actions[1:]
 	})
-	_, factors := cmReport(t, nil, inst.IntelQuote, cm, nonce)
+	factors := cmReport(t, nil, inst.IntelQuote, cm, nonce)
 	wantStatus(t, factors, FactorCMQuote, Fail, "is not sha256(actions)")
 }
 
@@ -184,7 +184,7 @@ func TestComposeManagerWrongNonce(t *testing.T) {
 	f, nonce := loadComposeManagerFixture(t)
 	inst := f.Instances[0]
 	nonce[0] ^= 1
-	_, factors := cmReport(t, nil, inst.IntelQuote, inst.ComposeManager, nonce)
+	factors := cmReport(t, nil, inst.IntelQuote, inst.ComposeManager, nonce)
 	wantStatus(t, factors, FactorCMQuote, Fail, "|| nonce")
 	wantStatus(t, factors, FactorCMActions, Fail, "not bound")
 }
@@ -195,13 +195,13 @@ func TestComposeManagerWrongNonce(t *testing.T) {
 func TestComposeManagerOtherInstance(t *testing.T) {
 	f, nonce := loadComposeManagerFixture(t)
 	a, b := f.Instances[0], f.Instances[1]
-	_, factors := cmReport(t, nil, a.IntelQuote, b.ComposeManager, nonce)
+	factors := cmReport(t, nil, a.IntelQuote, b.ComposeManager, nonce)
 	wantStatus(t, factors, FactorCMQuote, Fail, "not from the instance TD")
 	wantStatus(t, factors, FactorCMActions, Fail, "not bound")
 }
 
 // passingInstance is the captured instance whose log the rule accepts.
-func passingInstance(t *testing.T) (string, []byte, Nonce) {
+func passingInstance(t *testing.T) (quote string, cm []byte, nonce Nonce) {
 	t.Helper()
 	f, nonce := loadComposeManagerFixture(t)
 	for _, inst := range f.Instances {
@@ -232,7 +232,7 @@ func TestComposeManagerRuleRefusals(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			quote, cm, nonce := passingInstance(t)
-			_, factors := cmReport(t, onlineSources(serveComposeFiles(t, tc.edit)), quote, cm, nonce)
+			factors := cmReport(t, onlineSources(serveComposeFiles(t, tc.edit)), quote, cm, nonce)
 			wantStatus(t, factors, FactorCMQuote, Pass, "")
 			wantStatus(t, factors, FactorCMActions, Fail, tc.want)
 		})
@@ -249,7 +249,7 @@ func TestComposeManagerRuleRefusals(t *testing.T) {
 	t.Run("github unreachable", func(t *testing.T) {
 		srv := serveComposeFiles(t, nil)
 		quote, cm, nonce := passingInstance(t)
-		_, factors := cmReport(t, newComposeSources("https://127.0.0.1:1", srv.Client(), false), quote, cm, nonce)
+		factors := cmReport(t, newComposeSources("https://127.0.0.1:1", srv.Client(), false), quote, cm, nonce)
 		wantStatus(t, factors, FactorCMActions, Fail, "127.0.0.1:1")
 	})
 }
@@ -286,7 +286,7 @@ func TestComposeManagerDeploymentsRules(t *testing.T) {
 	up := ComposeManagerAction{Action: "compose_up", Commit: commit, File: "prod/a.yaml", FileSHA256: sha}
 	stage := up
 	stage.Action = "compose_stage"
-	quiet := []ComposeManagerAction{}
+	quiet := make([]ComposeManagerAction, 0, 9)
 	for _, a := range []string{"compose_down", "docker_restart", "docker_clean", "docker_evict", "launcher_restart",
 		"dstack_agent_restart", "kernel_algif_blacklist_ok", "env_override_set", "env_override_unset"} {
 		quiet = append(quiet, ComposeManagerAction{Action: a})
@@ -339,7 +339,7 @@ func TestComposeManagerEvidenceParse(t *testing.T) {
 		{"absent", nil, "no compose_manager_attestation"},
 		{"ok", evidence(`[{"timestamp":"t","action":"compose_down","services":["a"]}]`, ""), ""},
 		{"null actions", evidence(`null`, ""), "actions"},
-		{"too many", []byte(evidence(many.String(), "")), "more than"},
+		{"too many", evidence(many.String(), ""), "more than"},
 		{"null service", evidence(`[{"timestamp":"t","action":"compose_down","services":[null]}]`, ""), "services"},
 		{"number service", evidence(`[{"timestamp":"t","action":"compose_down","services":[1]}]`, ""), "services"},
 		{"unknown action member", evidence(`[{"timestamp":"t","action":"compose_down","env":"x"}]`, ""), "unknown members"},

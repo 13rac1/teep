@@ -113,8 +113,7 @@ func VerifyComposeManager(ctx context.Context, raw *RawAttestation, instance *TD
 
 // parseComposeManager decodes the evidence strictly and returns the quote,
 // the typed actions and sha256 of the canonical action list.
-func parseComposeManager(data []byte) (string, []ComposeManagerAction, [32]byte, error) {
-	var digest [32]byte
+func parseComposeManager(data []byte) (quote string, actions []ComposeManagerAction, digest [32]byte, err error) {
 	if len(bytes.TrimSpace(data)) == 0 {
 		return "", nil, digest, errors.New("model entry has no compose_manager_attestation")
 	}
@@ -127,13 +126,13 @@ func parseComposeManager(data []byte) (string, []ComposeManagerAction, [32]byte,
 		return "", nil, digest, fmt.Errorf("compose_manager_attestation has unknown members %v", unknown)
 	}
 	var items []json.RawMessage
-	if err := json.Unmarshal(ev.Actions, &items); err != nil || items == nil {
+	if err = json.Unmarshal(ev.Actions, &items); err != nil || items == nil {
 		return "", nil, digest, errors.New("compose_manager_attestation.actions: expected an array")
 	}
 	if len(items) > maxComposeManagerActions {
 		return "", nil, digest, fmt.Errorf("compose_manager_attestation.actions: %d entries, more than %d", len(items), maxComposeManagerActions)
 	}
-	actions := make([]ComposeManagerAction, len(items))
+	actions = make([]ComposeManagerAction, len(items))
 	for i, item := range items {
 		path := fmt.Sprintf("compose_manager_attestation.actions[%d]", i)
 		unknown, err := jsonstrict.UnmarshalObject(item, &actions[i], path)

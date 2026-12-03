@@ -1,12 +1,15 @@
 package neardirect_test
 
 import (
+	"context"
 	"encoding/json"
-	"github.com/13rac1/teep/internal/attestation"
+	"errors"
+	"maps"
 	"strconv"
 	"strings"
 	"testing"
 
+	"github.com/13rac1/teep/internal/attestation"
 	"github.com/13rac1/teep/internal/jsonstrict/aliastest"
 	"github.com/13rac1/teep/internal/provider/neardirect"
 )
@@ -230,6 +233,45 @@ func TestDirectComposeServicesRejectNullElements(t *testing.T) {
 			}
 			if !tc.valid && raw != nil {
 				t.Fatal("malformed services published evidence")
+			}
+		})
+	}
+}
+
+// TestDirectComposeManagerBytesReachVerification checks that the direct
+// parser carries compose_manager_attestation as served, and that the
+// compose-manager factors refuse an unknown member that the parser only
+// reports.
+func TestDirectComposeManagerBytesReachVerification(t *testing.T) {
+	noQuote := func(context.Context, string) *attestation.TDXVerifyResult {
+		return &attestation.TDXVerifyResult{ParseErr: errors.New("no quote")}
+	}
+	for _, tc := range []struct {
+		name  string
+		extra map[string]any
+		err   string
+	}{
+		{"known", nil, ""},
+		{"unknown member", map[string]any{"extra_cma": true}, "extra_cma"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			body := directFixture(t)
+			cma := map[string]any{
+				"actions":      []any{map[string]any{"timestamp": "2026-09-10", "action": "compose_down"}},
+				"actions_hash": "", "nonce": "", "nonce_source": "", "quote": "", "event_log": "", "report_data": "", "vm_config": "",
+			}
+			maps.Copy(cma, tc.extra)
+			body["compose_manager_attestation"] = cma
+			raw, err := neardirect.ParseAttestationResponse(t.Context(), encodeDirectFixture(t, body), "model")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(raw.ComposeManagerAttestation) == 0 {
+				t.Fatal("parser did not carry compose_manager_attestation")
+			}
+			r := attestation.VerifyComposeManager(t.Context(), raw, nil, attestation.Nonce{}, noQuote, attestation.NewComposeSources(nil, true))
+			if (r.Err == nil) != (tc.err == "") || (r.Err != nil && !strings.Contains(r.Err.Error(), tc.err)) {
+				t.Fatalf("err = %v, want %q", r.Err, tc.err)
 			}
 		})
 	}
