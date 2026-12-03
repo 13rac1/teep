@@ -58,10 +58,11 @@ func copyTinfoilCapture(t *testing.T, edit func([]byte) []byte) string {
 func tinfoilReplayFactors(t *testing.T, dir string) map[string]attestation.Status {
 	t.Helper()
 	ctx, dials := noDialContext(t)
-	report, _, err := Replay(ctx, dir, tinfoilReplayLoader)
+	result, err := Replay(ctx, dir, tinfoilReplayLoader)
 	if err != nil {
 		t.Fatalf("Replay: %v", err)
 	}
+	report := result.Report
 	if n := dials.Load(); n != 0 {
 		t.Fatalf("replay opened %d network connections", n)
 	}
