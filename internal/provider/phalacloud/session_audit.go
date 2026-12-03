@@ -170,8 +170,8 @@ func checkSessionGPUResult(result *attestation.NvidiaVerifyResult, nonce attesta
 
 // checkModelCVMIntegrity requires the event log to reproduce RTMR0-3 of the
 // quote, and the quote's MRConfigID to bind the app compose: version 1
-// (dstack 0.5) binds its hash, version 3 (dstack 0.6) a launch document
-// that holds its hash and values of the event log. The model CVM has GPUs:
+// binds its hash, version 3 (dstack 0.6 with a key_provider_id) a launch
+// document that holds its hash and values of the event log. The model CVM has GPUs:
 // checkSessionGPU has required its GPU evidence.
 func checkModelCVMIntegrity(raw *attestation.RawAttestation, tdx *attestation.TDXVerifyResult) error {
 	rtmrs, err := attestation.ReplayEventLog(raw.EventLog)

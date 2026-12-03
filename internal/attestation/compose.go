@@ -269,75 +269,55 @@ func MergeComposeDigests(model, gateway ComposeDigests) (allDigests []string, di
 }
 
 // mrConfigV3 is the launch document that a dstack 0.6 VMM binds into a TDX
-// MR_CONFIG_ID of version 3 (MrConfigV3 in dstack-types mr_config.rs). The
-// members are in sorted order and every value is ASCII, so json.Marshal
-// writes the RFC 8785 form that dstack hashes.
+// MR_CONFIG_ID of version 3 (MrConfigV3 in dstack-types
+// src/mr_config.rs, dstack c5df598f). dstack writes it in RFC 8785 form.
+// json.Marshal writes the same bytes here: the members are in sorted order,
+// and every value is hex or a key provider name of lowercase letters.
+// init_script_hashes is a list of hex strings (init_script_hashes::option
+// in dstack-types src/lib.rs).
+// json.Marshal escapes '<', '>' and '&' and RFC 8785 does not, so a value
+// with those characters would give a different document, and the binding
+// would refuse the session.
 type mrConfigV3 struct {
 	AppID            string    `json:"app_id"`
 	ComposeHash      string    `json:"compose_hash"`
 	GPUPolicyHash    string    `json:"gpu_policy_hash,omitempty"`
 	InitScriptHashes *[]string `json:"init_script_hashes,omitempty"`
-	InstanceID       string    `json:"instance_id,omitempty"`
+	InstanceID       string    `json:"instance_id"`
 	KeyProvider      string    `json:"key_provider"`
-	KeyProviderID    string    `json:"key_provider_id,omitempty"`
+	KeyProviderID    string    `json:"key_provider_id"`
 	Version          int       `json:"version"`
 }
 
 // appComposeV3 holds the app_compose members that the VMM copies into the
-// MrConfigV3 document.
+// MrConfigV3 document. dstack also reads init_script as one string; teep
+// refuses that form.
 type appComposeV3 struct {
 	KeyProvider     string   `json:"key_provider"`
-	KeyProviderID   string   `json:"key_provider_id,omitempty"`
+	KeyProviderID   string   `json:"key_provider_id"`
 	ManifestVersion string   `json:"manifest_version"`
 	InitScript      []string `json:"init_script,omitempty"`
 }
 
+// Payload lengths of the dstack runtime events that the document copies
+// (measure_app_info and measure_gpu_policy in dstack-util
+// src/system_setup.rs, dstack c5df598f). instance-id is empty for a compose
+// with no_instance_id; teep refuses that launch.
+const (
+	appIDLen         = 20
+	instanceIDLen    = 20
+	gpuPolicyHashLen = 32
+)
+
 // VerifyComposeBindingV3 checks a TDX MRConfigID of version 3: 0x03, then
 // sha256("dstack-mr-config-v3:" || 0x00 || document), then 15 zero bytes.
 // The quote carries no document, so teep builds the one that the dstack
-// VMM builds (prepare_mr_config_v3 in dstack vmm/src/app/mr_config.rs):
-// compose_hash is sha256(appCompose); key_provider, key_provider_id and,
-// from manifest version 3, the sha256 of each init script come from
-// appCompose; app_id, instance_id and, for a launch with GPUs,
-// gpu_policy_hash come from the RTMR3 events. The caller must have checked
-// that events reproduce the RTMRs of the quote.
+// VMM builds (mrConfigV3Document). The caller must have checked that
+// events reproduce the RTMRs of the quote.
 func VerifyComposeBindingV3(appCompose string, events []EventLogEntry, gpu bool, mrConfigID []byte) error {
-	var ac appComposeV3
-	_, missing, err := jsonstrict.Unmarshal([]byte(appCompose), &ac)
+	document, err := mrConfigV3Document(appCompose, events, gpu)
 	if err != nil {
-		return fmt.Errorf("app_compose: %w", err)
-	}
-	if len(missing) > 0 {
-		return fmt.Errorf("app_compose: missing members %q", missing)
-	}
-	manifest, err := strconv.Atoi(ac.ManifestVersion)
-	if err != nil {
-		return fmt.Errorf("app_compose manifest_version: %w", err)
-	}
-	composeHash := sha256.Sum256([]byte(appCompose))
-	doc := mrConfigV3{ComposeHash: hex.EncodeToString(composeHash[:]), KeyProvider: ac.KeyProvider, KeyProviderID: ac.KeyProviderID, Version: 3}
-	if manifest >= 3 {
-		hashes := make([]string, len(ac.InitScript))
-		for i, script := range ac.InitScript {
-			sum := sha256.Sum256([]byte(script))
-			hashes[i] = hex.EncodeToString(sum[:])
-		}
-		doc.InitScriptHashes = &hashes
-	}
-	if doc.AppID, err = runtimeEventPayload(events, "app-id"); err != nil {
 		return err
-	}
-	if doc.InstanceID, err = runtimeEventPayload(events, "instance-id"); err != nil {
-		return err
-	}
-	if gpu {
-		if doc.GPUPolicyHash, err = runtimeEventPayload(events, "gpu-policy-hash"); err != nil {
-			return err
-		}
-	}
-	document, err := json.Marshal(doc)
-	if err != nil {
-		return fmt.Errorf("MrConfigV3 document: %w", err)
 	}
 	digest := sha256.Sum256(append([]byte("dstack-mr-config-v3:\x00"), document...))
 	expected := make([]byte, 48)
@@ -349,9 +329,70 @@ func VerifyComposeBindingV3(appCompose string, events []EventLogEntry, gpu bool,
 	return checkAppComposeObject(appCompose)
 }
 
+// mrConfigV3Document builds the document of prepare_mr_config_v3 (dstack
+// vmm/src/app/mr_config.rs, dstack c5df598f): compose_hash is
+// sha256(appCompose); key_provider, key_provider_id and, from manifest
+// version 3, the sha256 of each init script come from appCompose; app_id,
+// instance_id and, for a launch with GPUs, gpu_policy_hash come from the
+// RTMR3 events. The VMM writes version 3 only for a compose with a
+// key_provider_id (mr_config_version), so teep requires one.
+func mrConfigV3Document(appCompose string, events []EventLogEntry, gpu bool) ([]byte, error) {
+	var ac appComposeV3
+	_, missing, err := jsonstrict.Unmarshal([]byte(appCompose), &ac)
+	if err != nil {
+		return nil, fmt.Errorf("app_compose: %w", err)
+	}
+	if len(missing) > 0 {
+		return nil, fmt.Errorf("app_compose: missing members %q", missing)
+	}
+	manifest, err := strconv.Atoi(ac.ManifestVersion)
+	if err != nil || manifest < 1 || strconv.Itoa(manifest) != ac.ManifestVersion {
+		return nil, fmt.Errorf("app_compose manifest_version %q is not a canonical positive integer", ac.ManifestVersion)
+	}
+	switch ac.KeyProvider {
+	case "none", "kms", "local", "tpm":
+	default:
+		return nil, fmt.Errorf("app_compose key_provider %q is not none, kms, local or tpm", ac.KeyProvider)
+	}
+	keyProviderID, err := hex.DecodeString(ac.KeyProviderID)
+	if err != nil {
+		return nil, fmt.Errorf("app_compose key_provider_id: %w", err)
+	}
+	if len(keyProviderID) == 0 {
+		return nil, errors.New("app_compose key_provider_id is empty: dstack writes MRConfigID version 1 for it")
+	}
+	composeHash := sha256.Sum256([]byte(appCompose))
+	doc := mrConfigV3{ComposeHash: hex.EncodeToString(composeHash[:]), KeyProvider: ac.KeyProvider, KeyProviderID: hex.EncodeToString(keyProviderID), Version: 3}
+	if manifest >= 3 {
+		hashes := make([]string, len(ac.InitScript))
+		for i, script := range ac.InitScript {
+			sum := sha256.Sum256([]byte(script))
+			hashes[i] = hex.EncodeToString(sum[:])
+		}
+		doc.InitScriptHashes = &hashes
+	}
+	if doc.AppID, err = runtimeEventPayload(events, "app-id", appIDLen); err != nil {
+		return nil, err
+	}
+	if doc.InstanceID, err = runtimeEventPayload(events, "instance-id", instanceIDLen); err != nil {
+		return nil, err
+	}
+	if gpu {
+		if doc.GPUPolicyHash, err = runtimeEventPayload(events, "gpu-policy-hash", gpuPolicyHashLen); err != nil {
+			return nil, err
+		}
+	}
+	document, err := json.Marshal(doc)
+	if err != nil {
+		return nil, fmt.Errorf("MrConfigV3 document: %w", err)
+	}
+	return document, nil
+}
+
 // runtimeEventPayload returns the payload of the one RTMR3 dstack runtime
-// event with this name, as lowercase hex.
-func runtimeEventPayload(events []EventLogEntry, name string) (string, error) {
+// event with this name, as lowercase hex. The payload must have the length
+// that dstack writes.
+func runtimeEventPayload(events []EventLogEntry, name string, length int) (string, error) {
 	var found [][]byte
 	for _, e := range events {
 		if e.IMR == 3 && e.EventType == DstackRuntimeEventType && e.Event == name {
@@ -364,6 +405,9 @@ func runtimeEventPayload(events []EventLogEntry, name string) (string, error) {
 	}
 	if len(found) != 1 {
 		return "", fmt.Errorf("event log has %d %s events, want 1", len(found), name)
+	}
+	if len(found[0]) != length {
+		return "", fmt.Errorf("%s event payload has %d bytes, want %d", name, len(found[0]), length)
 	}
 	return hex.EncodeToString(found[0]), nil
 }
