@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -33,19 +34,22 @@ type gatewayRelease struct {
 const (
 	gatewayLauncher = "c083ff9e6a5ddf10f6c9e9bb1f74cc618deebecfea5208b563c574399db4637c"
 	// gatewayTemplateNow is the template of the composes live since 6 Nov.
-	gatewayTemplateNow = "23ee06d72660205482a5528f26accc4f49354c53395cbda5e0bcd0432c4c8e79"
+	gatewayTemplateNow = "2b59a4d0c56f4833356d3aadb9171e334fccfc0ae7595e59698aa83ed35bef2a"
 	// branchOnlyCommit is on a branch of the gateway repository but not on
 	// its default branch.
 	branchOnlyCommit = "9c2b3bceee4ab284c442efdaf667cf465218383c"
 )
 
-// gatewayTemplatesRecorded are the five templates of the ten changes.
+// gatewayTemplatesRecorded are the seven templates of the ten changes. The
+// dstack-verifier and Privatemode proxy digests are part of the template.
 var gatewayTemplatesRecorded = []string{
-	"ea6bf364600d1c6a85fdf4fe36003a342151e79e1434b2b182afc688cc732f31", // 303472: adds privatemode-proxy
-	"c4cb789bc0b942c90ddc350cf709b74bbe8efa976fbcb91d1f7c778d30d076c5", // 170fb2: dstack-ingress 2.8, no CAA
-	"026cd26525b6d9807b05afaef7ebb6707caeddf8008355c639bc67a7675efb84", // 4dbdcd: drops DSTACK_ROOT_PUBLIC_KEY, new proxy flags
-	"a2f41ed5383641151f007cbd369f036ef513d80618bcbb9b217f88b31dd3e484", // aa767d: allows DSTACK_ROOT_PUBLIC_KEY again
-	gatewayTemplateNow, // 66e91a: pre-launch script v0.0.20, new Privatemode credential
+	"f9e6d7ea321cfd3576ff427ba2f106e21c21ce5224a78fa01d2162e09a8633ae", // 303472: adds privatemode-proxy
+	"6d1e0771aff0ea7741f52060912966d8672e08d5c26f68fc2a90db7564a0b03f", // 170fb2: dstack-ingress 2.8, no CAA
+	"ba37330378fc513a2baffd43aefe866005c472fe8bf558fb66c4b148d6b371b1", // 4dbdcd: drops DSTACK_ROOT_PUBLIC_KEY, new proxy flags
+	"60ccbca45c816ac1c1f6afe1b3b33b2988907487983c06077a4ab2de1a7aeff2", // aa767d: allows DSTACK_ROOT_PUBLIC_KEY again
+	"a3b0c1887870ba6716ae0e1adf0f143353e7a05a340f220de66e5ecb589fcaf5", // 3dcf9d: new sidecar digest
+	"b14536db26bd93d03dac5c03ae7b7f125aa9b610e931e0d7ec9d78732ae012e7", // 66e91a: pre-launch script v0.0.20, new Privatemode credential
+	gatewayTemplateNow, // 261760: new sidecar digest
 }
 
 func loadGatewayReleases(t *testing.T) []gatewayRelease {
@@ -189,8 +193,8 @@ func TestGatewayComposeTemplateReplay(t *testing.T) {
 	}
 	sameTemplate := 0
 	prev, err := ParseGatewayComposeTemplate(rels[0].compose)
-	if err == nil || !strings.Contains(err.Error(), "privatemode") {
-		t.Fatalf("baseline has no privatemode-proxy and should not fit the template: %v %s", err, prev.Hash)
+	if err != nil || slices.Contains(gatewayTemplatesRecorded, prev.Hash) {
+		t.Fatalf("baseline has no privatemode-proxy and its template %s is not listed: %v", prev.Hash, err)
 	}
 	for i := range rels[1:] {
 		rel := &rels[i+1]
@@ -213,10 +217,11 @@ func TestGatewayComposeTemplateReplay(t *testing.T) {
 		}
 	}
 	// Changes that kept the template of the compose before them, and so
-	// needed no new template entry: 59841f, 3dcf9d, 04d79a and 261760.
-	// f9c6a9 returned to an earlier template.
-	if sameTemplate != 4 {
-		t.Errorf("%d changes kept the previous template, want 4", sameTemplate)
+	// needed no new template entry: 59841f and 04d79a. f9c6a9 returned to
+	// an earlier template. 3dcf9d and 261760 changed only a sidecar digest
+	// and needed a new template.
+	if sameTemplate != 2 {
+		t.Errorf("%d changes kept the previous template, want 2", sameTemplate)
 	}
 }
 
@@ -249,7 +254,8 @@ func TestGatewayComposeTemplateRefusals(t *testing.T) {
 		{"extra service", edit(`\n  dstack-verifier:\n`, `\n  extra:\n    image: alpine@sha256:`+otherDigest+`\n\n  dstack-verifier:\n`), "gateway_compose_template_allow"},
 		{"root key allowed", edit(`"allowed_envs":[`, `"allowed_envs":["DSTACK_ROOT_PUBLIC_KEY",`), "gateway_compose_template_allow"},
 		{"other ingress", edit(`dstack-ingress:2.8@sha256:60e6`, `dstack-ingress:2.8@sha256:60e7`), "gateway_compose_template_allow"},
-		{"privatemode digests disagree", edit(`privatemode-proxy@sha256:cf04`, `privatemode-proxy@sha256:cf05`), "its config names"},
+		{"other privatemode-proxy", edit(`privatemode-proxy@sha256:cf04`, `privatemode-proxy@sha256:cf05`), "gateway_compose_template_allow"},
+		{"other dstack-verifier", edit(`dstack-verifier:0.6.5@sha256:a8f4`, `dstack-verifier:0.6.5@sha256:a8f5`), "gateway_compose_template_allow"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

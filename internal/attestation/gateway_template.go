@@ -15,12 +15,11 @@ import (
 
 // gatewayTemplateSlots are the values of the private-ai-gateway app_compose
 // that a gateway release may change without changing its template: the
-// gateway source commit, the config revision label, and the image digests of
-// the launcher, the dstack-verifier sidecar and the Privatemode proxy (named
-// twice: in its service and in the gateway config). Each must occur exactly
-// once. Everything else in the app_compose, including the pre-launch script,
-// allowed_envs, the service set and the dstack-ingress image, is fixed by the
-// template hash.
+// gateway source commit, the config revision label and the launcher image
+// digest. Each must occur exactly once. Everything else in the app_compose,
+// including the dstack-verifier and Privatemode proxy images, the pre-launch
+// script, allowed_envs, the service set and the dstack-ingress image, is
+// fixed by the template hash.
 var gatewayTemplateSlots = []struct {
 	name string
 	re   *regexp.Regexp
@@ -28,9 +27,6 @@ var gatewayTemplateSlots = []struct {
 	{"commit", regexp.MustCompile(`PRIVATE_AI_GATEWAY_REPO_COMMIT=([0-9a-f]{40})`)},
 	{"config_rev", regexp.MustCompile(`private-ai-gateway\.config-rev: \\"(\d+)\\"`)},
 	{"launcher", regexp.MustCompile(`image: ghcr\.io/redpill-ai/private-ai-launcher@sha256:([0-9a-f]{64})`)},
-	{"verifier", regexp.MustCompile(`image: ghcr\.io/dstack-tee/dstack-verifier:([0-9A-Za-z._-]+@sha256:[0-9a-f]{64})`)},
-	{"privatemode", regexp.MustCompile(`image: ghcr\.io/edgelesssys/privatemode/privatemode-proxy@sha256:([0-9a-f]{64})`)},
-	{"privatemode_config", regexp.MustCompile(`\\"proxy_image_digest\\": \\"sha256:([0-9a-f]{64})\\"`)},
 }
 
 var gatewayRepoRe = regexp.MustCompile(`PRIVATE_AI_GATEWAY_REPO_URL=https://github\.com/([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)\.git\\n`)
@@ -64,10 +60,6 @@ func ParseGatewayComposeTemplate(appCompose string) (GatewayComposeTemplate, err
 		}
 		vals[slot.name] = s[loc[0][2]:loc[0][3]]
 		s = s[:loc[0][2]] + "{" + slot.name + "}" + s[loc[0][3]:]
-	}
-	if vals["privatemode"] != vals["privatemode_config"] {
-		return t, fmt.Errorf("gateway app_compose runs privatemode-proxy %s but its config names %s",
-			vals["privatemode"], vals["privatemode_config"])
 	}
 	sum := sha256.Sum256([]byte(s))
 	t.Hash = hex.EncodeToString(sum[:])

@@ -158,12 +158,11 @@ besides the MRConfigID binding:
 - the compose's template is in `gateway_compose_template_allow`. The template
   hash is the sha256 of the raw app_compose with each of these values replaced
   by `{name}`: the gateway source commit (`commit`), the
-  `private-ai-gateway.config-rev` label (`config_rev`), and the image digests
-  of the launcher (`launcher`), dstack-verifier (`verifier`, tag and digest)
-  and privatemode-proxy (`privatemode`, and `privatemode_config` in the gateway
-  config, which must name the same digest). Each must occur exactly once.
-  Everything else, including the pre-launch script, `allowed_envs`, the set of
-  services and the dstack-ingress image, is fixed by the template.
+  `private-ai-gateway.config-rev` label (`config_rev`), and the image digest
+  of the launcher (`launcher`). Each must occur exactly once. Everything
+  else, including the dstack-verifier and privatemode-proxy images, the
+  pre-launch script, `allowed_envs`, the set of services and the
+  dstack-ingress image, is fixed by the template.
 - the launcher digest is in `gateway_launcher_digest_allow` (32 bytes of hex).
   The two keys must be set together.
 - the commit is on the default branch of the GitHub repository the compose
