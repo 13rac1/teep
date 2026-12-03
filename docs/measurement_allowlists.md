@@ -152,8 +152,8 @@ every gateway provider.
 `gateway_compose_template_allow` and `gateway_launcher_digest_allow` accept a
 private-ai-gateway release by rule instead of by hash, so a redeploy that
 changes only what the rule allows passes with no table change. With
-`gateway_compose_template_allow` set, `gateway_compose_binding` fails unless,
-besides the MRConfigID binding:
+`gateway_compose_template_allow` set, `gateway_compose_binding` fails unless
+each of these holds, checked in this order:
 
 - the compose's template is in `gateway_compose_template_allow`. The template
   hash is the sha256 of the raw app_compose with each of these values replaced
@@ -165,14 +165,25 @@ besides the MRConfigID binding:
   dstack-ingress image, is fixed by the template.
 - the launcher digest is in `gateway_launcher_digest_allow` (32 bytes of hex).
   The two keys must be set together.
+- the gateway quote parses, its certificate chain and signature verify, debug
+  is off, and its MRConfigID binds the app_compose.
+- the gateway MRTD, RTMR1 and RTMR2 are in `gateway_mrtd_allow`,
+  `gateway_rtmr1_allow` and `gateway_rtmr2_allow`, which must be set. The host
+  sets MRConfigID, so the compose runs as stated only on a known guest OS.
+  The default gateway policy has no RTMR1 or RTMR2 list; `teep verify
+  --update-config` records the observed values. The rule checks these values
+  itself: `gateway_tee_measurement` and `gateway_tee_boot_config` stay in the
+  default `allow_fail`. RTMR0 depends on the VM's CPU count and memory, so it
+  is not checked.
 - the commit is on the default branch of the GitHub repository the compose
   names, by GitHub's compare API (`HEAD...<commit>` is `behind` or
-  `identical`). A confirmed commit is not asked about again in the same
-  process. Offline, or with GitHub unreachable, an unconfirmed commit fails.
-
-RTMR0 depends on the VM's CPU count and memory, so it is left unpinned; the
-OS is checked by `gateway_mrtd_allow`, `gateway_rtmr1_allow` and
-`gateway_rtmr2_allow`, one entry per accepted dstack release.
+  `identical`). teep sends this request only when every check above passed.
+  A confirmed commit is kept for one hour; a refusal that GitHub answered is
+  kept for one minute; after a rate limit answer (HTTP 403 or 429), teep sends
+  no request until `Retry-After` or `x-ratelimit-reset`, at most one hour.
+  Offline, or with GitHub unreachable, an unconfirmed commit fails. The
+  request is unauthenticated, so the quota is 60 requests an hour for each
+  address.
 
 The three gateway compose keys merge as one: a layer that sets any of them
 replaces all three from the layers below.

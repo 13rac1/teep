@@ -1160,7 +1160,7 @@ type ReportInput struct {
 	GatewayNonceHex string // echoed request_nonce from gateway response
 	GatewayNonce    Nonce  // nonce we sent to the gateway
 	GatewayCompose  *ComposeBindingResult
-	GatewaySource   *GatewaySourceResult // nil unless the gateway policy sets a compose template
+	GatewaySource   *GatewaySourceResult // GatewaySources.Check; nil unless the gateway policy sets a compose template
 	GatewayEventLog []EventLogEntry
 	GatewayPolicy   MeasurementPolicy // separate measurement allowlists for gateway CVM (GW-M-04)
 
@@ -3608,7 +3608,7 @@ func evalGatewayComposeBinding(in *ReportInput) []FactorResult {
 		detail += fmt.Sprintf("; compose hash %s in gateway_compose_hash_allow", composeHash)
 	}
 	if gp.HasComposeTemplatePolicy() {
-		d, err := gatewayComposeTemplateDetail(in)
+		d, err := gatewayComposeRuleDetail(in.GatewaySource)
 		if err != nil {
 			return factor(TierGateway, FactorGWComposeBinding, Fail, err.Error())
 		}
@@ -3617,29 +3617,20 @@ func evalGatewayComposeBinding(in *ReportInput) []FactorResult {
 	return factor(TierGateway, FactorGWComposeBinding, Pass, detail)
 }
 
-// gatewayComposeTemplateDetail checks the gateway compose against the
-// template rule: its template and launcher are listed, and its source commit
-// is published.
-func gatewayComposeTemplateDetail(in *ReportInput) (string, error) {
-	t, err := ParseGatewayComposeTemplate(in.Raw.GatewayAppCompose)
-	if err != nil {
-		return "", err
-	}
-	if !containsAllowlist(in.GatewayPolicy.Compose.TemplateAllow, t.Hash) {
-		return "", fmt.Errorf("gateway compose template %s not in gateway_compose_template_allow", t.Hash)
-	}
-	if !containsAllowlist(in.GatewayPolicy.Compose.LauncherDigestAllow, t.LauncherDigest) {
-		return "", fmt.Errorf("gateway launcher sha256:%s not in gateway_launcher_digest_allow", t.LauncherDigest)
-	}
+// gatewayComposeRuleDetail renders the result of GatewaySources.Check, which
+// makes every check of the template rule.
+func gatewayComposeRuleDetail(r *GatewaySourceResult) (string, error) {
 	switch {
-	case in.GatewaySource == nil:
-		return "", errors.New("publication of the gateway commit not checked")
-	case in.GatewaySource.Err != nil:
-		return "", in.GatewaySource.Err
+	case r == nil:
+		return "", errors.New("gateway compose rule not checked")
+	case r.Err != nil:
+		return "", r.Err
 	}
-	return fmt.Sprintf("template %s in gateway_compose_template_allow; launcher sha256:%s in gateway_launcher_digest_allow; commit %s on the default branch of github.com/%s",
+	t := r.Template
+	return fmt.Sprintf("template %s in gateway_compose_template_allow; launcher sha256:%s in gateway_launcher_digest_allow; gateway OS listed; commit %s on the default branch of github.com/%s",
 		t.Hash, t.LauncherDigest, t.Commit, t.Repo), nil
 }
+
 func evalGatewayCPUIDRegistry(in *ReportInput) []FactorResult {
 	if in.GatewaySEV != nil {
 		return factor(TierGateway, FactorGWCPUIDRegistry, NotApplicable,
