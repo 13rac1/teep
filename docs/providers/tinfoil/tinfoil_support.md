@@ -2482,6 +2482,12 @@ attestation handling for cloud routes.
    - `response_schema` — `allow_fail` while Tinfoil V3 attestation schema
      compatibility settles
 
+   `attestation.TinfoilDirectDefaultAllowFail` also includes
+   `nvidia_nonce_client_bound` and `nvidia_nras_verified`. They were
+   inapplicable to Tinfoil before teep read the GPU evidence of an enclave.
+   On 2026-11-20 both passed on the three of six `deepseek-v4-1-flash`
+   enclaves that answered. A separate change can enforce them.
+
    `attestation.TinfoilCloudDefaultAllowFail` also includes
    `tee_cert_chain`, `tee_quote_signature`, `nvidia_payload_present`,
    `nvidia_signature`, `nvidia_claims`, and `cpu_gpu_chain` because the router
@@ -2733,6 +2739,7 @@ detail-string level.
 | `cpu_gpu_chain` | `enforced` for direct; `allow_fail` for cloud | GPU evidence hash is verified in REPORTDATA; cloud currently allows this factor to fail while live GPU evidence compatibility settles |
 | `nvswitch_binding` | `allow_fail` (default) | NVSwitch evidence/hash are reported separately when topology implies NVSwitch; fails for the known Tinfoil server-side JSON re-encoding mismatch while REPORTDATA/GPU binding can still pass |
 | `nvidia_payload_present`, `nvidia_signature`, `nvidia_claims` | `enforced` for direct; `allow_fail` for cloud | NVIDIA SPDM evidence is checked when present; cloud currently allows these factors to fail while live GPU evidence compatibility settles |
+| `nvidia_nonce_client_bound`, `nvidia_nras_verified` | `allow_fail` (default) | The client nonce is each GPU's SPDM requester nonce; the same EAT is sent to NRAS. Allowed to fail on both providers until a separate change enforces them on direct |
 | `response_schema` | `allow_fail` (default) | V3 attestation response schema compatibility signal |
 
 #### TEE-Generic Factor Names
