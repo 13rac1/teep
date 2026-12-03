@@ -514,7 +514,7 @@ func (minimalAttestTransport) RoundTrip(_ *http.Request) (*http.Response, error)
 
 func TestReplay_BadDir(t *testing.T) {
 	ctx := context.Background()
-	_, _, err := Replay(ctx, "/no/such/directory/for/testing", func(_ string) (*config.Config, *config.Provider, error) {
+	_, err := Replay(ctx, "/no/such/directory/for/testing", func(_ string) (*config.Config, *config.Provider, error) {
 		return nil, nil, nil
 	})
 	if err == nil {
@@ -532,7 +532,7 @@ func TestReplay_InvalidNonce(t *testing.T) {
 		t.Fatalf("write manifest: %v", err)
 	}
 	ctx := context.Background()
-	_, _, err := Replay(ctx, dir, func(_ string) (*config.Config, *config.Provider, error) {
+	_, err := Replay(ctx, dir, func(_ string) (*config.Config, *config.Provider, error) {
 		return nil, nil, nil
 	})
 	if err == nil {
@@ -551,7 +551,7 @@ func TestReplay_CfgLoaderError(t *testing.T) {
 		t.Fatalf("write manifest: %v", err)
 	}
 	ctx := context.Background()
-	_, _, err := Replay(ctx, dir, func(_ string) (*config.Config, *config.Provider, error) {
+	_, err := Replay(ctx, dir, func(_ string) (*config.Config, *config.Provider, error) {
 		return nil, nil, errors.New("config load error")
 	})
 	if err == nil {

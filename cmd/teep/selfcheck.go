@@ -28,6 +28,10 @@ var selfCheckAllowFail = map[string]bool{
 	"commit_set":  true,
 }
 
+// versionSet and commitSet report whether the build set Version and Commit.
+func versionSet() bool { return Version != "dev" && Version != "" }
+func commitSet() bool  { return Commit != "unknown" && Commit != "" }
+
 func runSelfCheck() error {
 	info, ok := debug.ReadBuildInfo()
 	report := buildSelfCheckReport(info, ok)
@@ -151,14 +155,14 @@ func evalVCSClean(info *debug.BuildInfo, ok bool) []attestation.FactorResult {
 }
 
 func evalVersionSet(_ *debug.BuildInfo, _ bool) []attestation.FactorResult {
-	if Version == "dev" || Version == "" {
+	if !versionSet() {
 		return selfFactor("version_set", attestation.Fail, fmt.Sprintf("version is %q (not set via ldflags)", Version))
 	}
 	return selfFactor("version_set", attestation.Pass, "version "+Version)
 }
 
 func evalCommitSet(info *debug.BuildInfo, ok bool) []attestation.FactorResult {
-	if Commit == "unknown" || Commit == "" {
+	if !commitSet() {
 		return selfFactor("commit_set", attestation.Fail, fmt.Sprintf("commit is %q (not set via ldflags)", Commit))
 	}
 	// Cross-check against vcs.revision when available.

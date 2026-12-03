@@ -357,12 +357,27 @@ func auditACISessions(ctx context.Context, providerName string, raw *attestation
 	return phalacloud.AuditSessions(ctx, auditor, raw)
 }
 
+// ReplayResult is the result of a verification that Replay ran on a capture.
+type ReplayResult struct {
+	// Report is nil when the verification ended with an error.
+	Report *attestation.VerificationReport
+	// Text is the formatted report, or the error text that a capture of the
+	// same outcome stores in place of a report.
+	Text string
+	// CapturedAt is the time of the capture, and VerificationTime the time
+	// that the replay uses for the validity checks that take one.
+	CapturedAt       time.Time
+	VerificationTime time.Time
+}
+
 // Replay loads a capture directory, replays all HTTP traffic, and returns the
-// verification report and formatted text.
-func Replay(ctx context.Context, captureDir string, cfgLoader CfgLoader) (report *attestation.VerificationReport, reportText string, err error) {
+// result. When the verification ended with an error, Replay returns the error
+// and a result with the error text. The result is nil when the verification
+// did not start.
+func Replay(ctx context.Context, captureDir string, cfgLoader CfgLoader) (*ReplayResult, error) {
 	manifest, entries, err := capture.Load(captureDir)
 	if err != nil {
-		return nil, "", fmt.Errorf("load capture: %w", err)
+		return nil, fmt.Errorf("load capture: %w", err)
 	}
 	slog.Info("replaying capture",
 		"provider", manifest.Provider,
@@ -373,17 +388,17 @@ func Replay(ctx context.Context, captureDir string, cfgLoader CfgLoader) (report
 
 	nonce, err := attestation.ParseNonce(manifest.NonceHex)
 	if err != nil {
-		return nil, "", fmt.Errorf("invalid nonce in manifest: %w", err)
+		return nil, fmt.Errorf("invalid nonce in manifest: %w", err)
 	}
 
 	cfg, cp, err := cfgLoader(manifest.Provider)
 	if err != nil {
-		return nil, "", fmt.Errorf("load config for replay: %w", err)
+		return nil, fmt.Errorf("load config for replay: %w", err)
 	}
 
 	replayRoute, err := validateNearReplay(&manifest, cp, entries)
 	if err != nil {
-		return nil, "", err
+		return nil, err
 	}
 	replayClient := &http.Client{
 		CheckRedirect: tlsct.RejectRedirect,
@@ -392,7 +407,8 @@ func Replay(ctx context.Context, captureDir string, cfgLoader CfgLoader) (report
 	}
 
 	capturedE2EE := e2eeResultFromOutcome(manifest.E2EE)
-	report, err = Run(ctx, &Options{
+	result := &ReplayResult{CapturedAt: manifest.CapturedAt, VerificationTime: verificationTimeForCapture(&manifest)}
+	report, err := Run(ctx, &Options{
 		replay:         true,
 		replayRoute:    replayRoute,
 		Config:         cfg,
@@ -408,13 +424,20 @@ func Replay(ctx context.Context, captureDir string, cfgLoader CfgLoader) (report
 		Nonce:                nonce,
 		CapturedTLSInference: tlsInferenceFromCapture(manifest.TLSInference),
 		CapturedE2EE:         capturedE2EE,
-		VerificationTime:     verificationTimeForCapture(&manifest),
+		VerificationTime:     result.VerificationTime,
 	})
 	if err != nil {
-		return nil, "", fmt.Errorf("replay verification: %w", err)
+		result.Text = errorText(err)
+		return result, fmt.Errorf("replay verification: %w", err)
 	}
-	reportText = FormatReport(report)
-	return report, reportText, nil
+	result.Report, result.Text = report, FormatReport(report)
+	return result, nil
+}
+
+// errorText is the text that a capture stores in place of a report when the
+// verification ended with err.
+func errorText(err error) string {
+	return "Error: " + err.Error() + "\n"
 }
 
 func verificationTimeForCapture(manifest *capture.Manifest) time.Time {
@@ -443,7 +466,7 @@ func saveCapture(
 	if report != nil {
 		reportText = FormatReport(report)
 	} else if runErr != nil {
-		reportText = "Error: " + runErr.Error() + "\n"
+		reportText = errorText(runErr)
 	}
 	errMsg := ""
 	if runErr != nil {
@@ -497,11 +520,11 @@ func saveCapture(
 // verifyCapture loads a just-saved capture and re-verifies it to confirm the
 // capture round-trips cleanly.
 func verifyCapture(ctx context.Context, captureDir, originalReport string, cfgLoader CfgLoader) error {
-	_, reverifyText, err := Replay(ctx, captureDir, cfgLoader)
+	result, err := Replay(ctx, captureDir, cfgLoader)
 	if err != nil {
 		return fmt.Errorf("verify capture: %w", err)
 	}
-	if err := CompareReports(originalReport, reverifyText); err != nil {
+	if err := CompareReports(originalReport, result.Text); err != nil {
 		return err
 	}
 	slog.Info("capture verified", "dir", captureDir)

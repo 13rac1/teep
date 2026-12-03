@@ -60,11 +60,12 @@ func TestVerifyRun_NearDirect_Fixture(t *testing.T) {
 
 	cfg, cp := buildVerifyRunConfig(env.manifest.Provider, env.manifest.NearConfig.Origin)
 	cp.E2EE = env.manifest.NearConfig.E2EE
-	report, _, err := verify.Replay(context.Background(), findFixtureDir(t, "neardirect_near"), func(string) (*config.Config, *config.Provider, error) { return cfg, cp, nil })
+	result, err := verify.Replay(context.Background(), findFixtureDir(t, "neardirect_near"), func(string) (*config.Config, *config.Provider, error) { return cfg, cp, nil })
 
 	if err != nil {
 		t.Fatalf("verify.Run: %v", err)
 	}
+	report := result.Report
 	logReportScore(t, report)
 	assertNoEnforcedFailures(t, report)
 
@@ -89,14 +90,15 @@ func TestVerifyReplay_Venice_Fixture(t *testing.T) {
 		return cfg, cp, nil
 	}
 
-	report, reportText, err := verify.Replay(context.Background(), fdir, cfgLoader)
+	result, err := verify.Replay(context.Background(), fdir, cfgLoader)
 	if err != nil {
 		t.Fatalf("verify.Replay: %v", err)
 	}
+	report := result.Report
 	if report == nil {
 		t.Fatal("expected non-nil report")
 	}
-	if reportText == "" {
+	if result.Text == "" {
 		t.Error("expected non-empty report text")
 	}
 	logReportScore(t, report)
