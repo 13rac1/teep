@@ -100,8 +100,8 @@ func Run(ctx context.Context, opts *Options) (report *attestation.VerificationRe
 	if local.prov, err = local.newProvider(); err != nil {
 		return nil, err
 	}
-	if local.ProviderName == "neardirect" || local.ProviderName == "nearcloud" {
-		local.nearConfig, err = nearCaptureConfig(local.ProviderName, local.Provider)
+	if local.prov.AuthorizationKey == provider.AuthorizationKeyNearModel {
+		local.nearConfig, err = nearCaptureConfig(local.prov, local.Provider)
 		if err != nil {
 			return nil, err
 		}
@@ -321,7 +321,7 @@ func (ev *evidenceVerifier) report(ctx context.Context, raw *attestation.RawAtte
 	mergedPolicy, mergedGWPolicy := prov.MeasurementPolicy, prov.GatewayMeasurementPolicy
 
 	scSEV := attestation.SupplyChainSEVResult(sevResult, gatewaySEVResult)
-	tinfoilSC := verifyTinfoilSupplyChain(ctx, raw, tdxResult, scSEV, ev.opts.ProviderName, ev.opts.ModelName, mergedPolicy, ev.opts.Offline, ev.client, sigstoreVerifierFor(ev.opts))
+	tinfoilSC := verifyTinfoilSupplyChain(ctx, raw, tdxResult, scSEV, prov.RouterEvidence, ev.opts.ModelName, mergedPolicy, ev.opts.Offline, ev.client, sigstoreVerifierFor(ev.opts))
 	aciSessions := auditACISessions(ctx, prov, raw, phalacloud.SessionAuditor{TDX: ev.tdx, Offline: ev.opts.Offline})
 
 	report := attestation.BuildReport(&attestation.ReportInput{
@@ -414,7 +414,11 @@ func Replay(ctx context.Context, captureDir string, cfgLoader CfgLoader) (*Repla
 		return nil, fmt.Errorf("load config for replay: %w", err)
 	}
 
-	replayRoute, err := validateNearReplay(&manifest, cp, entries)
+	replayProv, err := (&Options{Config: cfg, Provider: cp, ProviderName: manifest.Provider}).newProvider()
+	if err != nil {
+		return nil, err
+	}
+	replayRoute, err := validateNearReplay(&manifest, replayProv, cp, entries)
 	if err != nil {
 		return nil, err
 	}
