@@ -263,6 +263,30 @@ func TestComposeBindingV3Refuses(t *testing.T) {
 	}
 }
 
+// Two captured sessions on different images give two real version 3
+// MRConfigIDs, and the document that teep builds binds each of them.
+func TestComposeBindingV3Sessions(t *testing.T) {
+	for _, tc := range []struct{ file, id, mrConfigID string }{
+		{"session_phala_direct_0_6_3.json", phalaDirect063SessionID, "03cbc87e7e00c90482583a96f1c52bc5feee3bd9c48bd5c65c2c7f5920d2649bba000000000000000000000000000000"},
+		{"session_phala_direct_0_6_4.json", phalaDirect064SessionID, "033bed77e2385be5001870d916e0985f7d1f6247c096e035d5b1d3721213f9ea48000000000000000000000000000000"},
+	} {
+		t.Run(tc.file, func(t *testing.T) {
+			s := loadSession(t, tc.file, tc.id)
+			ev, err := sessionEvidenceOf(context.Background(), s)
+			if err != nil {
+				t.Fatal(err)
+			}
+			tdx := offlineAuditor(s).TDX(context.Background(), ev.raw.IntelQuote)
+			if got := hex.EncodeToString(tdx.MRConfigID); got != tc.mrConfigID {
+				t.Fatalf("MRConfigID %s, want %s", got, tc.mrConfigID)
+			}
+			if err := attestation.VerifyComposeBindingV3(ev.raw.AppCompose, ev.raw.EventLog, tdx.MRConfigID); err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+}
+
 // A refused version 3 binding names the expected and the actual
 // MRConfigID and copies no app_compose or document text into the error.
 func TestComposeBindingV3RefusalIsBounded(t *testing.T) {

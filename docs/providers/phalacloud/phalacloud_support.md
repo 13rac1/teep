@@ -534,7 +534,8 @@ stream failed.
 - `TestSessionAuditPhalaModelCVM`, `TestSessionAuditPhalaModelCVMDstack063`,
   `TestSessionAuditPhalaModelCVMDstack064`, `TestDstack06ImagesFromRelease`,
   `TestDstack06ImageRefuses`, `TestDstack06MRTDOnlyInModelCVMPolicy`,
-  `TestComposeBindingV3Refuses`, `TestComposeBindingV3RefusalIsBounded`,
+  `TestComposeBindingV3Sessions`, `TestComposeBindingV3Refuses`,
+  `TestComposeBindingV3RefusalIsBounded`,
   `TestModelCVMComposeBindingRefusesVersion`, `TestSessionAuditChutes` and
   `TestSessionAuditRefuses` in
   [session audit tests](../../../internal/provider/phalacloud/session_audit_test.go);
