@@ -86,6 +86,16 @@ func f(name string) {
 }
 `, true},
 		{"raw string", "package p\nfunc f(name string) bool { return name == `alpha` }\n", true},
+		{"parenthesized", `package p
+func f(name string) bool { return name == (("alpha")) }
+`, true},
+		{"parenthesized case", `package p
+func f(name string) {
+	switch name {
+	case ("beta"):
+	}
+}
+`, true},
 		{"other string", `package p
 func f(name string) bool { return name == "gamma" }
 `, false},
