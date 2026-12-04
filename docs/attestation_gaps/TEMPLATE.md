@@ -1,3 +1,8 @@
+<!-- REVIEW: before approval, the reviewer checks each statement about teep
+in the code, with file and function, and each statement about a provider at
+the commit or dated capture that the document cites. A statement without a
+source that a reviewer can check does not go in. -->
+
 # [Gap Title]: [Concise Description]
 
 <!-- TITLE: Name the specific gap or provider assessment. Examples from
