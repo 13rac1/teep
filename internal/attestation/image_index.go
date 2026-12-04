@@ -1,0 +1,254 @@
+package attestation
+
+import (
+	"context"
+	"crypto/sha256"
+	"crypto/subtle"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"regexp"
+	"strings"
+
+	"github.com/13rac1/teep/internal/jsonstrict"
+	"github.com/13rac1/teep/internal/tlsct"
+)
+
+const (
+	maxHubTagPages      = 20
+	maxRegistryBody     = 1 << 20
+	ociIndexMediaType   = "application/vnd.oci.image.index.v1+json"
+	dockerListMediaType = "application/vnd.docker.distribution.manifest.list.v2+json"
+)
+
+// dockerHubRepoRe matches a Docker Hub repository with a namespace, the only
+// form RegistryClient looks up.
+var dockerHubRepoRe = regexp.MustCompile(`^[a-z0-9_-]+/[a-z0-9][a-z0-9_.-]*$`)
+
+// RegistryClient finds an image index that lists a platform manifest. Docker
+// Hub's tag listing supplies candidate indexes; each candidate is fetched from
+// the registry by digest. A candidate counts only when its bytes hash to its
+// digest and it lists the manifest as its only linux/amd64 image, so the tag
+// listing selects candidates and proves nothing.
+type RegistryClient struct {
+	httpClient  *http.Client
+	hubURL      string
+	registryURL string
+	authURL     string
+}
+
+// NewRegistryClient returns a RegistryClient for Docker Hub.
+func NewRegistryClient(httpClient *http.Client) *RegistryClient {
+	return NewRegistryClientWithBase("https://hub.docker.com", "https://registry-1.docker.io", "https://auth.docker.io/token", httpClient)
+}
+
+// NewRegistryClientWithBase returns a RegistryClient with custom endpoints,
+// for tests.
+func NewRegistryClientWithBase(hubURL, registryURL, authURL string, httpClient *http.Client) *RegistryClient {
+	return &RegistryClient{httpClient: httpClient, hubURL: hubURL, registryURL: registryURL, authURL: authURL}
+}
+
+// FindIndex returns the digest of an image index of repo that a Docker Hub tag
+// names, that lists manifest as its only linux/amd64 image, and for which
+// signed returns nil. Digests are hex without the "sha256:" prefix.
+func (c *RegistryClient) FindIndex(ctx context.Context, repo, manifest string, signed func(index string) error) (string, error) {
+	if !dockerHubRepoRe.MatchString(repo) {
+		return "", fmt.Errorf("image index lookup supports Docker Hub repositories only, not %q", repo)
+	}
+	candidates, err := c.hubCandidates(ctx, repo, manifest)
+	if err != nil {
+		return "", err
+	}
+	if len(candidates) == 0 {
+		return "", fmt.Errorf("no Docker Hub tag of %s names an image index that lists sha256:%s", repo, manifest[:16])
+	}
+	var errs []error
+	for _, index := range candidates {
+		err := c.checkIndex(ctx, repo, index, manifest)
+		if err == nil {
+			err = signed(index)
+		}
+		if err == nil {
+			return index, nil
+		}
+		errs = append(errs, fmt.Errorf("index sha256:%s: %w", index[:16], err))
+	}
+	return "", errors.Join(errs...)
+}
+
+type hubTagPage struct {
+	Next    *string `json:"next"`
+	Results []struct {
+		Digest string `json:"digest"`
+		Images []struct {
+			Digest string `json:"digest"`
+		} `json:"images"`
+	} `json:"results"`
+}
+
+// hubCandidates returns the digests that Docker Hub's tags of repo name and
+// that Docker Hub reports as listing manifest.
+func (c *RegistryClient) hubCandidates(ctx context.Context, repo, manifest string) ([]string, error) {
+	next := c.hubURL + "/v2/repositories/" + repo + "/tags?page_size=100"
+	seen := map[string]bool{}
+	var out []string
+	for page := 0; next != ""; page++ {
+		if page == maxHubTagPages {
+			return nil, fmt.Errorf("docker hub lists more than %d tag pages for %s", maxHubTagPages, repo)
+		}
+		if !strings.HasPrefix(next, c.hubURL+"/") {
+			return nil, fmt.Errorf("docker hub tag page link %q leaves %s", next, c.hubURL)
+		}
+		body, err := c.get(ctx, next, "", "")
+		if err != nil {
+			return nil, fmt.Errorf("docker hub tags: %w", err)
+		}
+		// The listing only selects candidates, so fields it adds or drops
+		// do not matter here; checkIndex verifies each candidate.
+		var p hubTagPage
+		if _, _, err := jsonstrict.Unmarshal(body, &p); err != nil {
+			return nil, fmt.Errorf("docker hub tags: %w", err)
+		}
+		for _, t := range p.Results {
+			d, ok := strings.CutPrefix(t.Digest, "sha256:")
+			if !ok || sameDigest(d, manifest) || seen[d] {
+				continue
+			}
+			for _, im := range t.Images {
+				if sameDigest(im.Digest, "sha256:"+manifest) {
+					seen[d] = true
+					out = append(out, d)
+					break
+				}
+			}
+		}
+		next = ""
+		if p.Next != nil {
+			next = *p.Next
+		}
+	}
+	return out, nil
+}
+
+type ociPlatform struct {
+	Architecture string   `json:"architecture"`
+	OS           string   `json:"os"`
+	OSVersion    string   `json:"os.version,omitempty"`
+	OSFeatures   []string `json:"os.features,omitempty"`
+	Variant      string   `json:"variant,omitempty"`
+	Features     []string `json:"features,omitempty"`
+}
+
+type ociDescriptor struct {
+	MediaType    string            `json:"mediaType"`
+	Digest       string            `json:"digest"`
+	Size         int64             `json:"size"`
+	URLs         []string          `json:"urls,omitempty"`
+	Annotations  map[string]string `json:"annotations,omitempty"`
+	Data         string            `json:"data,omitempty"`
+	ArtifactType string            `json:"artifactType,omitempty"`
+	Platform     *ociPlatform      `json:"platform,omitempty"`
+}
+
+type ociIndex struct {
+	SchemaVersion int               `json:"schemaVersion"`
+	MediaType     string            `json:"mediaType"`
+	ArtifactType  string            `json:"artifactType,omitempty"`
+	Manifests     []ociDescriptor   `json:"manifests"`
+	Subject       *ociDescriptor    `json:"subject,omitempty"`
+	Annotations   map[string]string `json:"annotations,omitempty"`
+}
+
+// checkIndex fetches index from the registry and requires that its bytes hash
+// to index and that manifest is its only linux/amd64 image.
+func (c *RegistryClient) checkIndex(ctx context.Context, repo, index, manifest string) error {
+	token, err := c.pullToken(ctx, repo)
+	if err != nil {
+		return err
+	}
+	body, err := c.get(ctx, c.registryURL+"/v2/"+repo+"/manifests/sha256:"+index, token, ociIndexMediaType+", "+dockerListMediaType)
+	if err != nil {
+		return fmt.Errorf("registry: %w", err)
+	}
+	sum := sha256.Sum256(body)
+	if !sameDigest(hex.EncodeToString(sum[:]), index) {
+		return fmt.Errorf("registry returned bytes with digest sha256:%x", sum[:8])
+	}
+	var idx ociIndex
+	unknown, missing, err := jsonstrict.Unmarshal(body, &idx)
+	if err != nil {
+		return fmt.Errorf("decode image index: %w", err)
+	}
+	if len(unknown) > 0 || len(missing) > 0 {
+		return fmt.Errorf("image index has unknown fields %v and lacks fields %v", unknown, missing)
+	}
+	if idx.SchemaVersion != 2 || (idx.MediaType != ociIndexMediaType && idx.MediaType != dockerListMediaType) {
+		return fmt.Errorf("not an image index: schemaVersion %d, mediaType %q", idx.SchemaVersion, idx.MediaType)
+	}
+	var amd64 []string
+	for _, m := range idx.Manifests {
+		if m.Platform != nil && m.Platform.OS == "linux" && m.Platform.Architecture == "amd64" && m.Platform.Variant == "" {
+			amd64 = append(amd64, m.Digest)
+		}
+	}
+	if len(amd64) != 1 || !sameDigest(amd64[0], "sha256:"+manifest) {
+		return fmt.Errorf("index lists linux/amd64 manifests %v, not only sha256:%s", amd64, manifest)
+	}
+	return nil
+}
+
+// pullToken returns an anonymous Docker Hub pull token for repo.
+func (c *RegistryClient) pullToken(ctx context.Context, repo string) (string, error) {
+	q := url.Values{"service": {"registry.docker.io"}, "scope": {"repository:" + repo + ":pull"}}
+	body, err := c.get(ctx, c.authURL+"?"+q.Encode(), "", "")
+	if err != nil {
+		return "", fmt.Errorf("registry token: %w", err)
+	}
+	var t struct {
+		Token string `json:"token"`
+	}
+	if _, _, err := jsonstrict.Unmarshal(body, &t); err != nil {
+		return "", fmt.Errorf("registry token: %w", err)
+	}
+	if t.Token == "" {
+		return "", errors.New("registry token: empty token")
+	}
+	return t.Token, nil
+}
+
+func (c *RegistryClient) get(ctx context.Context, u, token, accept string) ([]byte, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, http.NoBody)
+	if err != nil {
+		return nil, err
+	}
+	tlsct.SetUserAgent(req)
+	if token != "" {
+		req.Header.Set("Authorization", "Bearer "+token)
+	}
+	if accept != "" {
+		req.Header.Set("Accept", accept)
+	}
+	resp, err := c.httpClient.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	body, err := io.ReadAll(io.LimitReader(resp.Body, maxRegistryBody+1))
+	if err != nil {
+		return nil, fmt.Errorf("read response: %w", err)
+	}
+	if len(body) > maxRegistryBody {
+		return nil, fmt.Errorf("response exceeds %d bytes", maxRegistryBody)
+	}
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("HTTP %d", resp.StatusCode)
+	}
+	return body, nil
+}
+
+func sameDigest(a, b string) bool {
+	return subtle.ConstantTimeCompare([]byte(a), []byte(b)) == 1
+}

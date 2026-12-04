@@ -1,0 +1,153 @@
+package attestation
+
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+)
+
+const (
+	launcherRepo     = "nearaidev/compose-manager-launcher"
+	launcherManifest = "079a14b41deb11e0e27f9b69648e8b3d89bd6fb9ccf6071643b8f447fa415085"
+	otherManifest    = "c3e4bbb110835c63ed355bba05b9dbd6b127f44d1b509c32025f79c6a622e1f2"
+)
+
+// launcherPolicy mirrors NEAR's policy for the launcher: signed by the
+// nearai/compose-manager build workflow on master.
+var launcherPolicy = SupplyChainPolicy{Images: []ImageProvenance{{
+	Repo: launcherRepo, ModelTier: true, Provenance: FulcioSigned, NoDSSE: true,
+	OIDCIssuer:     "https://token.actions.githubusercontent.com",
+	OIDCIdentities: []string{"https://github.com/nearai/compose-manager/.github/workflows/build.yml@refs/heads/master"},
+	SourceRepos:    []string{"nearai/compose-manager"},
+}}}
+
+func indexJSON(amd64Digest, arch string) []byte {
+	return []byte(`{"schemaVersion":2,"mediaType":"application/vnd.oci.image.index.v1+json","manifests":[` +
+		`{"mediaType":"application/vnd.oci.image.manifest.v1+json","digest":"sha256:` + amd64Digest + `","size":1433,"platform":{"architecture":"` + arch + `","os":"linux"}},` +
+		`{"mediaType":"application/vnd.oci.image.manifest.v1+json","digest":"sha256:` + otherManifest + `","size":565,` +
+		`"annotations":{"vnd.docker.reference.digest":"sha256:` + launcherManifest + `","vnd.docker.reference.type":"attestation-manifest"},` +
+		`"platform":{"architecture":"unknown","os":"unknown"}}]}`)
+}
+
+type indexFixture struct {
+	index    []byte // bytes the registry serves for the index
+	indexDig string // digest that the hub tag names
+	verifier string // PEM of the Rekor entry for indexDig; "" = no entry
+}
+
+// serve runs one TLS server that plays Docker Hub, its token service, the
+// registry and Rekor.
+func (f indexFixture) serve(t *testing.T) (*RekorClient, *RegistryClient) {
+	t.Helper()
+	ts := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/v2/repositories/" + launcherRepo + "/tags":
+			// Docker Hub lists the platform images of each tag; the prod
+			// tag names the manifest, the stamped tag names the index.
+			page := map[string]any{"next": nil, "results": []map[string]any{
+				{"name": "prod", "digest": "sha256:" + launcherManifest, "images": []map[string]string{{"digest": "sha256:" + launcherManifest}}},
+				{"name": "prod-20260702-8e07c35", "digest": "sha256:" + f.indexDig, "images": []map[string]string{{"digest": "sha256:" + launcherManifest}}},
+			}}
+			_ = json.NewEncoder(w).Encode(page)
+		case "/token":
+			_, _ = w.Write([]byte(`{"token":"t"}`))
+		case "/v2/" + launcherRepo + "/manifests/sha256:" + f.indexDig:
+			if r.Header.Get("Authorization") != "Bearer t" {
+				http.Error(w, "unauthorized", http.StatusUnauthorized)
+				return
+			}
+			_, _ = w.Write(f.index)
+		case "/api/v1/index/retrieve":
+			var body struct {
+				Hash string `json:"hash"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			if f.verifier != "" && body.Hash == "sha256:"+f.indexDig {
+				_, _ = w.Write([]byte(`["entry"]`))
+				return
+			}
+			_, _ = w.Write([]byte(`[]`))
+		case "/api/v1/log/entries/retrieve":
+			_, _ = w.Write(buildMockEntryResponse("entry", buildMockDSSEBody(f.verifier)))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(ts.Close)
+	return NewRekorClientWithBase(ts.URL, ts.Client()), NewRegistryClientWithBase(ts.URL, ts.URL, ts.URL+"/token", ts.Client())
+}
+
+func digestOf(b []byte) string {
+	h := sha256.Sum256(b)
+	return hex.EncodeToString(h[:])
+}
+
+func TestResolveSignedIndexes(t *testing.T) {
+	good := indexJSON(launcherManifest, "amd64")
+	arm := indexJSON(launcherManifest, "arm64")
+	attOnly := indexJSON(otherManifest, "amd64")
+	for _, tc := range []struct {
+		name    string
+		fix     indexFixture
+		wantErr string
+	}{
+		{"signed index lists the manifest", indexFixture{good, digestOf(good), realFulcioCertPEM}, ""},
+		{"manifest listed for another platform", indexFixture{arm, digestOf(arm), realFulcioCertPEM}, "not only sha256:" + launcherManifest},
+		{"manifest named only by the attestation manifest", indexFixture{attOnly, digestOf(attOnly), realFulcioCertPEM}, "not only sha256:" + launcherManifest},
+		{"index bytes do not hash to the tag digest", indexFixture{good, strings.Repeat("ab", 32), realFulcioCertPEM}, "registry returned bytes with digest"},
+		{"index signed by another identity", indexFixture{good, digestOf(good), realPublicKeyPEM}, "expected Fulcio certificate but entry has raw key"},
+		{"index not in Rekor", indexFixture{good, digestOf(good), ""}, "no Rekor entries"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rc, reg := tc.fix.serve(t)
+			memo := NewSupplyChainMemo()
+			digestToRepo := map[string]string{launcherManifest: launcherRepo}
+			results := memo.CheckSigstoreDigests(t.Context(), rc, []string{launcherManifest})
+			results = memo.ResolveSignedIndexes(t.Context(), rc, reg, results, digestToRepo, &launcherPolicy)
+			factors := evalSigstoreVerification(&ReportInput{Sigstore: results, DigestToRepo: digestToRepo, SupplyChainPolicy: &launcherPolicy})
+			if tc.wantErr != "" {
+				if results[0].OK || results[0].Err == nil || !strings.Contains(results[0].Err.Error(), tc.wantErr) {
+					t.Fatalf("result = %+v, want error containing %q", results[0], tc.wantErr)
+				}
+				if factors[0].Status != Fail {
+					t.Fatalf("sigstore_verification = %+v, want Fail", factors[0])
+				}
+				return
+			}
+			if !results[0].OK || results[0].Index != tc.fix.indexDig {
+				t.Fatalf("result = %+v, want OK through index %s", results[0], tc.fix.indexDig)
+			}
+			if factors[0].Status != Pass || !strings.Contains(factors[0].Detail, "through signed image index sha256:"+tc.fix.indexDig[:16]) {
+				t.Fatalf("sigstore_verification = %+v", factors[0])
+			}
+			rekor := memo.FetchRekorForResults(t.Context(), rc, results, digestToRepo, &launcherPolicy)
+			if len(rekor) != 1 || rekor[0].Digest != launcherManifest || rekor[0].SourceRepo != "nearai/compose-manager" {
+				t.Fatalf("rekor = %+v, want the index provenance under the pinned digest", rekor)
+			}
+		})
+	}
+}
+
+// A digest whose repository has no signer policy keeps its Rekor miss.
+func TestResolveSignedIndexesNeedsSignerPolicy(t *testing.T) {
+	good := indexJSON(launcherManifest, "amd64")
+	rc, reg := indexFixture{good, digestOf(good), realFulcioCertPEM}.serve(t)
+	results := []SigstoreResult{{Digest: launcherManifest, Status: http.StatusNotFound}}
+	got := NewSupplyChainMemo().ResolveSignedIndexes(t.Context(), rc, reg, results, map[string]string{launcherManifest: "example/other"}, &launcherPolicy)
+	if got[0].OK || got[0].Err != nil || got[0].Index != "" {
+		t.Fatalf("result = %+v, want the unchanged Rekor miss", got[0])
+	}
+}
+
+func TestFindIndexRejectsOtherRegistries(t *testing.T) {
+	reg := NewRegistryClient(http.DefaultClient)
+	_, err := reg.FindIndex(t.Context(), "ghcr.io/example/image", launcherManifest, func(string) error { return nil })
+	if err == nil || !strings.Contains(err.Error(), "Docker Hub repositories only") {
+		t.Fatalf("err = %v", err)
+	}
+}
