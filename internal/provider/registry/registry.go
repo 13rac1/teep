@@ -61,6 +61,7 @@ func New(
 		p.RoutesByModelKey = false
 		p.ACISessions = false
 		p.ReportRoute = provider.ReportRouteResolve
+		p.UsesTLSBinding = false
 		p.UnprobedModels = provider.NoUnprobedModels
 		p.ChatPath = "/api/v1/chat/completions"
 		p.Attester = venice.NewAttester(cp.BaseURL, cp.APIKey, offline)
@@ -160,6 +161,7 @@ func New(
 		p.RoutesByModelKey = false
 		p.ACISessions = false
 		p.ReportRoute = provider.ReportRouteResolve
+		p.UsesTLSBinding = false
 		p.UnprobedModels = provider.NoUnprobedModels
 		p.ChatPath = "/v1/chat/completions"
 		p.Attester = nanogpt.NewAttester(cp.BaseURL, cp.APIKey, offline)
@@ -234,6 +236,7 @@ func New(
 		p.RoutesByModelKey = false
 		p.ACISessions = false
 		p.ReportRoute = provider.ReportRouteResolve
+		p.UsesTLSBinding = false
 		p.UnprobedModels = provider.NoUnprobedModels
 		p.BaseURL = chutesProvider.DefaultLLMBaseURL
 		p.ChatPath = "/v1/chat/completions"
