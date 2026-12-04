@@ -121,6 +121,7 @@ func main() {
 	checkProviderConstruction(&r, provNames)
 	checkProviderEnvVars(&r, provNames)
 	checkHelpText(&r, provNames, envVars)
+	checkProviderNameComparisons(&r, []string{"internal", "cmd"})
 
 	// Summary.
 	total := r.passed + r.failed + r.skipped
