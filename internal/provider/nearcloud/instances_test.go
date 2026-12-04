@@ -1,11 +1,14 @@
 package nearcloud_test
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"maps"
 	"strings"
 	"testing"
 
+	"github.com/13rac1/teep/internal/attestation"
 	"github.com/13rac1/teep/internal/provider/nearcloud"
 )
 
@@ -229,4 +232,26 @@ func TestCloudModelAuxiliaryFields(t *testing.T) {
 			t.Errorf("UnknownFields = %v, want %q", rawWithUnknown.UnknownFields, want)
 		}
 	}
+
+	// The compose-manager factors decode the member as served: the known
+	// member reaches its quote, and the unknown one fails before it.
+	if r := verifyComposeManagerBytes(t, raw); r.Err != nil {
+		t.Fatalf("known member: %v", r.Err)
+	}
+	if r := verifyComposeManagerBytes(t, rawWithUnknown); r.Err == nil || !strings.Contains(r.Err.Error(), "extra_cma") {
+		t.Fatalf("unknown member: err = %v, want extra_cma", r.Err)
+	}
+}
+
+// verifyComposeManagerBytes verifies the compose-manager member that raw
+// carries, with a quote verifier that refuses every quote.
+func verifyComposeManagerBytes(t *testing.T, raw *attestation.RawAttestation) *attestation.ComposeManagerResult {
+	t.Helper()
+	if len(raw.ComposeManagerAttestation) == 0 {
+		t.Fatal("parser did not carry compose_manager_attestation")
+	}
+	noQuote := func(context.Context, string) *attestation.TDXVerifyResult {
+		return &attestation.TDXVerifyResult{ParseErr: errors.New("no quote")}
+	}
+	return attestation.VerifyComposeManager(t.Context(), raw, nil, attestation.Nonce{}, noQuote, attestation.NewComposeSources(nil, true))
 }

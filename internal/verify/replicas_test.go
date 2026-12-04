@@ -22,7 +22,8 @@ func TestMergeReplicasGatewayOnce(t *testing.T) {
 			calls[quote]++
 			return &attestation.TDXVerifyResult{}
 		},
-		supplyChain: attestation.NewSupplyChainMemo(),
+		supplyChain:    attestation.NewSupplyChainMemo(),
+		composeSources: attestation.NewComposeSources(nil, true),
 	}
 	instance := func(quote, id string) *attestation.RawAttestation {
 		return &attestation.RawAttestation{IntelQuote: quote, ModelInstanceID: id,
@@ -58,6 +59,7 @@ func TestMergeReplicasReplicaFailure(t *testing.T) {
 			}
 			return &attestation.TDXVerifyResult{}
 		},
+		composeSources: attestation.NewComposeSources(nil, true),
 	}
 	noE2EE := func() *attestation.E2EETestResult { return nil }
 	raw := &attestation.RawAttestation{IntelQuote: "first-quote", ModelInstanceID: "19ae"}

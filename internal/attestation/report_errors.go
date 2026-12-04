@@ -45,6 +45,12 @@ func (in *ReportInput) VerificationErrors() error {
 			errs = append(errs, component.SigstoreErr)
 		}
 	}
+	if r := in.ComposeManager; r != nil {
+		errs = append(errs, r.Err, r.MeasurementErr, r.BindErr, r.SourceErr)
+		if q := r.Quote; q != nil {
+			errs = append(errs, q.ParseErr, q.CertChainErr, q.SignatureErr, q.CollateralErr)
+		}
+	}
 	if in.E2EETest != nil {
 		errs = append(errs, in.E2EETest.Err)
 	}

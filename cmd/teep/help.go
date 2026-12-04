@@ -492,6 +492,53 @@ var factorRegistry = []factorInfo{
 			"complete — no entries were added, removed, or modified. Skipped " +
 			"when no event log entries are present in the attestation response.",
 	},
+	{
+		Name:    attestation.FactorCMQuote,
+		Tier:    3,
+		Summary: "compose-manager quote binds its action log",
+		Description: "NEAR-specific. The model CVM compose runs compose-manager, " +
+			"which starts the inference proxy and the model server after boot, " +
+			"so neither is in RTMR3 or MRConfigID. compose_manager_attestation " +
+			"is a second TDX quote from compose-manager. This factor verifies " +
+			"its Intel certificate chain and signature and the debug bit, " +
+			"requires the instance quote to pass the same checks, requires " +
+			"MRTD, MRSEAM, MRSIGNERSEAM, MRCONFIGID, MROWNER, MROWNERCONFIG, " +
+			"RTMR0-3, TD_ATTRIBUTES, XFAM and TEE_TCB_SVN to equal the instance " +
+			"quote, and requires REPORTDATA to be sha256(canonical action log) " +
+			"followed by the client nonce. Equal measurements do not prove one " +
+			"TD: dstack derives the instance id in RTMR3 from a seed that the " +
+			"host supplies. Not applicable to other providers.",
+	},
+	{
+		Name:    attestation.FactorCMTCB,
+		Tier:    3,
+		Summary: "compose-manager quote TCB is UpToDate",
+		Description: "NEAR-specific. Fetches Intel PCS collateral for the " +
+			"compose-manager quote and requires TCB status UpToDate.",
+	},
+	{
+		Name:    attestation.FactorCMActions,
+		Tier:    3,
+		Summary: "compose-manager deployments follow the rule",
+		Description: "NEAR-specific. Reads the action log that " +
+			"compose_manager_quote binds. Every compose file that the log " +
+			"stages or brings up (compose_stage, compose_up) must be served by " +
+			"raw.githubusercontent.com at its commit under " +
+			"nearai/cvm-compose-files, hash to its logged file_sha256 there, " +
+			"and run every service from an image pinned by digest, with no " +
+			"build, extends, include or interpolated image. GitHub also serves " +
+			"a fork's commit under that path, so a pass does not show that " +
+			"NEAR published the file. The rule does not read command, " +
+			"entrypoint, volumes, privileged, a docker.sock mount or the image " +
+			"repository. Every compose-manager it records starting " +
+			"(compose_manager_started) must be nearaidev/compose-manager " +
+			"pinned by digest. Unknown actions fail. Needs GitHub; offline, " +
+			"a file not yet accepted fails. Allowed to fail by default for " +
+			"neardirect and nearcloud. Other holders of dstack GetQuote in " +
+			"the TD (NEAR's inference proxies, and a third-party container " +
+			"through a GetQuote-only filter) can produce a log and a quote " +
+			"that pass compose_manager_quote.",
+	},
 	// Tier 4: Gateway Attestation (nearcloud only)
 	{
 		Name:    attestation.FactorGWNonceMatch,
