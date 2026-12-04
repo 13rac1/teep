@@ -1,6 +1,6 @@
 # Model Weight Authentication: Runtime Weights Not Covered by TEE Measurements
 
-TEE attestation proves the correctness of an inference provider's software stack — firmware, kernel, and application code — but does not prove which model weights the inference engine loaded. A provider could pass all hardware attestation checks while serving inference from a cheaper, quantized, or backdoored model. No compensating controls that are independently verifiable by external clients currently exist across the industry. Tinfoil's dm-verity attested model volumes would close the gap, but teep can check them only through `tinfoil_v3_direct`, which has been disabled since 2026-11-12.
+TEE attestation proves the correctness of an inference provider's software stack — firmware, kernel, and application code — but does not prove which model weights the inference engine loaded. A provider could pass all hardware attestation checks while serving inference from a cheaper, quantized, or backdoored model. No compensating controls that are independently verifiable by external clients currently exist across the industry. Tinfoil's dm-verity attested model volumes would close the gap, but teep can check them only through `tinfoil_v3_direct`.
 
 ## The Problem
 
@@ -163,7 +163,7 @@ Tinfoil closes the model weight gap using dm-verity attested model volumes (see 
 | Phala Cloud | None | N/A |
 | NanoGPT | None | N/A |
 | Tinfoil (`tinfoil_v3_cloud`) | dm-verity root hash in attested config → Sigstore bundle | No: the router carries no quote of the enclave that runs the model |
-| Tinfoil (`tinfoil_v3_direct`) | dm-verity root hash in attested config → Sigstore bundle | Yes, with that quote; disabled since 2026-11-12 |
+| Tinfoil (`tinfoil_v3_direct`) | dm-verity root hash in attested config → Sigstore bundle | Yes, with that quote |
 
 ---
 
@@ -361,7 +361,7 @@ Tinfoil's V3 attestation uses [`modelwrap`](https://github.com/tinfoilsh/modelwr
 
 At runtime, the CVM mounts the model volume read-only with dm-verity enabled. The kernel validates every block read against the Merkle tree root hash. A tampered block causes an I/O error and inference fails. All disks are mounted read-only with ramdisk for ephemeral data, so runtime weight substitution is not possible.
 
-The full authentication chain is: Sigstore bundle → code measurements → RTMR2 → kernel cmdline → config hash → dm-verity root hash → model weight volume. Teep verifies the Sigstore bundle and compares attestation registers against it. `measured_model_weights` passes when three things verify: a quote from the enclave that runs the model (the backend quote), the Sigstore bundle, and the code measurements. Only `tinfoil_v3_direct` gets a backend quote, and that provider has been disabled since 2026-11-12. The `tinfoil_v3_cloud` router carries no backend quote, so the factor fails there and is allowed to fail by default.
+The full authentication chain is: Sigstore bundle → code measurements → RTMR2 → kernel cmdline → config hash → dm-verity root hash → model weight volume. Teep verifies the Sigstore bundle and compares attestation registers against it. `measured_model_weights` passes when three things verify: a quote from the enclave that runs the model (the backend quote), the Sigstore bundle, and the code measurements. Only `tinfoil_v3_direct` gets a backend quote. The `tinfoil_v3_cloud` router carries no backend quote, so the factor fails there and is allowed to fail by default.
 
 This approach is strictly stronger than compose-attested images because it provides block-level runtime integrity enforcement — not just proof that an image was deployed, but cryptographic verification of every block of model data as it is read. The `modelwrap` tool and dm-verity volume scheme are not Tinfoil-specific; dstack providers could adopt the same pattern by building dm-verity model volumes, pinning their root hashes in the compose manifest or a measured configuration file, and mounting them read-only inside the CVM.
 
@@ -554,4 +554,4 @@ Teep returns `Fail` for `measured_model_weights`, with detail "no model weight h
 | Phala Cloud | None | N/A | `Fail`: "no model weight hashes" |
 | NanoGPT | None | N/A | `Fail`: "no model weight hashes" |
 | Tinfoil (`tinfoil_v3_cloud`) | dm-verity root hash in attested config → Sigstore bundle | No: the router carries no backend quote | `Fail`: "no model weight hashes" |
-| Tinfoil (`tinfoil_v3_direct`) | dm-verity root hash in attested config → Sigstore bundle | Yes, with a backend quote | Disabled since 2026-11-12. When enabled, the factor is enforced and passes only when the backend quote, the Sigstore bundle and the code measurements all verify |
+| Tinfoil (`tinfoil_v3_direct`) | dm-verity root hash in attested config → Sigstore bundle | Yes, with a backend quote | The factor is enforced and passes only when the backend quote, the Sigstore bundle and the code measurements all verify |
