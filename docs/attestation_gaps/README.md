@@ -13,6 +13,7 @@ New reports should follow [TEMPLATE.md](TEMPLATE.md).
 - [ACI/1 Specification: Assurance Limits and Deployment Requirements](aci_specification.md)
 - [Dstack Integrity Chain: In-Band Discovery Gap](dstack_integrity.md)
 - [Dstack KMS Key Custody: Unverified Key-Release Authority and Shared Secrets](dstack_kms_key_custody.md)
+- [NEAR Cloud Gateway Integrity: Direct Retirement, Gateway Plaintext, and Partial Backend Admission](near_gateway_integrity.md)
 - [NEAR Image Provenance: Platform Digest Discovery Gap](near_image_provenance.md)
 - [NEAR Model Endpoints: No Endpoint in the Model List](near_model_endpoints.md)
 - [NEAR Compose-Manager Deployments Run Code That No Digest Names](near_compose_manager.md)
