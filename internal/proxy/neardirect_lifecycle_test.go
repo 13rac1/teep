@@ -123,7 +123,7 @@ func (f *directLifecycleFixture) acquire(ctx context.Context, model string) (*au
 	if route != f.route {
 		return nil, errors.New("lifetime route changed")
 	}
-	key, err := route.AuthorizationKey("neardirect", model)
+	key, err := route.AuthorizationKey(testCapabilityProvider("neardirect"), model)
 	if err != nil {
 		return nil, err
 	}

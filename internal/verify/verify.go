@@ -359,7 +359,7 @@ func (ev *evidenceVerifier) report(ctx context.Context, raw *attestation.RawAtte
 		E2EEConfigured:         prov.UsesTLSBinding && ev.opts.Provider.E2EE,
 		Inapplicable:           prov.Inapplicable,
 		ProviderUsesTLSBinding: prov.UsesTLSBinding,
-		E2EEKeyBoundByGateway:  provider.GatewayBindsE2EEKey(ev.opts.ProviderName, raw.BackendFormat),
+		E2EEKeyBoundByGateway:  prov.GatewayBindsE2EEKey(raw.BackendFormat),
 	})
 
 	return report, nrasResult

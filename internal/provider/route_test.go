@@ -17,11 +17,11 @@ func TestResolvedRouteIdentity(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	ka, err := a.AuthorizationKey("provider", "model")
+	ka, err := a.AuthorizationKey(&provider.Provider{Name: "provider"}, "model")
 	if err != nil {
 		t.Fatal(err)
 	}
-	kb, err := b.AuthorizationKey("provider", "model")
+	kb, err := b.AuthorizationKey(&provider.Provider{Name: "provider"}, "model")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -31,18 +31,18 @@ func TestResolvedRouteIdentity(t *testing.T) {
 	if a.SupplyChainRepo() != "repo/a" || b.SupplyChainRepo() != "repo/b" {
 		t.Fatal("repository snapshot changed")
 	}
-	kc, err := a.AuthorizationKey("provider:model", "x")
+	kc, err := a.AuthorizationKey(&provider.Provider{Name: "provider:model"}, "x")
 	if err != nil {
 		t.Fatal(err)
 	}
-	kd, err := a.AuthorizationKey("provider", "model:x")
+	kd, err := a.AuthorizationKey(&provider.Provider{Name: "provider"}, "model:x")
 	if err != nil {
 		t.Fatal(err)
 	}
 	if kc.SingleflightKey() == kd.SingleflightKey() {
 		t.Fatal("ambiguous key serialization")
 	}
-	if _, err := (provider.ResolvedRoute{}).AuthorizationKey("p", "m"); err == nil {
+	if _, err := (provider.ResolvedRoute{}).AuthorizationKey(&provider.Provider{Name: "p"}, "m"); err == nil {
 		t.Fatal("accepted missing route")
 	}
 }
@@ -72,5 +72,30 @@ func TestAttesterRouteSnapshot(t *testing.T) {
 	}
 	if _, err := provider.AttesterForRoute(recorder, provider.ResolvedRoute{}); err == nil {
 		t.Fatal("adapter accepted missing route")
+	}
+}
+
+// A key of a provider with router evidence has a model-independent evidence
+// scope; another provider's key keeps the model.
+func TestAuthorizationKeyEvidenceScope(t *testing.T) {
+	route, err := provider.NewResolvedRoute("https://example.com", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, router := range []bool{false, true} {
+		a, err := route.AuthorizationKey(&provider.Provider{Name: "p", RouterEvidence: router}, "a")
+		if err != nil {
+			t.Fatal(err)
+		}
+		b, err := route.AuthorizationKey(&provider.Provider{Name: "p", RouterEvidence: router}, "b")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if shared := a.EvidenceScope() == b.EvidenceScope(); shared != router {
+			t.Errorf("router evidence %v: models share an evidence scope: %v", router, shared)
+		}
+		if (a.EvidenceScope().Model() == "") != router {
+			t.Errorf("router evidence %v: scope model = %q", router, a.EvidenceScope().Model())
+		}
 	}
 }

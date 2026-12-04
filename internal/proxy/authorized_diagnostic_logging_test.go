@@ -50,7 +50,7 @@ func TestAuthorizedAcquisitionFailureLogsPhase(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	key, err := route.AuthorizationKey("neardirect", "model")
+	key, err := route.AuthorizationKey(testCapabilityProvider("neardirect"), "model")
 	if err != nil {
 		t.Fatal(err)
 	}
