@@ -675,3 +675,136 @@ func assertStreamToolCallLeaves(t *testing.T, resp *http.Response, provider stri
 	t.Logf("%s stream tool calls verified: %d", provider, len(calls))
 	return true
 }
+
+// buildTodoWriteToolResultRequest builds a chat completion request matching
+// kilocode's todowrite tool, where the tool-result message content is a
+// JSON-encoded array of todo objects.
+func buildTodoWriteToolResultRequest(t *testing.T, model string, stream bool) string {
+	t.Helper()
+
+	type todoItem struct {
+		Content  string `json:"content"`
+		Status   string `json:"status"`
+		Priority string `json:"priority"`
+	}
+	todos := []todoItem{
+		{Content: "Inspect failing tool result", Status: "in_progress", Priority: "high"},
+		{Content: "Run integration test", Status: "pending", Priority: "medium"},
+	}
+
+	argsJSON, err := json.Marshal(map[string]any{"todos": todos})
+	if err != nil {
+		t.Fatalf("marshal todowrite arguments: %v", err)
+	}
+	// Match kilocode's todo.ts output: JSON.stringify(params.todos, null, 2).
+	toolOutputJSON, err := json.MarshalIndent(todos, "", "  ")
+	if err != nil {
+		t.Fatalf("marshal todowrite output: %v", err)
+	}
+
+	payload := map[string]any{
+		"model":            model,
+		"stream":           stream,
+		"max_tokens":       256,
+		"reasoning_effort": "low",
+		"tool_choice":      "auto",
+		"messages": []map[string]any{
+			{"role": "system", "content": "Acknowledge the tool result briefly."},
+			{"role": "user", "content": "Update the todo list with two tasks."},
+			{
+				"role":    "assistant",
+				"content": nil,
+				"tool_calls": []map[string]any{
+					{
+						"id":   "call_todowrite_1",
+						"type": "function",
+						"function": map[string]any{
+							"name":      "todowrite",
+							"arguments": string(argsJSON),
+						},
+					},
+				},
+			},
+			{
+				"role":         "tool",
+				"tool_call_id": "call_todowrite_1",
+				"content":      string(toolOutputJSON),
+			},
+		},
+		"tools": []map[string]any{
+			{
+				"type": "function",
+				"function": map[string]any{
+					"name":        "todowrite",
+					"description": "Use this tool to create and manage a structured task list.",
+					"parameters": map[string]any{
+						"type": "object",
+						"properties": map[string]any{
+							"todos": map[string]any{
+								"type":        "array",
+								"description": "The updated todo list",
+								"items": map[string]any{
+									"type": "object",
+									"properties": map[string]any{
+										"content":  map[string]any{"type": "string"},
+										"status":   map[string]any{"type": "string"},
+										"priority": map[string]any{"type": "string"},
+									},
+									"required": []string{"content", "status", "priority"},
+								},
+							},
+						},
+						"required": []string{"todos"},
+					},
+				},
+			},
+		},
+	}
+
+	raw, err := json.Marshal(payload)
+	if err != nil {
+		t.Fatalf("marshal todowrite request: %v", err)
+	}
+	return string(raw)
+}
+
+// runToolResultJSONArrayTests verifies that a role=tool message whose content
+// is a JSON-encoded array string succeeds for non-streaming and streaming
+// requests with both E2EE disabled (Plain) and E2EE enabled (E2EE).
+func runToolResultJSONArrayTests(t *testing.T, plainURL, e2eeURL, model string) {
+	t.Helper()
+
+	modes := []struct {
+		name     string
+		proxyURL string
+	}{
+		{name: "Plain", proxyURL: plainURL},
+		{name: "E2EE", proxyURL: e2eeURL},
+	}
+
+	for _, mode := range modes {
+		t.Run(mode.name, func(t *testing.T) {
+			t.Run("NonStream", func(t *testing.T) {
+				body := buildTodoWriteToolResultRequest(t, model, false)
+				resp, err := integrationPostJSON(t, mode.proxyURL+"/v1/chat/completions", body)
+				if err != nil {
+					t.Fatalf("POST chat (todowrite %s non-stream): %v", mode.name, err)
+				}
+				defer resp.Body.Close()
+
+				assertNonStreamResponse(t, resp)
+			})
+
+			t.Run("Streaming", func(t *testing.T) {
+				body := buildTodoWriteToolResultRequest(t, model, true)
+				resp, err := integrationPostJSON(t, mode.proxyURL+"/v1/chat/completions", body)
+				if err != nil {
+					t.Fatalf("POST chat (todowrite %s streaming): %v", mode.name, err)
+				}
+				defer resp.Body.Close()
+
+				assertStreamResponse(t, resp)
+			})
+		})
+	}
+}
