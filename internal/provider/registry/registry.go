@@ -32,8 +32,10 @@ func Disabled(name string) error {
 }
 
 // New constructs a provider.Provider from a config.Provider. It is the one
-// place that selects behavior by provider name: teep serve and teep verify
-// read the fields it sets.
+// place in code that selects provider behavior by provider name: teep serve
+// and teep verify read the fields it sets. Configuration defaults are also
+// keyed by provider name: the default allow_fail lists in internal/config
+// and the measurement defaults in internal/defaults.
 func New(
 	cp *config.Provider,
 	offline bool,
@@ -281,10 +283,10 @@ func New(
 		// evalTinfoilProviderSignerRecognition.
 		p.SupplyChainPolicy = tinfoil.CloudSupplyChainPolicy()
 		route, err := provider.NewResolvedRoute(cp.BaseURL, tinfoil.RouterRepo)
-		p.StaticRoute = route
 		if err != nil {
 			return nil, err
 		}
+		p.StaticRoute = route
 		p.ModelLister = provider.NewValidatingModelLister(
 			provider.NewModelLister(cp.BaseURL, cp.APIKey, config.NewAttestationClient(offline)),
 			provider.ValidateTinfoilEntry,

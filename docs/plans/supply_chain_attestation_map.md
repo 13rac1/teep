@@ -249,7 +249,7 @@ The CLI entry point in [cmd/teep/main.go](../../cmd/teep/main.go) delegates veri
 - `--capture` records attestation HTTP traffic for later replay, but it is mutually exclusive with `--offline`.
 
 Within the verify package:
-- [internal/verify/factory.go](../../internal/verify/factory.go) selects the provider-specific `SupplyChainPolicy()` by provider name.
+- [internal/verify/verify.go](../../internal/verify/verify.go) reads `Provider.SupplyChainPolicy`, which [`registry.New`](../../internal/provider/registry/registry.go) sets.
 - [internal/verify/verify.go](../../internal/verify/verify.go) verifies model compose binding when `raw.AppCompose` is present and the model TDX quote parsed successfully.
 - [internal/verify/attest.go](../../internal/verify/attest.go) verifies nearcloud gateway TDX, gateway REPORTDATA binding, gateway compose binding, and gateway Proof of Cloud when `raw.GatewayIntelQuote` is present.
 - [internal/verify/verify.go](../../internal/verify/verify.go) extracts model and gateway compose digests separately, merges them with `MergeComposeDigests`, then checks Sigstore and Rekor across the merged digest set.
@@ -297,9 +297,7 @@ The provider-specific policy constructors live in:
 - [internal/provider/nearcloud/policy.go](../../internal/provider/nearcloud/policy.go)
 - [internal/provider/nanogpt/policy.go](../../internal/provider/nanogpt/policy.go)
 
-The two `nil` policy cases are hardcoded in both [internal/verify/factory.go](../../internal/verify/factory.go) and [internal/proxy/proxy.go](../../internal/proxy/proxy.go):
-- `phalacloud`
-- `chutes`
+No provider has a `nil` policy: `registry.New` sets `attestation.NoSupplyChainPolicy()` for chutes (SEE: the provider construction list above).
 
 ### ReportInput Surface
 
