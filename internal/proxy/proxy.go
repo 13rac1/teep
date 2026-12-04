@@ -916,7 +916,7 @@ func (s *Server) verifyAttestation(ctx context.Context, prov *provider.Provider,
 		E2EEConfigured:         prov.E2EE,
 		Inapplicable:           prov.Inapplicable,
 		ProviderUsesTLSBinding: prov.UsesTLSBinding,
-		E2EEKeyBoundByGateway:  provider.GatewayBindsE2EEKey(prov.Name, raw.BackendFormat),
+		E2EEKeyBoundByGateway:  prov.GatewayBindsE2EEKey(raw.BackendFormat),
 	}
 	report := attestation.BuildReport(input)
 	if report.Blocked() && !s.cfg.Force && errors.Is(input.VerificationErrors(), tlsct.ErrConnectionCapacity) {
@@ -3189,7 +3189,7 @@ func (s *Server) handleReport(w http.ResponseWriter, r *http.Request) {
 		var key provider.AuthorizationKey
 		switch {
 		case selected.Authority() != "":
-			key, err = selected.AuthorizationKey(provName, model)
+			key, err = selected.AuthorizationKey(prov, model)
 		case prov.ReportRoute == provider.ReportRouteEstablished:
 			lookup, exists := prov.Attester.(interface {
 				LookupRoute(string) (provider.ResolvedRoute, bool)
@@ -3203,9 +3203,9 @@ func (s *Server) handleReport(w http.ResponseWriter, r *http.Request) {
 				http.Error(w, "no established report route", http.StatusNotFound)
 				return
 			}
-			key, err = route.AuthorizationKey(provName, model)
+			key, err = route.AuthorizationKey(prov, model)
 		case prov.ReportRoute == provider.ReportRouteStatic:
-			key, err = prov.StaticRoute.AuthorizationKey(provName, model)
+			key, err = prov.StaticRoute.AuthorizationKey(prov, model)
 		default:
 			_, key, err = resolveRequestRoute(r.Context(), prov, model)
 		}

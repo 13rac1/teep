@@ -69,12 +69,13 @@ func tlsAuthorizationInput(t *testing.T, server *Server, name, model, origin, fi
 	if err != nil {
 		t.Fatal(err)
 	}
-	key, err := route.AuthorizationKey(name, model)
+	key, err := route.AuthorizationKey(testCapabilityProvider(name), model)
 	if err != nil {
 		t.Fatal(err)
 	}
-	prov := &provider.Provider{Name: name, BaseURL: origin, StaticRoute: route, UsesTLSBinding: true,
-		Attester: &mockAttester{err: errors.New("test attestation unavailable after invalidation")}}
+	prov := testCapabilityProvider(name)
+	prov.BaseURL, prov.StaticRoute, prov.UsesTLSBinding = origin, route, true
+	prov.Attester = &mockAttester{err: errors.New("test attestation unavailable after invalidation")}
 	report := &attestation.VerificationReport{Provider: name, Model: model, TLSAuthority: route.Authority(), TLSKeyFP: fingerprint}
 	signingKey := ""
 	if name == "nearcloud" {

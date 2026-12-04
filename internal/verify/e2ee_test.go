@@ -1518,7 +1518,7 @@ func TestStandaloneEncryptedErrorAuthentication(t *testing.T) {
 		"Content-Type": {"application/problem+json"}, "Ehbp-Response-Nonce": {strings.Repeat("00", 32)},
 	}, Body: io.NopCloser(session.EncryptRequest(strings.NewReader(`{"type":"urn:ietf:params:ehbp:error:key-config"}`)))}
 	defer resp.Body.Close()
-	rejected, err := provider.KeyRejection(resp, "tinfoil_v3_cloud", "/v1/chat/completions")
+	rejected, err := provider.KeyRejection(resp, testProvider(t, "tinfoil_v3_cloud", "https://inference.tinfoil.sh"), "/v1/chat/completions")
 	if rejected || err != nil {
 		t.Fatalf("encrypted error classified as plaintext rejection: %v", err)
 	}
