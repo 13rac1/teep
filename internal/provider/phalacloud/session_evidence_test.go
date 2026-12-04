@@ -19,6 +19,10 @@ const (
 	// deepseek/deepseek-v4.1-flash-1017 model CVM on dstack-0.6.3 and TDX
 	// module 2.0.20, captured on 2026-11-19.
 	phalaDirect063SessionID = "1b1391cafe178d0b7e4628ce445e046a503477c5dda0c3d1ad4ead016beef861"
+	// phalaDirect064SessionID is the session of Phala's qwen/qwen3.8-27b
+	// model CVM on dstack-0.6.4 and TDX module 2.0.20, from the
+	// phalacloud_aci capture.
+	phalaDirect064SessionID = "2fe1110a3a65d1ead7e616b6d151dbfc1f7fa1253492531f9cbaee543d2055d7"
 )
 
 func loadSession(t *testing.T, name, id string) *aci.Session {

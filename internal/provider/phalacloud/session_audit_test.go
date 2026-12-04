@@ -2,6 +2,8 @@ package phalacloud
 
 import (
 	"context"
+	"crypto/sha512"
+	"encoding/binary"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -9,6 +11,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf16"
 
 	"github.com/13rac1/teep/internal/attestation"
 	"github.com/13rac1/teep/internal/provider/aci"
@@ -42,6 +45,126 @@ func TestSessionAuditPhalaModelCVMDstack063(t *testing.T) {
 	s := loadSession(t, "session_phala_direct_0_6_3.json", phalaDirect063SessionID)
 	if err := offlineAuditor(s).Audit(context.Background(), s); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// The session of a Phala model CVM on dstack-0.6.4 passes every check.
+func TestSessionAuditPhalaModelCVMDstack064(t *testing.T) {
+	s := loadSession(t, "session_phala_direct_0_6_4.json", phalaDirect064SessionID)
+	if err := offlineAuditor(s).Audit(context.Background(), s); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// dstack06ReleaseRTMRs computes RTMR1 and RTMR2 as dstack-mr does
+// (dstack/dstack-mr/src/tdx.rs and kernel.rs, dstack 247c3add) from the
+// image values of measurement.tdx.cbor: RTMR1 from the kernel authenticode
+// and four fixed boot events, RTMR2 from the UTF-16 kernel command line
+// with OVMF's " initrd=initrd" and the initrd digest.
+func dstack06ReleaseRTMRs(t *testing.T, cmdline, kernel, initrd string) (rtmr1, rtmr2 string) {
+	t.Helper()
+	extend := func(digests ...[]byte) string {
+		var mr [48]byte
+		for _, d := range digests {
+			mr = sha512.Sum384(append(mr[:], d...))
+		}
+		return hex.EncodeToString(mr[:])
+	}
+	sum := func(b []byte) []byte {
+		s := sha512.Sum384(b)
+		return s[:]
+	}
+	decode := func(s string) []byte {
+		b, err := hex.DecodeString(s)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return b
+	}
+	var utf16le []byte
+	for _, u := range utf16.Encode([]rune(cmdline + " initrd=initrd")) {
+		utf16le = binary.LittleEndian.AppendUint16(utf16le, u)
+	}
+	rtmr1 = extend(decode(kernel), sum([]byte("Calling EFI Application from Boot Option")), sum([]byte{0, 0, 0, 0}),
+		sum([]byte("Exit Boot Services Invocation")), sum([]byte("Exit Boot Services Returned with Success")))
+	rtmr2 = extend(sum(append(utf16le, 0, 0)), decode(initrd))
+	return rtmr1, rtmr2
+}
+
+// dstack06Cmdline is the kernel command line of a dstack 0.6 release
+// image, with its dm-verity root hash and size.
+func dstack06Cmdline(rootfsHash, rootfsSize string) string {
+	return "console=ttyS0 init=/init panic=1 net.ifnames=0 biosdevname=0 mce=off oops=panic pci=noearly random.trust_cpu=y random.trust_bootloader=n tsc=reliable no-kvmclock systemd.gpt_auto=0 systemd.import_credentials=no dstack.rootfs_hash=" + rootfsHash + " dstack.rootfs_size=" + rootfsSize
+}
+
+// The pinned RTMR1 and RTMR2 are those of the image values of each
+// release's measurement.tdx.cbor; RTMR2 thus binds its dstack.rootfs_hash.
+func TestDstack06ImagesFromRelease(t *testing.T) {
+	releases := []struct{ name, cmdline, kernel, initrd string }{
+		{"dstack-0.6.3", dstack06Cmdline("22a7b7dac173d9747791b1f6916702ec07eb360c59de8ab1a713e98efd0d60f4", "605532160"),
+			"bccfda9914a525a7822cc89c9bc6f61a4f9fdfb9b6c3f4f996c387a15425a280521f9f37d43ef0fe3ba81c042cad965a",
+			"1a30ac18a2b6c1321ea0498a34ed530f82eca5603ca4ef91a0beebf121e8f9140fe3fdd7ef3c13a537a2ed97877c2bf4"},
+		{"dstack-0.6.4", dstack06Cmdline("4910dee53b84eed040c8179c91390ec41dc71ac8ff755ebe3a860e209e2c5573", "605687808"),
+			"a31999a4ebc98c7c12313205f24efa813ac291fd2078b981af4b968f7bebb5680471bf737aa9fdcd1836dbca28bb1b0c",
+			"92dcd9f2330b49ebf5a4ba40269e6dbe3b2812a8bc51cf777115687ad9e4489f3679ad7d0bb286ed1134ca4d74b58d3f"},
+	}
+	images := dstack06Images()
+	if len(images) != len(releases) {
+		t.Fatalf("%d images, want %d", len(images), len(releases))
+	}
+	for i, r := range releases {
+		rtmr1, rtmr2 := dstack06ReleaseRTMRs(t, r.cmdline, r.kernel, r.initrd)
+		if images[i].name != r.name || images[i].rtmr1 != rtmr1 || images[i].rtmr2 != rtmr2 {
+			t.Errorf("%s: pinned %+v, computed rtmr1 %s rtmr2 %s", r.name, images[i], rtmr1, rtmr2)
+		}
+	}
+}
+
+// With the dstack 0.6 MRTD, the audit refuses an image other than a
+// release: another rootfs hash on the release command line, RTMR1 and
+// RTMR2 of two different releases, and an event log without an RTMR2
+// event.
+func TestDstack06ImageRefuses(t *testing.T) {
+	s := loadSession(t, "session_phala_direct_0_6_3.json", phalaDirect063SessionID)
+	ev, err := sessionEvidenceOf(context.Background(), s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tdx := offlineAuditor(s).TDX(context.Background(), ev.raw.IntelQuote)
+	if err := checkModelCVMIntegrity(ev.raw, tdx); err != nil {
+		t.Fatal(err)
+	}
+	setRTMR := func(i int, value string) *attestation.TDXVerifyResult {
+		b, err := hex.DecodeString(value)
+		if err != nil {
+			t.Fatal(err)
+		}
+		r := *tdx
+		copy(r.RTMRs[i][:], b)
+		return &r
+	}
+	_, otherRootfs := dstack06ReleaseRTMRs(t, dstack06Cmdline(strings.Repeat("ab", 32), "605532160"), strings.Repeat("00", 48),
+		"1a30ac18a2b6c1321ea0498a34ed530f82eca5603ca4ef91a0beebf121e8f9140fe3fdd7ef3c13a537a2ed97877c2bf4")
+	for name, r := range map[string]*attestation.TDXVerifyResult{
+		"other rootfs hash": setRTMR(2, otherRootfs),
+		"RTMR2 of 0.6.4":    setRTMR(2, dstack06Images()[1].rtmr2),
+		"RTMR1 of 0.6.4":    setRTMR(1, dstack06Images()[1].rtmr1),
+		"RTMR2 of no image": setRTMR(2, strings.Repeat("00", 48)),
+	} {
+		err := checkModelCVMIntegrity(ev.raw, r)
+		if err == nil || !strings.Contains(err.Error(), "not those of a dstack 0.6 release image") {
+			t.Errorf("%s: err = %v, want image refusal", name, err)
+		}
+	}
+	raw := *ev.raw
+	raw.EventLog = slices.DeleteFunc(slices.Clone(ev.raw.EventLog), func(e attestation.EventLogEntry) bool {
+		return e.IMR == 2 && strings.HasPrefix(e.Digest, "1a30ac18")
+	})
+	if len(raw.EventLog) != len(ev.raw.EventLog)-1 {
+		t.Fatalf("removed %d events, want 1", len(ev.raw.EventLog)-len(raw.EventLog))
+	}
+	if err := checkModelCVMIntegrity(&raw, tdx); err == nil || !strings.Contains(err.Error(), "RTMR2") {
+		t.Errorf("no initrd event: err = %v, want RTMR2 refusal", err)
 	}
 }
 

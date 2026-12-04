@@ -25,12 +25,13 @@ import (
 //  4. the channel binding and, for the Phala model CVM, the identity name
 //     the key and the address of the evidence (sessionEvidenceOf);
 //  5. the GPU evidence, verified locally with the session's nonce;
-//  6. for the Phala model CVM, the event-log replay of the quote's RTMRs
-//     and the compose binding (MRConfigID version 1 or 3).
+//  6. for the Phala model CVM, RTMR1 and RTMR2 of a release image with the
+//     dstack 0.6 MRTD, the event-log replay of the quote's RTMRs and the
+//     compose binding (MRConfigID version 1 or 3).
 //
-// teep has no policy for the RTMR values, the compose content or the
-// images of the Phala model CVM, and sends no Sigstore, Proof of Cloud or
-// NRAS request for a session.
+// teep has no policy for RTMR0 and RTMR3, the RTMRs of the other dstack
+// images, the compose content or the container images of the Phala model
+// CVM, and sends no Sigstore, Proof of Cloud or NRAS request for a session.
 type SessionAuditor struct {
 	// TDX verifies a quote; online it fetches Intel PCS collateral.
 	TDX attestation.TDXVerifier
@@ -104,15 +105,59 @@ func sessionMeasurementPolicy(s *aci.Session) attestation.MeasurementPolicy {
 	return modelCVMMeasurementPolicy()
 }
 
-// modelCVMMeasurementPolicy adds to the dstack base list the MRTD of the
-// non-GPU dstack-0.6.3 and 0.6.4 images (os_image_hash 38a6f9... and
-// feff36...), which the Phala model CVMs run. Only this session audit
-// accepts it.
+// dstack06MRTD is the MRTD of the non-GPU dstack-0.6.3 and 0.6.4 images
+// (os_image_hash 38a6f9... and feff36...), which the Phala model CVMs run.
+// A dev image built from the same source has the same MRTD, so the audit
+// accepts it only with the RTMR1 and RTMR2 of a release image
+// (checkDstack06Image).
+const dstack06MRTD = "83baf004a06c83f6371d4d9e19c8bb1ead734ba7696e56d6b52271011394a6f24efecc27af3b5c1da41594dbfa706e97"
+
+// modelCVMMeasurementPolicy adds dstack06MRTD to the dstack base list. Only
+// this session audit accepts it.
 func modelCVMMeasurementPolicy() attestation.MeasurementPolicy {
 	p := attestation.DstackBaseMeasurementPolicy()
-	const dstack06MRTD = "83baf004a06c83f6371d4d9e19c8bb1ead734ba7696e56d6b52271011394a6f24efecc27af3b5c1da41594dbfa706e97"
 	p.MRTDAllow[dstack06MRTD] = struct{}{}
 	return p
+}
+
+// dstack06Image holds the RTMR1 (kernel) and RTMR2 (kernel command line
+// with dstack.rootfs_hash, and initrd) of a dstack 0.6 release image.
+type dstack06Image struct {
+	name, rtmr1, rtmr2 string
+}
+
+// dstack06Images returns the release images that dstack06MRTD accepts. The
+// values are computed from measurement.tdx.cbor of each release, which the
+// published os_image_hash covers (docs/measurement_allowlists.md).
+func dstack06Images() []dstack06Image {
+	return []dstack06Image{
+		{
+			name:  "dstack-0.6.3",
+			rtmr1: "549dd5172adaa95cb397bbb9a1858fbb7ab59b909020ba3950ad623c50bb99309db901ab3c29c9a5fb5b4fb1a1a43372",
+			rtmr2: "1fc033f6517d587df89b1c1a020a9f8baa13172d5d057ffdd11369efd448376bf354b8bcc4eccb4c3f6ed9261ccd41dc",
+		},
+		{
+			name:  "dstack-0.6.4",
+			rtmr1: "0d390cdff163d981adbe90bb1d3666463be9de93a83de9b09ad0fe233974fdddc475731ba40d0bdc523efe8887cf82b8",
+			rtmr2: "df939336955fec7a8d316b4ee4fe7b7e0810194c6911aa61c559882ad17984bfb4a7fc7c3112d25a4968f23bd6b907be",
+		},
+	}
+}
+
+// checkDstack06Image requires a quote with dstack06MRTD to have the RTMR1
+// and RTMR2 of one release image. A quote with another MRTD has no RTMR
+// policy here.
+func checkDstack06Image(tdx *attestation.TDXVerifyResult) error {
+	if subtle.ConstantTimeCompare([]byte(hex.EncodeToString(tdx.MRTD)), []byte(dstack06MRTD)) != 1 {
+		return nil
+	}
+	rtmr1, rtmr2 := hex.EncodeToString(tdx.RTMRs[1][:]), hex.EncodeToString(tdx.RTMRs[2][:])
+	for _, img := range dstack06Images() {
+		if subtle.ConstantTimeCompare([]byte(rtmr1), []byte(img.rtmr1)) == 1 && subtle.ConstantTimeCompare([]byte(rtmr2), []byte(img.rtmr2)) == 1 {
+			return nil
+		}
+	}
+	return fmt.Errorf("RTMR1 %s and RTMR2 %s are not those of a dstack 0.6 release image", rtmr1, rtmr2)
 }
 
 func checkSessionMeasurements(tdx *attestation.TDXVerifyResult, policy attestation.MeasurementPolicy) error {
@@ -168,12 +213,16 @@ func checkSessionGPUResult(result *attestation.NvidiaVerifyResult, nonce attesta
 	return nil
 }
 
-// checkModelCVMIntegrity requires the event log to reproduce RTMR0-3 of the
-// quote, and the quote's MRConfigID to bind the app compose: version 1
-// binds its hash, version 3 (dstack 0.6 with a key_provider_id) a launch
-// document that holds its hash and values of the event log. The model CVM has GPUs:
+// checkModelCVMIntegrity requires a dstack 0.6 release image
+// (checkDstack06Image), the event log to reproduce RTMR0-3 of the quote,
+// and the quote's MRConfigID to bind the app compose: version 1 binds its
+// hash, version 3 (dstack 0.6 with a key_provider_id) a launch document
+// that holds its hash and values of the event log. The model CVM has GPUs:
 // checkSessionGPU has required its GPU evidence.
 func checkModelCVMIntegrity(raw *attestation.RawAttestation, tdx *attestation.TDXVerifyResult) error {
+	if err := checkDstack06Image(tdx); err != nil {
+		return err
+	}
 	rtmrs, err := attestation.ReplayEventLog(raw.EventLog)
 	if err != nil {
 		return fmt.Errorf("event log: %w", err)

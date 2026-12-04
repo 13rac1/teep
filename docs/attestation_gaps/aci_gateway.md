@@ -311,9 +311,11 @@ date.
    and pins the sessions that pass on every request, so the gateway serves
    the request only through a verified upstream. What remains: the client
    nonce does not reach the upstream (a session is a snapshot of the
-   gateway's verification, with the gateway's nonce); teep has no policy for
-   the RTMR values, compose content and images of the Phala model CVM, and
-   allows RTMR0 of a Chutes instance to fail; it sends no Sigstore, Proof of
+   gateway's verification, with the gateway's nonce); for the Phala model
+   CVM teep checks RTMR1 and RTMR2 only for the dstack 0.6 release images,
+   and has no policy for RTMR0, RTMR3, the RTMRs of dstack 0.5 images,
+   compose content and container images; it allows RTMR0 of a Chutes
+   instance to fail; it sends no Sigstore, Proof of
    Cloud or NRAS request for a session; and the bounded set narrows routing
    to the pinned upstreams. On 2026-11-03, for `qwen/qwen-2.5-7b-instruct`
    (one of four models that list only Phala), the gateway replaced the

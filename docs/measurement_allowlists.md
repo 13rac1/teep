@@ -319,7 +319,30 @@ dev image to measure, but at `c5df598f` the OVMF build
 built from the same source therefore has the same `ovmf.fd` and MRTD. A dev
 image has a different root file system, and the kernel command line that
 RTMR2 measures holds its dm-verity hash (`dstack.rootfs_hash`,
-`os/image/kernel-cmdline.sh`). The session audit has no RTMR2 allowlist.
+`os/image/kernel-cmdline.sh`). The session audit therefore accepts this
+MRTD only with the RTMR1 and RTMR2 of one release image
+(`checkDstack06Image`):
+
+| Image | RTMR1 (truncated) | RTMR2 (truncated) | `dstack.rootfs_hash` (truncated) |
+|-------|-------------------|-------------------|----------------------------------|
+| dstack-0.6.3 | `549dd5172adaa95c...` | `1fc033f6517d587d...` | `22a7b7dac173d974...` |
+| dstack-0.6.4 | `0d390cdff163d981...` | `df939336955fec7a...` | `4910dee53b84eed0...` |
+
+The values come from the published `os_image_hash` of each release. The
+`vm_config` of each captured session (0.6.3: session `1b1391ca...`, 0.6.4:
+session `2fe1110a...`) carries `tdx_measurement.checksum_file`, whose
+SHA-256 is the `os_image_hash` of `image-hashes.txt`, and
+`tdx_measurement.measurement`, whose SHA-256 is the
+`measurement.tdx.cbor` line of that checksum file. Its `image` map gives
+the kernel command line, `kernel_authenticode` and `initrd_sha384`. From
+these, `dstack-mr` (`dstack/dstack-mr/src/tdx.rs`, dstack `247c3add`)
+computes RTMR1 as the kernel authenticode and four fixed boot events, and
+RTMR2 as the UTF-16 command line with `" initrd=initrd"` and the initrd
+digest. The results are the RTMR1 and RTMR2 of both captured quotes.
+`image-hashes.txt` does not list the rootfs hash; it reaches RTMR2 through
+this chain. `TestDstack06ImagesFromRelease` repeats the computation from the
+command line, kernel and initrd values. The images do not depend on the
+CPU, memory or GPU parameters; RTMR0 does, and has no allowlist here.
 
 This MRTD is not in the shared `dstackMRTDAllow` list. It is the MRTD of a
 non-GPU `dstack-*` image, and only the Phala Cloud session audit of the Phala
