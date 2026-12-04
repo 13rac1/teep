@@ -1398,7 +1398,7 @@ func TestCheckMakefile_MissingTargets(t *testing.T) {
 	}
 }
 
-func TestCheckProxyWiring_Pass(t *testing.T) {
+func TestCheckProviderConstruction_Pass(t *testing.T) {
 	repoRoot(t)
 	providers, err := discoverProviders()
 	if err != nil {
@@ -1409,18 +1409,18 @@ func TestCheckProxyWiring_Pass(t *testing.T) {
 		names[i] = p.name
 	}
 	r := newResult()
-	checkProxyWiring(r, names)
+	checkProviderConstruction(r, names)
 	if r.failed != 0 {
-		t.Errorf("expected proxy wiring checks to pass, got %d failures", r.failed)
+		t.Errorf("expected provider construction checks to pass, got %d failures", r.failed)
 	}
 }
 
-func TestCheckProxyWiring_MissingFile(t *testing.T) {
+func TestCheckProviderConstruction_MissingFile(t *testing.T) {
 	t.Chdir(t.TempDir())
 	r := newResult()
-	checkProxyWiring(r, []string{"alpha"})
+	checkProviderConstruction(r, []string{"alpha"})
 	if r.failed == 0 {
-		t.Error("expected failure when proxy.go is absent")
+		t.Error("expected failure when registry.go is absent")
 	}
 }
 
@@ -1596,24 +1596,24 @@ func TestDiscoverProviders_LoadError(t *testing.T) {
 }
 
 // =============================================================================
-// checkProxyWiring — fromConfig not found
+// checkProviderConstruction — New not found
 // =============================================================================
 
-func TestCheckProxyWiring_NoFromConfig(t *testing.T) {
+func TestCheckProviderConstruction_NoNew(t *testing.T) {
 	dir := t.TempDir()
-	proxyDir := filepath.Join(dir, "internal", "proxy")
-	if err := os.MkdirAll(proxyDir, 0o755); err != nil {
+	registryDir := filepath.Join(dir, "internal", "provider", "registry")
+	if err := os.MkdirAll(registryDir, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	src := "package proxy\nfunc otherFunc() {}\n"
-	if err := os.WriteFile(filepath.Join(proxyDir, "proxy.go"), []byte(src), 0o600); err != nil {
+	src := "package registry\nfunc otherFunc() {}\n"
+	if err := os.WriteFile(filepath.Join(registryDir, "registry.go"), []byte(src), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	t.Chdir(dir)
 	r := newResult()
-	checkProxyWiring(r, []string{"alpha"})
+	checkProviderConstruction(r, []string{"alpha"})
 	if r.failed == 0 {
-		t.Error("expected failure: fromConfig not found")
+		t.Error("expected failure: New not found")
 	}
 }
 

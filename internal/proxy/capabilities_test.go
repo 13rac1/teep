@@ -9,6 +9,7 @@ import (
 	"github.com/13rac1/teep/internal/provider/tinfoil"
 
 	"github.com/13rac1/teep/internal/provider"
+	"github.com/13rac1/teep/internal/provider/registry"
 )
 
 // capabilities holds the provider fields that select behavior in place of the
@@ -57,7 +58,7 @@ func TestConstructionSetsCapabilities(t *testing.T) {
 	for name, want := range wantCapabilities {
 		t.Run(name, func(t *testing.T) {
 			cp := &config.Provider{Name: name, BaseURL: baseURLs[name], APIKey: "test-key", E2EE: true}
-			p, err := fromConfig(cp, false, attestation.MeasurementPolicy{}, attestation.MeasurementPolicy{})
+			p, err := registry.New(cp, false, attestation.MeasurementPolicy{}, attestation.MeasurementPolicy{})
 			if err != nil {
 				t.Fatal(err)
 			}
