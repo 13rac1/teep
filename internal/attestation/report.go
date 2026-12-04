@@ -2274,7 +2274,7 @@ func evalACISessionVerified(in *ReportInput) []FactorResult {
 			fmt.Sprintf("no attested session passed the audit (%d refused%s)", len(s.Refused), refusalSummary(s.Refused)))
 	}
 	return factor(TierBinding, FactorACISessionVerified, Pass,
-		fmt.Sprintf("%d attested sessions pinned (%d refused%s). The audit of each checked: %s. It checks no workload policy beyond these checks",
+		fmt.Sprintf("%d attested sessions pinned (%d refused%s). The audit of each checked: %s. It does not check the workload policy",
 			len(s.Pinned), len(s.Refused), refusalSummary(s.Refused), strings.Join(s.Checked, "; ")))
 }
 
@@ -3573,16 +3573,23 @@ func evalGatewayReportDataBinding(in *ReportInput) []FactorResult {
 	}
 }
 func evalGatewayComposeBinding(in *ReportInput) []FactorResult {
-	if in.GatewaySEV != nil {
+	pinned := in.GatewayPolicy.HasComposeHashPolicy()
+	switch {
+	case in.GatewaySEV != nil && pinned:
+		return factor(TierGateway, FactorGWComposeBinding, Fail, "gateway_compose_hash_allow is set; the SEV-SNP gateway has no app_compose")
+	case in.GatewaySEV != nil:
 		return factor(TierGateway, FactorGWComposeBinding, NotApplicable,
 			"compose binding is a dstack TDX concept; the gateway is SEV-SNP")
 	}
-	pinned := in.GatewayPolicy.HasComposeHashPolicy()
+	missing := "no gateway app_compose in attestation response"
+	if in.GatewayTDX != nil && in.GatewayTDX.ParseErr != nil {
+		missing = "gateway TDX quote not parseable"
+	}
 	switch {
 	case (in.GatewayCompose == nil || !in.GatewayCompose.Checked) && pinned:
-		return factor(TierGateway, FactorGWComposeBinding, Fail, "no gateway app_compose in attestation response; gateway_compose_hash_allow is set")
+		return factor(TierGateway, FactorGWComposeBinding, Fail, missing+"; gateway_compose_hash_allow is set")
 	case in.GatewayCompose == nil || !in.GatewayCompose.Checked:
-		return factor(TierGateway, FactorGWComposeBinding, Skip, "no gateway app_compose in attestation response")
+		return factor(TierGateway, FactorGWComposeBinding, Skip, missing)
 	case in.GatewayCompose.Err != nil:
 		return factor(TierGateway, FactorGWComposeBinding, Fail, fmt.Sprintf("gateway compose binding failed: %v", in.GatewayCompose.Err))
 	case !pinned:

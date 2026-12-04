@@ -3360,13 +3360,19 @@ func TestEvalGatewayComposeBinding_ComposeHashAllow(t *testing.T) {
 		name    string
 		allow   []string
 		binding *ComposeBindingResult
+		sev     *SEVVerifyResult
+		tdx     *TDXVerifyResult
 		want    Status
+		detail  string
 	}{
-		{"unset", nil, bound, Pass},
-		{"match", []string{other, match}, bound, Pass},
-		{"mismatch", []string{other}, bound, Fail},
-		{"no compose", []string{match}, nil, Fail},
-		{"binding failed", []string{match}, &ComposeBindingResult{Checked: true, Err: errors.New("bad")}, Fail},
+		{"unset", nil, bound, nil, nil, Pass, ""},
+		{"match", []string{other, match}, bound, nil, nil, Pass, "gateway_compose_hash_allow"},
+		{"mismatch", []string{other}, bound, nil, nil, Fail, ""},
+		{"no compose", []string{match}, nil, nil, nil, Fail, "no gateway app_compose"},
+		{"quote not parseable", []string{match}, nil, nil, &TDXVerifyResult{ParseErr: errors.New("bad")}, Fail, "gateway TDX quote not parseable"},
+		{"binding failed", []string{match}, &ComposeBindingResult{Checked: true, Err: errors.New("bad")}, nil, nil, Fail, ""},
+		{"SEV-SNP gateway, unset", nil, nil, &SEVVerifyResult{}, nil, NotApplicable, ""},
+		{"SEV-SNP gateway, set", []string{match}, nil, &SEVVerifyResult{}, nil, Fail, "the SEV-SNP gateway has no app_compose"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -3381,13 +3387,12 @@ func TestEvalGatewayComposeBinding_ComposeHashAllow(t *testing.T) {
 				Raw:            &RawAttestation{GatewayAppCompose: compose},
 				GatewayCompose: tt.binding,
 				GatewayPolicy:  policy,
+				GatewaySEV:     tt.sev,
+				GatewayTDX:     tt.tdx,
 			}
 			got := evalGatewayComposeBinding(in)[0]
-			if got.Status != tt.want {
-				t.Errorf("status = %v, want %v (%s)", got.Status, tt.want, got.Detail)
-			}
-			if tt.name == "match" && !strings.Contains(got.Detail, "gateway_compose_hash_allow") {
-				t.Errorf("pass detail does not name the allowlist: %s", got.Detail)
+			if got.Status != tt.want || !strings.Contains(got.Detail, tt.detail) {
+				t.Errorf("got %v (%s), want %v with %q", got.Status, got.Detail, tt.want, tt.detail)
 			}
 		})
 	}

@@ -129,12 +129,12 @@ one is not pinned:
 5. The GPU evidence, verified locally with the session nonce, without NRAS:
    the certificate chain and SPDM signature of every GPU must verify, as for
    `nvidia_signature`.
-6. For the Phala model CVM with the dstack 0.6 MRTD, the RTMR1 and RTMR2
-   of the dstack-0.6.3 or 0.6.4 release image (`checkDstack06Image`, see
-   [measurement allowlists](../../measurement_allowlists.md)). A dev image
-   has the same MRTD and a different `dstack.rootfs_hash` in the kernel
-   command line that RTMR2 measures. Then the event-log replay of RTMR0-3
-   and the compose binding. An MRConfigID of version 1 is 0x01 and
+6. For every Phala model CVM, the event-log replay of RTMR0-3 and the
+   compose binding. For one with the dstack 0.6 MRTD, first the RTMR1 and
+   RTMR2 of the dstack-0.6.3 or 0.6.4 release image (`checkDstack06Image`,
+   see [measurement allowlists](../../measurement_allowlists.md)). A dev
+   image has the same MRTD and a different `dstack.rootfs_hash` in the
+   kernel command line that RTMR2 measures. An MRConfigID of version 1 is 0x01 and
    sha256(app_compose). A dstack 0.6 VMM writes version 3 when app_compose
    has a `key_provider_id`, and version 1 when it has none
    (`mr_config_version` in dstack `vmm/src/app/mr_config.rs`). Version 3
