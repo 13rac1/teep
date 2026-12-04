@@ -86,23 +86,25 @@ type ReportDataVerifier interface {
 	VerifyReportData(reportData [64]byte, raw *attestation.RawAttestation, nonce attestation.Nonce) (detail string, err error)
 }
 
-// GatewayBindsE2EEKey reports whether the gateway attestation, not the model
-// endpoint's, binds the key clients encrypt to. E2EE authorization then
-// requires gateway_tee_reportdata_binding instead of the core factor
-// (SEE: attestation.ReportInput.E2EEKeyBoundByGateway). True for the Tinfoil
-// router (its REPORTDATA binds the HPKE key, SEE: tinfoil.asGatewayEvidence)
-// and for every Venice ACI/1 response (ACI/1 defines signing_public_key as
-// the gateway's endorsed E2EE key, SEE: aci.Parse). Shared by
-// proxy and verify so the two report paths cannot diverge.
-func GatewayBindsE2EEKey(name string, format attestation.BackendFormat) bool {
-	if format == attestation.FormatACI1 {
-		switch name {
-		case "venice", "phalacloud", "nanogpt":
-			return true
-		}
-	}
-	return name == "tinfoil_v3_cloud"
-}
+// E2EEKeyBindingKind states which attestation binds the key that clients
+// encrypt to.
+type E2EEKeyBindingKind int
+
+const (
+	// E2EEKeyBoundByModel states that the model endpoint's attestation
+	// binds the key, and E2EE authorization requires the core REPORTDATA
+	// factor.
+	E2EEKeyBoundByModel E2EEKeyBindingKind = iota
+	// E2EEKeyBoundByACIGateway states that in an ACI/1 response the
+	// gateway's attestation binds the key (ACI/1 defines signing_public_key as the
+	// gateway's endorsed E2EE key, SEE: aci.Parse); in another format the
+	// model endpoint's does.
+	E2EEKeyBoundByACIGateway
+	// E2EEKeyBoundByGateway states that the gateway's attestation binds the
+	// key in every format (the Tinfoil router: its REPORTDATA binds the HPKE key,
+	// SEE: tinfoil.asGatewayEvidence).
+	E2EEKeyBoundByGateway
+)
 
 // ReportRouteKind selects the route of a report request without authority.
 type ReportRouteKind int
@@ -268,6 +270,17 @@ type Provider struct {
 	// DefaultInapplicableFactors and logs a warning.
 	Inapplicable attestation.InapplicableFactors
 
+	// E2EEKeyBinding states which attestation binds the E2EE key
+	// (SEE: GatewayBindsE2EEKey). Construction sets it for every provider
+	// (teeplint checks this).
+	E2EEKeyBinding E2EEKeyBindingKind
+
+	// RouterEvidence states that the provider's evidence attests one router
+	// that serves every model: one authorization covers all models of an
+	// authority (SEE: AuthorizationKey.EvidenceScope). Construction sets it
+	// for every provider (teeplint checks this).
+	RouterEvidence bool
+
 	// E2EETest selects the E2EE test request of teep verify. Construction
 	// sets it for every provider (teeplint checks this).
 	E2EETest E2EETestKind
@@ -318,4 +331,19 @@ type Provider struct {
 	// ModelLister fetches available models from the provider's discovery API.
 	// May be nil if the provider does not support model listing.
 	ModelLister ModelLister
+}
+
+// GatewayBindsE2EEKey reports whether the gateway attestation, not the model
+// endpoint's, binds the key clients encrypt to in a response of format.
+// E2EE authorization then requires gateway_tee_reportdata_binding instead of
+// the core factor (SEE: attestation.ReportInput.E2EEKeyBoundByGateway).
+func (p *Provider) GatewayBindsE2EEKey(format attestation.BackendFormat) bool {
+	switch p.E2EEKeyBinding {
+	case E2EEKeyBoundByGateway:
+		return true
+	case E2EEKeyBoundByACIGateway:
+		return format == attestation.FormatACI1
+	default:
+		return false
+	}
 }

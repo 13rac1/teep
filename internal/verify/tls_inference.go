@@ -331,7 +331,7 @@ func standaloneKeyRejection(resp *http.Response, opts *Options, encrypted bool) 
 	if !encrypted && (!opts.prov.RoutesByModelKey || resp.StatusCode != http.StatusMisdirectedRequest) {
 		return false, nil
 	}
-	return provider.KeyRejection(resp, opts.ProviderName, "/v1/chat/completions")
+	return provider.KeyRejection(resp, opts.prov, "/v1/chat/completions")
 }
 
 // Captured inference success cannot authorize a key that current verification rejects.

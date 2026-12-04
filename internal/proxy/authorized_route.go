@@ -65,7 +65,7 @@ func providerForRoute(prov *provider.Provider, route provider.ResolvedRoute) (*p
 }
 
 func (s *Server) loadAuthorization(ctx context.Context, prov *provider.Provider, route provider.ResolvedRoute, key provider.AuthorizationKey) (*authorization, *attestation.VerificationReport, error) {
-	derived, err := route.AuthorizationKey(prov.Name, key.Model())
+	derived, err := route.AuthorizationKey(prov, key.Model())
 	if err != nil || derived != key {
 		return nil, nil, errors.New("authorization route and key differ")
 	}
