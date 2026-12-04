@@ -131,6 +131,26 @@ const (
 	AuthorizationKeyACIv2
 )
 
+// E2EETestKind selects the encrypted request that teep verify sends to test
+// a provider's E2EE.
+type E2EETestKind int
+
+const (
+	// E2EETestNone sends no E2EE test request from the evidence path. The
+	// TLS-binding providers test E2EE with their inference request.
+	E2EETestNone E2EETestKind = iota
+	// E2EETestVenice sends a Venice E2EE request.
+	E2EETestVenice
+	// E2EETestChutes sends a Chutes E2EE request.
+	E2EETestChutes
+	// E2EETestACIv2 sends an E2EE v2 request to the ACI/1 gateway key.
+	E2EETestACIv2
+)
+
+// NoUnprobedModels is the UnprobedModels value of a provider whose models
+// all serve chat completions, the endpoint of the teep verify probe.
+func NoUnprobedModels(string) (string, bool) { return "", false }
+
 // Provider is a fully constructed TEE-capable AI backend. It combines the data from
 // config.Provider with the behavioral interfaces Attester and Preparer.
 //
@@ -248,6 +268,16 @@ type Provider struct {
 	// DefaultInapplicableFactors and logs a warning.
 	Inapplicable attestation.InapplicableFactors
 
+	// E2EETest selects the E2EE test request of teep verify. Construction
+	// sets it for every provider (teeplint checks this).
+	E2EETest E2EETestKind
+
+	// UnprobedModels returns the endpoint kind of a model that serves an
+	// endpoint the teep verify chat probe does not cover, and false for
+	// another model. Construction sets it for every provider (teeplint
+	// checks this), to NoUnprobedModels for a provider without such models.
+	UnprobedModels func(model string) (kind string, ok bool)
+
 	// ResolveRoute selects one immutable route before authorization access.
 	ResolveRoute func(context.Context, string) (ResolvedRoute, error)
 
@@ -263,8 +293,6 @@ type Provider struct {
 	// provider's gateway quote (GatewayIntelQuote). Nil for providers
 	// without a TDX gateway; evalGatewayReportDataBinding fails closed when
 	// gateway evidence is present and no verifier ran.
-	// SYNC: verify.newGatewayReportDataVerifier selects the same verifier
-	// per provider for teep verify.
 	GatewayReportDataVerifier ReportDataVerifier
 
 	// UsesTLSBinding requires atomic authorization and a transport authenticated

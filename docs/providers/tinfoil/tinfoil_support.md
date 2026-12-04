@@ -2317,11 +2317,13 @@ Both `tinfoil_v3_cloud` and `tinfoil_v3_direct` are connected to the proxy,
 config, and endpoint dispatch.
 
 **Core files**:
-- `internal/proxy/proxy.go` — Provider construction, endpoint paths,
-  TLS-binding dispatch; immutable direct-provider route selection
+- `internal/provider/registry/registry.go` — Provider construction: endpoint
+  paths, attester, verifiers, and capability fields, read by teep serve and
+  teep verify
+- `internal/proxy/proxy.go` — TLS-binding dispatch; immutable direct-provider
+  route selection
 - `internal/provider/tinfoil/` — Shared V3 types and both provider variants
-- `internal/verify/factory.go` — Attester/report-data verifier factory cases,
-  default E2EE status, chat path, and `TINFOIL_API_KEY` env var mapping
+- `internal/verify/factory.go` — `TINFOIL_API_KEY` env var mapping
 - `internal/config/config.go` — `TINFOIL_API_KEY` env resolution
 - `internal/attestation/report.go` — default allow-fail factors for both providers
 - `docs/api_support.md` — endpoint and E2EE support matrices
@@ -2447,7 +2449,8 @@ attestation handling for cloud routes.
 **Unit tests**:
 - Test provider construction from config for both `tinfoil_v3_cloud` and
   `tinfoil_v3_direct` (verifies correct Attester and ReportDataVerifier types).
-- Test `internal/verify/factory.go` switch cases for both provider names.
+- Test the fields that `registry.New` sets for teep verify
+  (`internal/provider/registry/fields_test.go`).
 - Test SPKI domain resolution: cloud provider returns single domain;
   direct provider delegates to resolver.
 - Test direct resolver: proxy-discovery parsing, domain validation, cache TTL,
