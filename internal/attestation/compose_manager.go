@@ -163,10 +163,13 @@ func parseComposeManager(data []byte) (quote string, actions []ComposeManagerAct
 	return ev.Quote, actions, sha256.Sum256(canonical), nil
 }
 
-// canonicalJSON re-encodes data with object keys sorted, no whitespace and
-// no HTML escaping: the encoding of compose-manager's canonicalize_actions
-// and of Python's json.dumps(sort_keys=True, separators=(",", ":"),
-// ensure_ascii=False).
+// canonicalJSON re-encodes data with object keys sorted, no whitespace, no
+// HTML escaping and U+2028 and U+2029 written raw: the encoding of
+// compose-manager's canonicalize_actions and of Python's
+// json.dumps(sort_keys=True, separators=(",", ":"), ensure_ascii=False) for
+// strings of valid UTF-8. Two differences remain: invalid UTF-8 becomes
+// U+FFFD, and a number keeps its served spelling, which Python can write
+// differently. Every member of an action is a string or a list of strings.
 func canonicalJSON(data []byte) ([]byte, error) {
 	dec := json.NewDecoder(bytes.NewReader(data))
 	dec.UseNumber()
@@ -180,7 +183,33 @@ func canonicalJSON(data []byte) ([]byte, error) {
 	if err := enc.Encode(v); err != nil {
 		return nil, err
 	}
-	return bytes.TrimSuffix(buf.Bytes(), []byte("\n")), nil
+	return rawLineSeparators(bytes.TrimSuffix(buf.Bytes(), []byte("\n"))), nil
+}
+
+// rawLineSeparators replaces the escapes \u2028 and \u2029, which
+// encoding/json always writes, with the raw characters. It reads the JSON
+// text escape by escape, so an escaped backslash followed by "u2028" stays
+// as it is.
+func rawLineSeparators(b []byte) []byte {
+	out := make([]byte, 0, len(b))
+	for i := 0; i < len(b); i++ {
+		if b[i] != '\\' {
+			out = append(out, b[i])
+			continue
+		}
+		switch string(b[i : i+min(6, len(b)-i)]) {
+		case `\u2028`:
+			out = append(out, "\u2028"...)
+			i += 5
+		case `\u2029`:
+			out = append(out, "\u2029"...)
+			i += 5
+		default:
+			out = append(out, b[i], b[i+1])
+			i++
+		}
+	}
+	return out
 }
 
 // sameMeasurements returns an error unless instance is a verified quote and

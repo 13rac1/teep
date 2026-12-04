@@ -3,6 +3,8 @@ package attestation
 import (
 	"compress/gzip"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -470,6 +472,23 @@ func TestComposeManagerCanonicalJSON(t *testing.T) {
 	}
 	if want := `[{"a":["x"],"b":"<&> é"}]`; string(got) != want {
 		t.Fatalf("canonical = %s, want %s", got, want)
+	}
+}
+
+// TestComposeManagerCanonicalJSONLineSeparators checks that U+2028 and U+2029
+// are written raw, as Python writes them, and that an escaped backslash
+// before "u2028" stays escaped. The want hash is from:
+//
+//	python3 -I -c 'import hashlib,json,sys; print(hashlib.sha256(json.dumps(json.loads(sys.argv[1]),sort_keys=True,separators=(",",":"),ensure_ascii=False).encode()).hexdigest())' '<input>'
+func TestComposeManagerCanonicalJSONLineSeparators(t *testing.T) {
+	input := `[ {"b": "x\u2028y\u2029z \\u2028 \b\f\u0001\u007f <&> é", "a": ["x"]} ]`
+	got, err := canonicalJSON([]byte(input))
+	if err != nil {
+		t.Fatal(err)
+	}
+	sum := sha256.Sum256(got)
+	if want := "b89fbac8d36d1b32eafbe3a8516d5b038ea29c555d661bfec8eec4edcf903d42"; hex.EncodeToString(sum[:]) != want {
+		t.Fatalf("sha256(%q) = %x, want %s", got, sum, want)
 	}
 }
 
