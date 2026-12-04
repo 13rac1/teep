@@ -119,7 +119,7 @@ func main() {
 
 	checkMakefile(&r, provNames)
 	checkProviderConstruction(&r, provNames)
-	checkCLIMain(&r, provNames)
+	checkProviderEnvVars(&r, provNames)
 	checkHelpText(&r, provNames, envVars)
 
 	// Summary.
@@ -1063,18 +1063,15 @@ func checkProviderConstruction(r *result, providers []string) {
 	checkFromConfigFieldAssignment(r, fd, providers, "SupplyChainPolicy")
 
 	checkFromConfigFieldAssignment(r, fd, providers, "Inapplicable")
+	checkFromConfigFieldAssignment(r, fd, providers, "E2EETest")
+	checkFromConfigFieldAssignment(r, fd, providers, "UnprobedModels")
 	fmt.Println()
 }
 
-func checkCLIMain(r *result, providers []string) {
+// checkProviderEnvVars checks that verify.ProviderEnvVar names an API key
+// variable for each provider.
+func checkProviderEnvVars(r *result, providers []string) {
 	fmt.Println("  internal/verify/factory.go")
-	path := "internal/verify/factory.go"
-	fset := token.NewFileSet()
-	f, err := parser.ParseFile(fset, path, nil, 0)
-	if err != nil {
-		r.failf("parse %s: %v", path, err)
-		return
-	}
 
 	// ProviderEnvVars map has key for each provider (checked via direct import).
 	// Supports multi-name providers where one directory maps to multiple config names.
@@ -1086,65 +1083,6 @@ func checkCLIMain(r *result, providers []string) {
 		}
 	}
 
-	// newAttester() switch has case for each provider.
-	newAttesterFunc := findFunc(f, "newAttester")
-	if newAttesterFunc == nil {
-		r.failf("newAttester function not found")
-	} else {
-		cases := collectSwitchCases(newAttesterFunc.Body)
-		for _, prov := range providers {
-			if hasPrefixMatch(cases, prov) {
-				r.passf("newAttester switch includes %q", prov)
-			} else {
-				r.failf("newAttester switch missing %q", prov)
-			}
-		}
-	}
-
-	// newReportDataVerifier() switch has case for each provider.
-	rdvFunc := findFunc(f, "newReportDataVerifier")
-	if rdvFunc == nil {
-		r.failf("newReportDataVerifier function not found")
-	} else {
-		cases := collectSwitchCases(rdvFunc.Body)
-		for _, prov := range providers {
-			if hasPrefixMatch(cases, prov) {
-				r.passf("newReportDataVerifier switch includes %q", prov)
-			} else {
-				r.failf("newReportDataVerifier switch missing %q", prov)
-			}
-		}
-	}
-
-	// supplyChainPolicy() switch has case for each provider.
-	scpFunc := findFunc(f, "supplyChainPolicy")
-	if scpFunc == nil {
-		r.failf("supplyChainPolicy function not found")
-	} else {
-		cases := collectSwitchCases(scpFunc.Body)
-		for _, prov := range providers {
-			if hasPrefixMatch(cases, prov) {
-				r.passf("supplyChainPolicy switch includes %q", prov)
-			} else {
-				r.failf("supplyChainPolicy switch missing %q", prov)
-			}
-		}
-	}
-
-	// inapplicableFactors() switch has case for each provider.
-	inapFunc := findFunc(f, "inapplicableFactors")
-	if inapFunc == nil {
-		r.failf("inapplicableFactors function not found")
-	} else {
-		cases := collectSwitchCases(inapFunc.Body)
-		for _, prov := range providers {
-			if hasPrefixMatch(cases, prov) {
-				r.passf("inapplicableFactors switch includes %q", prov)
-			} else {
-				r.failf("inapplicableFactors switch missing %q", prov)
-			}
-		}
-	}
 	fmt.Println()
 }
 
@@ -1191,21 +1129,6 @@ func checkHelpText(r *result, providers []string, envVars map[string]string) {
 		}
 	}
 	fmt.Println()
-}
-
-// hasPrefixMatch reports whether any key in the cases map has prov as a prefix.
-// This supports multi-name providers where one directory (e.g. "tinfoil") maps
-// to multiple config names (e.g. "tinfoil_v3_cloud", "tinfoil_v3_direct").
-func hasPrefixMatch(cases map[string]bool, prov string) bool {
-	if cases[prov] {
-		return true
-	}
-	for k := range cases {
-		if strings.HasPrefix(k, prov) {
-			return true
-		}
-	}
-	return false
 }
 
 // hasProviderEnvVar reports whether the provider env var map contains an
@@ -1369,31 +1292,6 @@ func findFunc(f *ast.File, name string) *ast.FuncDecl {
 		}
 	}
 	return nil
-}
-
-// collectSwitchCases collects all string literal case clause values from
-// switch statements in a function body.
-func collectSwitchCases(body *ast.BlockStmt) map[string]bool {
-	cases := make(map[string]bool)
-	if body == nil {
-		return cases
-	}
-	ast.Inspect(body, func(n ast.Node) bool {
-		cc, ok := n.(*ast.CaseClause)
-		if !ok {
-			return true
-		}
-		for _, expr := range cc.List {
-			lit, ok := expr.(*ast.BasicLit)
-			if !ok || lit.Kind != token.STRING {
-				continue
-			}
-			val := strings.Trim(lit.Value, `"`)
-			cases[val] = true
-		}
-		return true
-	})
-	return cases
 }
 
 // checkFromConfigDefaultError finds the default case in registry.New's switch and

@@ -195,36 +195,6 @@ func (T) target() {}
 }
 
 // =============================================================================
-// collectSwitchCases
-// =============================================================================
-
-func TestCollectSwitchCases(t *testing.T) {
-	f, _ := parseGo(t, `package p
-func fn(s string) {
-	switch s {
-	case "alpha", "beta":
-	case "gamma":
-	default:
-	}
-}
-`)
-	fd := findFunc(f, "fn")
-	cases := collectSwitchCases(fd.Body)
-	for _, k := range []string{"alpha", "beta", "gamma"} {
-		if !cases[k] {
-			t.Errorf("expected case %q", k)
-		}
-	}
-}
-
-func TestCollectSwitchCases_Nil(t *testing.T) {
-	cases := collectSwitchCases(nil)
-	if len(cases) != 0 {
-		t.Error("expected empty for nil body")
-	}
-}
-
-// =============================================================================
 // detectArchetype
 // =============================================================================
 
@@ -1424,7 +1394,7 @@ func TestCheckProviderConstruction_MissingFile(t *testing.T) {
 	}
 }
 
-func TestCheckCLIMain_Pass(t *testing.T) {
+func TestCheckProviderEnvVars_Pass(t *testing.T) {
 	repoRoot(t)
 	providers, err := discoverProviders()
 	if err != nil {
@@ -1435,18 +1405,17 @@ func TestCheckCLIMain_Pass(t *testing.T) {
 		names[i] = p.name
 	}
 	r := newResult()
-	checkCLIMain(r, names)
+	checkProviderEnvVars(r, names)
 	if r.failed != 0 {
 		t.Errorf("expected CLI main checks to pass, got %d failures", r.failed)
 	}
 }
 
-func TestCheckCLIMain_MissingFile(t *testing.T) {
-	t.Chdir(t.TempDir())
+func TestCheckProviderEnvVars_MissingKey(t *testing.T) {
 	r := newResult()
-	checkCLIMain(r, []string{"alpha"})
+	checkProviderEnvVars(r, []string{"no_such_provider"})
 	if r.failed == 0 {
-		t.Error("expected failure when internal/verify/factory.go is absent")
+		t.Error("expected failure for a provider without an API key variable")
 	}
 }
 
@@ -1618,101 +1587,6 @@ func TestCheckProviderConstruction_NoNew(t *testing.T) {
 }
 
 // =============================================================================
-// checkCLIMain — missing function paths
-// =============================================================================
-
-func writeCLIMainDir(t *testing.T, src string) {
-	t.Helper()
-	dir := t.TempDir()
-	factoryDir := filepath.Join(dir, "internal", "verify")
-	if err := os.MkdirAll(factoryDir, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(factoryDir, "factory.go"), []byte(src), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	t.Chdir(dir)
-}
-
-func TestCheckCLIMain_MissingNewAttester(t *testing.T) {
-	writeCLIMainDir(t, `package verify
-var providerEnvVars = map[string]string{"alpha": "ALPHA_KEY"}
-func newReportDataVerifier(p string) {}
-func supplyChainPolicy(p string) {}
-`)
-	r := newResult()
-	checkCLIMain(r, []string{"alpha"})
-	if r.failed == 0 {
-		t.Error("expected failure: newAttester not found")
-	}
-}
-
-func TestCheckCLIMain_MissingRDV(t *testing.T) {
-	writeCLIMainDir(t, `package verify
-var providerEnvVars = map[string]string{"alpha": "ALPHA_KEY"}
-func newAttester(p string) {
-	switch p {
-	case "alpha":
-	}
-}
-func supplyChainPolicy(p string) {}
-`)
-	r := newResult()
-	checkCLIMain(r, []string{"alpha"})
-	if r.failed == 0 {
-		t.Error("expected failure: newReportDataVerifier not found")
-	}
-}
-
-func TestCheckCLIMain_MissingSCP(t *testing.T) {
-	writeCLIMainDir(t, `package verify
-var providerEnvVars = map[string]string{"alpha": "ALPHA_KEY"}
-func newAttester(p string) {
-	switch p {
-	case "alpha":
-	}
-}
-func newReportDataVerifier(p string) {
-	switch p {
-	case "alpha":
-	}
-}
-`)
-	r := newResult()
-	checkCLIMain(r, []string{"alpha"})
-	if r.failed == 0 {
-		t.Error("expected failure: supplyChainPolicy not found")
-	}
-}
-
-func TestCheckCLIMain_MissingProviderInSwitches(t *testing.T) {
-	writeCLIMainDir(t, `package verify
-var providerEnvVars = map[string]string{"alpha": "ALPHA_KEY"}
-func newAttester(p string) {
-	switch p {
-	case "other":
-	}
-}
-func newReportDataVerifier(p string) {
-	switch p {
-	case "other":
-	}
-}
-func supplyChainPolicy(p string) {
-	switch p {
-	case "other":
-	}
-}
-`)
-	r := newResult()
-	checkCLIMain(r, []string{"alpha"})
-	// alpha is missing from all three switches.
-	if r.failed == 0 {
-		t.Error("expected failures: provider missing from switches")
-	}
-}
-
-// =============================================================================
 // checkHelpText — skip path when envVar is empty
 // =============================================================================
 
@@ -1795,27 +1669,6 @@ var myMap = map[string]string{k: "val"}
 	keys := collectCompositeLitKeys(f, "myMap")
 	if len(keys) != 0 {
 		t.Errorf("expected no keys from non-literal key, got %v", keys)
-	}
-}
-
-// =============================================================================
-// collectSwitchCases — non-string case literal
-// =============================================================================
-
-func TestCollectSwitchCases_IntCase(t *testing.T) {
-	f, _ := parseGo(t, `package p
-func fn(n int) {
-	switch n {
-	case 1:
-	case 2:
-	}
-}
-`)
-	fd := findFunc(f, "fn")
-	cases := collectSwitchCases(fd.Body)
-	// Integer literals should not be collected.
-	if len(cases) != 0 {
-		t.Errorf("expected no cases for int switch, got %v", cases)
 	}
 }
 

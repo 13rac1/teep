@@ -33,14 +33,14 @@ func fetchAttestation(ctx context.Context, attester provider.Attester, providerN
 
 // verifyTDX runs TDX quote verification and report data binding.
 // Returns nil if no intel_quote is present.
-func verifyTDX(ctx context.Context, raw *attestation.RawAttestation, nonce attestation.Nonce, providerName string, verifier attestation.TDXVerifier) *attestation.TDXVerifyResult {
+func verifyTDX(ctx context.Context, raw *attestation.RawAttestation, nonce attestation.Nonce, rdVerifier provider.ReportDataVerifier, verifier attestation.TDXVerifier) *attestation.TDXVerifyResult {
 	if raw.IntelQuote == "" {
 		return nil
 	}
 	slog.Debug("TDX verification starting", "quote_len", len(raw.IntelQuote))
 	tdxStart := time.Now()
 	tdxResult := verifier(ctx, raw.IntelQuote)
-	if rdVerifier := newReportDataVerifier(providerName); rdVerifier != nil && tdxResult.ParseErr == nil {
+	if rdVerifier != nil && tdxResult.ParseErr == nil {
 		detail, err := rdVerifier.VerifyReportData(tdxResult.ReportData, raw, nonce)
 		if errors.Is(err, multi.ErrNoVerifier) {
 			slog.Debug("no REPORTDATA verifier for backend format", "format", raw.BackendFormat)
@@ -55,14 +55,14 @@ func verifyTDX(ctx context.Context, raw *attestation.RawAttestation, nonce attes
 
 // verifySEV runs SEV-SNP report verification and report data binding.
 // Returns nil if no SEV report is present.
-func verifySEV(ctx context.Context, raw *attestation.RawAttestation, nonce attestation.Nonce, providerName string, verifier attestation.SEVVerifier) *attestation.SEVVerifyResult {
+func verifySEV(ctx context.Context, raw *attestation.RawAttestation, nonce attestation.Nonce, rdVerifier provider.ReportDataVerifier, verifier attestation.SEVVerifier) *attestation.SEVVerifyResult {
 	if len(raw.SEVReportBytes) == 0 {
 		return nil
 	}
 	slog.Debug("SEV-SNP verification starting", "report_len", len(raw.SEVReportBytes))
 	sevStart := time.Now()
 	sevResult := verifier(ctx, raw.SEVReportBytes)
-	if rdVerifier := newReportDataVerifier(providerName); rdVerifier != nil && sevResult.ParseErr == nil {
+	if rdVerifier != nil && sevResult.ParseErr == nil {
 		detail, err := rdVerifier.VerifyReportData(sevResult.ReportData, raw, nonce)
 		if errors.Is(err, multi.ErrNoVerifier) {
 			slog.Debug("no REPORTDATA verifier for backend format", "format", raw.BackendFormat)
@@ -79,13 +79,13 @@ func verifySEV(ctx context.Context, raw *attestation.RawAttestation, nonce attes
 // an intermediary rather than the model endpoint (tinfoil_v3_cloud). The
 // REPORTDATA verifier is the provider's own, because the gateway report binds
 // the provider's own crypto material.
-func verifyGatewaySEV(ctx context.Context, raw *attestation.RawAttestation, nonce attestation.Nonce, providerName string, verifier attestation.SEVVerifier) *attestation.SEVVerifyResult {
+func verifyGatewaySEV(ctx context.Context, raw *attestation.RawAttestation, nonce attestation.Nonce, rdVerifier provider.ReportDataVerifier, verifier attestation.SEVVerifier) *attestation.SEVVerifyResult {
 	if len(raw.GatewaySEVReportBytes) == 0 {
 		return nil
 	}
 	slog.Debug("gateway SEV-SNP verification starting", "report_len", len(raw.GatewaySEVReportBytes))
 	result := verifier(ctx, raw.GatewaySEVReportBytes)
-	if rdVerifier := newReportDataVerifier(providerName); rdVerifier != nil && result.ParseErr == nil {
+	if rdVerifier != nil && result.ParseErr == nil {
 		detail, err := rdVerifier.VerifyReportData(result.ReportData, raw, nonce)
 		if errors.Is(err, multi.ErrNoVerifier) {
 			slog.Debug("no REPORTDATA verifier for backend format", "format", raw.BackendFormat)
@@ -173,7 +173,7 @@ func checkPoC(ctx context.Context, quote string, client *http.Client, offline bo
 // verifyGatewayTDX verifies gateway TDX, compose binding, and PoC for
 // providers that populate GatewayIntelQuote (nearcloud, venice ACI/1). The
 // REPORTDATA binding scheme is per-provider (rdVerifier, selected by
-// newGatewayReportDataVerifier); with a nil verifier the binding detail
+// Provider.GatewayReportDataVerifier); with a nil verifier the binding detail
 // stays empty and evalGatewayReportDataBinding fails closed.
 //
 // SYNC: proxy.verifyGatewayTDX does the same for teep serve.

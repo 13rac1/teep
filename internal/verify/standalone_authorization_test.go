@@ -33,7 +33,7 @@ func TestStandaloneAuthorizationRefusesUnboundKey(t *testing.T) {
 		{"neardirect E2EE, binding failed", "neardirect", true, attestation.Fail, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			opts := &Options{ProviderName: tc.provider, Provider: &config.Provider{Name: tc.provider, E2EE: tc.e2ee}}
+			opts := withProvider(t, &Options{ProviderName: tc.provider, Provider: &config.Provider{Name: tc.provider, E2EE: tc.e2ee}})
 			report := &attestation.VerificationReport{Factors: []attestation.FactorResult{
 				{Tier: attestation.TierCore, Name: attestation.FactorTEEReportData, Status: tc.binding},
 			}}

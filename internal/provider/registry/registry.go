@@ -45,6 +45,8 @@ func New(
 	switch cp.Name {
 	case "venice":
 		p.Inapplicable = attestation.DefaultInapplicableFactors()
+		p.E2EETest = provider.E2EETestVenice
+		p.UnprobedModels = provider.NoUnprobedModels
 		p.ChatPath = "/api/v1/chat/completions"
 		p.Attester = venice.NewAttester(cp.BaseURL, cp.APIKey, offline)
 		p.Preparer = venice.NewPreparer(cp.APIKey)
@@ -57,6 +59,8 @@ func New(
 		p.ModelLister = venice.NewModelLister(cp.BaseURL, cp.APIKey, config.NewAttestationClient(offline))
 	case "neardirect":
 		p.Inapplicable = attestation.DefaultInapplicableFactors()
+		p.E2EETest = provider.E2EETestNone
+		p.UnprobedModels = nearroute.UnprobedKind
 		p.AuthorizationKey = provider.AuthorizationKeyNearModel
 		p.ValidateModel = nearroute.ValidateModel
 		p.ReportRoute = provider.ReportRouteEstablished
@@ -91,6 +95,8 @@ func New(
 		)
 	case "nearcloud":
 		p.Inapplicable = attestation.DefaultInapplicableFactors()
+		p.E2EETest = provider.E2EETestNone
+		p.UnprobedModels = nearroute.UnprobedKind
 		p.AuthorizationKey = provider.AuthorizationKeyNearModel
 		p.RoutesByModelKey = true
 		p.ValidateModel = nearroute.ValidateModel
@@ -125,6 +131,8 @@ func New(
 		)
 	case "nanogpt":
 		p.Inapplicable = attestation.DefaultInapplicableFactors()
+		p.E2EETest = provider.E2EETestACIv2
+		p.UnprobedModels = provider.NoUnprobedModels
 		p.ChatPath = "/v1/chat/completions"
 		p.Attester = nanogpt.NewAttester(cp.BaseURL, cp.APIKey, offline)
 		p.ModelLister = nanogpt.NewModelLister(cp.BaseURL, cp.APIKey, config.NewAttestationClient(offline))
@@ -141,6 +149,8 @@ func New(
 		p.SupplyChainPolicy = nanogpt.SupplyChainPolicy()
 	case "phalacloud":
 		p.Inapplicable = attestation.DefaultInapplicableFactors()
+		p.E2EETest = provider.E2EETestACIv2
+		p.UnprobedModels = phalacloud.UnprobedKind
 		p.AuthorizationKey = provider.AuthorizationKeyACIv2
 		p.ACISessions = true
 		u, err := url.Parse(cp.BaseURL)
@@ -172,7 +182,6 @@ func New(
 		}
 		// The report of /v1/aci/attestation binds the keyset digest and the
 		// client nonce through the ACI/1 §3.2 statement.
-		// SYNC: verify.newGatewayReportDataVerifier.
 		p.GatewayReportDataVerifier = aci.StatementReportDataVerifier{}
 		p.SupplyChainPolicy = phalacloud.SupplyChainPolicy()
 		// The keyset lists the TLS key of the base URL host, and the quote
@@ -186,6 +195,8 @@ func New(
 		p.StaticRoute = route
 	case "chutes":
 		p.Inapplicable = chutesProvider.InapplicableFactors()
+		p.E2EETest = provider.E2EETestChutes
+		p.UnprobedModels = provider.NoUnprobedModels
 		p.BaseURL = chutesProvider.DefaultLLMBaseURL
 		p.ChatPath = "/v1/chat/completions"
 		p.EmbeddingsPath = "/v1/embeddings"
@@ -204,6 +215,8 @@ func New(
 		)
 	case "tinfoil_v3_cloud":
 		p.Inapplicable = tinfoil.InapplicableFactors()
+		p.E2EETest = provider.E2EETestNone
+		p.UnprobedModels = tinfoil.UnprobedKind
 		p.AuthorizationKey = provider.AuthorizationKeyEHBP
 		p.SEVCertsFromProvider = true
 		p.ChatPath = "/v1/chat/completions"
@@ -233,6 +246,8 @@ func New(
 
 	case "tinfoil_v3_direct":
 		p.Inapplicable = tinfoil.InapplicableFactors()
+		p.E2EETest = provider.E2EETestNone
+		p.UnprobedModels = tinfoil.UnprobedKind
 		p.AuthorizationKey = provider.AuthorizationKeyEHBP
 		p.SEVCertsFromProvider = true
 		resolver := tinfoil.NewDirectResolver(cp.APIKey, offline)
