@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"runtime"
 	"strings"
 	"sync"
@@ -967,5 +968,22 @@ func TestReportVerificationWaiterSkipsEndedPublication(t *testing.T) {
 	}
 	if !strings.Contains(logs, "level=WARN") || !strings.Contains(logs, "verifying again") {
 		t.Fatalf("ended publication diagnostic missing:\n%s", logs)
+	}
+}
+
+// TestReportLoadErrorNamesCause checks that a failed attestation fetch
+// returns its cause to the client, without the query that carries the nonce.
+func TestReportLoadErrorNamesCause(t *testing.T) {
+	prov := &provider.Provider{Name: "p"}
+	cause := fmt.Errorf("fetch attestation: %w", &url.Error{Op: "Get",
+		URL: "https://enclave.example/.well-known/attest?nonce=abcdef0123", Err: errors.New("connection refused")})
+	rec := httptest.NewRecorder()
+	if status := writeReportLoadError(t.Context(), rec, prov, "model", cause); status != "attest_failed" {
+		t.Fatalf("status = %q, want attest_failed", status)
+	}
+	body := rec.Body.String()
+	if rec.Code != http.StatusBadGateway || !strings.Contains(body, "https://enclave.example/.well-known/attest") ||
+		!strings.Contains(body, "connection refused") || strings.Contains(body, "abcdef0123") {
+		t.Fatalf("response %d %q: want the cause without the nonce", rec.Code, body)
 	}
 }
