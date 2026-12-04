@@ -200,11 +200,12 @@ value must be the SHA-384 of `tdx_module_<version>.bin` in
 `intel/confidential-computing.tdx.tdx-module.binaries` and equal bytes
 900-947 of its `tdx_module_<version>.sigstruct`, and both methods must give
 the table's value for another version. The comment of the entry and its row
-in the table below name the binary as the source. Add the value to the
-shared list (`internal/attestation/dstack_defaults.go`)
+in the table below name the binary as the source, and such a value goes
+only to the policy of the provider whose quote reported it. Add a value
+from the table to the shared list (`internal/attestation/dstack_defaults.go`)
 or to the Chutes extension (`internal/provider/chutes/policy.go`). The
 shared list reaches Venice, NanoGPT, NEAR Direct, NEAR Cloud (model and
-gateway), Tinfoil and Chutes.
+gateway), Tinfoil, Chutes and the Phala Cloud session audit.
 
 **Allowed values:**
 
@@ -217,7 +218,7 @@ gateway), Tinfoil and Chutes.
 | `476a2997c62bccc7...` | 2.0.08 | Granite Rapids | shared list |
 | `685f891ea5c20e8f...` | 2.0.02 | Granite Rapids | shared list |
 | `2d2de102461684f1...` | 2.0.18 | Granite Rapids / Clearwater Forest | shared list |
-| `eddfa0c1750b39ba...` | 2.0.20 | Granite Rapids / Clearwater Forest | shared list (see below) |
+| `eddfa0c1750b39ba...` | 2.0.20 | Granite Rapids / Clearwater Forest | Phala Cloud model CVM only (see below) |
 | `5b38e33a6487958b...` | 1.5.06 | Sapphire/Emerald Rapids | Chutes only |
 | `346bc77a1846cac2...` | 1.5.28 | Sapphire/Emerald Rapids | Chutes only |
 | `ab62561a173acbd1...` | 1.5.34 | Sapphire/Emerald Rapids | Chutes only |
@@ -233,13 +234,33 @@ quotes that have it.
 For 2.0.20, Intel's hash table and the release notes of `TDX_MODULE_2.0.20`
 give `57a1a66f3704887a...`. The SHA-384 of the signed binary
 `separate_files/2.0/2.0.20/tdx_module_2.0.20.bin` in
-`intel/confidential-computing.tdx.tdx-module.binaries` (commit `73b2a66e`),
-and the MRSEAM in its sigstruct at offset 900, are `eddfa0c1750b39ba...`.
-The same two methods give the table's value for 2.0.08. Phala Cloud's
-`deepseek/deepseek-v4.1-flash-1017` model CVM reported `eddfa0c1...` on
-2026-11-19. The shared list has the value of the binary, by the procedure
-above; the signature of the sigstruct was not verified. Intel's table is
-the source for the other rows.
+`intel/confidential-computing.tdx.tdx-module.binaries` (commit `73b2a66e`,
+`sha256:4b21e19bff97e3f8...`), and the MRSEAM in its sigstruct at offset 900
+(`sha256:f22b980590b66c7b...`), are `eddfa0c1750b39ba...`. The same two
+methods give the table's value for 2.0.08. Phala Cloud's
+`deepseek/deepseek-v4.1-flash-1017` and `qwen/qwen3.8-27b` model CVMs
+reported `eddfa0c1...` on 2026-11-19 (sessions `1b1391ca...` and
+`2fe1110a...`).
+
+The signature of the 2.0.20 sigstruct verifies. The sigstruct is 2048
+bytes: a 128-byte header, the RSA-3072 modulus (bytes 128-511), the
+exponent 65537 (512-515) and the signature (516-899), all little-endian,
+then the body from byte 900, which starts with the MRSEAM. The signature is
+RSASSA-PKCS1-v1_5 with SHA-384 over the header and the body (bytes 0-127
+and 900-2047); the whole encoded message matches. This layout was taken
+from the files: at `TDX_MODULE_2.0.20` no file of the tdx-module source
+has "sigstruct" in its name, and `src/common/data_structures/loader_data.h`
+defines only the SEAMLDR system information table. The same modulus (`sha256` of its bytes
+`c821f41f83e0dc73...`) signs the sigstructs of 1.5.24
+(`sha256:fae7ed9959506398...`) and 2.0.18 (`sha256:18b9cee4314c864e...`),
+whose MRSEAMs are in Intel's table. The modulus was not compared with a key
+that Intel publishes. The MRSIGNERSEAM of the captured quotes is zero, so
+the quote does not identify the key.
+
+Only the Phala Cloud session audit of the model CVM accepts this value
+(`modelCVMMeasurementPolicy` in
+`internal/provider/phalacloud/session_audit.go`). Intel's table is the
+source for the other rows.
 
 A reasonable policy is to allow the set of non-deprecated module versions for
 your target platform family. This does not require provider cooperation.

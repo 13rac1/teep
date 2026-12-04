@@ -115,9 +115,10 @@ one is not pinned:
 
 1. The TDX quote: structure, Intel certificate chain, signature, debug off,
    and online a TCB that is UpToDate.
-2. MRTD and MRSEAM: the Phala model CVM against the dstack base list and
-   the MRTD of dstack-0.6.3 and 0.6.4, which no other provider accepts
-   (`modelCVMMeasurementPolicy`), a Chutes instance against the Chutes list.
+2. MRTD and MRSEAM: the Phala model CVM against the dstack base list, the
+   MRTD of dstack-0.6.3 and 0.6.4 and the MRSEAM of TDX module 2.0.20,
+   which no other provider accepts (`modelCVMMeasurementPolicy`), a Chutes
+   instance against the Chutes list.
 3. REPORTDATA with the session's own nonce: for the Phala model CVM
    sha256(signing_address ‖ tls_cert_fingerprint) and the gateway's request
    nonce, with an ecdsa address that binds the signing key; for Chutes

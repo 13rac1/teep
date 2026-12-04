@@ -6,8 +6,8 @@ import (
 )
 
 func TestDstackMRSEAMAllow(t *testing.T) {
-	if len(dstackMRSEAMAllow) != 8 {
-		t.Errorf("dstackMRSEAMAllow has %d entries, want 8", len(dstackMRSEAMAllow))
+	if len(dstackMRSEAMAllow) != 7 {
+		t.Errorf("dstackMRSEAMAllow has %d entries, want 7", len(dstackMRSEAMAllow))
 	}
 	// TDX modules 1.5.24 and 2.0.18, from Intel's table of module hashes.
 	for _, tc := range []struct{ name, value string }{

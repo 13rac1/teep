@@ -24,10 +24,6 @@ var dstackMRSEAMAllow = map[string]struct{}{
 	"489e585f1c54bc5a02066c8c6ec21619ff0334ec6f21e07e2a35202c59183789c8057e7d97dd591bb08314b185819e72": {},
 	// TDX module 2.0.18 — Granite Rapids / Clearwater Forest (Intel, TDX Module Releases and Hashes)
 	"2d2de102461684f14c8d0984a09d895e3e9e15944ce020a03b977e1f114d5e1ed32ef666a47fd19a5851b3800eda3afa": {},
-	// TDX module 2.0.20 — Granite Rapids / Clearwater Forest: sha384 of the
-	// signed binary and the hash in its sigstruct (Intel, tdx-module.binaries
-	// 73b2a66e). Intel's hash table lists 57a1a66f... for 2.0.20.
-	"eddfa0c1750b39ba6c9b039c579a5039baea307f8290fc5e3636d70e6001749dc95a368b9d8a9c50c84d1c22b5642d3c": {},
 }
 
 // dstackMRTDAllow contains the TD virtual firmware measurement hashes for

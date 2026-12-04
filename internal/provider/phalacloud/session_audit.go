@@ -112,11 +112,19 @@ func sessionMeasurementPolicy(s *aci.Session) attestation.MeasurementPolicy {
 // (checkDstack06Image).
 const dstack06MRTD = "83baf004a06c83f6371d4d9e19c8bb1ead734ba7696e56d6b52271011394a6f24efecc27af3b5c1da41594dbfa706e97"
 
-// modelCVMMeasurementPolicy adds dstack06MRTD to the dstack base list. Only
-// this session audit accepts it.
+// tdxModule2020MRSEAM is the MRSEAM of TDX module 2.0.20 (Granite Rapids /
+// Clearwater Forest): the SHA-384 of Intel's signed binary and the hash in
+// its sigstruct, whose signature verifies under the key that signs 1.5.24
+// and 2.0.18 (tdx-module.binaries 73b2a66e). Intel's hash table lists
+// 57a1a66f... for 2.0.20.
+const tdxModule2020MRSEAM = "eddfa0c1750b39ba6c9b039c579a5039baea307f8290fc5e3636d70e6001749dc95a368b9d8a9c50c84d1c22b5642d3c"
+
+// modelCVMMeasurementPolicy adds dstack06MRTD and tdxModule2020MRSEAM to the
+// dstack base list. Only this session audit accepts them.
 func modelCVMMeasurementPolicy() attestation.MeasurementPolicy {
 	p := attestation.DstackBaseMeasurementPolicy()
 	p.MRTDAllow[dstack06MRTD] = struct{}{}
+	p.MRSeamAllow[tdxModule2020MRSEAM] = struct{}{}
 	return p
 }
 
