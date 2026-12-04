@@ -243,7 +243,7 @@ the manifest.
    rule, the nonce evaluation of decision 2 and the unnamed-model factor of
    decision 4, with `ACIDefaultAllowFail`.
 3. Phala Cloud: ACI/1 case in `ParseAttestationResponse`, the gateway
-   REPORTDATA verifier in `verify/factory.go` and `registry.New`, the
+   REPORTDATA verifier in `registry.New`, the
    shared keyset verification, the ACI/1 default allow_fail list, the
    gateway image policy of decision 7, the TEE-only base URL of decision 8,
    fixtures and replay tests.
