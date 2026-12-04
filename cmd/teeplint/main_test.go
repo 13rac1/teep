@@ -1066,10 +1066,10 @@ func fn(b []byte) { var x interface{}; json.Unmarshal(b, &x) }
 }
 
 // =============================================================================
-// checkFromConfigDefaultError
+// checkRegistryDefaultError
 // =============================================================================
 
-func TestCheckFromConfigDefaultError_Pass(t *testing.T) {
+func TestCheckRegistryDefaultError_Pass(t *testing.T) {
 	f, _ := parseGo(t, `package p
 import "fmt"
 func fromConfig(s string) error {
@@ -1083,13 +1083,13 @@ func fromConfig(s string) error {
 `)
 	fd := findFunc(f, "fromConfig")
 	r := newResult()
-	checkFromConfigDefaultError(r, fd, []string{"alpha", "beta"})
+	checkRegistryDefaultError(r, fd, []string{"alpha", "beta"})
 	if r.failed != 0 {
 		t.Errorf("expected pass, got %d failures", r.failed)
 	}
 }
 
-func TestCheckFromConfigDefaultError_NoDefault(t *testing.T) {
+func TestCheckRegistryDefaultError_NoDefault(t *testing.T) {
 	f, _ := parseGo(t, `package p
 func fromConfig(s string) {
 	switch s {
@@ -1099,13 +1099,13 @@ func fromConfig(s string) {
 `)
 	fd := findFunc(f, "fromConfig")
 	r := newResult()
-	checkFromConfigDefaultError(r, fd, []string{"alpha"})
+	checkRegistryDefaultError(r, fd, []string{"alpha"})
 	if r.failed == 0 {
 		t.Error("expected failure: no default case")
 	}
 }
 
-func TestCheckFromConfigDefaultError_MissingProvider(t *testing.T) {
+func TestCheckRegistryDefaultError_MissingProvider(t *testing.T) {
 	f, _ := parseGo(t, `package p
 import "fmt"
 func fromConfig(s string) error {
@@ -1117,14 +1117,14 @@ func fromConfig(s string) error {
 `)
 	fd := findFunc(f, "fromConfig")
 	r := newResult()
-	checkFromConfigDefaultError(r, fd, []string{"alpha", "beta"})
+	checkRegistryDefaultError(r, fd, []string{"alpha", "beta"})
 	// "beta" is not in the error string → fail.
 	if r.failed == 0 {
 		t.Error("expected failure for missing provider in error string")
 	}
 }
 
-func TestCheckFromConfigDefaultError_NoErrorf(t *testing.T) {
+func TestCheckRegistryDefaultError_NoErrorf(t *testing.T) {
 	f, _ := parseGo(t, `package p
 func fromConfig(s string) {
 	switch s {
@@ -1135,17 +1135,17 @@ func fromConfig(s string) {
 `)
 	fd := findFunc(f, "fromConfig")
 	r := newResult()
-	checkFromConfigDefaultError(r, fd, []string{"alpha"})
+	checkRegistryDefaultError(r, fd, []string{"alpha"})
 	if r.failed == 0 {
 		t.Error("expected failure: no fmt.Errorf in default")
 	}
 }
 
 // =============================================================================
-// checkFromConfigFieldAssignment
+// checkRegistryFieldAssignment
 // =============================================================================
 
-func TestCheckFromConfigFieldAssignment_Pass(t *testing.T) {
+func TestCheckRegistryFieldAssignment_Pass(t *testing.T) {
 	f, _ := parseGo(t, `package p
 func fromConfig(name string) {
 	switch name {
@@ -1156,13 +1156,51 @@ func fromConfig(name string) {
 `)
 	fd := findFunc(f, "fromConfig")
 	r := newResult()
-	checkFromConfigFieldAssignment(r, fd, []string{"alpha"}, "ChatPath")
+	checkRegistryFieldAssignment(r, fd, []string{"alpha"}, "ChatPath")
 	if r.failed != 0 {
 		t.Errorf("expected pass, got %d failures", r.failed)
 	}
 }
 
-func TestCheckFromConfigFieldAssignment_Fail(t *testing.T) {
+// A case of another name in the same provider package does not set the field
+// for a case without it.
+func TestCheckRegistryFieldAssignment_EachCase(t *testing.T) {
+	f, _ := parseGo(t, `package p
+func New(name string) {
+	switch name {
+	case "alpha_cloud":
+		_ = 1
+	case "alpha_direct":
+		p.ChatPath = "/v1/chat"
+	}
+}
+`)
+	fd := findFunc(f, "New")
+	r := newResult()
+	checkRegistryFieldAssignment(r, fd, []string{"alpha"}, "ChatPath")
+	if r.failed != 1 {
+		t.Errorf("failed = %d, want 1 for alpha_cloud", r.failed)
+	}
+}
+
+func TestCheckRegistryFieldAssignment_NoCaseForPackage(t *testing.T) {
+	f, _ := parseGo(t, `package p
+func New(name string) {
+	switch name {
+	case "alpha":
+		p.ChatPath = "/v1/chat"
+	}
+}
+`)
+	fd := findFunc(f, "New")
+	r := newResult()
+	checkRegistryFieldAssignment(r, fd, []string{"alpha", "beta"}, "ChatPath")
+	if r.failed != 1 {
+		t.Errorf("failed = %d, want 1 for beta", r.failed)
+	}
+}
+
+func TestCheckRegistryFieldAssignment_Fail(t *testing.T) {
 	f, _ := parseGo(t, `package p
 func fromConfig(name string) {
 	switch name {
@@ -1173,7 +1211,7 @@ func fromConfig(name string) {
 `)
 	fd := findFunc(f, "fromConfig")
 	r := newResult()
-	checkFromConfigFieldAssignment(r, fd, []string{"alpha"}, "ChatPath")
+	checkRegistryFieldAssignment(r, fd, []string{"alpha"}, "ChatPath")
 	if r.failed == 0 {
 		t.Error("expected failure")
 	}
@@ -1758,10 +1796,10 @@ func TestHasStruct_NonStructTypeDecl(t *testing.T) {
 }
 
 // =============================================================================
-// checkFromConfigFieldAssignment — non-string case (skipped)
+// checkRegistryFieldAssignment — non-string case (skipped)
 // =============================================================================
 
-func TestCheckFromConfigFieldAssignment_IntCase(t *testing.T) {
+func TestCheckRegistryFieldAssignment_IntCase(t *testing.T) {
 	f, _ := parseGo(t, `package p
 func fromConfig(n int) {
 	switch n {
@@ -1773,7 +1811,7 @@ func fromConfig(n int) {
 	fd := findFunc(f, "fromConfig")
 	r := newResult()
 	// "alpha" is not an int case, so the assignment won't be found.
-	checkFromConfigFieldAssignment(r, fd, []string{"alpha"}, "ChatPath")
+	checkRegistryFieldAssignment(r, fd, []string{"alpha"}, "ChatPath")
 	if r.failed == 0 {
 		t.Error("expected failure: provider not found in int-cased switch")
 	}
