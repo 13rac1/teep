@@ -223,7 +223,7 @@ func checkLiveRouterModelReuse(ctx context.Context, t *testing.T, s *Server, pro
 		if entry.ID == "" || entry.ID == model {
 			continue
 		}
-		key, err := route.AuthorizationKey(prov.Name, entry.ID)
+		key, err := route.AuthorizationKey(prov, entry.ID)
 		if err != nil {
 			t.Fatal(err)
 		}

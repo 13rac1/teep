@@ -1064,7 +1064,13 @@ func checkProviderConstruction(r *result, providers []string) {
 
 	checkFromConfigFieldAssignment(r, fd, providers, "Inapplicable")
 	checkFromConfigFieldAssignment(r, fd, providers, "E2EETest")
+	checkFromConfigFieldAssignment(r, fd, providers, "E2EEKeyBinding")
+	checkFromConfigFieldAssignment(r, fd, providers, "RouterEvidence")
 	checkFromConfigFieldAssignment(r, fd, providers, "UnprobedModels")
+	checkFromConfigFieldAssignment(r, fd, providers, "AuthorizationKey")
+	checkFromConfigFieldAssignment(r, fd, providers, "RoutesByModelKey")
+	checkFromConfigFieldAssignment(r, fd, providers, "ACISessions")
+	checkFromConfigFieldAssignment(r, fd, providers, "ReportRoute")
 	fmt.Println()
 }
 

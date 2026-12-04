@@ -54,7 +54,8 @@ func testConsumedProtocolError(t *testing.T, authority *testtls.Authority, name 
 	if err != nil {
 		t.Fatal(err)
 	}
-	prov := &provider.Provider{Name: name, BaseURL: upstream.URL, StaticRoute: route, UsesTLSBinding: true, E2EE: true}
+	prov := testCapabilityProvider(name)
+	prov.BaseURL, prov.StaticRoute, prov.UsesTLSBinding, prov.E2EE = upstream.URL, route, true, true
 	var signingKey string
 	if name == "neardirect" {
 		public, private, err := ed25519.GenerateKey(rand.Reader)
@@ -69,7 +70,7 @@ func testConsumedProtocolError(t *testing.T, authority *testtls.Authority, name 
 		signingKey = hex.EncodeToString(private.PublicKey().Bytes())
 		prov.Encryptor, prov.Preparer = tinfoil.NewE2EE(), tinfoil.NewPreparer("test")
 	}
-	key, err := route.AuthorizationKey(name, "model")
+	key, err := route.AuthorizationKey(testCapabilityProvider(name), "model")
 	if err != nil {
 		t.Fatal(err)
 	}

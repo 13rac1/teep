@@ -39,7 +39,7 @@ func TestAuthorizationAttestationCapacityRecovery(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	key, err := route.AuthorizationKey("neardirect", "test")
+	key, err := route.AuthorizationKey(testCapabilityProvider("neardirect"), "test")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -98,7 +98,7 @@ func TestAuthorizationCollateralCapacityRecovery(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	key, err := route.AuthorizationKey("neardirect", "test")
+	key, err := route.AuthorizationKey(testCapabilityProvider("neardirect"), "test")
 	if err != nil {
 		t.Fatal(err)
 	}

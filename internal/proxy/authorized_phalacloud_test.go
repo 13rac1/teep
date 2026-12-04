@@ -541,7 +541,7 @@ func testAuthorizedPhalaCloud(t *testing.T, authority *testtls.Authority, tc *ph
 		t.Fatal(err)
 	}
 	prov := &provider.Provider{Name: "phalacloud", ACISessions: true, AuthorizationKey: provider.AuthorizationKeyACIv2, BaseURL: upstream.URL, APIKey: "test", StaticRoute: route, UsesTLSBinding: true, E2EE: true, Encryptor: aci.NewE2EE(), Preparer: phalacloud.NewPreparer("test")}
-	key, err := route.AuthorizationKey(prov.Name, "model")
+	key, err := route.AuthorizationKey(prov, "model")
 	if err != nil {
 		t.Fatal(err)
 	}

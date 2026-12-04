@@ -41,8 +41,9 @@ func TestAuthorizedTLSOnlyKeyErrorsRetainAuthorization(t *testing.T) {
 				}))
 				server, input, first := authorizedFailureFixture(t, upstream, authorizedTestKey(t))
 				server.authorizations.deleteGeneration(input.key, first.generation)
-				input.provider.Name, input.provider.E2EE = tc.name, false
-				key, err := input.route.AuthorizationKey(tc.name, input.key.Model())
+				setTestCapabilities(input.provider, tc.name)
+				input.provider.E2EE = false
+				key, err := input.route.AuthorizationKey(testCapabilityProvider(tc.name), input.key.Model())
 				if err != nil {
 					t.Fatal(err)
 				}

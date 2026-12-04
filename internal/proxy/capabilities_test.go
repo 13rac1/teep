@@ -21,19 +21,21 @@ type capabilities struct {
 	validates    bool
 	reportRoute  provider.ReportRouteKind
 	sevFromProv  bool
+	keyBinding   provider.E2EEKeyBindingKind
+	router       bool
 	inapplicable attestation.InapplicableFactors
 }
 
 // wantCapabilities is what construction sets for each provider. The
 // tinfoil_v3_direct case is unreachable while the provider is disabled.
 var wantCapabilities = map[string]capabilities{
-	"venice":           {inapplicable: attestation.DefaultInapplicableFactors()},
-	"nanogpt":          {inapplicable: attestation.DefaultInapplicableFactors()},
+	"venice":           {keyBinding: provider.E2EEKeyBoundByACIGateway, inapplicable: attestation.DefaultInapplicableFactors()},
+	"nanogpt":          {keyBinding: provider.E2EEKeyBoundByACIGateway, inapplicable: attestation.DefaultInapplicableFactors()},
 	"chutes":           {inapplicable: chutesProvider.InapplicableFactors()},
 	"neardirect":       {key: provider.AuthorizationKeyNearModel, validates: true, reportRoute: provider.ReportRouteEstablished, inapplicable: attestation.DefaultInapplicableFactors()},
 	"nearcloud":        {key: provider.AuthorizationKeyNearModel, routesByKey: true, validates: true, reportRoute: provider.ReportRouteStatic, inapplicable: attestation.DefaultInapplicableFactors()},
-	"phalacloud":       {key: provider.AuthorizationKeyACIv2, aciSessions: true, inapplicable: attestation.DefaultInapplicableFactors()},
-	"tinfoil_v3_cloud": {key: provider.AuthorizationKeyEHBP, sevFromProv: true, inapplicable: tinfoil.InapplicableFactors()},
+	"phalacloud":       {key: provider.AuthorizationKeyACIv2, aciSessions: true, keyBinding: provider.E2EEKeyBoundByACIGateway, inapplicable: attestation.DefaultInapplicableFactors()},
+	"tinfoil_v3_cloud": {key: provider.AuthorizationKeyEHBP, sevFromProv: true, keyBinding: provider.E2EEKeyBoundByGateway, router: true, inapplicable: tinfoil.InapplicableFactors()},
 }
 
 // testKeyPolicy is the key policy that construction sets for the named
@@ -45,6 +47,28 @@ func testKeyPolicy(name string) keyPolicy {
 	}
 	c := wantCapabilities[name]
 	return keyPolicy{kind: c.key, routesByModelKey: c.routesByKey}
+}
+
+// testCapabilityProvider is a provider with the name and the capability
+// fields that construction sets for it. The disabled tinfoil_v3_direct has
+// the fields of tinfoil_v3_cloud, without router evidence and with the key
+// bound by the model endpoint.
+func testCapabilityProvider(name string) *provider.Provider {
+	c := wantCapabilities[name]
+	if name == "tinfoil_v3_direct" {
+		c = wantCapabilities["tinfoil_v3_cloud"]
+		c.router, c.keyBinding = false, provider.E2EEKeyBoundByModel
+	}
+	return &provider.Provider{Name: name, AuthorizationKey: c.key, RoutesByModelKey: c.routesByKey, ACISessions: c.aciSessions,
+		SEVCertsFromProvider: c.sevFromProv, E2EEKeyBinding: c.keyBinding, RouterEvidence: c.router, Inapplicable: c.inapplicable}
+}
+
+// setTestCapabilities gives prov the name and the capability fields of the
+// named provider (SEE: testCapabilityProvider) and keeps its other fields.
+func setTestCapabilities(prov *provider.Provider, name string) {
+	c := testCapabilityProvider(name)
+	prov.Name, prov.AuthorizationKey, prov.RoutesByModelKey, prov.ACISessions = c.Name, c.AuthorizationKey, c.RoutesByModelKey, c.ACISessions
+	prov.SEVCertsFromProvider, prov.E2EEKeyBinding, prov.RouterEvidence, prov.Inapplicable = c.SEVCertsFromProvider, c.E2EEKeyBinding, c.RouterEvidence, c.Inapplicable
 }
 
 // Construction sets the capability fields of every provider; a provider
@@ -63,9 +87,11 @@ func TestConstructionSetsCapabilities(t *testing.T) {
 				t.Fatal(err)
 			}
 			got := capabilities{key: p.AuthorizationKey, routesByKey: p.RoutesByModelKey, aciSessions: p.ACISessions,
-				validates: p.ValidateModel != nil, reportRoute: p.ReportRoute, sevFromProv: p.SEVCertsFromProvider}
+				validates: p.ValidateModel != nil, reportRoute: p.ReportRoute, sevFromProv: p.SEVCertsFromProvider,
+				keyBinding: p.E2EEKeyBinding, router: p.RouterEvidence}
 			if got.key != want.key || got.routesByKey != want.routesByKey || got.aciSessions != want.aciSessions ||
-				got.validates != want.validates || got.reportRoute != want.reportRoute || got.sevFromProv != want.sevFromProv {
+				got.validates != want.validates || got.reportRoute != want.reportRoute || got.sevFromProv != want.sevFromProv ||
+				got.keyBinding != want.keyBinding || got.router != want.router {
 				t.Errorf("capabilities = %+v, want %+v", got, want)
 			}
 			if len(p.Inapplicable) != len(want.inapplicable) {

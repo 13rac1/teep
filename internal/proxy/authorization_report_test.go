@@ -20,7 +20,7 @@ func TestReportLookupDoesNotObserveModels(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	key, err := route.AuthorizationKey("tinfoil_v3_cloud", "used")
+	key, err := route.AuthorizationKey(testCapabilityProvider("tinfoil_v3_cloud"), "used")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -30,7 +30,7 @@ func TestReportLookupDoesNotObserveModels(t *testing.T) {
 	value := loadTestAuthorization(t, server.authorizations, key, candidate)
 	server.authorizations.promote(key, value.generation, "successful inference")
 	server.providers = make(map[string]*provider.Provider)
-	server.providers[key.ProviderName()] = &provider.Provider{Name: key.ProviderName(), UsesTLSBinding: true, StaticRoute: route}
+	server.providers[key.ProviderName()] = &provider.Provider{Name: key.ProviderName(), UsesTLSBinding: true, RouterEvidence: true, StaticRoute: route}
 	before := server.authorizations.entries[key.EvidenceScope()].lastUsed
 	var wg sync.WaitGroup
 	for i := range 32 {

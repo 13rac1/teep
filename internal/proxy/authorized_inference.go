@@ -222,7 +222,7 @@ func (s *Server) authorizedAttempt(ctx context.Context, input *authorizedRequest
 		err = errors.New("upstream returned an unexpected redirect")
 	} else if ur.Session != nil || ur.EHBP != nil || input.provider.ACISessions || (input.provider.RoutesByModelKey && input.path == "/v1/chat/completions" && ur.Resp.StatusCode == http.StatusMisdirectedRequest) {
 		var rejected bool
-		rejected, err = provider.KeyRejection(ur.Resp, input.provider.Name, input.path)
+		rejected, err = provider.KeyRejection(ur.Resp, input.provider, input.path)
 		if rejected {
 			reason := "model_key_rejected"
 			if input.provider.ACISessions {

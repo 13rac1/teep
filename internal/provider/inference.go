@@ -37,9 +37,10 @@ func PrepareInference(ctx context.Context, prov *Provider, route ResolvedRoute, 
 	if route.Authority() == "" {
 		return nil, e2ee.EncryptResult{}, errors.New("inference requires a resolved route")
 	}
-	if prov.Name == "phalacloud" {
-		// Every Phala Cloud request is served only through a verified
-		// attested session; without one the request fails here.
+	if prov.ACISessions {
+		// Every request of a provider with ACI/1 sessions is served only
+		// through a verified attested session; without one the request
+		// fails here.
 		pinned, err := aci.PinSessions(input.Body, input.ACISessionIDs)
 		if err != nil {
 			return nil, e2ee.EncryptResult{}, err
@@ -106,7 +107,7 @@ func ReceiptRequestHash(encrypted e2ee.EncryptResult) *[32]byte {
 // encryptInference keeps NEAR requests on the validated-key interface. Missing
 // typed material fails closed; it never reparses a different string key.
 func encryptInference(prov *Provider, input *InferenceInput) (e2ee.EncryptResult, error) {
-	if prov.Name == "nearcloud" || prov.Name == "neardirect" {
+	if prov.AuthorizationKey == AuthorizationKeyNearModel {
 		encryptor, ok := prov.Encryptor.(interface {
 			EncryptRequestWithModelKey([]byte, e2ee.NearModelKey, e2ee.EndpointType) (e2ee.EncryptResult, error)
 		})
@@ -134,8 +135,8 @@ func SetEHBPHeaders(req *http.Request, ehbp *e2ee.EHBPSession) {
 // only the Authorization header.
 func PrepareInferenceHeaders(req *http.Request, prov *Provider, session e2ee.Decryptor, meta *e2ee.ChutesE2EE, stream bool, endpointPath string, authenticated PreparationData) error {
 	if prov.Preparer == nil {
-		if prov.Name == "nearcloud" {
-			return errors.New("NearCloud requires an authenticated request preparer")
+		if prov.RoutesByModelKey {
+			return errors.New("a provider that routes by model key requires an authenticated request preparer")
 		}
 		if prov.APIKey != "" {
 			req.Header.Set("Authorization", "Bearer "+prov.APIKey)

@@ -45,7 +45,13 @@ func New(
 	switch cp.Name {
 	case "venice":
 		p.Inapplicable = attestation.DefaultInapplicableFactors()
+		p.E2EEKeyBinding = provider.E2EEKeyBoundByACIGateway
+		p.RouterEvidence = false
 		p.E2EETest = provider.E2EETestVenice
+		p.AuthorizationKey = provider.AuthorizationKeyNone
+		p.RoutesByModelKey = false
+		p.ACISessions = false
+		p.ReportRoute = provider.ReportRouteResolve
 		p.UnprobedModels = provider.NoUnprobedModels
 		p.ChatPath = "/api/v1/chat/completions"
 		p.Attester = venice.NewAttester(cp.BaseURL, cp.APIKey, offline)
@@ -59,7 +65,11 @@ func New(
 		p.ModelLister = venice.NewModelLister(cp.BaseURL, cp.APIKey, config.NewAttestationClient(offline))
 	case "neardirect":
 		p.Inapplicable = attestation.DefaultInapplicableFactors()
+		p.E2EEKeyBinding = provider.E2EEKeyBoundByModel
+		p.RouterEvidence = false
 		p.E2EETest = provider.E2EETestNone
+		p.RoutesByModelKey = false
+		p.ACISessions = false
 		p.UnprobedModels = nearroute.UnprobedKind
 		p.AuthorizationKey = provider.AuthorizationKeyNearModel
 		p.ValidateModel = nearroute.ValidateModel
@@ -95,7 +105,10 @@ func New(
 		)
 	case "nearcloud":
 		p.Inapplicable = attestation.DefaultInapplicableFactors()
+		p.E2EEKeyBinding = provider.E2EEKeyBoundByModel
+		p.RouterEvidence = false
 		p.E2EETest = provider.E2EETestNone
+		p.ACISessions = false
 		p.UnprobedModels = nearroute.UnprobedKind
 		p.AuthorizationKey = provider.AuthorizationKeyNearModel
 		p.RoutesByModelKey = true
@@ -131,7 +144,13 @@ func New(
 		)
 	case "nanogpt":
 		p.Inapplicable = attestation.DefaultInapplicableFactors()
+		p.E2EEKeyBinding = provider.E2EEKeyBoundByACIGateway
+		p.RouterEvidence = false
 		p.E2EETest = provider.E2EETestACIv2
+		p.AuthorizationKey = provider.AuthorizationKeyNone
+		p.RoutesByModelKey = false
+		p.ACISessions = false
+		p.ReportRoute = provider.ReportRouteResolve
 		p.UnprobedModels = provider.NoUnprobedModels
 		p.ChatPath = "/v1/chat/completions"
 		p.Attester = nanogpt.NewAttester(cp.BaseURL, cp.APIKey, offline)
@@ -149,7 +168,11 @@ func New(
 		p.SupplyChainPolicy = nanogpt.SupplyChainPolicy()
 	case "phalacloud":
 		p.Inapplicable = attestation.DefaultInapplicableFactors()
+		p.E2EEKeyBinding = provider.E2EEKeyBoundByACIGateway
+		p.RouterEvidence = false
 		p.E2EETest = provider.E2EETestACIv2
+		p.RoutesByModelKey = false
+		p.ReportRoute = provider.ReportRouteResolve
 		p.UnprobedModels = phalacloud.UnprobedKind
 		p.AuthorizationKey = provider.AuthorizationKeyACIv2
 		p.ACISessions = true
@@ -195,7 +218,13 @@ func New(
 		p.StaticRoute = route
 	case "chutes":
 		p.Inapplicable = chutesProvider.InapplicableFactors()
+		p.E2EEKeyBinding = provider.E2EEKeyBoundByModel
+		p.RouterEvidence = false
 		p.E2EETest = provider.E2EETestChutes
+		p.AuthorizationKey = provider.AuthorizationKeyNone
+		p.RoutesByModelKey = false
+		p.ACISessions = false
+		p.ReportRoute = provider.ReportRouteResolve
 		p.UnprobedModels = provider.NoUnprobedModels
 		p.BaseURL = chutesProvider.DefaultLLMBaseURL
 		p.ChatPath = "/v1/chat/completions"
@@ -215,7 +244,12 @@ func New(
 		)
 	case "tinfoil_v3_cloud":
 		p.Inapplicable = tinfoil.InapplicableFactors()
+		p.E2EEKeyBinding = provider.E2EEKeyBoundByGateway
+		p.RouterEvidence = true
 		p.E2EETest = provider.E2EETestNone
+		p.RoutesByModelKey = false
+		p.ACISessions = false
+		p.ReportRoute = provider.ReportRouteResolve
 		p.UnprobedModels = tinfoil.UnprobedKind
 		p.AuthorizationKey = provider.AuthorizationKeyEHBP
 		p.SEVCertsFromProvider = true
@@ -246,7 +280,12 @@ func New(
 
 	case "tinfoil_v3_direct":
 		p.Inapplicable = tinfoil.InapplicableFactors()
+		p.E2EEKeyBinding = provider.E2EEKeyBoundByModel
+		p.RouterEvidence = false
 		p.E2EETest = provider.E2EETestNone
+		p.RoutesByModelKey = false
+		p.ACISessions = false
+		p.ReportRoute = provider.ReportRouteResolve
 		p.UnprobedModels = tinfoil.UnprobedKind
 		p.AuthorizationKey = provider.AuthorizationKeyEHBP
 		p.SEVCertsFromProvider = true

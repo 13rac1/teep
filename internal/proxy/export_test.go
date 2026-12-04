@@ -54,7 +54,7 @@ func RespStatusCode(resp *http.Response) int {
 // PutAuthorizationForTest installs a complete authorization through the production
 // constructor. Tests of cache/transport behavior supply their explicit factor policy.
 func (s *Server) PutAuthorizationForTest(ctx context.Context, name, model string, route provider.ResolvedRoute, report *attestation.VerificationReport, signingKey string) error {
-	key, err := route.AuthorizationKey(name, model)
+	key, err := route.AuthorizationKey(testCapabilityProvider(name), model)
 	if err != nil {
 		return err
 	}
