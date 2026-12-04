@@ -338,13 +338,23 @@ separate [dstack boot-measurement gap](dstack_integrity.md).
 
 ## Teep Status
 
-The platform-manifest lookup failure is reported for every NEAR model
-observed on 2026-11-14 (see [Scope and evidence](#scope-and-evidence)): all
-24 NEAR reports showed `sigstore_verification` failed, allowed, for
+The platform-manifest lookup failed for every NEAR model observed on
+2026-11-14 (see [Scope and evidence](#scope-and-evidence)): all 24 NEAR
+reports showed `sigstore_verification` failed, allowed, for
 `sha256:079a14b4…`. The 5 Venice dstack reports pin the same digest, and all 5
-failed the factor the same way. Teep reports `sigstore_verification`
-failures as allowed for both NEAR providers and for Venice. The parent-index
-resolver described above is not implemented.
+failed the factor the same way.
+
+Teep now resolves a platform manifest pin through Docker Hub's tags to a
+signed index, as the [NEAR provider reference](../providers/near/near_attestation.md#supply-chain-image-index-and-platform-manifest)
+describes. On 2026-12-04, NearCloud `deepseek-ai/DeepSeek-V4.1-Flash-1017`
+passed `sigstore_verification` this way: Docker Hub's tag
+`prod-20260702-8e07c35` named index `91fdff3c…`, which lists `079a14b4…` as
+its only `linux/amd64` manifest, and its Rekor record carries the
+`build.yml` identity. A deployment whose index no tag names still fails, as
+the analysis above describes. Captures made before the resolver hold no
+registry responses, so their replays still fail the factor. Teep still
+reports `sigstore_verification` failures as allowed for both NEAR providers
+and for Venice.
 
 ### Temporary teep policy
 
@@ -357,7 +367,8 @@ fleet evidence that every instance passes.
 
 The [verify path](../../internal/verify/attest.go) and
 [proxy path](../../internal/proxy/proxy.go) fetch provenance only for digests
-whose initial Rekor search succeeded. The remaining provenance factors
+whose Rekor search, directly or through a signed index, succeeded. The
+remaining provenance factors
 evaluate the retrieved subset. They can pass while a missing component has
 no provenance record to evaluate. If other enforced factors fail, the
 request still blocks. Compose binding and event-log replay do not supply
