@@ -21,6 +21,7 @@ import (
 	"github.com/13rac1/teep/internal/provider"
 	"github.com/13rac1/teep/internal/provider/aci"
 	"github.com/13rac1/teep/internal/provider/phalacloud"
+	"github.com/13rac1/teep/internal/provider/registry"
 	"github.com/13rac1/teep/internal/provider/tinfoil"
 	"github.com/13rac1/teep/internal/tlsct"
 )
@@ -50,6 +51,28 @@ type Options struct {
 	nearRoute   *capture.NearRoute
 	replayRoute provider.ResolvedRoute
 	replay      bool
+	// prov is the provider as teep serve constructs it. Run sets it; the
+	// verification reads its fields in place of the provider name. Its
+	// Attester never attests and starts no route resolution:
+	// initializeClients only asks which clients it accepts, and each
+	// evidence attempt constructs and stops its own attester (runEvidence).
+	prov *provider.Provider
+}
+
+// newProvider constructs the provider with registry.New, as teep serve does,
+// with the measurement policies merged from the configuration.
+func (o *Options) newProvider() (*provider.Provider, error) {
+	if o.Provider == nil || o.Provider.Name != o.ProviderName {
+		return nil, fmt.Errorf("provider %q: configuration does not name the provider", o.ProviderName)
+	}
+	mDefaults, gwDefaults := defaults.MeasurementDefaults(o.ProviderName)
+	policy := config.MergedMeasurementPolicy(o.ProviderName, o.Config, mDefaults)
+	gatewayPolicy := config.MergedGatewayMeasurementPolicy(o.ProviderName, o.Config, gwDefaults)
+	p, err := registry.New(o.Provider, o.Offline, policy, gatewayPolicy)
+	if err != nil {
+		return nil, fmt.Errorf("provider %q: %w", o.ProviderName, err)
+	}
+	return p, nil
 }
 
 // CfgLoader loads config and provider for the named provider.
@@ -74,6 +97,9 @@ func Run(ctx context.Context, opts *Options) (report *attestation.VerificationRe
 		local.CapturedTLSInference = &value
 	}
 	var err error
+	if local.prov, err = local.newProvider(); err != nil {
+		return nil, err
+	}
 	if local.ProviderName == "neardirect" || local.ProviderName == "nearcloud" {
 		local.nearConfig, err = nearCaptureConfig(local.ProviderName, local.Provider)
 		if err != nil {
@@ -105,7 +131,7 @@ func Run(ctx context.Context, opts *Options) (report *attestation.VerificationRe
 		}()
 	}
 	route := local.replayRoute
-	if providerUsesTLSBinding(local.ProviderName) {
+	if local.prov.UsesTLSBinding {
 		result, retErr = runTLSVerification(ctx, &local, &route)
 	} else {
 		result, retErr = runEvidence(ctx, &local, &route)
@@ -124,10 +150,13 @@ type verificationOutcome struct {
 func runEvidence(ctx context.Context, opts *Options, route *provider.ResolvedRoute) (out verificationOutcome, retErr error) {
 	var report *attestation.VerificationReport
 
-	attester, err := newAttester(opts.ProviderName, opts.Provider, opts.Offline)
+	// Each attempt constructs a new attester: an attester stops its route
+	// resolution when the attempt ends.
+	attempt, err := opts.newProvider()
 	if err != nil {
 		return verificationOutcome{}, fmt.Errorf("attester init: %w", err)
 	}
+	attester := attempt.Attester
 
 	if stopper, ok := attester.(interface{ StopResolution() }); ok {
 		defer stopper.StopResolution()
@@ -142,7 +171,7 @@ func runEvidence(ctx context.Context, opts *Options, route *provider.ResolvedRou
 	// Build per-call verifiers so concurrent Run calls don't race on a global.
 	verifier := attestation.NewTDXVerifier(opts.Offline, attestation.NewCollateralGetter(client), opts.VerificationTime)
 	sevGetter := attestation.NewSEVCertGetter(client)
-	if opts.ProviderName == "tinfoil_v3_cloud" || opts.ProviderName == "tinfoil_v3_direct" {
+	if opts.prov.SEVCertsFromProvider {
 		sevGetter = tinfoil.NewSEVCertGetter(client)
 	}
 	sevVerifier := attestation.NewSEVVerifier(opts.Offline, sevGetter)
@@ -154,7 +183,7 @@ func runEvidence(ctx context.Context, opts *Options, route *provider.ResolvedRou
 		setter.SetMetadataClient(opts.MetadataClient)
 	}
 
-	if providerUsesTLSBinding(opts.ProviderName) {
+	if opts.prov.UsesTLSBinding {
 		attester, err = standaloneAttesterForRoute(ctx, opts, attester, route)
 		if err != nil {
 			return verificationOutcome{}, err
@@ -174,23 +203,20 @@ func runEvidence(ctx context.Context, opts *Options, route *provider.ResolvedRou
 
 	ev := evidenceVerifier{opts: opts, nonce: nonce, client: client, tdx: verifier, sev: sevVerifier,
 		supplyChain: attestation.NewSupplyChainMemo(), composeSources: attestation.NewComposeSources(client, opts.Offline)}
-	report, nrasResult, err := ev.report(ctx, raw, func() *attestation.E2EETestResult {
+	report, nrasResult := ev.report(ctx, raw, func() *attestation.E2EETestResult {
 		e2eeResult = evidenceE2EEOutcome(ctx, opts, raw)
 		if e2eeResult != nil && e2eeResult.KeyType == "" {
 			e2eeResult.KeyType = raw.E2EEKeyType()
 		}
 		return e2eeResult
 	})
-	if err != nil {
-		return verificationOutcome{}, err
-	}
 	admission := attestation.NVIDIAAdmission(nrasResult)
 	report, admission, err = ev.mergeReplicas(ctx, raw, report, admission, e2eeResult)
 	if err != nil {
 		return verificationOutcome{}, err
 	}
 
-	if providerUsesTLSBinding(opts.ProviderName) && !report.Blocked() {
+	if opts.prov.UsesTLSBinding && !report.Blocked() {
 		admissionNow := opts.VerificationTime
 		if admissionNow.IsZero() {
 			admissionNow = time.Now()
@@ -230,10 +256,7 @@ func (ev *evidenceVerifier) mergeReplicas(ctx context.Context, raw *attestation.
 	report.LabelInstance(raw.ModelInstanceID)
 	ids := []string{raw.ModelInstanceID}
 	for _, replica := range raw.Replicas {
-		other, nrasResult, err := ev.report(ctx, replica, func() *attestation.E2EETestResult { return e2eeResult })
-		if err != nil {
-			return nil, attestation.AdmissionTime{}, err
-		}
+		other, nrasResult := ev.report(ctx, replica, func() *attestation.E2EETestResult { return e2eeResult })
 		if err := report.MergeReplica(replica.ModelInstanceID, other); err != nil {
 			return nil, attestation.AdmissionTime{}, fmt.Errorf("instance reports differ: %w", err)
 		}
@@ -249,10 +272,11 @@ func (ev *evidenceVerifier) mergeReplicas(ctx context.Context, raw *attestation.
 // probe request follows the supply chain requests in a capture.
 func (ev *evidenceVerifier) report(ctx context.Context, raw *attestation.RawAttestation,
 	e2eeProbe func() *attestation.E2EETestResult,
-) (*attestation.VerificationReport, *attestation.NvidiaVerifyResult, error) {
-	tdxResult := verifyTDX(ctx, raw, ev.nonce, ev.opts.ProviderName, ev.tdx)
-	sevResult := verifySEV(ctx, raw, ev.nonce, ev.opts.ProviderName, ev.sev)
-	gatewaySEVResult := verifyGatewaySEV(ctx, raw, ev.nonce, ev.opts.ProviderName, ev.sev)
+) (*attestation.VerificationReport, *attestation.NvidiaVerifyResult) {
+	prov := ev.opts.prov
+	tdxResult := verifyTDX(ctx, raw, ev.nonce, prov.ReportDataVerifier, ev.tdx)
+	sevResult := verifySEV(ctx, raw, ev.nonce, prov.ReportDataVerifier, ev.sev)
+	gatewaySEVResult := verifyGatewaySEV(ctx, raw, ev.nonce, prov.ReportDataVerifier, ev.sev)
 	nv := ev.opts.NVIDIAVerifier
 	if nv == nil {
 		nv = attestation.DefaultNVIDIAVerifier()
@@ -278,7 +302,7 @@ func (ev *evidenceVerifier) report(ctx context.Context, raw *attestation.RawAtte
 	gw := ev.gateway.Get(raw, func() attestation.GatewayResults {
 		var g attestation.GatewayResults
 		g.TDX, g.Compose, g.PoC = verifyGatewayTDX(ctx, raw, ev.nonce, ev.client, ev.opts.Offline, ev.tdx,
-			newGatewayReportDataVerifier(ev.opts.ProviderName), ev.opts.VerificationTime)
+			prov.GatewayReportDataVerifier, ev.opts.VerificationTime)
 		return g
 	})
 	gatewayTDX, gatewayCompose, gatewayPoCResult := gw.TDX, gw.Compose, gw.PoC
@@ -288,26 +312,17 @@ func (ev *evidenceVerifier) report(ctx context.Context, raw *attestation.RawAtte
 	}
 
 	allDigests, digestToRepo := attestation.MergeComposeDigests(modelCD, gatewayCD)
-	scPolicy, err := supplyChainPolicy(ev.opts.ProviderName)
-	if err != nil {
-		return nil, nil, fmt.Errorf("supply chain policy: %w", err)
-	}
-	// SYNC: proxy.fromConfig validates the same way at config load, so a
-	// malformed policy fails before evaluation on both entry points.
-	if err := scPolicy.Validate(); err != nil {
-		return nil, nil, fmt.Errorf("supply chain policy: %w", err)
-	}
+	// registry.New validated the policy.
+	scPolicy := prov.SupplyChainPolicy
 	sigstoreResults, rekorResults := checkSigstore(ctx, allDigests, digestToRepo, scPolicy, ev.client, ev.opts.Offline, ev.supplyChain)
 
 	e2eeResult := e2eeProbe()
 
-	mDefaults, gwDefaults := defaults.MeasurementDefaults(ev.opts.ProviderName)
-	mergedPolicy := config.MergedMeasurementPolicy(ev.opts.ProviderName, ev.opts.Config, mDefaults)
-	mergedGWPolicy := config.MergedGatewayMeasurementPolicy(ev.opts.ProviderName, ev.opts.Config, gwDefaults)
+	mergedPolicy, mergedGWPolicy := prov.MeasurementPolicy, prov.GatewayMeasurementPolicy
 
 	scSEV := attestation.SupplyChainSEVResult(sevResult, gatewaySEVResult)
 	tinfoilSC := verifyTinfoilSupplyChain(ctx, raw, tdxResult, scSEV, ev.opts.ProviderName, ev.opts.ModelName, mergedPolicy, ev.opts.Offline, ev.client, sigstoreVerifierFor(ev.opts))
-	aciSessions := auditACISessions(ctx, ev.opts.ProviderName, raw, phalacloud.SessionAuditor{TDX: ev.tdx, Offline: ev.opts.Offline})
+	aciSessions := auditACISessions(ctx, prov, raw, phalacloud.SessionAuditor{TDX: ev.tdx, Offline: ev.opts.Offline})
 
 	report := attestation.BuildReport(&attestation.ReportInput{
 		Provider:               ev.opts.ProviderName,
@@ -341,19 +356,20 @@ func (ev *evidenceVerifier) report(ctx context.Context, raw *attestation.RawAtte
 		ACIKeyset:              aci.VerifyKeyset(raw, ev.opts.VerificationTime, aci.GatewayPins()),
 		ACISessions:            aciSessions,
 		E2EETest:               e2eeResult,
-		E2EEConfigured:         providerUsesTLSBinding(ev.opts.ProviderName) && ev.opts.Provider.E2EE,
-		Inapplicable:           inapplicableFactors(ev.opts.ProviderName),
-		ProviderUsesTLSBinding: providerUsesTLSBinding(ev.opts.ProviderName),
+		E2EEConfigured:         prov.UsesTLSBinding && ev.opts.Provider.E2EE,
+		Inapplicable:           prov.Inapplicable,
+		ProviderUsesTLSBinding: prov.UsesTLSBinding,
 		E2EEKeyBoundByGateway:  provider.GatewayBindsE2EEKey(ev.opts.ProviderName, raw.BackendFormat),
 	})
 
-	return report, nrasResult, nil
+	return report, nrasResult
 }
 
 // auditACISessions audits the attested sessions of a canonical ACI/1 report
-// of Phala Cloud. It returns nil for every other provider and format.
-func auditACISessions(ctx context.Context, providerName string, raw *attestation.RawAttestation, auditor phalacloud.SessionAuditor) *attestation.ACISessionResult {
-	if providerName != "phalacloud" || !raw.ACICanonicalReport {
+// of a provider with ACI/1 sessions. It returns nil for every other provider
+// and format.
+func auditACISessions(ctx context.Context, prov *provider.Provider, raw *attestation.RawAttestation, auditor phalacloud.SessionAuditor) *attestation.ACISessionResult {
+	if !prov.ACISessions || !raw.ACICanonicalReport {
 		return nil
 	}
 	return phalacloud.AuditSessions(ctx, auditor, raw)
@@ -762,11 +778,11 @@ func evidenceE2EEOutcome(ctx context.Context, opts *Options, raw *attestation.Ra
 	if opts.CapturedE2EE != nil {
 		return opts.CapturedE2EE
 	}
-	if !nearTLSOnly(opts) && (!providerUsesTLSBinding(opts.ProviderName) || opts.Offline || opts.Provider.APIKey == "") {
+	if !nearTLSOnly(opts) && (!opts.prov.UsesTLSBinding || opts.Offline || opts.Provider.APIKey == "") {
 		if opts.capture != nil {
 			ctx = withE2EERecorder(ctx, opts.capture.recordE2EE)
 		}
-		result := testE2EE(ctx, raw, opts.ProviderName, opts.Provider, opts.ModelName, opts.Offline)
+		result := testE2EE(ctx, raw, opts.prov, opts.Provider, opts.ModelName, opts.Offline)
 		// testE2EE sends no probe offline, so there is no receipt to check.
 		if opts.Offline && raw != nil && raw.ACICanonicalReport && result != nil && result.Receipt == nil {
 			result.NoReceiptCheck = "not checked: teep verify --offline sends no probe"

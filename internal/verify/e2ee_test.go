@@ -172,9 +172,9 @@ func TestSSEFieldDiagnosticsLimits(t *testing.T) {
 func TestTestE2EE_SkipNonE2EEProvider(t *testing.T) {
 	raw := &attestation.RawAttestation{SigningKey: "04aabb"}
 	cp := &config.Provider{APIKey: "key"}
-	got := testE2EE(context.Background(), raw, "unknown", cp, "model", false)
+	got := testE2EE(context.Background(), raw, &provider.Provider{Name: "neardirect", E2EETest: provider.E2EETestNone}, cp, "model", false)
 	if got != nil {
-		t.Errorf("testE2EE for a provider without E2EE should return nil, got %+v", got)
+		t.Errorf("testE2EE for a provider without an E2EE test request should return nil, got %+v", got)
 	}
 }
 
@@ -184,7 +184,7 @@ func TestTestE2EE_ACIv2RequiresACI1(t *testing.T) {
 	raw := &attestation.RawAttestation{BackendFormat: attestation.FormatDstack, SigningKey: "04" + strings.Repeat("ab", 64)}
 	cp := &config.Provider{APIKey: "key", BaseURL: "https://invalid.example"}
 	for _, name := range []string{"phalacloud", "nanogpt"} {
-		got := testE2EE(context.Background(), raw, name, cp, "model", false)
+		got := testE2EE(context.Background(), raw, testProvider(t, name, cp.BaseURL), cp, "model", false)
 		if got == nil || !got.Attempted || got.Err == nil || !strings.Contains(got.Err.Error(), "requires an ACI/1 attestation") {
 			t.Errorf("%s: testE2EE = %+v, want an ACI/1 requirement failure", name, got)
 		}
@@ -194,7 +194,7 @@ func TestTestE2EE_ACIv2RequiresACI1(t *testing.T) {
 func TestTestE2EE_SkipNoSigningKey(t *testing.T) {
 	raw := &attestation.RawAttestation{SigningKey: ""}
 	cp := &config.Provider{APIKey: "key"}
-	got := testE2EE(context.Background(), raw, "venice", cp, "model", false)
+	got := testE2EE(context.Background(), raw, testProvider(t, "venice", "https://127.0.0.1:1"), cp, "model", false)
 	if got != nil {
 		t.Errorf("testE2EE with no signing key should return nil, got %+v", got)
 	}
@@ -203,7 +203,7 @@ func TestTestE2EE_SkipNoSigningKey(t *testing.T) {
 func TestTestE2EE_SkipOffline(t *testing.T) {
 	raw := &attestation.RawAttestation{SigningKey: "04aabb"}
 	cp := &config.Provider{APIKey: "key"}
-	got := testE2EE(context.Background(), raw, "venice", cp, "model", true)
+	got := testE2EE(context.Background(), raw, testProvider(t, "venice", "https://127.0.0.1:1"), cp, "model", true)
 	if got == nil {
 		t.Fatal("testE2EE in offline mode should return non-nil result")
 	}
@@ -218,7 +218,7 @@ func TestTestE2EE_SkipOffline(t *testing.T) {
 func TestTestE2EE_NoAPIKey(t *testing.T) {
 	raw := &attestation.RawAttestation{SigningKey: "04aabb"}
 	cp := &config.Provider{APIKey: ""}
-	got := testE2EE(context.Background(), raw, "venice", cp, "model", false)
+	got := testE2EE(context.Background(), raw, testProvider(t, "venice", "https://127.0.0.1:1"), cp, "model", false)
 	if got == nil {
 		t.Fatal("testE2EE with no API key should return non-nil result")
 	}
@@ -241,7 +241,7 @@ func TestTestE2EEChutes_MissingInstanceID(t *testing.T) {
 		E2ENonce:   "nonce-token",
 	}
 	cp := &config.Provider{APIKey: "key", BaseURL: "https://example.com"}
-	got := testE2EEChutes(context.Background(), raw, cp, "model")
+	got := testE2EEChutes(context.Background(), raw, cp, "/v1/chat/completions", "model")
 	if got == nil {
 		t.Fatal("expected non-nil result")
 	}
@@ -263,7 +263,7 @@ func TestTestE2EEChutes_MissingE2ENonce(t *testing.T) {
 		E2ENonce:   "",
 	}
 	cp := &config.Provider{APIKey: "key", BaseURL: "https://example.com"}
-	got := testE2EEChutes(context.Background(), raw, cp, "model")
+	got := testE2EEChutes(context.Background(), raw, cp, "/v1/chat/completions", "model")
 	if got == nil {
 		t.Fatal("expected non-nil result")
 	}
@@ -283,7 +283,7 @@ func TestTestE2EEChutes_MissingChuteID(t *testing.T) {
 		ChuteID:    "",
 	}
 	cp := &config.Provider{APIKey: "key", BaseURL: "https://example.com"}
-	got := testE2EEChutes(context.Background(), raw, cp, "human-readable-model-name")
+	got := testE2EEChutes(context.Background(), raw, cp, "/v1/chat/completions", "human-readable-model-name")
 	if got == nil {
 		t.Fatal("expected non-nil result")
 	}
@@ -768,7 +768,7 @@ func TestDoE2EEStreamTest_ContentPartsArrayTextNotEncrypted(t *testing.T) {
 func TestTestE2EEVenice_InvalidSigningKey(t *testing.T) {
 	raw := &attestation.RawAttestation{SigningKey: "not-a-valid-secp256k1-key"}
 	cp := &config.Provider{APIKey: "key", BaseURL: "http://localhost"}
-	got := testE2EE(context.Background(), raw, "venice", cp, "test-model", false)
+	got := testE2EE(context.Background(), raw, testProvider(t, "venice", "https://127.0.0.1:1"), cp, "test-model", false)
 	if got == nil {
 		t.Fatal("expected non-nil result")
 	}
@@ -786,10 +786,7 @@ func TestStandaloneNearRouteResolveError(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 	opts := &Options{ProviderName: "neardirect", Provider: &config.Provider{APIKey: "key", BaseURL: "https://completions.near.ai"}, ModelName: "nonexistent-model"}
-	attester, err := newAttester(opts.ProviderName, opts.Provider, false)
-	if err != nil {
-		t.Fatal(err)
-	}
+	attester := withProvider(t, opts).prov.Attester
 	route := provider.ResolvedRoute{}
 	if _, err := standaloneAttesterForRoute(ctx, opts, attester, &route); err == nil {
 		t.Fatal("canceled discovery succeeded")
@@ -801,7 +798,7 @@ func TestStandaloneNearInvalidSigningKey(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, retry, err := testStandaloneInference(context.Background(), &Options{ProviderName: "nearcloud", Provider: &config.Provider{APIKey: "key", E2EE: true}, ModelName: "model"}, route, &attestation.RawAttestation{SigningKey: "invalid"}, e2ee.NearModelKey{}, nil, nil)
+	_, retry, err := testStandaloneInference(context.Background(), withProvider(t, &Options{ProviderName: "nearcloud", Provider: &config.Provider{APIKey: "key", E2EE: true}, ModelName: "model"}), route, &attestation.RawAttestation{SigningKey: "invalid"}, e2ee.NearModelKey{}, nil, nil)
 	if err == nil || retry {
 		t.Fatalf("invalid key: retry=%v err=%v", retry, err)
 	}
@@ -827,7 +824,7 @@ func TestTestE2EEVenice_HTTPError(t *testing.T) {
 
 	raw := &attestation.RawAttestation{SigningKey: session.ClientPubKeyHex()}
 	cp := &config.Provider{APIKey: "key", BaseURL: ts.URL}
-	got := testE2EEVenice(context.Background(), raw, cp, "test-model")
+	got := testE2EEVenice(context.Background(), raw, cp, "/api/v1/chat/completions", "test-model")
 	if got == nil {
 		t.Fatal("expected non-nil result")
 	}
@@ -875,7 +872,7 @@ func TestStandaloneNearHTTPError(t *testing.T) {
 			t.Fatal(err)
 		}
 		defer client.CloseIdleConnections()
-		_, retry, err := testStandaloneInference(context.Background(), &Options{ProviderName: "nearcloud", Provider: &config.Provider{APIKey: "key", E2EE: true}, ModelName: "model"}, route, &attestation.RawAttestation{SigningKey: hex.EncodeToString(pub)}, standaloneTestModelKey(t, hex.EncodeToString(pub)), nil, client)
+		_, retry, err := testStandaloneInference(context.Background(), withProvider(t, &Options{ProviderName: "nearcloud", Provider: &config.Provider{APIKey: "key", E2EE: true}, ModelName: "model"}), route, &attestation.RawAttestation{SigningKey: hex.EncodeToString(pub)}, standaloneTestModelKey(t, hex.EncodeToString(pub)), nil, client)
 		if err == nil || retry {
 			t.Fatalf("ordinary HTTP error: retry=%v err=%v", retry, err)
 		}
@@ -894,7 +891,7 @@ func TestTestE2EEChutes_InvalidSigningKey(t *testing.T) {
 		ChuteID:    "chute-uuid",
 	}
 	cp := &config.Provider{APIKey: "key", BaseURL: "https://example.com"}
-	got := testE2EEChutes(context.Background(), raw, cp, "model")
+	got := testE2EEChutes(context.Background(), raw, cp, "/v1/chat/completions", "model")
 	if got == nil {
 		t.Fatal("expected non-nil result")
 	}
@@ -927,7 +924,7 @@ func TestTestE2EEChutes_HTTPError(t *testing.T) {
 		ChuteID:    "chute-uuid",
 	}
 	cp := &config.Provider{APIKey: "key", BaseURL: ts.URL}
-	got := testE2EEChutes(context.Background(), raw, cp, "model")
+	got := testE2EEChutes(context.Background(), raw, cp, "/v1/chat/completions", "model")
 	if got == nil {
 		t.Fatal("expected non-nil result")
 	}
@@ -986,7 +983,7 @@ func TestTestE2EE_ChutesDispatch(t *testing.T) {
 		InstanceID: "", // causes testE2EEChutes to fail fast
 	}
 	cp := &config.Provider{APIKey: "key", BaseURL: "https://example.com"}
-	got := testE2EE(context.Background(), raw, "chutes", cp, "model", false)
+	got := testE2EE(context.Background(), raw, testProvider(t, "chutes", "https://127.0.0.1:1"), cp, "model", false)
 	if got == nil {
 		t.Fatal("expected non-nil result from chutes dispatch")
 	}
