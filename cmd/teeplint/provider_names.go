@@ -133,7 +133,15 @@ func providerNameComparisons(path string, names map[string]bool) []nameCompariso
 	return found
 }
 
+// stringLiteral returns the value of a string literal, also in parentheses.
 func stringLiteral(expr ast.Expr) (string, bool) {
+	for {
+		paren, ok := expr.(*ast.ParenExpr)
+		if !ok {
+			break
+		}
+		expr = paren.X
+	}
 	lit, ok := expr.(*ast.BasicLit)
 	if !ok || lit.Kind != token.STRING {
 		return "", false
