@@ -108,7 +108,7 @@ func TestVerificationCaptureFinalOutcomeReplay(t *testing.T) {
 				Client: client, Nonce: nonce, CapturedE2EE: e2eeResultFromOutcome(manifest.E2EE),
 				VerificationTime: verificationTimeForCapture(&manifest), CaptureDir: t.TempDir(), capture: state}
 			route := provider.ResolvedRoute{}
-			result, err := runEvidence(context.Background(), opts, &route)
+			result, err := runEvidence(context.Background(), withProvider(t, opts), &route)
 			if err != nil {
 				t.Fatal(err)
 			}

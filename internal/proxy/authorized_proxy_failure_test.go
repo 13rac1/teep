@@ -141,9 +141,9 @@ func proxyFailureAuthorizations(t *testing.T, server *Server, template *authoriz
 	for _, name := range []string{"tinfoil_v3_cloud", "tinfoil_v3_direct"} {
 		for _, model := range []string{"one", "two"} {
 			input, prov := *template, *template.provider
-			prov.Name = name
+			setTestCapabilities(&prov, name)
 			input.provider = &prov
-			key, err := input.route.AuthorizationKey(name, model)
+			key, err := input.route.AuthorizationKey(testCapabilityProvider(name), model)
 			if err != nil {
 				t.Fatal(err)
 			}

@@ -42,14 +42,16 @@ type AuthorizationKey struct {
 	provider  string
 	model     string
 	authority string
+	router    bool
 }
 
-// AuthorizationKey derives the key from this route's validated authority.
-func (r ResolvedRoute) AuthorizationKey(providerName, model string) (AuthorizationKey, error) {
-	if r.authority == "" || providerName == "" || model == "" {
+// AuthorizationKey derives the key of prov and model from this route's
+// validated authority.
+func (r ResolvedRoute) AuthorizationKey(prov *Provider, model string) (AuthorizationKey, error) {
+	if r.authority == "" || prov == nil || prov.Name == "" || model == "" {
 		return AuthorizationKey{}, errors.New("authorization key requires provider, model, and resolved route")
 	}
-	return AuthorizationKey{provider: providerName, model: model, authority: r.authority}, nil
+	return AuthorizationKey{provider: prov.Name, model: model, authority: r.authority, router: prov.RouterEvidence}, nil
 }
 
 // SingleflightKey provides one unambiguous serialization for shared work.
@@ -91,11 +93,12 @@ func (a resolvedAttester) FetchAttestation(ctx context.Context, model string, no
 	return a.attester.FetchAttestationForRoute(ctx, a.route, model, nonce)
 }
 
-// EvidenceScope identifies the independently verified boot. Tinfoil cloud
-// authenticates one model-independent router; its backend models are not attested.
-// Other providers retain model-specific evidence scopes.
+// EvidenceScope identifies the independently verified boot. A provider with
+// router evidence authenticates one model-independent router; its backend
+// models are not attested. Other providers retain model-specific evidence
+// scopes.
 func (k AuthorizationKey) EvidenceScope() AuthorizationKey {
-	if k.provider == "tinfoil_v3_cloud" {
+	if k.router {
 		k.model = ""
 	}
 	return k
