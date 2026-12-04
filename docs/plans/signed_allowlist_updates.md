@@ -13,10 +13,12 @@ allowlist holds every value that the provider's fleet runs. The provider changes
 values first: a firmware, kernel or Intel TDX module update produces new
 values before a teep release can carry them.
 
-Today the allowlists are Go-coded defaults (`internal/defaults/defaults.go`,
-`internal/attestation/dstack_defaults.go`, `internal/provider/chutes/policy.go`,
+Today the allowlists are Go-coded defaults: the shared dstack lists in
+`internal/attestation/dstack_defaults.go`, the lists of each provider in
+`internal/provider/<provider>/` (`policy.go`, or `tinfoil.go` for Tinfoil),
 and `aci.GatewayMeasurementPolicy` in `internal/provider/aci/policy.go` for
-the ACI/1 gateway).
+the ACI/1 gateway. `internal/defaults/defaults.go` maps each provider to its
+lists.
 For each field, the local TOML policy replaces the default when it sets
 that field ([measurement allowlists](../measurement_allowlists.md#merge-order)).
 A new value reaches a running installation only through a new release or a
@@ -29,18 +31,23 @@ source of teep's Chutes values
 ([`chutes_golden_measurements.json` at commit 8e708a64](https://github.com/nearai/cloud-api/blob/8e708a64bd097905720760da40ecaf0b556be3eb/crates/services/src/attestation/chutes_golden_measurements.json),
 2026-10-12), lists releases up to 1.4.1. Today teep allows
 `tee_boot_config` to fail for Chutes (`ChutesDefaultAllowFail` in
-`internal/attestation/report.go`), so it serves an instance whatever
-release it runs, including any on 1.5.0. The "Enforcement
-and allow_fail" section of [AGENTS.md](../../AGENTS.md) enforces a factor
+`internal/attestation/report.go`), so a mismatch of RTMR1 or RTMR2 with
+the list shows in the report and does not block: teep serves a release with
+other RTMR1 or RTMR2 values, such as 1.5.0. RTMR0 (`tee_hardware_config`) is
+also allowed to fail. MRTD and MRSEAM in `tee_measurement` stay enforced.
+The "Enforcement and allow_fail" section of [AGENTS.md](../../AGENTS.md) enforces a factor
 when every instance in the fleet passes it. An allowlist that lacks the
 values of a new release keeps such a factor allowed until a teep release
 carries them; enforcing it needs a way to deliver new values without a
 release.
 
 A second example: the ACI/1 gateway that Venice, Phala Cloud and NanoGPT
-share was deployed again on 2026-11-12 with the MRTD `7fe60787…`, which the
-dstack base allowlist does not hold. `gateway_tee_measurement` is allowed to
-fail for the three ACI/1 routes and for NEAR Cloud, and the
+share was deployed again on 2026-11-12 with the MRTD `7fe60787…`. No
+allowlist held it until a teep change of 2026-11-30 added it to
+`DstackGatewayMeasurementPolicy` in `internal/attestation/dstack_defaults.go`,
+18 days later. `gateway_tee_measurement` stays allowed to fail for the
+three ACI/1 routes and for NEAR Cloud, because the next gateway deployment
+brings the same delay. The
 [ACI/1 gateway gap document](../attestation_gaps/aci_gateway.md) keeps it
 allowed until teep verifies an allowlist update without a release. Every
 factor whose values come from such an allowlist follows the same rule.
@@ -103,9 +110,20 @@ The file is one JSON document. teep verifies the bundle of a fetched or
 stored file first, and reads the file only from verified bytes. The embedded
 file is part of the release.
 
+- `type` is the fixed string `teep-allowlist`. teep refuses a file without
+  it or with another value. The signer identity of verification step 3
+  names a workflow, not a file: without `type`, a signed bundle of any other
+  JSON file of that workflow would
+  verify as an allowlist file, for example a file that a later step of the
+  workflow signs. The type and place of `type` never change.
 - `format` is the version of the format, an integer. It is separate from
   `version`, which numbers the content. A change of values never changes
   `format`.
+- `version` is a security value: teep accepts a file only if its `version`
+  is at least the highest that it has accepted. A test file signed with the
+  production identity, with `type` and a high `version`, would replace the
+  list on every installation. Phase 2 therefore signs its test files with
+  another workflow file, which has another identity.
 - `version` and the date of publication are defined in
   [Publication](#publication).
 - `sections` holds one named section per kind of value. A new kind of value
@@ -114,8 +132,17 @@ file is part of the release.
   hosts and those of the gateways, by provider. The Phala Cloud session
   audit uses one of two lists, selected by the upstream verifier, and no
   local TOML policy applies to them (`sessionMeasurementPolicy` in
-  `internal/provider/phalacloud/session_audit.go`). Phase 1 gives both lists
-  a place in the file.
+  `internal/provider/phalacloud/session_audit.go`). Today the Chutes list is
+  `chutes.DefaultMeasurementPolicy()`, and the model CVM list is the dstack
+  base with the MRTD of dstack 0.6 and the MRSEAM of TDX module 2.0.20,
+  which only the audit accepts. The session section therefore refers to the
+  Chutes and dstack base sections and holds only its own additional values;
+  with copies, a removal from the Chutes section would not reach the audit.
+  The release-image check of the audit (`checkDstack06Image`) requires, for
+  a quote with the dstack 0.6 MRTD, the RTMR1 and RTMR2 of one release image
+  as a pair; a quote with another MRTD has no RTMR1 or RTMR2 check there.
+  Lists per register cannot hold that: split, they accept RTMR1 of one
+  release with RTMR2 of another (Open decision 15).
 - A register list holds values. Each is 48 bytes in lowercase hex, with its
   source if Open decision 5 requires one. Open decision 5 is settled before
   the first format, because a member added later needs a new format version.
@@ -158,7 +185,21 @@ makes "no list" and "empty list" distinct in `MeasurementPolicy`, its
 evaluators, and the parsing and merge of the local policy
 (`normalizeAllowlist` and `mergeAllowlists` in `internal/config/config.go`).
 There, a field that the TOML does not set is "no list". The TOML refuses an
-empty list, as today.
+empty list, as today. This rule is for register lists; each other kind of
+section defines what its empty list means (an empty list of refused values
+refuses nothing).
+
+**Registers of one factor.** `tee_measurement` passes on MRSEAM alone when
+it has no MRTD list, and `tee_boot_config` on RTMR1 alone
+(`evalTDXMeasurement`, `evalTDXBootConfig` in
+`internal/attestation/report.go`). Suppose a factor has no list, so teep
+records Skip, which is a failure where the factor is enforced. A file that
+adds the list of only one of its registers turns that failure into a pass on
+a partial check. teep refuses a file in which a provider has some but not
+all register lists of a factor. Tinfoil does not meet this rule today: its
+`tee_measurement` has an MRSEAM list and no MRTD list, because its
+hardware-measurement match checks MRTD (`tinfoil.go`). Phase 1 states how
+the file holds that case.
 
 **Embedded file.** The code names the sections, providers and register lists
 that the build reads. teep does not start when its embedded file breaks a
@@ -182,7 +223,11 @@ the value.
 A section whose effect is only to add values can be added without a new
 format version. Its later removals reach only a teep that knows the section.
 A section that must not be ignored, for example a list of refused values,
-needs a new format version, or must be in the first format.
+needs a new format version, or must be in the first format, unless the
+format marks it (Open decision 14). Without a mark, an older teep cannot
+tell an additive section from a restrictive one: a restrictive section
+published without a new format version is ignored on every older teep with
+only a warning.
 
 A new format version does not deliver that section to an older teep; only a
 newer teep applies it. Unless the project also publishes the previous format
@@ -191,11 +236,17 @@ additions, and later removals in the sections that it knows, do not reach it
 until it is upgraded.
 
 **Limit on the content.** The signer of the file controls what each section
-makes teep accept. For a measurement, that is the firmware, the kernel and
-the TDX module that a confidential VM runs on. For a signer identity, a key-releasing authority or an application id, it is the
-party that teep trusts. Each new kind of value needs this question answered
-first. A kind of the second sort stays out of the file until a review for it
-is defined, as Open decision 8 recommends for the gateway identity pins.
+makes teep accept. For a signer identity, a key-releasing authority or an
+application id, it is the party that teep trusts. A boot-chain measurement
+(MRTD, RTMR0, RTMR1, RTMR2) grants trust of the same kind: the firmware,
+kernel and initrd that it admits extend RTMR3, write the event log and
+create the key in REPORTDATA. For a provider with no key-custody chain, such
+as Chutes and NEAR, the measurement is the trust root of the evidence.
+MRSEAM is lower risk, because Intel signs every TDX module. Each new kind of
+value needs this question answered first. A kind that names a trusted party
+stays out of the file until a review for it is defined, as Open decision 8
+recommends for the gateway identity pins. The addition of a boot-chain
+measurement gets the review of Open decision 4.
 
 ### Verification of the bundle
 
@@ -207,8 +258,9 @@ Tinfoil (`internal/provider/tinfoil/sigstore.go`), implements them.
 
 1. Trust root. Load the Sigstore trusted root through TUF
    (`root.FetchTrustedRootWithOptions`, sigstore-go v1.2.1
-   `pkg/root/trusted_root.go` lines 414-421, as Tinfoil does at
-   `sigstore.go` lines 165-166). It holds the Fulcio, timestamp authority,
+   `pkg/root/trusted_root.go` lines 414-421, as Tinfoil does in
+   `fetchTrustedRoot`, `sigstore.go` lines 106-109). It holds the Fulcio,
+   timestamp authority,
    CT log and Rekor keys. The Rekor v2 shard and its key come from the
    trusted root, never from a hardcoded URL: "clients must discover, via
    TUF, the correct shard to upload to and the correct key to verify an
@@ -245,7 +297,9 @@ verify.WithSignedTimestamps(1), verify.WithSignedCertificateTimestamps(1),
 verify.WithTransparencyLog(1))` (`pkg/verify/signed_entity.go` lines 89,
 127, 185 and 157). Without `WithSignedCertificateTimestamps`, sigstore-go
 does not check the SCT (lines 678-683); Tinfoil sets it (`sigstore.go` line
-191). `Verify` takes `verify.NewPolicy(verify.WithArtifact(...),
+220). Tinfoil uses `WithObserverTimestamps(1)`, not
+`WithSignedTimestamps(1)`; this design requires the RFC 3161 timestamp of
+step 2. `Verify` takes `verify.NewPolicy(verify.WithArtifact(...),
 verify.WithCertificateIdentity(...))` (lines 492 and 433). For a Rekor v2
 entry, sigstore-go requires an inclusion proof (`pkg/verify/tlog.go` lines
 102-104).
@@ -314,16 +368,22 @@ Checked on 2026-11-10. Source and date per item.
    allowlist file). The workflow identity ties the file to a reviewed
    commit of `main`; a maintainer identity ties it to a person.
    Recommended: the workflow identity.
-2. **Fetch interval.** Recommended: at startup and every 6 hours. A shorter
-   interval delivers revocations sooner; each fetch is one request to the
-   host of the file and one to the TUF repository.
+2. **Fetch interval.** Recommended: at startup and every 6 hours. Each
+   fetch is one request to the host of the file and one to the TUF
+   repository. A shorter interval delivers a removal sooner to the next
+   admission only; how soon it reaches a request depends on Open decision
+   13.
 3. **Host of the file.** A GitHub release asset or the raw file of a tag in
    the teep repository, or a separate host. The host is not trusted: the
    bundle authenticates the file. Recommended: a GitHub release asset of
    the teep repository.
-4. **Review of removals.** A removal revokes a value that installations
-   accept. Recommended: a removal names the reason and the evidence, and a
-   second reviewer approves it.
+4. **Review of removals and of boot-chain additions.** A removal revokes a
+   value that installations accept. The addition of an MRTD, RTMR0, RTMR1
+   or RTMR2 value admits a workload on every installation at its next
+   admission (Limit on the content). Recommended: a removal names the
+   reason and the evidence; a boot-chain addition names the source evidence
+   of Open decision 5, such as a reproduced measurement or a mirror commit;
+   and a second reviewer approves each.
 5. **Source per value.** Whether each value records its trusted source: for
    example the provider's unsigned feed with the content hash of the
    fetched copy, or a reviewed mirror such as NEAR's file at a commit. For
@@ -356,17 +416,27 @@ Checked on 2026-11-10. Source and date per item.
    gateway teep trusts. Options: keep them in a teep release only; or carry
    them in the allowlist file with a stricter review (for example the
    on-chain evidence recorded for each pair, as the comment of the
-   2026-11-12 pair records it). Recommended: keep them in a release until
-   the review of a pin is defined.
-9. **Trusted root for replay and `--offline`.** The design loads the
-   Sigstore trusted root through TUF at each fetch, as Tinfoil does. A
-   Tinfoil capture records no trusted root, so its replay without network
-   cannot verify the Sigstore bundle: the re-verification of the
-   2026-11-13 Tinfoil captures with no network failed on the TUF fetch. The
-   same holds for a verified allowlist file. Options: record the trusted
-   root in each capture and with the stored file, or embed a trusted root in
-   each release for replay and `--offline`. This is the same decision as
-   for Tinfoil's bundles.
+   2026-11-12 pair records it). Today teep checks the app ids and the KMS
+   roots as two lists (`verifyKeyCustody`), so it accepts any combination;
+   in the file they would be pairs. Recommended: keep them in a release
+   until the review of a pin is defined.
+9. **Trusted root for replay, `--offline` and the stored file.** The design
+   loads the Sigstore trusted root through TUF at each fetch, as Tinfoil
+   does. A Tinfoil capture records no trusted root; its replay uses a
+   trusted root embedded in teep
+   (`internal/provider/tinfoil/certs/sigstore_trusted_root.json`, through
+   `NewReplaySigstoreVerifier`), and a live `--offline` run sends no
+   Sigstore request. A replay or an `--offline` start that verifies a
+   stored allowlist file needs a trusted root too. Options: reuse the
+   embedded root, for replay and `--offline` only; or store authenticated
+   TUF metadata with the file, as the attestation cache proposal does for
+   its trusted version state. A raw trusted root stored beside the file
+   does not qualify: whoever can write the state directory could install
+   their own Fulcio, timestamp and Rekor keys, so the verification at start
+   would show only that the file is not corrupt. The embedded root is
+   never used online, where it would accept keys that TUF has since
+   revoked. A stored file that does not verify at start is handled as in
+   Open decision 11, not by a return to the embedded file.
 
 10. **Older installations after a new format version.** Options: none, so an
     older teep keeps its list until it is upgraded; publish the previous
@@ -380,7 +450,14 @@ Checked on 2026-11-10. Source and date per item.
     an equal `version` compares digests only within one format. teep reads
     one format only, so the code keeps no compatibility; the cost is that
     the workflow generates, and the review covers, two files for that time.
-    Recommended: publish both for a stated time. After it, an installation
+    When the previous format cannot hold a value together with the
+    condition that narrows it, such as a combination entry of Open decision
+    15, its file leaves the value out. It never accepts more than the new
+    file. An older
+    teep reads only its own file name and never sees the new format, so an
+    error-level log after a stated time needs a date at a fixed place in the
+    older file. Recommended: publish both for a stated time. After it, an
+    installation
     that is not upgraded gets no removals, and the maximum age of Open
     decision 6, as recommended, only logs that.
 11. **Stored file of another format.** With persistence (Open decision 7),
@@ -392,14 +469,22 @@ Checked on 2026-11-10. Source and date per item.
     `version` stays the lowest that a fetched file may have. Recommended:
     fail the factors. The first option is a fallback to a less strict check,
     which [AGENTS.md](../../AGENTS.md) does not permit. The cost is an outage
-    of the enforced factors after a format change without network.
+    of the enforced factors after a format change without network. After a
+    downgrade, when no file of the older format is published at or above
+    the stored `version`, the failure lasts until a release. Recovery
+    options: publish a file of the older format at that `version`, or state
+    that teep does not support a downgrade across a format change.
 12. **Removal of a value that a local policy accepts.** A field of the local
     TOML policy replaces the list, so a removal in the file does not reach
     it (Fetch and use). A local decision of the attestation cache proposal
     (Relation to other work) could keep a removed value accepted in the same
     way. Options: keep local precedence for removals too, with a warn-level
     log that names the removed value that the local policy still accepts; or
-    a section of refused values that local policy cannot override. That
+    a section of refused values that local policy cannot override. The
+    log of the first option covers the global `[policy]` layer
+    too: one global field hides the updates and removals of the file for
+    every provider (`MergedMeasurementPolicy` and
+    `MergedGatewayMeasurementPolicy` in `internal/config/config.go`). That
     section can be in the first format without a new format version, because
     no teep reads the file yet. The log of the first option needs a record
     of removed values in the file: without it, the log ends at a restart or
@@ -411,8 +496,32 @@ Checked on 2026-11-10. Source and date per item.
     removed value, so the next request needs full verification. The second
     option changes the approval-withdrawal rule of
     [AGENTS.md](../../AGENTS.md), the code-review instructions and the
-    transport reference. Without it, a removal reaches no authorization that
-    a running teep holds.
+    transport reference. The effect differs by provider class. A provider
+    with TLS binding (Tinfoil, NEAR Cloud, NEAR direct, Phala Cloud;
+    `providerUsesTLSBinding` in `internal/verify/factory.go`) keeps its
+    authorization until it is invalidated or evicted, so without eviction a
+    removal reaches none of them. For Chutes, Venice and NanoGPT the cache
+    lifetime is `AttestationCacheTTL`, one hour, so a removal takes effect
+    within the fetch interval and one hour. The restart of the first option
+    withdraws an approval only with persistence (Open decision 7): without
+    it, a restart with no network returns to the embedded file, which
+    accepts the removed value again. For the second option, teep can
+    evaluate each cached report again against the new merged policy on each
+    replacement of the list, and evict the generation that now fails. This
+    is local, works on combinations, and keeps a value that a TOML field
+    still accepts (Open decision 12).
+14. **Mark of a section that must not be ignored.** Options: none, so each
+    restrictive section needs a new format version; or a `critical` member
+    on each section, as X.509 marks a critical extension: teep refuses a
+    file with an unknown section marked critical and keeps its current list.
+    The member must be in the first format. Recommended: the `critical`
+    member.
+15. **Combinations of registers.** Options: a combination entry in the first
+    format, for example an MRTD with the RTMR1 and RTMR2 pairs that it
+    accepts; or keep each combination check, such as the release-image check
+    of the Phala Cloud session audit, in code, where updates of the file do
+    not reach it. A combination entry added later needs a new
+    format version. Decide this before the first format is fixed.
 
 ## Relation to other work
 
@@ -427,32 +536,39 @@ Checked on 2026-11-10. Source and date per item.
   precedence over the fetched file; Open decision 12 asks whether that holds
   for a value that the file removes.
 
-  The list is from the inventory of its decisions (its section 5a), read at
-  commit `d8c529d7`. It is a proposal, so its kinds can change.
+  The table maps the rows of its decision inventory (its section 5a, read at
+  commit `d8c529d7`) to the file. Each row has a class in the proposal:
+  Ordinary, Elevated or Unsupported. The proposal is not merged, so its rows
+  can change. The right column is this plan's verdict, not the proposal's.
 
-  | Kind in the proposal | As a section of the file |
+  | Row of the inventory (class) | As a section of the file (this plan) |
   | --- | --- |
-  | Unlisted TDX MRSEAM, MRTD and RTMR values | Yes. The first sections hold these kinds of value, as a list per register. A pin of the proposal matches a combination of registers, which these lists cannot express. |
-  | Unlisted SEV launch measurement | Possible, in the MRTD list, but no default list holds one today. Only Tinfoil serves SEV evidence. Its gateway check reads the list (`evalGatewaySEVMeasurement`); its model check passes on the signed code reference before it reads the list (`evalTEEMeasurement`). |
-  | Recognized image repository | Candidate. The proposal says that recognition alone grants no signature trust. Open decision 8 comes first. |
-  | Component or provider signer (OIDC identity or key fingerprint) | No, until Open decision 8 is answered for it. The value names whom teep trusts. |
-  | Venice ACI/1 KMS root and gateway application id | No. These are the pins of Open decision 8. |
-  | Compose hash or image digest | Not examined. The proposal says that the current image policy has no universal list of expected digests. |
-  | Measurement that a signed reference does not cover, missing provenance, tag-only image (as a pin of the configuration), outdated TCB, revoked or expired material, unregistered hardware | No. The proposal classes each as an elevated-risk decision of one operator. In the file it would waive a check for every installation. |
-  | Failures that the proposal does not support as decisions, for example an invalid signature | No. |
+  | Unlisted TDX MRSEAM, MRTD or RTMR, or SEV launch measurement (Ordinary) | Yes for TDX, as a list per register. The proposal pins the selected registers as one correlated match condition, which lists per register cannot express (Open decision 15). For SEV, possible in the MRTD list, but no default list holds one today. Only Tinfoil serves SEV evidence. Its gateway check reads the list (`evalGatewaySEVMeasurement`); its model check passes on the signed code reference before it reads the list (`evalTEEMeasurement`). |
+  | Unlisted image repository (Ordinary) | Candidate. The proposal says that recognition alone grants no signature trust. Open decision 8 comes first. |
+  | Component or provider signer (Ordinary) | No, until Open decision 8 is answered for it. The value names whom teep trusts. |
+  | Venice KMS root (`kms_authority`) and gateway application id (`gateway_application`) (Elevated) | No. These are the pins of Open decision 8. |
+  | New compose hash or image digest (Ordinary, or no decision) | Not examined by this plan. The proposal records no decision when current policy already accepts the version, and an Ordinary pin when only the expected-value policy fails; it says that the current image policy has no universal list of expected digests. |
+  | Measurement that a signed reference does not cover, missing provenance, tag-only image (as a pin of the configuration only), outdated TCB, revoked or expired material, unregistered hardware (Elevated) | No. Each is a decision of one operator. In the file it would waive a check for every installation. |
+  | Debug enabled, insecure guest policy, insufficient CPU, GPU or key-custody binding; invalid signature, untrusted root, nonce mismatch, key substitution and the others (Unsupported) | No. |
 
   This plan does not examine the other parts of the proposal: the stored
   evidence, the collateral, and the trust metadata. Three of its rules
   depend on how the two designs meet:
 
   - It resolves the base policy before it applies decisions, and a changed
-    configured list makes a pending decision proposal stale. It does not
-    state whether a fetched list is part of that base policy.
+    configured list makes a pending decision proposal stale. Its base policy
+    is the built-in, global and per-provider configured lists; it does not
+    mention a fetched list.
+  - It removes a decision in a policy transaction, then delivers the
+    updated policy and restarts the instance under the transport withdrawal
+    contract, with no live policy reload. Open decision 13 asks how a value
+    that the file removes is withdrawn.
   - Its running service does not reload policy, while this plan replaces the
     list of a running teep. The transport reference says that teep has no
     live policy reload; phase 3 changes it.
-  - It replaces the `--update-config` flag with its decision workflow. The
-    Measurement allowlists item then changes.
+  - It replaces the `--update-config` and `--config-out` flags with its
+    decision workflow, and keeps the configured allowlists as base policy.
+    The Measurement allowlists item then changes.
 
 - **Fixtures.** The repository keeps one current capture per provider and
   attestation format, in `internal/integration/testdata/current/`, and
@@ -468,9 +584,9 @@ Checked on 2026-11-10. Source and date per item.
   [rolling update](../measurement_allowlists.md#rolling-updates) procedures
   become the review of a pull request to the allowlist file: add the new
   values before a rollout, and remove the old values after it. The
-  `--update-config` command, which creates a first allowlist from observed
-  values, stays a local tool; its output is a local TOML policy, not the
-  published file.
+  `--update-config` command, which adds the values observed in a
+  verification to `[providers.<name>.policy]`, stays a local tool and does
+  not write the published file.
 - **Enforcement rule.** The "Enforcement and allow_fail" section of
   [AGENTS.md](../../AGENTS.md) enforces a factor when every instance passes
   it. A factor whose values come from an allowlist stays allowed to fail
@@ -481,12 +597,14 @@ Checked on 2026-11-10. Source and date per item.
 
 ## Phases (one commit each, after the decisions)
 
-1. The allowlist file format with its section rules, the embedded file, and
+1. The allowlist file format with its section rules (`type`, the registers
+   of one factor, and Open decisions 14 and 15), the embedded file, and
    the merge order; no fetch. The Go-coded defaults move into the embedded
    file. "No list" and "empty list" become distinct. Tests cover the parsing
    rules of File format, an empty list in each evaluator, and a TOML field
    that is not set.
-2. The signing workflow, run on a test file, and the bundle verification
+2. The signing workflow, and a separate test workflow file that signs a
+   test file, and the bundle verification
    with sigstore-go and the pinned identity; unit tests with bundles
    recorded from that workflow and with changed bundles (signature,
    identity, checkpoint, inclusion proof, timestamp, SCT).
