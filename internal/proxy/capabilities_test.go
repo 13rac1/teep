@@ -23,25 +23,21 @@ type capabilities struct {
 	inapplicable attestation.InapplicableFactors
 }
 
-// wantCapabilities is what construction sets for each provider. The
-// tinfoil_v3_direct case is unreachable while the provider is disabled.
+// wantCapabilities is what construction sets for each provider.
 var wantCapabilities = map[string]capabilities{
-	"venice":           {inapplicable: attestation.DefaultInapplicableFactors()},
-	"nanogpt":          {inapplicable: attestation.DefaultInapplicableFactors()},
-	"chutes":           {inapplicable: chutesProvider.InapplicableFactors()},
-	"neardirect":       {key: provider.AuthorizationKeyNearModel, validates: true, reportRoute: provider.ReportRouteEstablished, inapplicable: attestation.DefaultInapplicableFactors()},
-	"nearcloud":        {key: provider.AuthorizationKeyNearModel, routesByKey: true, validates: true, reportRoute: provider.ReportRouteStatic, inapplicable: attestation.DefaultInapplicableFactors()},
-	"phalacloud":       {key: provider.AuthorizationKeyACIv2, aciSessions: true, inapplicable: attestation.DefaultInapplicableFactors()},
-	"tinfoil_v3_cloud": {key: provider.AuthorizationKeyEHBP, sevFromProv: true, inapplicable: tinfoil.InapplicableFactors()},
+	"venice":            {inapplicable: attestation.DefaultInapplicableFactors()},
+	"nanogpt":           {inapplicable: attestation.DefaultInapplicableFactors()},
+	"chutes":            {inapplicable: chutesProvider.InapplicableFactors()},
+	"neardirect":        {key: provider.AuthorizationKeyNearModel, validates: true, reportRoute: provider.ReportRouteEstablished, inapplicable: attestation.DefaultInapplicableFactors()},
+	"nearcloud":         {key: provider.AuthorizationKeyNearModel, routesByKey: true, validates: true, reportRoute: provider.ReportRouteStatic, inapplicable: attestation.DefaultInapplicableFactors()},
+	"phalacloud":        {key: provider.AuthorizationKeyACIv2, aciSessions: true, inapplicable: attestation.DefaultInapplicableFactors()},
+	"tinfoil_v3_cloud":  {key: provider.AuthorizationKeyEHBP, sevFromProv: true, inapplicable: tinfoil.InapplicableFactors()},
+	"tinfoil_v3_direct": {key: provider.AuthorizationKeyEHBP, sevFromProv: true, inapplicable: tinfoil.InapplicableFactors()},
 }
 
 // testKeyPolicy is the key policy that construction sets for the named
 // provider (SEE: TestConstructionSetsCapabilities).
 func testKeyPolicy(name string) keyPolicy {
-	if name == "tinfoil_v3_direct" {
-		// Disabled; its construction case sets the capabilities of tinfoil_v3_cloud.
-		name = "tinfoil_v3_cloud"
-	}
 	c := wantCapabilities[name]
 	return keyPolicy{kind: c.key, routesByModelKey: c.routesByKey}
 }
