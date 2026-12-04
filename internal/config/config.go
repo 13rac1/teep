@@ -64,6 +64,7 @@ var providerDefaultAllowFail = map[string][]string{
 	"phalacloud":        attestation.PhalaCloudDefaultAllowFail,
 	"tinfoil_v3_cloud":  attestation.TinfoilCloudDefaultAllowFail,
 	"tinfoil_v3_direct": attestation.TinfoilDirectDefaultAllowFail,
+	"trustedrouter":     attestation.TrustedRouterDefaultAllowFail,
 	"venice":            attestation.VeniceDefaultAllowFail,
 }
 
@@ -126,12 +127,13 @@ type PolicyConfig struct {
 	RTMR3Allow  []string `toml:"rtmr3_allow"`
 
 	// Gateway-specific measurement allowlists (GW-M-04).
-	GatewayMRTDAllow   []string `toml:"gateway_mrtd_allow"`
-	GatewayMRSEAMAllow []string `toml:"gateway_mrseam_allow"`
-	GatewayRTMR0Allow  []string `toml:"gateway_rtmr0_allow"`
-	GatewayRTMR1Allow  []string `toml:"gateway_rtmr1_allow"`
-	GatewayRTMR2Allow  []string `toml:"gateway_rtmr2_allow"`
-	GatewayRTMR3Allow  []string `toml:"gateway_rtmr3_allow"`
+	GatewayMRTDAllow        []string `toml:"gateway_mrtd_allow"`
+	GatewayMRSEAMAllow      []string `toml:"gateway_mrseam_allow"`
+	GatewayRTMR0Allow       []string `toml:"gateway_rtmr0_allow"`
+	GatewayRTMR1Allow       []string `toml:"gateway_rtmr1_allow"`
+	GatewayRTMR2Allow       []string `toml:"gateway_rtmr2_allow"`
+	GatewayRTMR3Allow       []string `toml:"gateway_rtmr3_allow"`
+	GatewayImageDigestAllow []string `toml:"gateway_image_digest_allow"`
 }
 
 // tomlFile mirrors the top-level structure of the optional TOML config file.
@@ -454,6 +456,10 @@ func buildGatewayMeasurementPolicy(p *PolicyConfig) (attestation.MeasurementPoli
 			return out, err
 		}
 	}
+	out.ImageDigestAllow, err = normalizeImageDigestAllowlist(p.GatewayImageDigestAllow, "policy.gateway_image_digest_allow")
+	if err != nil {
+		return out, err
+	}
 
 	return out, nil
 }
@@ -518,7 +524,8 @@ func MergedAllowFail(providerName string, format attestation.BackendFormat, cfg 
 func hasMeasurementPolicy(p attestation.MeasurementPolicy) bool {
 	return p.HasMRTDPolicy() || p.HasMRSeamPolicy() ||
 		p.HasRTMRPolicy(0) || p.HasRTMRPolicy(1) ||
-		p.HasRTMRPolicy(2) || p.HasRTMRPolicy(3)
+		p.HasRTMRPolicy(2) || p.HasRTMRPolicy(3) ||
+		p.HasImageDigestPolicy()
 }
 
 // MergedMeasurementPolicy returns a MeasurementPolicy that merges three layers:
@@ -564,7 +571,28 @@ func mergeAllowlists(base, overlay attestation.MeasurementPolicy) attestation.Me
 			base.RTMRAllow[i] = overlay.RTMRAllow[i]
 		}
 	}
+	if overlay.HasImageDigestPolicy() {
+		base.ImageDigestAllow = overlay.ImageDigestAllow
+	}
 	return base
+}
+
+func normalizeImageDigestAllowlist(values []string, field string) (map[string]struct{}, error) {
+	if values == nil {
+		return map[string]struct{}{}, nil
+	}
+	if len(values) == 0 {
+		return nil, fmt.Errorf("%s is set but empty; remove the key to disable policy, or add at least one sha256 digest", field)
+	}
+	norm := make(map[string]struct{}, len(values))
+	for _, v := range values {
+		d, err := attestation.NormalizeImageDigest(v)
+		if err != nil {
+			return nil, fmt.Errorf("%s: %w", field, err)
+		}
+		norm[d] = struct{}{}
+	}
+	return norm, nil
 }
 
 // tdxMeasurementBytes is the expected size (in bytes) of TDX measurement
@@ -655,6 +683,10 @@ func applyEnvOverrides(cfg *Config) {
 	applyAPIKeyEnv(cfg, "tinfoil_v3_cloud", "TINFOIL_API_KEY", "https://inference.tinfoil.sh", true)
 	// tinfoil_v3_direct is disabled (tinfoil.DirectDisabledMessage), so
 	// TINFOIL_API_KEY does not add it: proxy.New refuses it at startup.
+	// TrustedRouter attests only its Confidential Space gateway and has no
+	// client-to-model E2EE protocol; requests travel over SPKI-pinned TLS to
+	// the attested gateway. SEE: docs/providers/trustedrouter/trustedrouter_support.md.
+	applyAPIKeyEnv(cfg, "trustedrouter", "TRUSTEDROUTER_API_KEY", "https://api.trustedrouter.com", false)
 }
 
 // applyAPIKeyEnv sets or updates the API key for the named provider from the

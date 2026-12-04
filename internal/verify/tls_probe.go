@@ -14,7 +14,7 @@ import (
 )
 
 func nearTLSOnly(opts *Options) bool {
-	return (opts.ProviderName == "nearcloud" || opts.ProviderName == "neardirect") && !opts.Provider.E2EE
+	return (opts.ProviderName == "nearcloud" || opts.ProviderName == "neardirect" || opts.ProviderName == "trustedrouter") && !opts.Provider.E2EE
 }
 
 func tlsInferenceFromCapture(value *capture.TLSInferenceOutcome) *attestation.TLSInferenceResult {

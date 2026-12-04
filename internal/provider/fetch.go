@@ -55,6 +55,15 @@ func FetchAttestationJSON(ctx context.Context, client *http.Client, url, apiKey 
 	return body, nil
 }
 
+type peerCertSHA256Key struct{}
+
+// WithPeerCertSHA256 returns a context that directs FetchAttestationWithTLS to
+// store the hex-encoded SHA-256 of the TLS peer leaf certificate DER in dst.
+// Callers must pass a per-call destination pointer.
+func WithPeerCertSHA256(ctx context.Context, dst *string) context.Context {
+	return context.WithValue(ctx, peerCertSHA256Key{}, dst)
+}
+
 // FetchAttestationWithTLS performs FetchAttestationJSON and additionally
 // returns the hex-encoded SHA-256(SPKI) of the TLS peer leaf certificate.
 //
@@ -70,7 +79,9 @@ func FetchAttestationWithTLS(ctx context.Context, client *http.Client, url, apiK
 	if err != nil {
 		return nil, "", fmt.Errorf("build attestation request: %w", err)
 	}
-	req.Header.Set("Authorization", "Bearer "+apiKey)
+	if apiKey != "" {
+		req.Header.Set("Authorization", "Bearer "+apiKey)
+	}
 	SetUserAgent(req)
 
 	resp, err := client.Do(req)
@@ -81,6 +92,9 @@ func FetchAttestationWithTLS(ctx context.Context, client *http.Client, url, apiK
 	defer resp.Body.Close()
 
 	peerSPKIHex = tlsct.PeerSPKI(resp.TLS)
+	if dst, ok := ctx.Value(peerCertSHA256Key{}).(*string); ok && dst != nil {
+		*dst = tlsct.PeerCertSHA256(resp.TLS)
+	}
 
 	body, err = io.ReadAll(io.LimitReader(resp.Body, limit+1))
 	if err != nil {

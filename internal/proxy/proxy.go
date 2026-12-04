@@ -56,6 +56,7 @@ import (
 	"github.com/13rac1/teep/internal/provider/nearroute"
 	"github.com/13rac1/teep/internal/provider/phalacloud"
 	"github.com/13rac1/teep/internal/provider/tinfoil"
+	"github.com/13rac1/teep/internal/provider/trustedrouter"
 	"github.com/13rac1/teep/internal/provider/venice"
 	"github.com/13rac1/teep/internal/reqid"
 	"github.com/13rac1/teep/internal/tlsct"
@@ -456,6 +457,8 @@ type Server struct {
 	rekorClient        *attestation.RekorClient
 	composeSources     *attestation.ComposeSources
 	nvidiaVerifier     *attestation.NVIDIAVerifier
+	gcpCSVerifier      *attestation.GCPCSVerifier
+	trustReleaseURL    string // empty = trustedrouter.DefaultTrustReleaseURL
 	mux                *http.ServeMux
 	attestClient       *http.Client            // for attestation fetches
 	collateral         trust.HTTPSGetter       // for Intel PCS collateral fetches
@@ -529,6 +532,7 @@ func New(cfg *config.Config) (*Server, error) {
 	s.rekorClient = attestation.NewRekorClient(attestClient)
 	s.composeSources = attestation.NewComposeSources(attestClient, cfg.Offline)
 	s.nvidiaVerifier = attestation.DefaultNVIDIAVerifier()
+	s.gcpCSVerifier = attestation.DefaultGCPCSVerifier()
 	s.collateral = attestation.NewCollateralGetter(s.attestClient)
 	// Zero time.Time means "use the real wall clock": passing a zero verifyTime
 	// makes tdxTimeSet return nil, so go-tdx-guest uses its default TimeSet
@@ -973,8 +977,32 @@ func fromConfig(
 			provider.ValidateTinfoilEntry,
 		)
 
+	case "trustedrouter":
+		p.Inapplicable = trustedrouter.InapplicableFactors()
+		if cp.E2EE {
+			return nil, errors.New("trustedrouter does not support E2EE; set e2ee = false")
+		}
+		if _, err := tlsct.HTTPSOriginAuthority(cp.BaseURL); err != nil {
+			return nil, fmt.Errorf("trustedrouter base_url: %w", err)
+		}
+		p.ChatPath = "/v1/chat/completions"
+		p.ResponsesPath = "/v1/responses"
+		p.EmbeddingsPath = "/v1/embeddings"
+		p.RerankPath = "/v1/rerank"
+		p.UsesTLSBinding = true
+		p.Attester = trustedrouter.NewAttester(cp.BaseURL, cp.APIKey, offline)
+		p.Preparer = trustedrouter.NewPreparer(cp.APIKey)
+		p.ReportDataVerifier = trustedrouter.NewReportDataVerifier()
+		p.SupplyChainPolicy = trustedrouter.SupplyChainPolicy()
+		route, err := provider.NewResolvedRoute(cp.BaseURL, "")
+		if err != nil {
+			return nil, err
+		}
+		p.StaticRoute = route
+		p.ModelLister = trustedrouter.NewModelLister(cp.BaseURL, cp.APIKey, config.NewAttestationClient(offline))
+
 	default:
-		return nil, fmt.Errorf("unknown provider %q (supported: venice, neardirect, nearcloud, nanogpt, phalacloud, chutes, tinfoil_v3_cloud, tinfoil_v3_direct (disabled))", cp.Name)
+		return nil, fmt.Errorf("unknown provider %q (supported: venice, neardirect, nearcloud, nanogpt, phalacloud, chutes, tinfoil_v3_cloud, tinfoil_v3_direct (disabled), trustedrouter)", cp.Name)
 	}
 
 	// Every provider sets a real SupplyChainPolicy or the
@@ -1110,9 +1138,10 @@ func (s *Server) verifyAttestation(ctx context.Context, prov *provider.Provider,
 	gw := shared.gateway.Get(raw, func() attestation.GatewayResults {
 		var g attestation.GatewayResults
 		g.TDX, g.Compose, g.PoC = s.verifyGatewayTDX(ctx, raw, nonce, prov)
+		g.GCPCS = s.verifyGatewayGCPCS(ctx, raw, nonce, prov)
 		return g
 	})
-	gatewayTDXResult, gatewayComposeResult, gatewayPoCResult := gw.TDX, gw.Compose, gw.PoC
+	gatewayTDXResult, gatewayComposeResult, gatewayPoCResult, gatewayGCPCSResult := gw.TDX, gw.Compose, gw.PoC, gw.GCPCS
 	nvidiaResult, nvidiaDur := verifyNVIDIA(ctx, raw, nonce, prov.Name)
 	nrasResult, nrasDur := s.verifyNVIDIAOnline(ctx, raw, nonce, prov.Name)
 	pocResult, pocDur := s.verifyPoC(ctx, raw, prov.Name)
@@ -1151,6 +1180,7 @@ func (s *Server) verifyAttestation(ctx context.Context, prov *provider.Provider,
 		SEV:                    sevResult,
 		GatewaySEV:             gatewaySEVResult,
 		GatewayTDX:             gatewayTDXResult,
+		GatewayGCPCS:           gatewayGCPCSResult,
 		GatewayCompose:         gatewayComposeResult,
 		GatewayPoC:             gatewayPoCResult,
 		GatewayNonceHex:        raw.GatewayNonceHex,
@@ -1309,6 +1339,30 @@ func (s *Server) verifyGatewayTDX(
 	}
 	slog.DebugContext(ctx, "gateway TDX verification complete", "provider", prov.Name)
 	return tdx, compose, poc
+}
+
+// verifyGatewayGCPCS verifies a Google Cloud Confidential Space OIDC JWT for
+// providers that attest a Confidential Space gateway (trustedrouter).
+//
+// SYNC: verify.verifyGatewayGCPCS does the same for teep verify.
+func (s *Server) verifyGatewayGCPCS(
+	ctx context.Context,
+	raw *attestation.RawAttestation,
+	nonce attestation.Nonce,
+	prov *provider.Provider,
+) *attestation.GCPCSVerifyResult {
+	if raw.GatewayCSJWT == "" {
+		return nil
+	}
+	v := s.gcpCSVerifier
+	if v == nil {
+		v = attestation.DefaultGCPCSVerifier()
+	}
+	policy := trustedrouter.BuildPolicy(ctx, s.attestClient, s.trustReleaseURL, prov.GatewayMeasurementPolicy, s.cfg.Offline)
+	slog.DebugContext(ctx, "gateway Confidential Space verification starting", "provider", prov.Name)
+	res := v.Verify(ctx, raw.GatewayCSJWT, nonce, raw.GatewayCSCertSHA256, policy, s.cfg.Offline, s.attestClient, time.Time{})
+	slog.DebugContext(ctx, "gateway Confidential Space verification complete", "provider", prov.Name, "online_verified", res.OnlineVerified)
+	return res
 }
 
 // verifyNVIDIA runs offline NVIDIA payload or GPU direct verification.

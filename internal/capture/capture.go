@@ -41,7 +41,11 @@ type RecordedEntry struct {
 	// PeerSPKIDER is the raw SubjectPublicKeyInfo DER bytes of the TLS peer
 	// leaf certificate. Captured so the replay transport can reconstruct
 	// resp.TLS for TLS-channel-binding verification (e.g. tinfoil).
-	PeerSPKIDER []byte        `json:"peer_spki_der_base64,omitempty"`
+	PeerSPKIDER []byte `json:"peer_spki_der_base64,omitempty"`
+	// PeerCertDER is the raw DER bytes of the TLS peer leaf certificate.
+	// Captured so the replay transport can reconstruct resp.TLS for providers
+	// that bind the full leaf certificate SHA-256 (e.g. trustedrouter).
+	PeerCertDER []byte        `json:"peer_cert_der_base64,omitempty"`
 	Headers     http.Header   `json:"headers"`
 	ReqBody     []byte        `json:"req_body_base64,omitempty"`
 	Body        []byte        `json:"-"`
@@ -161,6 +165,7 @@ func (t *RecordingTransport) Snapshot() []RecordedEntry {
 		entry := t.entries[i]
 		entry.Headers = entry.Headers.Clone()
 		entry.PeerSPKIDER = bytes.Clone(entry.PeerSPKIDER)
+		entry.PeerCertDER = bytes.Clone(entry.PeerCertDER)
 		entry.ReqBody = bytes.Clone(entry.ReqBody)
 		entry.Body = bytes.Clone(entry.Body)
 		entries[i] = entry
@@ -237,6 +242,7 @@ func (t *RecordingTransport) RoundTrip(req *http.Request) (*http.Response, error
 		entry.TLSCipher = tls.CipherSuiteName(resp.TLS.CipherSuite)
 		if len(resp.TLS.PeerCertificates) > 0 {
 			entry.PeerSPKIDER = resp.TLS.PeerCertificates[0].RawSubjectPublicKeyInfo
+			entry.PeerCertDER = resp.TLS.PeerCertificates[0].Raw
 		}
 	}
 
@@ -339,15 +345,19 @@ func (t *replayTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 			resp.ContentLength = -1
 		}
 		// Reconstruct resp.TLS so TLS-channel-binding verification (e.g.
-		// tinfoil's peer SPKI check) works under replay. We synthesize a
-		// minimal tls.ConnectionState carrying a certificate whose
-		// RawSubjectPublicKeyInfo matches the captured peer SPKI DER.
-		if len(e.PeerSPKIDER) > 0 {
+		// tinfoil's peer SPKI check or trustedrouter's leaf cert SHA-256
+		// check) works under replay. We synthesize a minimal tls.ConnectionState
+		// carrying a certificate whose RawSubjectPublicKeyInfo and Raw DER
+		// match the captured peer certificate.
+		if len(e.PeerSPKIDER) > 0 || len(e.PeerCertDER) > 0 {
 			resp.TLS = &tls.ConnectionState{
 				Version:           tls.VersionTLS13,
 				HandshakeComplete: true,
 				PeerCertificates: []*x509.Certificate{
-					{RawSubjectPublicKeyInfo: e.PeerSPKIDER},
+					{
+						Raw:                     e.PeerCertDER,
+						RawSubjectPublicKeyInfo: e.PeerSPKIDER,
+					},
 				},
 			}
 		}
@@ -396,6 +406,7 @@ func Save(dir string, m *Manifest, reportText string, entries []RecordedEntry) (
 			TLSVersion:  e.TLSVersion,
 			TLSCipher:   e.TLSCipher,
 			PeerSPKIDER: base64Encode(e.PeerSPKIDER),
+			PeerCertDER: base64Encode(e.PeerCertDER),
 			Headers:     e.Headers,
 			ReqBody:     base64Encode(e.ReqBody),
 			Error:       e.Err,
@@ -426,6 +437,7 @@ type entryMeta struct {
 	TLSVersion  string      `json:"tls_version,omitempty"`
 	TLSCipher   string      `json:"tls_cipher,omitempty"`
 	PeerSPKIDER string      `json:"peer_spki_der_base64,omitempty"`
+	PeerCertDER string      `json:"peer_cert_der_base64,omitempty"`
 	Headers     http.Header `json:"headers"`
 	ReqBody     string      `json:"req_body_base64,omitempty"`
 	Error       string      `json:"error,omitempty"`
@@ -514,6 +526,14 @@ func Load(dir string) (Manifest, []RecordedEntry, error) {
 			}
 		}
 
+		var peerCertDER []byte
+		if meta.PeerCertDER != "" {
+			peerCertDER, err = base64.StdEncoding.DecodeString(meta.PeerCertDER)
+			if err != nil {
+				return Manifest{}, nil, fmt.Errorf("decode peer_cert_der in %s: %w", jf, err)
+			}
+		}
+
 		entries = append(entries, RecordedEntry{
 			Method:      meta.Method,
 			URL:         meta.URL,
@@ -522,6 +542,7 @@ func Load(dir string) (Manifest, []RecordedEntry, error) {
 			TLSVersion:  meta.TLSVersion,
 			TLSCipher:   meta.TLSCipher,
 			PeerSPKIDER: peerSPKIDER,
+			PeerCertDER: peerCertDER,
 			Headers:     meta.Headers,
 			ReqBody:     reqBody,
 			Err:         meta.Error,

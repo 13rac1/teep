@@ -20,6 +20,7 @@ import (
 	"github.com/13rac1/teep/internal/provider/neardirect"
 	"github.com/13rac1/teep/internal/provider/phalacloud"
 	"github.com/13rac1/teep/internal/provider/tinfoil"
+	"github.com/13rac1/teep/internal/provider/trustedrouter"
 	"github.com/13rac1/teep/internal/tlsct"
 )
 
@@ -39,6 +40,8 @@ func standaloneAttesterForRoute(ctx context.Context, opts *Options, attester pro
 				// The base URL host serves the canonical report and the
 				// inference requests; the keyset lists its TLS key.
 				origin, repo = opts.Provider.BaseURL, ""
+			case "trustedrouter":
+				origin, repo = opts.Provider.BaseURL, ""
 			}
 			*route, err = provider.NewResolvedRoute(origin, repo)
 		}
@@ -54,7 +57,7 @@ func standaloneAttesterForRoute(ctx context.Context, opts *Options, attester pro
 	if scoped, ok := attester.(provider.RouteAttester); ok {
 		return provider.AttesterForRoute(scoped, *route)
 	}
-	if opts.ProviderName != "tinfoil_v3_cloud" && opts.ProviderName != "nearcloud" && opts.ProviderName != "phalacloud" {
+	if opts.ProviderName != "tinfoil_v3_cloud" && opts.ProviderName != "nearcloud" && opts.ProviderName != "phalacloud" && opts.ProviderName != "trustedrouter" {
 		return nil, errors.New("dynamic provider has no route attester")
 	}
 	return attester, nil
@@ -241,6 +244,8 @@ func testStandaloneInference(ctx context.Context, opts *Options, route provider.
 		prov.Encryptor, prov.Preparer = tinfoil.NewE2EE(), tinfoil.NewPreparer(opts.Provider.APIKey)
 	case "phalacloud":
 		prov.Encryptor, prov.Preparer = aci.NewE2EE(), phalacloud.NewPreparer(opts.Provider.APIKey)
+	case "trustedrouter":
+		prov.Preparer = trustedrouter.NewPreparer(opts.Provider.APIKey)
 	default:
 		return nil, false, errors.New("unsupported TLS-binding inference provider")
 	}
@@ -354,6 +359,15 @@ func validateStandaloneAuthorization(opts *Options, result *verificationOutcome)
 	if result.report == nil || result.raw == nil {
 		return errors.New("standalone verification has no attestation result")
 	}
+	if opts.ProviderName == "trustedrouter" {
+		if opts.Provider.E2EE {
+			return errors.New("trustedrouter does not support E2EE; set e2ee = false")
+		}
+		if !reportFactorPassed(result.report, attestation.FactorGWReportData) {
+			return errors.New("attestation does not authenticate the gateway TLS certificate")
+		}
+		return nil
+	}
 	if (!nearTLSOnly(opts) || opts.ProviderName == "nearcloud") && !result.report.ReportDataBindingPassed() {
 		return errors.New("attestation does not authenticate the model key")
 	}
@@ -363,6 +377,18 @@ func validateStandaloneAuthorization(opts *Options, result *verificationOutcome)
 		return err
 	}
 	return nil
+}
+
+func reportFactorPassed(report *attestation.VerificationReport, name string) bool {
+	if report == nil {
+		return false
+	}
+	for _, f := range report.Factors {
+		if f.Name == name {
+			return f.Status == attestation.Pass
+		}
+	}
+	return false
 }
 
 func admitStandaloneAuthorization(opts *Options, result *verificationOutcome) bool {

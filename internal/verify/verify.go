@@ -40,6 +40,8 @@ type Options struct {
 	CapturedTLSInference     *attestation.TLSInferenceResult
 	CapturedE2EE             *attestation.E2EETestResult // nil = run live test
 	NVIDIAVerifier           *attestation.NVIDIAVerifier // nil = use default
+	GCPCSVerifier            *attestation.GCPCSVerifier  // nil = use default
+	TrustReleaseURL          string                      // empty = provider default release manifest URL
 	// VerificationTime is the time used for cryptographic validity checks
 	// during replay. Zero means use the verifier's live wall clock. It must
 	// not affect context deadlines, HTTP timeouts, cache TTLs, or timing logs.
@@ -274,14 +276,20 @@ func (ev *evidenceVerifier) report(ctx context.Context, raw *attestation.RawAtte
 		}
 	}
 
-	// Gateway verification for providers that populate GatewayIntelQuote.
+	mDefaults, gwDefaults := defaults.MeasurementDefaults(ev.opts.ProviderName)
+	mergedPolicy := config.MergedMeasurementPolicy(ev.opts.ProviderName, ev.opts.Config, mDefaults)
+	mergedGWPolicy := config.MergedGatewayMeasurementPolicy(ev.opts.ProviderName, ev.opts.Config, gwDefaults)
+
+	// Gateway verification for providers that populate GatewayIntelQuote or GatewayCSJWT.
 	gw := ev.gateway.Get(raw, func() attestation.GatewayResults {
 		var g attestation.GatewayResults
 		g.TDX, g.Compose, g.PoC = verifyGatewayTDX(ctx, raw, ev.nonce, ev.client, ev.opts.Offline, ev.tdx,
 			newGatewayReportDataVerifier(ev.opts.ProviderName), ev.opts.VerificationTime)
+		g.GCPCS = verifyGatewayGCPCS(ctx, raw, ev.nonce, ev.client, ev.opts.Offline, ev.opts.GCPCSVerifier,
+			ev.opts.TrustReleaseURL, mergedGWPolicy, ev.opts.VerificationTime)
 		return g
 	})
-	gatewayTDX, gatewayCompose, gatewayPoCResult := gw.TDX, gw.Compose, gw.PoC
+	gatewayTDX, gatewayCompose, gatewayPoCResult, gatewayGCPCS := gw.TDX, gw.Compose, gw.PoC, gw.GCPCS
 	var gatewayCD attestation.ComposeDigests
 	if gatewayCompose != nil && gatewayCompose.Err == nil {
 		gatewayCD = attestation.ExtractComposeDigests(raw.GatewayAppCompose)
@@ -300,10 +308,6 @@ func (ev *evidenceVerifier) report(ctx context.Context, raw *attestation.RawAtte
 	sigstoreResults, rekorResults := checkSigstore(ctx, allDigests, digestToRepo, scPolicy, ev.client, ev.opts.Offline, ev.supplyChain)
 
 	e2eeResult := e2eeProbe()
-
-	mDefaults, gwDefaults := defaults.MeasurementDefaults(ev.opts.ProviderName)
-	mergedPolicy := config.MergedMeasurementPolicy(ev.opts.ProviderName, ev.opts.Config, mDefaults)
-	mergedGWPolicy := config.MergedGatewayMeasurementPolicy(ev.opts.ProviderName, ev.opts.Config, gwDefaults)
 
 	scSEV := attestation.SupplyChainSEVResult(sevResult, gatewaySEVResult)
 	tinfoilSC := verifyTinfoilSupplyChain(ctx, raw, tdxResult, scSEV, ev.opts.ProviderName, ev.opts.ModelName, mergedPolicy, ev.opts.Offline, ev.client, sigstoreVerifierFor(ev.opts))
@@ -332,6 +336,7 @@ func (ev *evidenceVerifier) report(ctx context.Context, raw *attestation.RawAtte
 		Rekor:                  rekorResults,
 		GatewayTDX:             gatewayTDX,
 		GatewaySEV:             gatewaySEVResult,
+		GatewayGCPCS:           gatewayGCPCS,
 		GatewayPoC:             gatewayPoCResult,
 		GatewayNonceHex:        raw.GatewayNonceHex,
 		GatewayNonce:           ev.nonce,
@@ -377,6 +382,10 @@ type ReplayResult struct {
 // and a result with the error text. The result is nil when the verification
 // did not start.
 func Replay(ctx context.Context, captureDir string, cfgLoader CfgLoader) (*ReplayResult, error) {
+	return replayWithOptions(ctx, captureDir, cfgLoader, nil, "")
+}
+
+func replayWithOptions(ctx context.Context, captureDir string, cfgLoader CfgLoader, gcpCSVerifier *attestation.GCPCSVerifier, trustReleaseURL string) (*ReplayResult, error) {
 	manifest, entries, err := capture.Load(captureDir)
 	if err != nil {
 		return nil, fmt.Errorf("load capture: %w", err)
@@ -426,6 +435,8 @@ func Replay(ctx context.Context, captureDir string, cfgLoader CfgLoader) (*Repla
 		Nonce:                nonce,
 		CapturedTLSInference: tlsInferenceFromCapture(manifest.TLSInference),
 		CapturedE2EE:         capturedE2EE,
+		GCPCSVerifier:        gcpCSVerifier,
+		TrustReleaseURL:      trustReleaseURL,
 		VerificationTime:     result.VerificationTime,
 	})
 	if err != nil {
@@ -513,7 +524,7 @@ func saveCapture(
 	cfgLoader := func(_ string) (*config.Config, *config.Provider, error) {
 		return opts.Config, opts.Provider, nil
 	}
-	if err := verifyCapture(ctx, subdir, reportText, cfgLoader); err != nil {
+	if err := verifyCapture(ctx, subdir, reportText, cfgLoader, opts.GCPCSVerifier, opts.TrustReleaseURL); err != nil {
 		return fmt.Errorf("capture self-check: %w", err)
 	}
 	return nil
@@ -521,8 +532,8 @@ func saveCapture(
 
 // verifyCapture loads a just-saved capture and re-verifies it to confirm the
 // capture round-trips cleanly.
-func verifyCapture(ctx context.Context, captureDir, originalReport string, cfgLoader CfgLoader) error {
-	result, err := Replay(ctx, captureDir, cfgLoader)
+func verifyCapture(ctx context.Context, captureDir, originalReport string, cfgLoader CfgLoader, gcpCSVerifier *attestation.GCPCSVerifier, trustReleaseURL string) error {
+	result, err := replayWithOptions(ctx, captureDir, cfgLoader, gcpCSVerifier.Clone(), trustReleaseURL)
 	if err != nil {
 		return fmt.Errorf("verify capture: %w", err)
 	}
@@ -639,6 +650,11 @@ var metadataDisplayOrder = []struct {
 	{"candidates", "Candidates"},
 	{"instances", "Instances"},
 	{"event_log", "Event log"},
+	{"gateway_hardware", "Gateway HW"},
+	{"gateway_image_digest", "Gateway image"},
+	{"gateway_image_ref", "Gateway ref"},
+	{"gateway_instance", "Gateway host"},
+	{"gateway_zone", "Gateway zone"},
 	{"gateway_downstream_tls", "Gateway downstream TLS"},
 	// Self-check metadata
 	{"version", "Version"},
@@ -662,6 +678,9 @@ func writeMetadataBlock(b *strings.Builder, meta map[string]string) {
 		// Truncate long hex hashes for display.
 		if (entry.key == "compose_hash" || entry.key == "os_image" || entry.key == "device" || entry.key == "ppid" || entry.key == "commit" || entry.key == "vcs_revision") && len(val) > 16 {
 			val = val[:16] + "..."
+		}
+		if entry.key == "gateway_image_digest" && len(val) > 23 {
+			val = val[:23] + "..."
 		}
 		fmt.Fprintf(b, "  %-14s %s\n", entry.label+":", val)
 	}

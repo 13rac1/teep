@@ -724,12 +724,14 @@ var tierRegistry = []tierInfo{
 		Label:  "Tier 4: Gateway Attestation",
 		Description: "Applies to providers that route requests through an " +
 			"attested gateway: nearcloud (cloud-api.near.ai, Intel TDX), " +
-			"tinfoil_v3_cloud (inference.tinfoil.sh, AMD SEV-SNP), and Venice " +
-			"ACI/1 models (private-ai-gateway, Intel TDX). Verifies the " +
-			"gateway itself with its own quote, certificate chain, measurement " +
-			"and REPORTDATA binding. For tinfoil_v3_cloud and Venice ACI/1 " +
-			"this tier carries all the CPU evidence there is: the gateway is " +
-			"attested, the machine serving inference behind it exposes none.",
+			"tinfoil_v3_cloud (inference.tinfoil.sh, AMD SEV-SNP), Venice " +
+			"ACI/1 models (private-ai-gateway, Intel TDX), and trustedrouter " +
+			"(api.trustedrouter.com, Google Confidential Space OIDC JWT). Verifies " +
+			"the gateway itself with its own attestation evidence, signing root, " +
+			"measurement, and channel binding. For tinfoil_v3_cloud, Venice ACI/1, " +
+			"and trustedrouter this tier carries all the CPU evidence there is: " +
+			"the gateway is attested, the machine serving inference behind it " +
+			"exposes none.",
 	},
 }
 
@@ -754,6 +756,8 @@ func runHelp(args []string) {
 		printServeHelp()
 	case "verify":
 		printVerifyHelp()
+	case "verify-staple":
+		fmt.Println(stapleUsage)
 	case "tiers":
 		printTiersHelp()
 	case "factors":
@@ -779,6 +783,7 @@ func printOverview() {
 Usage:
   teep serve      [flags]                          Start the HTTP proxy server.
   teep verify     PROVIDER --model MODEL [flags]   Fetch and print attestation report.
+  teep verify-staple [flags]                      Check a recorded TR exchange and its provider evidence.
   teep self-check                                  Verify this binary's build provenance.
   teep version                                     Print version information.
   teep help       [topic]                          Show detailed help for a topic.
@@ -802,8 +807,9 @@ Environment variables:
   NEARAI_API_KEY     NEAR AI API key (used by neardirect and nearcloud providers).
   NANOGPT_API_KEY    NanoGPT API key.
   PHALA_API_KEY      Phala Cloud API key.
-  CHUTES_API_KEY     Chutes API key.
-  TINFOIL_API_KEY    Tinfoil API key (used by tinfoil_v3_cloud).
+  CHUTES_API_KEY         Chutes API key.
+  TINFOIL_API_KEY        Tinfoil API key (used by tinfoil_v3_cloud).
+  TRUSTEDROUTER_API_KEY  TrustedRouter API key.
 `)
 }
 
@@ -818,8 +824,8 @@ The proxy activates every provider whose API key is configured (via TOML or
 environment variable). Supported providers: venice, neardirect, nearcloud,
 nanogpt, phalacloud, chutes, tinfoil_v3_cloud, tinfoil_v3_direct (disabled:
 Tinfoil's enclave hosts do not answer attestation requests, observed
-2026-11-12; use tinfoil_v3_cloud). All active providers are served
-simultaneously from a single proxy instance.
+2026-11-12; use tinfoil_v3_cloud), trustedrouter. All active providers are
+served simultaneously from a single proxy instance.
 
 Clients send requests to http://127.0.0.1:8337/v1/chat/completions (or the
 address set by TEEP_LISTEN_ADDR) using the same format as the OpenAI API.
@@ -867,7 +873,7 @@ Usage:
 
 PROVIDER:
   venice, neardirect, nearcloud, nanogpt, phalacloud, chutes,
-  tinfoil_v3_cloud, tinfoil_v3_direct (disabled)
+  tinfoil_v3_cloud, tinfoil_v3_direct (disabled), trustedrouter
 
 Connects to the specified provider's attestation endpoint, fetches the TEE
 attestation for the given model, and runs all verification factors. The

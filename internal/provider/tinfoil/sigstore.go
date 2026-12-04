@@ -131,6 +131,16 @@ func (sv *SigstoreVerifier) FetchAndVerify(ctx context.Context, repo string) (pr
 	return sv.fetchAndVerifyAttestation(ctx, repo, digest)
 }
 
+// VerifyRouterBundle verifies the actual stapled bundle, not a fresh document
+// downloaded from the router or from GitHub. The signer is fixed by teep.
+func (sv *SigstoreVerifier) VerifyRouterBundle(ctx context.Context, digest string, raw []byte) (predicate []byte, kind string, err error) {
+	if _, err := validateTinfoilHash(digest); err != nil {
+		return nil, "", err
+	}
+	predicate, kind, _, err = sv.verifyBundle(ctx, RouterRepo, digest, raw)
+	return predicate, kind, err
+}
+
 func (sv *SigstoreVerifier) fetchLatestTag(ctx context.Context, repo string) (string, error) {
 	url := githubProxyURL("/repos/%s/releases/latest", repo)
 	body, err := sv.fetchBounded(ctx, url, maxReleaseResponseSize)
@@ -186,9 +196,12 @@ func (sv *SigstoreVerifier) fetchAndVerifyAttestation(ctx context.Context, repo,
 		return nil, "", SignerIdentity{}, fmt.Errorf("no attestations found for sha256:%s", digest)
 	}
 
-	// Parse the DSSE bundle from raw JSON bytes.
+	return sv.verifyBundle(ctx, repo, digest, resp.Attestations[0].Bundle)
+}
+
+func (sv *SigstoreVerifier) verifyBundle(ctx context.Context, repo, digest string, raw []byte) (predicateBytes []byte, predicateType string, signer SignerIdentity, err error) {
 	var b bundle.Bundle
-	if err := b.UnmarshalJSON(resp.Attestations[0].Bundle); err != nil {
+	if err := b.UnmarshalJSON(raw); err != nil {
 		return nil, "", SignerIdentity{}, fmt.Errorf("parse DSSE bundle: %w", err)
 	}
 

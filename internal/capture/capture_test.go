@@ -941,3 +941,59 @@ func TestReplayTransport_GetQueryMismatch(t *testing.T) {
 type roundTripFunc func(*http.Request) (*http.Response, error)
 
 func (f roundTripFunc) RoundTrip(req *http.Request) (*http.Response, error) { return f(req) }
+
+func TestPeerCertDERSaveLoadReplay(t *testing.T) {
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/cbor")
+		_, _ = w.Write([]byte("jwt-payload"))
+	}))
+	defer srv.Close()
+
+	rec := WrapRecording(srv.Client().Transport)
+	client := &http.Client{Transport: rec}
+	req, err := http.NewRequest(http.MethodGet, srv.URL+"/attestation?nonce=abc", http.NoBody)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		t.Fatalf("live GET: %v", err)
+	}
+	_, _ = io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if resp.TLS == nil || len(resp.TLS.PeerCertificates) == 0 {
+		t.Fatal("expected TLS peer certificate on live response")
+	}
+	wantCertDER := resp.TLS.PeerCertificates[0].Raw
+	wantSPKIDER := resp.TLS.PeerCertificates[0].RawSubjectPublicKeyInfo
+
+	dir := t.TempDir()
+	m := &Manifest{Provider: "trustedrouter", CapturedAt: time.Now().UTC()}
+	savedDir, err := Save(dir, m, "report", rec.Snapshot())
+	if err != nil {
+		t.Fatalf("Save: %v", err)
+	}
+	_, loaded, err := Load(savedDir)
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if len(loaded) != 1 || !bytes.Equal(loaded[0].PeerCertDER, wantCertDER) {
+		t.Fatalf("loaded PeerCertDER mismatch: got %d bytes, want %d", len(loaded[0].PeerCertDER), len(wantCertDER))
+	}
+
+	replay := NewReplayTransport(loaded)
+	rResp, err := replay.RoundTrip(req)
+	if err != nil {
+		t.Fatalf("replay RoundTrip: %v", err)
+	}
+	rResp.Body.Close()
+	if rResp.TLS == nil || len(rResp.TLS.PeerCertificates) == 0 {
+		t.Fatal("expected reconstructed TLS peer certificate on replay")
+	}
+	if !bytes.Equal(rResp.TLS.PeerCertificates[0].Raw, wantCertDER) {
+		t.Fatal("replayed PeerCertificates[0].Raw does not match live cert DER")
+	}
+	if !bytes.Equal(rResp.TLS.PeerCertificates[0].RawSubjectPublicKeyInfo, wantSPKIDER) {
+		t.Fatal("replayed PeerCertificates[0].RawSubjectPublicKeyInfo does not match live SPKI DER")
+	}
+}

@@ -91,11 +91,12 @@ func (a resolvedAttester) FetchAttestation(ctx context.Context, model string, no
 	return a.attester.FetchAttestationForRoute(ctx, a.route, model, nonce)
 }
 
-// EvidenceScope identifies the independently verified boot. Tinfoil cloud
-// authenticates one model-independent router; its backend models are not attested.
-// Other providers retain model-specific evidence scopes.
+// EvidenceScope identifies the independently verified boot. Tinfoil cloud and
+// TrustedRouter authenticate one model-independent gateway; their backend
+// models are not attested. Other providers retain model-specific evidence
+// scopes.
 func (k AuthorizationKey) EvidenceScope() AuthorizationKey {
-	if k.provider == "tinfoil_v3_cloud" {
+	if k.provider == "tinfoil_v3_cloud" || k.provider == "trustedrouter" {
 		k.model = ""
 	}
 	return k

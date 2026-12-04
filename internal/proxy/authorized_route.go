@@ -26,6 +26,9 @@ func (s *Server) Close() {
 	if s.attestClient != nil {
 		s.attestClient.CloseIdleConnections()
 	}
+	if s.gcpCSVerifier != nil {
+		s.gcpCSVerifier.Shutdown()
+	}
 	for _, prov := range s.providers {
 		for _, owner := range []any{prov.Attester, prov.ModelLister, prov.E2EEMaterialFetcher} {
 			if stopper, ok := owner.(interface{ StopResolution() }); ok {

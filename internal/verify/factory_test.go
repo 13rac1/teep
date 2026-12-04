@@ -16,6 +16,7 @@ import (
 	"github.com/13rac1/teep/internal/provider/neardirect"
 	"github.com/13rac1/teep/internal/provider/phalacloud"
 	"github.com/13rac1/teep/internal/provider/tinfoil"
+	"github.com/13rac1/teep/internal/provider/trustedrouter"
 	"github.com/13rac1/teep/internal/provider/venice"
 )
 
@@ -100,6 +101,16 @@ func TestNewAttester(t *testing.T) {
 		}
 	})
 
+	t.Run("trustedrouter", func(t *testing.T) {
+		a, err := newAttester("trustedrouter", cp, false)
+		if err != nil {
+			t.Fatalf("newAttester(trustedrouter): %v", err)
+		}
+		if _, ok := a.(*trustedrouter.Attester); !ok {
+			t.Errorf("newAttester(trustedrouter) returned %T, want *trustedrouter.Attester", a)
+		}
+	})
+
 	t.Run("unknown", func(t *testing.T) {
 		_, err := newAttester("bogus", cp, false)
 		t.Logf("newAttester(bogus) error: %v", err)
@@ -125,6 +136,7 @@ func TestNewReportDataVerifier(t *testing.T) {
 		{"chutes", false},
 		{"tinfoil_v3_cloud", false},
 		{"tinfoil_v3_direct", false},
+		{"trustedrouter", false},
 		{"unknown", true},
 	}
 	for _, tc := range tests {
@@ -177,6 +189,7 @@ func TestSupplyChainPolicy(t *testing.T) {
 		{provider: "chutes", wantSentinel: true},
 		{provider: "tinfoil_v3_cloud"},
 		{provider: "tinfoil_v3_direct"},
+		{provider: "trustedrouter", wantSentinel: true},
 		{provider: "unknown", wantErr: true},
 	}
 	for _, tc := range tests {
@@ -236,6 +249,7 @@ func TestE2EEEnabledByDefault(t *testing.T) {
 		{"tinfoil_v3_direct", true},
 		{"nanogpt", true},
 		{"phalacloud", true},
+		{"trustedrouter", false},
 		{"unknown", false},
 	}
 	for _, tc := range tests {
@@ -257,6 +271,7 @@ func TestChatPathForProvider(t *testing.T) {
 		{"chutes", "/v1/chat/completions"},
 		{"tinfoil_v3_cloud", "/v1/chat/completions"},
 		{"tinfoil_v3_direct", "/v1/chat/completions"},
+		{"trustedrouter", "/v1/chat/completions"},
 		{"unknown", ""},
 	}
 	for _, tc := range tests {
@@ -275,6 +290,7 @@ func TestInapplicableFactors(t *testing.T) {
 		{"tinfoil_v3_cloud", "compose_binding"},
 		{"tinfoil_v3_direct", "event_log_integrity"},
 		{"chutes", "compose_binding"},
+		{"trustedrouter", "compose_binding"},
 	}
 	for _, tc := range tests {
 		t.Run(tc.provider, func(t *testing.T) {
