@@ -118,7 +118,7 @@ func main() {
 	envVars := readProviderEnvVars()
 
 	checkMakefile(&r, provNames)
-	checkProxyWiring(&r, provNames)
+	checkProviderConstruction(&r, provNames)
 	checkCLIMain(&r, provNames)
 	checkHelpText(&r, provNames, envVars)
 
@@ -1040,9 +1040,9 @@ func checkMakefile(r *result, providers []string) {
 	fmt.Println()
 }
 
-func checkProxyWiring(r *result, providers []string) {
-	fmt.Println("  internal/proxy/proxy.go")
-	path := "internal/proxy/proxy.go"
+func checkProviderConstruction(r *result, providers []string) {
+	fmt.Println("  internal/provider/registry/registry.go")
+	path := "internal/provider/registry/registry.go"
 	fset := token.NewFileSet()
 	f, err := parser.ParseFile(fset, path, nil, 0)
 	if err != nil {
@@ -1050,9 +1050,9 @@ func checkProxyWiring(r *result, providers []string) {
 		return
 	}
 
-	fd := findFunc(f, "fromConfig")
+	fd := findFunc(f, "New")
 	if fd == nil {
-		r.failf("fromConfig function not found in %s", path)
+		r.failf("New function not found in %s", path)
 		return
 	}
 
@@ -1396,7 +1396,7 @@ func collectSwitchCases(body *ast.BlockStmt) map[string]bool {
 	return cases
 }
 
-// checkFromConfigDefaultError finds the default case in fromConfig's switch and
+// checkFromConfigDefaultError finds the default case in registry.New's switch and
 // verifies its fmt.Errorf format string mentions every provider name.
 func checkFromConfigDefaultError(r *result, fd *ast.FuncDecl, providers []string) {
 	var defaultClause *ast.CaseClause
@@ -1411,7 +1411,7 @@ func checkFromConfigDefaultError(r *result, fd *ast.FuncDecl, providers []string
 		return true
 	})
 	if defaultClause == nil {
-		r.failf("fromConfig switch has no default case")
+		r.failf("registry.New switch has no default case")
 		return
 	}
 
@@ -1438,7 +1438,7 @@ func checkFromConfigDefaultError(r *result, fd *ast.FuncDecl, providers []string
 		return true
 	})
 	if fmtStr == "" {
-		r.failf("fromConfig default case has no fmt.Errorf with string literal")
+		r.failf("registry.New default case has no fmt.Errorf with string literal")
 		return
 	}
 
@@ -1455,15 +1455,15 @@ func checkFromConfigDefaultError(r *result, fd *ast.FuncDecl, providers []string
 			}
 		}
 		if found {
-			r.passf("fromConfig default error mentions %q", prov)
+			r.passf("registry.New default error mentions %q", prov)
 		} else {
-			r.failf("fromConfig default error missing %q (update the error message)", prov)
+			r.failf("registry.New default error missing %q (update the error message)", prov)
 		}
 	}
 }
 
 // checkFromConfigFieldAssignment verifies that each provider's case clause in
-// fromConfig assigns p.{field}.
+// registry.New assigns p.{field}.
 func checkFromConfigFieldAssignment(r *result, fd *ast.FuncDecl, providers []string, field string) {
 	// Build a map of provider name → whether p.{field} is assigned.
 	assigned := make(map[string]bool)
@@ -1528,9 +1528,9 @@ func checkFromConfigFieldAssignment(r *result, fd *ast.FuncDecl, providers []str
 			}
 		}
 		if found {
-			r.passf("fromConfig %q sets p.%s", prov, field)
+			r.passf("registry.New %q sets p.%s", prov, field)
 		} else {
-			r.failf("fromConfig %q missing p.%s assignment", prov, field)
+			r.failf("registry.New %q missing p.%s assignment", prov, field)
 		}
 	}
 }

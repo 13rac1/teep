@@ -266,8 +266,7 @@ The proxy path wires the policy through [internal/proxy/proxy.go](../../internal
 - Inference routing resolves the client model as `provider:model`, selects the
    provider by exact prefix match, and rewrites request bodies so upstreams
    receive only the provider-local upstream model.
-- `fromConfig()` populates `Provider.SupplyChainPolicy` with provider-specific hardcoded policies for Venice, neardirect, nearcloud, and NanoGPT.
-- `fromConfig()` sets `nil` for phalacloud and chutes.
+- `registry.New()` sets `Provider.SupplyChainPolicy` for every provider: a provider-specific policy, or `attestation.NoSupplyChainPolicy()` for chutes. It never sets `nil`.
 - `fetchAndVerify()` passes `prov.SupplyChainPolicy` into `attestation.BuildReport()`.
 - `verifySupplyChain()` verifies model-side compose binding, extracts model-side compose digests, and performs Sigstore/Rekor checks for those model digests.
 
