@@ -11,7 +11,8 @@ import (
 	"strings"
 )
 
-// registryPath is the one file that may select behavior by provider name.
+// registryPath is the file of registry.New. Its package is the one package
+// that may compare a provider name.
 const registryPath = "internal/provider/registry/registry.go"
 
 // checkProviderNameComparisons fails on a comparison with a provider name
