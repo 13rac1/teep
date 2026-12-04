@@ -107,8 +107,29 @@ func TestHTTP2ConcurrentStreamConnectionBound(t *testing.T) {
 				t.Fatalf("a socket that carried no request stayed open: open=%d carried=%d", open.Load(), carried.Load())
 			}
 			wg.Go(func() {
-				if err := request("/hold"); err != nil {
-					t.Errorf("held request: %v", err)
+				for {
+					// When the first connection is full, Go's HTTP/2 path
+					// can dial for a request and then hand the request
+					// that full connection. The request fails on it, Go
+					// stops counting the connection against
+					// MaxConnsPerHost, and dials again. The first dial
+					// still holds the second socket permit, so the budget
+					// refuses the second dial. The request then tries
+					// again, as a client does after a capacity error, and
+					// uses the connection of the first dial.
+					err := request("/hold")
+					if !errors.Is(err, ErrConnectionCapacity) {
+						if err != nil {
+							t.Errorf("held request: %v", err)
+						}
+						return
+					}
+					select {
+					case <-ctx.Done():
+						t.Errorf("held request: %v", err)
+						return
+					case <-time.After(time.Millisecond):
+					}
 				}
 			})
 			select {
