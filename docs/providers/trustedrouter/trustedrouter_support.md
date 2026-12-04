@@ -6,11 +6,51 @@ the gateway's Google Confidential Space OIDC EAT/JWT, checks that the live TLS l
 certificate is bound into the signed token, and pins proxy inference traffic to that
 certificate's SPKI.
 
-TrustedRouter attests only the gateway. It provides no hardware attestation for the
-downstream model host that runs inference and has no client-to-model E2EE protocol.
-All core model-host factors fail visibly in the report. See
-[TrustedRouter Gateway: Attested Confidential Space Gateway, Unattested Inference Host](../../attestation_gaps/trustedrouter_gateway.md)
-for the full threat-model analysis.
+The gateway attestation alone identifies no downstream host. Some responses
+carry provider evidence; verify it separately after inference as described
+below. This does not change pre-send factors or provide client-to-model E2EE.
+See the [gateway threat model](../../attestation_gaps/trustedrouter_gateway.md).
+
+## Verify a stapled response
+
+For Chat Completions, pin the upstream provider, disable fallback, and send
+`X-Inference-Receipt: <fresh caller nonce>` and `X-Upstream-Attestation: true`.
+Keep the nonce you generated and the exact request and response bytes. For JSON,
+also keep the compact receipt from the response header. Do not reformat JSON.
+
+Pin the Ed25519 receipt key ID **independently**: for example, obtain the
+`kid` from `/receipt-key` over a TLS connection pinned to the previously
+attested gateway instance. It is the unpadded base64url SHA-256 of the raw
+public key, not the TLS certificate fingerprint. Do not copy it from the
+receipt under test. A different replica or rotated key can produce a mismatch:
+do not replace the pin from the response. This command takes an established
+pin; it does not authenticate an embedded gateway JWT or discover a signing key.
+
+```sh
+teep verify-staple --provider tinfoil --model "$MODEL" --nonce "$NONCE" \
+  --key-id "$TRUSTED_RECEIPT_KID" --request request.json \
+  --response response.json --receipt receipt.jws
+```
+
+For Chutes use `--provider chutes`. For streaming, supply the original SSE
+body as `--response` and omit `--receipt`. Run within five minutes of receipt
+issuance. A missing attachment, a different provider or model, a bad signature,
+an unrecognized measurement, unavailable collateral, or a truncated stream
+fails verification. The verifier sends no inference traffic. It uses public
+endorsement services and, for Chutes, sends GPU evidence to NVIDIA NRAS.
+
+| Evidence | What teep independently checks |
+| --- | --- |
+| Both | Pinned-key gateway signature, issuer, caller nonce, request and response digests, model, provider, verification interval and digest of the exact attached bytes. For SSE, event count and terminal receipt before `[DONE]`. |
+| Tinfoil | AMD-signed SNP report, debug/guest policy and TCB, TLS public key in REPORT_DATA, and the matching measurement in the attached Sigstore release for `tinfoilsh/confidential-model-router`. This identifies Tinfoil's router, not model weights or a GPU. |
+| Chutes | Intel TDX signature, collateral, TCB and sek8s measurement policy; the signing certificate and ML-KEM-768 key bound by REPORTDATA; the signed evidence body; every supplied GPU's SPDM signature and requester nonce; and the signed NVIDIA NRAS verdict. |
+
+The gateway signs the inference and names the Chutes instance. The hardware
+binds the **gateway's** challenge and provider key, not the client's nonce
+or prompt. The provider did not sign the output. This is evidence after the
+request, not permission to send secrets before verification. It neither
+removes the need to trust the gateway for routing nor changes the
+[NanoGPT Chutes restrictions](../../attestation_gaps/nanogpt_chutes_evidence.md).
 
 ## Configuration
 

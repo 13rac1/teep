@@ -1,12 +1,11 @@
-# TrustedRouter Gateway: Attested Confidential Space Gateway, Unattested Inference Host
+# TrustedRouter Gateway: No Direct Client Binding to the Inference Host
 
-TrustedRouter attests its own API gateway inside Google Cloud Confidential Space,
-but supplies no attestation evidence for the downstream model providers that execute
-inference. Every prompt terminates TLS inside the verified gateway and then travels
-over HTTPS to an unattested downstream model host without client-to-model end-to-end
-encryption. Clients can verify the exact container image and TLS certificate of the
-TrustedRouter gateway, but must still trust both Google's attestation signing service
-and the downstream model provider not to inspect prompts.
+TrustedRouter attests its API gateway inside Google Cloud Confidential Space.
+Some Tinfoil and Chutes routes also return hardware evidence in the response.
+[Verifying that evidence](../providers/trustedrouter/trustedrouter_support.md#verify-a-stapled-response)
+identifies the provider workload and key. It does not establish that the
+client encrypted its prompt to that key or that the provider signed the
+response. The pre-send gateway attestation does not establish either fact.
 
 ## The Problem
 
@@ -21,16 +20,16 @@ debugging and memory monitoring disabled.
 
 ## Impact
 
-### Gap 1: Unattested downstream model host
+### Gap 1: No independently proven inference-to-host binding
 
 - **Who:** A downstream model provider, its operators, or an attacker who compromises
   the downstream inference cluster.
 - **What they do:** Read, log, modify, or train on prompts and completions forwarded
   by the TrustedRouter gateway.
 - **What they get:** Full plaintext prompts, system instructions, and model outputs.
-- **What stops it today:** Nothing cryptographic; confidentiality past the gateway
-  depends on provider contracts and data-handling policies rather than hardware
-  attestation.
+- **What stops it today:** A valid staple limits which workload and key the
+  gateway can present as attested. Only the gateway states that it used
+  that workload for this exchange.
 
 The gateway proves what forwards the request, not what runs the model.
 
@@ -42,8 +41,8 @@ The gateway proves what forwards the request, not what runs the model.
   connection after the gateway terminates client TLS.
 - **What they get:** Plaintext request and response payloads for every API call.
 - **What stops it today:** SPKI-pinned TLS prevents a network attacker from
-  intercepting traffic between the client and the gateway, but no encryption layer
-  protects content beyond the gateway.
+  intercepting traffic between the client and the gateway. Encryption that the
+  gateway establishes on the next hop does not exclude the gateway itself.
 
 TLS protects transport to the gateway; it does not prevent the gateway or the
 downstream provider from reading prompt bodies.

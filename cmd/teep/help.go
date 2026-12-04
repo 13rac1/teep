@@ -756,6 +756,8 @@ func runHelp(args []string) {
 		printServeHelp()
 	case "verify":
 		printVerifyHelp()
+	case "verify-staple":
+		fmt.Println(stapleUsage)
 	case "tiers":
 		printTiersHelp()
 	case "factors":
@@ -781,6 +783,7 @@ func printOverview() {
 Usage:
   teep serve      [flags]                          Start the HTTP proxy server.
   teep verify     PROVIDER --model MODEL [flags]   Fetch and print attestation report.
+  teep verify-staple [flags]                      Check a recorded TR exchange and its provider evidence.
   teep self-check                                  Verify this binary's build provenance.
   teep version                                     Print version information.
   teep help       [topic]                          Show detailed help for a topic.

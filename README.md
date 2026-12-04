@@ -133,7 +133,7 @@ Yes. Teep is open source under AGPL-3.0. Dual licensing is available for commerc
 | [Phala Cloud](https://phala.network) | End-to-end encryption (ECDH + AES-256-GCM) to the attested private-ai-gateway |
 | [Tinfoil](https://tinfoil.sh) (Cloud) | End-to-end encryption (HPKE X25519 + AES-256-GCM) via Tinfoil's model router |
 | [Tinfoil](https://tinfoil.sh) (Direct) | Disabled: Tinfoil's enclave hosts do not answer attestation requests (observed 2026-11-12). Use Tinfoil (Cloud). |
-| [TrustedRouter](https://trustedrouter.com) | Google Confidential Space gateway attestation (RS256 OIDC JWT + SPKI-pinned TLS to the gateway); unattested downstream model hosts and no client-to-model E2EE ([details](docs/providers/trustedrouter/trustedrouter_support.md)) |
+| [TrustedRouter](https://trustedrouter.com) | Google Confidential Space gateway attestation and SPKI-pinned TLS. After inference, `teep verify-staple` can check Tinfoil or Chutes hardware evidence. No client-to-model E2EE ([details](docs/providers/trustedrouter/trustedrouter_support.md#verify-a-stapled-response)). |
 
 See [README_ADVANCED.md](README_ADVANCED.md) for cryptographic details.
 

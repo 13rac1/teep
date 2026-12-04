@@ -67,9 +67,11 @@ func main() {
 	configOut := verifyFlags.StringLong("config-out", "",
 		"write updated config to this path instead of $TEEP_CONFIG")
 
+	stapleFlags := ff.NewFlagSet("verify-staple").SetParent(rootFlags)
 	subcmdFlags := map[string]*ff.FlagSet{
-		"serve":  serveFlags,
-		"verify": verifyFlags,
+		"verify-staple": stapleFlags,
+		"serve":         serveFlags,
+		"verify":        verifyFlags,
 	}
 
 	root := &ff.Command{
@@ -84,6 +86,7 @@ func main() {
 			return errSilentExit
 		},
 		Subcommands: []*ff.Command{
+			stapleCommand(stapleFlags),
 			{
 				Name:      "serve",
 				Usage:     "teep serve [--offline]",
