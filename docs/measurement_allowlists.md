@@ -153,7 +153,8 @@ every gateway provider.
 private-ai-gateway release by rule instead of by hash, so a redeploy that
 changes only what the rule allows passes with no table change. With
 `gateway_compose_template_allow` set, `gateway_compose_binding` fails unless
-each of these holds, checked in this order:
+each of these holds, checked in this order (an SEV-SNP gateway, which has no
+app_compose, fails):
 
 - the compose's template is in `gateway_compose_template_allow`. The template
   hash is the sha256 of the raw app_compose with each of these values replaced
@@ -164,14 +165,19 @@ each of these holds, checked in this order:
   pre-launch script, `allowed_envs`, the set of services and the
   dstack-ingress image, is fixed by the template.
 - the launcher digest is in `gateway_launcher_digest_allow` (32 bytes of hex).
-  The two keys must be set together.
+  The three keys `gateway_compose_template_allow`,
+  `gateway_launcher_digest_allow` and `gateway_min_commit` must be set
+  together.
 - the gateway quote parses, its certificate chain and signature verify, debug
   is off, and its MRConfigID binds the app_compose.
 - the gateway MRTD, RTMR1 and RTMR2 are in `gateway_mrtd_allow`,
   `gateway_rtmr1_allow` and `gateway_rtmr2_allow`, which must be set. The host
   sets MRConfigID, so the compose runs as stated only on a known guest OS.
   The default gateway policy has no RTMR1 or RTMR2 list; `teep verify
-  --update-config` records the observed values. The rule checks these values
+  --update-config` records the observed values, which trusts them on first
+  use: a dev image recorded once passes the rule from then on. Set RTMR1 and
+  RTMR2 only to the values of a reproduced non-dev build of the guest OS
+  image, as `DstackGatewayMeasurementPolicy` does for MRTD. The rule checks these values
   itself: `gateway_tee_measurement` and `gateway_tee_boot_config` stay in the
   default `allow_fail`. RTMR0 depends on the VM's CPU count and memory, so it
   is not checked.

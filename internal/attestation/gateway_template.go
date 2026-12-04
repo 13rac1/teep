@@ -320,16 +320,18 @@ func (g *GatewaySources) compare(ctx context.Context, repo, base, head, want str
 // limit answer (HTTP 403 or 429), or zero for another answer. A secondary
 // rate limit sends Retry-After in seconds; the primary limit sends
 // x-ratelimit-remaining 0 and x-ratelimit-reset in Unix seconds. Without
-// either, teep waits gatewaySourceFailureTTL.
+// either, or with a reset time that has passed, teep waits
+// gatewaySourceFailureTTL. Retry-After is capped at gatewaySourceMaxBackoff
+// before it becomes a duration, so a large value cannot overflow.
 func rateLimitRetryAt(resp *http.Response, now time.Time) time.Time {
 	if resp.StatusCode != http.StatusForbidden && resp.StatusCode != http.StatusTooManyRequests {
 		return time.Time{}
 	}
 	if secs, err := strconv.Atoi(resp.Header.Get("Retry-After")); err == nil && secs >= 0 {
-		return now.Add(time.Duration(secs) * time.Second)
+		return now.Add(time.Duration(min(secs, int(gatewaySourceMaxBackoff/time.Second))) * time.Second)
 	}
 	if resp.Header.Get("X-Ratelimit-Remaining") == "0" {
-		if reset, err := strconv.ParseInt(resp.Header.Get("X-Ratelimit-Reset"), 10, 64); err == nil {
+		if reset, err := strconv.ParseInt(resp.Header.Get("X-Ratelimit-Reset"), 10, 64); err == nil && time.Unix(reset, 0).After(now) {
 			return time.Unix(reset, 0)
 		}
 	}

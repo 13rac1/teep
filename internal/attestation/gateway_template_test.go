@@ -40,7 +40,8 @@ type gatewayRelease struct {
 
 const (
 	gatewayLauncher = "c083ff9e6a5ddf10f6c9e9bb1f74cc618deebecfea5208b563c574399db4637c"
-	// gatewayTemplateNow is the template of the composes live since 6 Nov.
+	// gatewayTemplateNow is the template of the compose live since 22 Nov
+	// (261760d0).
 	gatewayTemplateNow = "2b59a4d0c56f4833356d3aadb9171e334fccfc0ae7595e59698aa83ed35bef2a"
 	// branchOnlyCommit is on a branch of the gateway repository but not on
 	// its default branch.
@@ -200,7 +201,7 @@ func gatewayRulePolicy(t *testing.T, templates []string, rels []gatewayRelease) 
 }
 
 // TestGatewayComposeTemplateReplay checks every recorded gateway change
-// against one rule: the five recorded templates, the one launcher, a commit
+// against one rule: the seven recorded templates, the one launcher, a commit
 // published on the default branch, and the OS measurements of dstack 0.5.9
 // and 0.5.12.
 func TestGatewayComposeTemplateReplay(t *testing.T) {
@@ -418,23 +419,38 @@ func TestGatewaySourcesCache(t *testing.T) {
 	}
 }
 
-// A rate limit answer stops every request until GitHub allows the next one:
-// Retry-After for the secondary limit, x-ratelimit-reset for the primary.
+// A rate limit answer (HTTP 403 or 429) stops every request until GitHub
+// allows the next one: Retry-After for the secondary limit,
+// x-ratelimit-reset for the primary. The wait is capped at
+// gatewaySourceMaxBackoff, and a reset time that has passed or a missing
+// header waits gatewaySourceFailureTTL.
 func TestGatewaySourcesRateLimit(t *testing.T) {
 	rels := loadGatewayReleases(t)
 	now := rels[len(rels)-1]
 	policy := gatewayRulePolicy(t, []string{gatewayTemplateNow}, rels[len(rels)-1:])
 	clock := time.Unix(1_800_000_000, 0)
-	for name, header := range map[string]http.Header{
-		"Retry-After":       {"Retry-After": {"120"}},
-		"x-ratelimit-reset": {"X-Ratelimit-Remaining": {"0"}, "X-Ratelimit-Reset": {strconv.FormatInt(clock.Unix()+120, 10)}},
+	reset := func(d time.Duration) http.Header {
+		return http.Header{"X-Ratelimit-Remaining": {"0"}, "X-Ratelimit-Reset": {strconv.FormatInt(clock.Add(d).Unix(), 10)}}
+	}
+	for name, tc := range map[string]struct {
+		code   int
+		header http.Header
+		wait   time.Duration
+	}{
+		"Retry-After":              {http.StatusForbidden, http.Header{"Retry-After": {"120"}}, 120 * time.Second},
+		"429":                      {http.StatusTooManyRequests, http.Header{"Retry-After": {"120"}}, 120 * time.Second},
+		"x-ratelimit-reset":        {http.StatusForbidden, reset(120 * time.Second), 120 * time.Second},
+		"Retry-After over the cap": {http.StatusForbidden, http.Header{"Retry-After": {"9300000000"}}, gatewaySourceMaxBackoff},
+		"reset over the cap":       {http.StatusForbidden, reset(10 * time.Hour), gatewaySourceMaxBackoff},
+		"reset in the past":        {http.StatusForbidden, reset(-time.Hour), gatewaySourceFailureTTL},
+		"no header":                {http.StatusTooManyRequests, http.Header{}, gatewaySourceFailureTTL},
 	} {
 		t.Run(name, func(t *testing.T) {
 			var requests atomic.Int64
 			srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				requests.Add(1)
-				maps.Copy(w.Header(), header)
-				w.WriteHeader(http.StatusForbidden)
+				maps.Copy(w.Header(), tc.header)
+				w.WriteHeader(tc.code)
 			}))
 			defer srv.Close()
 			c := clock
@@ -443,18 +459,64 @@ func TestGatewaySourcesRateLimit(t *testing.T) {
 				compose := strings.Replace(now.compose, now.Commit, commit, 1)
 				return gatewayInput(t, g, &gatewayRelease{compose: compose, MRTD: now.MRTD, MRSeam: now.MRSeam, RTMR1: now.RTMR1, RTMR2: now.RTMR2}, policy).GatewaySource.Err
 			}
-			if err := ask(now.Commit); err == nil || !strings.Contains(err.Error(), "HTTP 403") {
+			if err := ask(now.Commit); err == nil || !strings.Contains(err.Error(), fmt.Sprintf("HTTP %d", tc.code)) {
 				t.Fatalf("first answer: %v", err)
 			}
+			c = clock.Add(tc.wait - time.Second)
 			if err := ask(strings.Repeat("1", 40)); err == nil || !strings.Contains(err.Error(), "rate limit") || requests.Load() != 1 {
 				t.Fatalf("another commit within the limit: err %v, %d requests", err, requests.Load())
 			}
-			c = c.Add(121 * time.Second)
+			c = clock.Add(tc.wait + time.Second)
 			_ = ask(strings.Repeat("1", 40))
 			if requests.Load() != 2 {
 				t.Errorf("after the limit: %d requests, want 2", requests.Load())
 			}
 		})
+	}
+}
+
+// The caches of answers keep at most maxGatewaySourceEntries entries each.
+func TestGatewaySourcesCacheBound(t *testing.T) {
+	commits := make([]string, maxGatewaySourceEntries+2)
+	for i := range commits {
+		commits[i] = fmt.Sprintf("%040x", i+1)
+	}
+	gh := newFakeGitHub(t, commits)
+	g := gh.sources(time.Now)
+	for i, c := range commits[1:] {
+		key := gatewaySourceKey{repo: "Dstack-TEE/private-ai-gateway", minCommit: commits[0], commit: c}
+		if err := g.checkPublished(context.Background(), key); err != nil {
+			t.Fatalf("published %s: %v", c, err)
+		}
+		key.commit = fmt.Sprintf("f%039x", i)
+		if err := g.checkPublished(context.Background(), key); err == nil {
+			t.Fatalf("unknown %s: want an error", key.commit)
+		}
+	}
+	if len(g.confirmed) > maxGatewaySourceEntries || len(g.failed) > maxGatewaySourceEntries {
+		t.Errorf("%d confirmed and %d failed entries, want at most %d each", len(g.confirmed), len(g.failed), maxGatewaySourceEntries)
+	}
+}
+
+// Each slot occurs exactly once, and the compose names one GitHub source
+// repository.
+func TestParseGatewayComposeTemplateSlots(t *testing.T) {
+	rels := loadGatewayReleases(t)
+	compose := rels[len(rels)-1].compose
+	if _, err := ParseGatewayComposeTemplate(compose); err != nil {
+		t.Fatal(err)
+	}
+	for name, tc := range map[string]struct{ compose, want string }{
+		"second commit":     {compose + `PRIVATE_AI_GATEWAY_REPO_COMMIT=` + strings.Repeat("a", 40), "2 commit slots"},
+		"second config_rev": {compose + `private-ai-gateway.config-rev: \"7\"`, "2 config_rev slots"},
+		"second launcher":   {compose + `image: ghcr.io/redpill-ai/private-ai-launcher@sha256:` + strings.Repeat("a", 64), "2 launcher slots"},
+		"no launcher":       {strings.Replace(compose, "private-ai-launcher@sha256:", "private-ai-launcher@sha512:", 1), "0 launcher slots"},
+		"second repository": {compose + `PRIVATE_AI_GATEWAY_REPO_URL=https://github.com/other/gateway.git\n`, "names 2 GitHub source repositories"},
+		"no repository":     {strings.Replace(compose, "https://github.com/Dstack-TEE", "https://gitlab.com/Dstack-TEE", 1), "names 0 GitHub source repositories"},
+	} {
+		if _, err := ParseGatewayComposeTemplate(tc.compose); err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("%s: err = %v, want %q", name, err, tc.want)
+		}
 	}
 }
 
