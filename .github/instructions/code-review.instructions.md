@@ -73,8 +73,10 @@ Flag any code that:
 - Passes or silently ignores an unverified evidence type published for a served route, or adds handling for an evidence type without implementing full verification (ask for the verifier to be added to the PR when the PR introduces that gap). When a refusal is solely because teep has no verifier for an existing route's published evidence type, that is a missing verifier in teep rather than a provider verification failure — ask for a bug to be filed rather than proposing a bypass.
 - Sends a request to an endpoint that the provider's E2EE protocol does not
   support while E2EE is enabled, instead of refusing it.
-- Compares a provider's name outside provider construction, instead of reading
-  a field that every provider sets.
+- Compares a provider's name outside provider construction
+  (`internal/provider/registry`), instead of reading a field that every
+  provider sets. This includes the forms that teeplint does not see: a named
+  constant, a `strings` function, or a map keyed by the name.
 
 Error paths MUST fail closed. They may also log, clean up, zero key material,
 invalidate caches, and record metrics, but must never silently continue or
