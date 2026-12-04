@@ -90,6 +90,15 @@ returns HTTP 404. An unauthenticated GET of
 `https://raw.githubusercontent.com/octocat/Spoon-Knife/b8316e6a718d3159c4827f3f4aa5351fdb52965c/moreza.txt`
 returns HTTP 200 with the file.
 
+### Equal measurements do not prove one TD
+
+`compose_manager_quote` requires the compose-manager quote to have every TD
+measurement of the instance quote, RTMR3 included. RTMR3 carries the
+instance-id event, so the quote of an instance with a different instance id
+fails. dstack derives the instance id from a seed that the host supplies, so
+a host can start two TDs with the same measurements. Equal values show the
+same measurements, not that one TD produced both quotes.
+
 ### teep checks the log only when it verifies the instance
 
 teep checks the log once, when it verifies the instance. An authorization

@@ -88,79 +88,89 @@ type ComposeManagerResult struct {
 // || nonce. Only when composeManagerQuoteErr finds no failure does it check
 // what the log runs against the rule of sources, so an unverified log
 // causes no request to GitHub. It returns nil for every other backend
-// format.
+// format. sources is required: a nil sources panics.
 func VerifyComposeManager(ctx context.Context, raw *RawAttestation, instance *TDXVerifyResult, nonce Nonce, verify TDXVerifier, sources *ComposeSources) *ComposeManagerResult {
+	if sources == nil {
+		panic("attestation.VerifyComposeManager: nil ComposeSources")
+	}
 	if raw.BackendFormat != FormatNear {
 		return nil
 	}
-	quote, actions, digest, err := parseComposeManager(raw.ComposeManagerAttestation)
+	log, err := parseComposeManager(raw.ComposeManagerAttestation)
 	if err != nil {
 		return &ComposeManagerResult{Err: err}
 	}
-	r := &ComposeManagerResult{Quote: verify(ctx, quote), Actions: actions}
+	r := &ComposeManagerResult{Quote: verify(ctx, log.quote), Actions: log.actions}
 	if r.Quote.ParseErr != nil {
 		return r
 	}
 	r.MeasurementErr = sameMeasurements(instance, r.Quote)
-	want := append(digest[:], nonce[:]...)
+	want := append(log.digest[:], nonce[:]...)
 	if subtle.ConstantTimeCompare(r.Quote.ReportData[:], want) != 1 {
 		r.BindErr = fmt.Errorf("REPORTDATA %s is not sha256(actions) %s || nonce %s",
-			hex.EncodeToString(r.Quote.ReportData[:]), hex.EncodeToString(digest[:]), nonce.Hex())
+			hex.EncodeToString(r.Quote.ReportData[:]), hex.EncodeToString(log.digest[:]), nonce.Hex())
 	}
 	if composeManagerQuoteErr(r) != nil {
 		return r
 	}
-	r.Deployments, r.Running, r.SourceErr = ComposeManagerDeployments(actions)
+	r.Deployments, r.Running, r.SourceErr = ComposeManagerDeployments(log.actions)
 	if r.SourceErr == nil {
 		r.SourceErr = sources.Check(ctx, r.Deployments)
 	}
 	return r
 }
 
-// parseComposeManager decodes the evidence strictly and returns the quote,
+// composeManagerLog is the decoded compose_manager_attestation: the quote,
 // the typed actions and sha256 of the canonical action list.
-func parseComposeManager(data []byte) (quote string, actions []ComposeManagerAction, digest [32]byte, err error) {
+type composeManagerLog struct {
+	quote   string
+	actions []ComposeManagerAction
+	digest  [32]byte
+}
+
+// parseComposeManager decodes the evidence strictly.
+func parseComposeManager(data []byte) (composeManagerLog, error) {
 	if len(bytes.TrimSpace(data)) == 0 {
-		return "", nil, digest, errors.New("model entry has no compose_manager_attestation")
+		return composeManagerLog{}, errors.New("model entry has no compose_manager_attestation")
 	}
 	var ev composeManagerEvidence
 	unknown, err := jsonstrict.UnmarshalObject(data, &ev, "compose_manager_attestation")
 	if err != nil {
-		return "", nil, digest, err
+		return composeManagerLog{}, err
 	}
 	if len(unknown) != 0 {
-		return "", nil, digest, fmt.Errorf("compose_manager_attestation has unknown members %v", unknown)
+		return composeManagerLog{}, fmt.Errorf("compose_manager_attestation has unknown members %v", unknown)
 	}
 	var list struct {
 		Items []json.RawMessage `json:"items"`
 	}
 	wrapped := append(append([]byte(`{"items":`), ev.Actions...), '}')
-	if _, _, err = jsonstrict.Unmarshal(wrapped, &list); err != nil || list.Items == nil {
-		return "", nil, digest, errors.New("compose_manager_attestation.actions: expected an array")
+	if _, _, err := jsonstrict.Unmarshal(wrapped, &list); err != nil || list.Items == nil {
+		return composeManagerLog{}, errors.New("compose_manager_attestation.actions: expected an array")
 	}
 	items := list.Items
 	if len(items) > maxComposeManagerActions {
-		return "", nil, digest, fmt.Errorf("compose_manager_attestation.actions: %d entries, more than %d", len(items), maxComposeManagerActions)
+		return composeManagerLog{}, fmt.Errorf("compose_manager_attestation.actions: %d entries, more than %d", len(items), maxComposeManagerActions)
 	}
-	actions = make([]ComposeManagerAction, len(items))
+	actions := make([]ComposeManagerAction, len(items))
 	for i, item := range items {
 		path := fmt.Sprintf("compose_manager_attestation.actions[%d]", i)
 		unknown, err := jsonstrict.UnmarshalObject(item, &actions[i], path)
 		if err != nil {
-			return "", nil, digest, err
+			return composeManagerLog{}, err
 		}
 		if len(unknown) != 0 {
-			return "", nil, digest, fmt.Errorf("%s has unknown members %v", path, unknown)
+			return composeManagerLog{}, fmt.Errorf("%s has unknown members %v", path, unknown)
 		}
 		if slices.Contains(actions[i].Services, nil) {
-			return "", nil, digest, fmt.Errorf("%s.services: null is not permitted", path)
+			return composeManagerLog{}, fmt.Errorf("%s.services: null is not permitted", path)
 		}
 	}
 	canonical, err := canonicalJSON(ev.Actions)
 	if err != nil {
-		return "", nil, digest, fmt.Errorf("compose_manager_attestation.actions: %w", err)
+		return composeManagerLog{}, fmt.Errorf("compose_manager_attestation.actions: %w", err)
 	}
-	return ev.Quote, actions, sha256.Sum256(canonical), nil
+	return composeManagerLog{ev.Quote, actions, sha256.Sum256(canonical)}, nil
 }
 
 // canonicalJSON re-encodes data with object keys sorted, no whitespace, no
@@ -212,6 +222,13 @@ func rawLineSeparators(b []byte) []byte {
 	return out
 }
 
+// measurementPair is one TD measurement of the instance quote (a) and of the
+// compose-manager quote (b).
+type measurementPair struct {
+	name string
+	a, b []byte
+}
+
 // sameMeasurements returns an error unless instance is a verified quote and
 // cm has every TD measurement and attribute of it: MRTD, MRSEAM,
 // MRSIGNERSEAM, MRCONFIGID, MROWNER, MROWNERCONFIG, RTMR0-3,
@@ -230,10 +247,7 @@ func sameMeasurements(instance, cm *TDXVerifyResult) error {
 	case instance.DebugEnabled:
 		return errors.New("the instance quote has the TD debug bit set")
 	}
-	fields := []struct {
-		name string
-		a, b []byte
-	}{
+	fields := []measurementPair{
 		{"MRTD", instance.MRTD, cm.MRTD},
 		{"MRSEAM", instance.MRSeam, cm.MRSeam},
 		{"MRSIGNERSEAM", instance.MRSignerSeam, cm.MRSignerSeam},
@@ -245,10 +259,7 @@ func sameMeasurements(instance, cm *TDXVerifyResult) error {
 		{"TEE_TCB_SVN", instance.TeeTCBSVN, cm.TeeTCBSVN},
 	}
 	for i := range instance.RTMRs {
-		fields = append(fields, struct {
-			name string
-			a, b []byte
-		}{fmt.Sprintf("RTMR%d", i), instance.RTMRs[i][:], cm.RTMRs[i][:]})
+		fields = append(fields, measurementPair{fmt.Sprintf("RTMR%d", i), instance.RTMRs[i][:], cm.RTMRs[i][:]})
 	}
 	for _, f := range fields {
 		if len(f.a) == 0 || subtle.ConstantTimeCompare(f.a, f.b) != 1 {
@@ -314,10 +325,9 @@ type ComposeDeployment struct {
 
 // ComposeManagerDeployments returns the distinct compose files that the log
 // stages or brings up, and the image of its last compose_manager_started
-// entry. Every
-// action that can run code names what it runs: compose_up and compose_stage
-// (which pulls and builds) a file at a commit, compose_manager_started the
-// image. The other actions compose-manager records start nothing new:
+// entry. Every action that can run code names what it runs: compose_up and
+// compose_stage (which pulls and builds) a file at a commit,
+// compose_manager_started the image. The other actions compose-manager records start nothing new:
 // compose_down, docker_restart, docker_clean (prune), docker_evict (removes
 // cached weights), launcher_restart (the measured launcher), the
 // dstack_agent_* systemctl actions, the kernel_algif_blacklist_* script and
@@ -390,11 +400,12 @@ func newComposeSources(baseURL string, client *http.Client, offline bool) *Compo
 
 // Check applies the rule to every deployment, stopping at the first that
 // fails: raw.githubusercontent.com serves the file at that commit under
-// ComposeFilesRepo, it hashes
-// to file_sha256, and every service in it runs an image pinned by digest
-// (checkComposeImages). Offline, or with GitHub unreachable, a deployment not
-// already accepted fails. Check stops at its own deadline. When the kept
-// files reach maxAccepted, it forgets them all.
+// ComposeFilesRepo, it hashes to file_sha256, and every service in it runs an
+// image pinned by digest (checkComposeImages). Offline, or with GitHub
+// unreachable, a deployment not already accepted fails. Check stops at its
+// own deadline. When the kept files reach maxAccepted, it forgets them all.
+// Concurrent calls that miss the same file both fetch it; the content at a
+// commit does not change, so both reach the same result.
 func (c *ComposeSources) Check(ctx context.Context, deps []ComposeDeployment) error {
 	ctx, cancel := context.WithTimeout(ctx, c.timeout)
 	defer cancel()

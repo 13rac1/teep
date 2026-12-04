@@ -119,11 +119,12 @@ func TestHandleExploreInfer_UnknownProvider(t *testing.T) {
 func newExploreTestServer(t *testing.T, chatHandler http.HandlerFunc) *Server {
 	t.Helper()
 	s := &Server{
-		cfg:      &config.Config{ListenAddr: "127.0.0.1:8337"},
-		cache:    attestation.NewCache(10 * time.Minute),
-		negCache: attestation.NewNegativeCache(0),
-		mux:      http.NewServeMux(),
-		stats:    stats{startTime: time.Now(), models: make(map[string]*modelStats)},
+		cfg:            &config.Config{ListenAddr: "127.0.0.1:8337"},
+		cache:          attestation.NewCache(10 * time.Minute),
+		negCache:       attestation.NewNegativeCache(0),
+		mux:            http.NewServeMux(),
+		stats:          stats{startTime: time.Now(), models: make(map[string]*modelStats)},
+		composeSources: attestation.NewComposeSources(nil, true),
 		providers: map[string]*provider.Provider{
 			"testprov": {
 				Name:              "testprov",

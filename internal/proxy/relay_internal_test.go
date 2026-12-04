@@ -218,6 +218,7 @@ func newMinimalServer() *Server {
 		reportEpochs:    make(map[providerModelKey]uint64),
 		reportPubs:      make(map[providerModelKey]uint64),
 		stats:           stats{startTime: time.Now(), models: make(map[string]*modelStats)},
+		composeSources:  attestation.NewComposeSources(nil, true),
 	}
 }
 

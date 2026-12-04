@@ -177,7 +177,7 @@ func TestComposeManagerTamperedActionLog(t *testing.T) {
 		last := actions[len(actions)-1].(map[string]any)
 		last["services"] = []any{"exfiltrate"}
 	})
-	factors := cmReport(t, nil, inst.IntelQuote, cm, nonce)
+	factors := cmReport(t, NewComposeSources(nil, true), inst.IntelQuote, cm, nonce)
 	wantStatus(t, factors, FactorCMQuote, Fail, "is not sha256(actions)")
 	wantStatus(t, factors, FactorCMActions, Fail, "not bound")
 }
@@ -189,7 +189,7 @@ func TestComposeManagerDroppedAction(t *testing.T) {
 		actions := m["actions"].([]any)
 		m["actions"] = actions[1:]
 	})
-	factors := cmReport(t, nil, inst.IntelQuote, cm, nonce)
+	factors := cmReport(t, NewComposeSources(nil, true), inst.IntelQuote, cm, nonce)
 	wantStatus(t, factors, FactorCMQuote, Fail, "is not sha256(actions)")
 }
 
@@ -197,7 +197,7 @@ func TestComposeManagerWrongNonce(t *testing.T) {
 	f, nonce := loadComposeManagerFixture(t)
 	inst := f.Instances[0]
 	nonce[0] ^= 1
-	factors := cmReport(t, nil, inst.IntelQuote, inst.ComposeManager, nonce)
+	factors := cmReport(t, NewComposeSources(nil, true), inst.IntelQuote, inst.ComposeManager, nonce)
 	wantStatus(t, factors, FactorCMQuote, Fail, "|| nonce")
 	wantStatus(t, factors, FactorCMActions, Fail, "not bound")
 }
@@ -208,7 +208,7 @@ func TestComposeManagerWrongNonce(t *testing.T) {
 func TestComposeManagerOtherInstance(t *testing.T) {
 	f, nonce := loadComposeManagerFixture(t)
 	a, b := f.Instances[0], f.Instances[1]
-	factors := cmReport(t, nil, a.IntelQuote, b.ComposeManager, nonce)
+	factors := cmReport(t, NewComposeSources(nil, true), a.IntelQuote, b.ComposeManager, nonce)
 	wantStatus(t, factors, FactorCMQuote, Fail, "MRCONFIGID differs from the instance quote")
 	wantStatus(t, factors, FactorCMActions, Fail, "not bound")
 }
@@ -457,7 +457,7 @@ func TestComposeManagerEvidenceParse(t *testing.T) {
 		{"invalid UTF-8", evidence("[{\"timestamp\":\"t\xff\",\"action\":\"compose_down\"}]", ""), "UTF-8"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			_, _, _, err := parseComposeManager(tc.data)
+			_, err := parseComposeManager(tc.data)
 			if (err == nil) != (tc.err == "") || (err != nil && !strings.Contains(err.Error(), tc.err)) {
 				t.Fatalf("err = %v, want %q", err, tc.err)
 			}
@@ -498,10 +498,11 @@ func TestComposeManagerNotApplicableOrMissing(t *testing.T) {
 		t.Fatalf("dstack: %v, want N/A", got)
 	}
 	raw := &RawAttestation{BackendFormat: FormatNear}
-	if r := VerifyComposeManager(context.Background(), &RawAttestation{BackendFormat: FormatDstack}, nil, Nonce{}, offlineVerifier, nil); r != nil {
+	sources := NewComposeSources(nil, true)
+	if r := VerifyComposeManager(context.Background(), &RawAttestation{BackendFormat: FormatDstack}, nil, Nonce{}, offlineVerifier, sources); r != nil {
 		t.Fatalf("dstack result = %+v, want nil", r)
 	}
-	r := VerifyComposeManager(context.Background(), raw, nil, Nonce{}, offlineVerifier, nil)
+	r := VerifyComposeManager(context.Background(), raw, nil, Nonce{}, offlineVerifier, sources)
 	in = &ReportInput{Raw: raw, ComposeManager: r}
 	for _, eval := range []evaluatorFunc{evalComposeManagerQuote, evalComposeManagerTCB, evalComposeManagerActions} {
 		if f := eval(in)[0]; f.Status != Fail || !strings.Contains(f.Detail, "no compose_manager_attestation") {
@@ -514,6 +515,17 @@ func TestComposeManagerNotApplicableOrMissing(t *testing.T) {
 	}
 }
 
+// TestComposeManagerNilSourcesPanics checks that a nil ComposeSources, a
+// violated invariant of a required parameter, panics with a message.
+func TestComposeManagerNilSourcesPanics(t *testing.T) {
+	defer func() {
+		if msg, _ := recover().(string); !strings.Contains(msg, "nil ComposeSources") {
+			t.Fatalf("recover() = %q, want a nil ComposeSources panic", msg)
+		}
+	}()
+	VerifyComposeManager(context.Background(), &RawAttestation{BackendFormat: FormatNear}, nil, Nonce{}, offlineVerifier, nil)
+}
+
 // TestComposeSourcesConcurrentCheck checks the deployments of the passing
 // instance from several goroutines on one ComposeSources, then again with
 // GitHub closed: accepted files are not fetched again.
@@ -521,11 +533,11 @@ func TestComposeSourcesConcurrentCheck(t *testing.T) {
 	srv := serveComposeFiles(t, nil)
 	sources := onlineSources(srv)
 	_, cm, _ := passingInstance(t)
-	_, actions, _, err := parseComposeManager(cm)
+	parsed, err := parseComposeManager(cm)
 	if err != nil {
 		t.Fatal(err)
 	}
-	deps, _, err := ComposeManagerDeployments(actions)
+	deps, _, err := ComposeManagerDeployments(parsed.actions)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -569,11 +581,11 @@ func TestComposeManagerDeploymentsLimit(t *testing.T) {
 func TestComposeManagerRecordedFileNames(t *testing.T) {
 	f, _ := loadComposeManagerFixture(t)
 	for _, inst := range f.Instances {
-		_, actions, _, err := parseComposeManager(inst.ComposeManager)
+		parsed, err := parseComposeManager(inst.ComposeManager)
 		if err != nil {
 			t.Fatal(err)
 		}
-		for _, a := range actions {
+		for _, a := range parsed.actions {
 			if a.File != "" {
 				if err := checkComposeFileName(a.File); err != nil {
 					t.Errorf("%s: %v", a.File, err)
@@ -614,11 +626,11 @@ func TestComposeSourcesCacheLimit(t *testing.T) {
 	sources := onlineSources(srv)
 	sources.maxAccepted = 2
 	_, cm, _ := passingInstance(t)
-	_, actions, _, err := parseComposeManager(cm)
+	parsed, err := parseComposeManager(cm)
 	if err != nil {
 		t.Fatal(err)
 	}
-	deps, _, err := ComposeManagerDeployments(actions)
+	deps, _, err := ComposeManagerDeployments(parsed.actions)
 	if err != nil {
 		t.Fatal(err)
 	}
