@@ -151,7 +151,7 @@ func proxyFailureAuthorizations(t *testing.T, server *Server, template *authoriz
 			input.body = []byte(`{"model":"` + model + `","messages":[{"role":"user","content":"test"}]}`)
 			report := original.report.Clone()
 			report.Provider, report.Model = name, model
-			candidate, err := newAuthorization(key, report, original.signingKey, true, false)
+			candidate, err := newAuthorization(key, report, original.signingKey, true, false, testKeyPolicy(key.ProviderName()))
 			if err != nil {
 				t.Fatal(err)
 			}

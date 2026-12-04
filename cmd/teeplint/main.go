@@ -1062,20 +1062,7 @@ func checkProxyWiring(r *result, providers []string) {
 	checkFromConfigFieldAssignment(r, fd, providers, "ReportDataVerifier")
 	checkFromConfigFieldAssignment(r, fd, providers, "SupplyChainPolicy")
 
-	// inapplicableForProvider() switch has case for each provider.
-	inapFunc := findFunc(f, "inapplicableForProvider")
-	if inapFunc == nil {
-		r.failf("inapplicableForProvider function not found in %s", path)
-	} else {
-		cases := collectSwitchCases(inapFunc.Body)
-		for _, prov := range providers {
-			if hasPrefixMatch(cases, prov) {
-				r.passf("inapplicableForProvider switch includes %q", prov)
-			} else {
-				r.failf("inapplicableForProvider switch missing %q", prov)
-			}
-		}
-	}
+	checkFromConfigFieldAssignment(r, fd, providers, "Inapplicable")
 	fmt.Println()
 }
 

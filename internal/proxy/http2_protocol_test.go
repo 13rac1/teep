@@ -75,7 +75,7 @@ func testConsumedProtocolError(t *testing.T, authority *testtls.Authority, name 
 	}
 	fp := sha256.Sum256(upstream.Certificate().RawSubjectPublicKeyInfo)
 	report := &attestation.VerificationReport{Provider: name, Model: "model", TLSAuthority: route.Authority(), TLSKeyFP: hex.EncodeToString(fp[:]), Factors: []attestation.FactorResult{{Name: attestation.FactorTEEReportData, Status: attestation.Pass}}}
-	value, err := newAuthorization(key, report, signingKey, true, false)
+	value, err := newAuthorization(key, report, signingKey, true, false, testKeyPolicy(key.ProviderName()))
 	if err != nil {
 		t.Fatal(err)
 	}

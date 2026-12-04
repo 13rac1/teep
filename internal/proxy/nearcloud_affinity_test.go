@@ -42,7 +42,7 @@ func testCloudAffinity(t *testing.T, authority *testtls.Authority, mode string, 
 	upstream, fp := newTLSBindingTestServerWithHandler(t, authority, http.HandlerFunc(f.serve))
 	server, input, initial := nearCompletionAuthorization(t, "nearcloud", upstream.URL, fp)
 	input.provider.E2EE = encrypted
-	candidate, err := newAuthorization(initial.key, initial.report, a.ClientEd25519PubHex(), encrypted, false)
+	candidate, err := newAuthorization(initial.key, initial.report, a.ClientEd25519PubHex(), encrypted, false, testKeyPolicy(initial.key.ProviderName()))
 	if err != nil {
 		t.Fatal(err)
 	}

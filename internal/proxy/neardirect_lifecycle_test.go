@@ -133,7 +133,7 @@ func (f *directLifecycleFixture) acquire(ctx context.Context, model string) (*au
 			return authorizationVerification{}, err
 		}
 		report := &attestation.VerificationReport{Provider: "neardirect", Model: model, TLSAuthority: raw.TransportTLSAuthority, TLSKeyFP: raw.TransportTLSFingerprint}
-		candidate, err := newAuthorization(key, report, "", false, false)
+		candidate, err := newAuthorization(key, report, "", false, false, testKeyPolicy(key.ProviderName()))
 		return authorizationVerification{candidate: candidate}, err
 	})
 	if blocked != nil {
@@ -162,7 +162,7 @@ func (f *directLifecycleFixture) installPool(value *authorization, beforeDial fu
 }
 
 func (f *directLifecycleFixture) attempt(ctx context.Context, value *authorization) error {
-	prov := &provider.Provider{Name: "neardirect", BaseURL: f.route.BaseURL(), StaticRoute: f.route, UsesTLSBinding: true}
+	prov := &provider.Provider{Name: "neardirect", AuthorizationKey: provider.AuthorizationKeyNearModel, ReportRoute: provider.ReportRouteEstablished, BaseURL: f.route.BaseURL(), StaticRoute: f.route, UsesTLSBinding: true}
 	input := &authorizedRequest{provider: prov, route: f.route, key: value.key, body: []byte(`{}`), path: "/inference", endpoint: e2ee.EndpointChat, contentType: "application/json"}
 	result, err := f.server.authorizedRoundtrip(ctx, input)
 	if result.upstream != nil {

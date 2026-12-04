@@ -33,7 +33,7 @@ func TestAuthorizedExploreWithoutE2EE(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		prov := &provider.Provider{Name: "neardirect", UsesTLSBinding: true, StaticRoute: route, ChatPath: "/v1/chat/completions", E2EE: false}
+		prov := &provider.Provider{Name: "neardirect", AuthorizationKey: provider.AuthorizationKeyNearModel, ReportRoute: provider.ReportRouteEstablished, UsesTLSBinding: true, StaticRoute: route, ChatPath: "/v1/chat/completions", E2EE: false}
 		server.providers = map[string]*provider.Provider{prov.Name: prov}
 		key, err := route.AuthorizationKey(prov.Name, "model")
 		if err != nil {
@@ -41,7 +41,7 @@ func TestAuthorizedExploreWithoutE2EE(t *testing.T) {
 		}
 		fp := sha256.Sum256(upstream.Certificate().RawSubjectPublicKeyInfo)
 		report := &attestation.VerificationReport{Provider: prov.Name, Model: "model", TLSAuthority: route.Authority(), TLSKeyFP: hex.EncodeToString(fp[:]), Factors: []attestation.FactorResult{{Name: attestation.FactorTEEReportData, Status: attestation.Pass}}}
-		value, err := newAuthorization(key, report, "", false, false)
+		value, err := newAuthorization(key, report, "", false, false, testKeyPolicy(key.ProviderName()))
 		if err != nil {
 			t.Fatal(err)
 		}

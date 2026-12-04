@@ -139,7 +139,7 @@ func TestNearCloudImageFailuresDoNotInterruptOtherRequests(t *testing.T) {
 		}
 		report := *first.report
 		report.Model = "other"
-		candidate, err := newAuthorization(other.key, &report, first.signingKey, true, false)
+		candidate, err := newAuthorization(other.key, &report, first.signingKey, true, false, testKeyPolicy(other.key.ProviderName()))
 		if err != nil {
 			t.Fatal(err)
 		}

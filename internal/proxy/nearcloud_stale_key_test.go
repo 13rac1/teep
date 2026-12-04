@@ -51,7 +51,7 @@ func TestNearCloudTLSOnlyStaleKeyInvalidation(t *testing.T) {
 					t.Fatal(err)
 				}
 				clear(private)
-				candidate, err := newAuthorization(first.key, first.report, hex.EncodeToString(public), false, false)
+				candidate, err := newAuthorization(first.key, first.report, hex.EncodeToString(public), false, false, testKeyPolicy(first.key.ProviderName()))
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -132,7 +132,7 @@ func TestNearCloudE2EEStaleKeyUsesPublishedReplacement(t *testing.T) {
 		server, input, first := nearCompletionAuthorization(t, "nearcloud", upstream.URL, fp)
 		var replacement atomic.Pointer[authorization]
 		publish = func() {
-			candidate, err := newAuthorization(first.key, first.report, model.ClientEd25519PubHex(), true, false)
+			candidate, err := newAuthorization(first.key, first.report, model.ClientEd25519PubHex(), true, false, testKeyPolicy(first.key.ProviderName()))
 			if err != nil {
 				t.Error(err)
 				return

@@ -59,7 +59,7 @@ func TestAuthorizedTLSOnlyKeyErrorsRetainAuthorization(t *testing.T) {
 					session.Zero()
 					input.provider.Preparer = nearcloud.NewPreparer("test")
 				}
-				candidate, err := newAuthorization(key, report, signingKey, false, false)
+				candidate, err := newAuthorization(key, report, signingKey, false, false, testKeyPolicy(key.ProviderName()))
 				if err != nil {
 					t.Fatal(err)
 				}

@@ -77,7 +77,7 @@ func TestCallerDeadlineStopsConnectionWait(t *testing.T) {
 		}
 		defer held.Body.Close()
 		report := &attestation.VerificationReport{Provider: key.ProviderName(), Model: key.Model(), TLSAuthority: route.Authority(), TLSKeyFP: identity.Fingerprint()}
-		candidate, err := newAuthorization(key, report, "", false, false)
+		candidate, err := newAuthorization(key, report, "", false, false, testKeyPolicy(key.ProviderName()))
 		if err != nil {
 			t.Fatal(err)
 		}

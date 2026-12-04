@@ -23,7 +23,7 @@ func routerCandidate(t *testing.T, model string) *authorization {
 		t.Fatal(err)
 	}
 	report := &attestation.VerificationReport{Provider: key.ProviderName(), Model: model, TLSAuthority: route.Authority(), TLSKeyFP: strings.Repeat("ab", 32), Factors: []attestation.FactorResult{{Name: attestation.FactorE2EEUsable, Status: attestation.Skip}}}
-	candidate, err := newAuthorization(key, report, "", false, false)
+	candidate, err := newAuthorization(key, report, "", false, false, testKeyPolicy(key.ProviderName()))
 	if err != nil {
 		t.Fatal(err)
 	}

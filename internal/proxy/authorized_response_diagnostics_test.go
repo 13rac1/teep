@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/13rac1/teep/internal/e2ee"
+	"github.com/13rac1/teep/internal/provider"
 )
 
 func TestAuthorizedHTTPFailurePreservesBodyReadError(t *testing.T) {
@@ -26,7 +27,7 @@ func TestAuthorizedHTTPFailurePreservesBodyReadError(t *testing.T) {
 			server := newTLSBindingTestServerHandle()
 			defer server.Close()
 			key, value := testAuthorizationCandidate(t, "model")
-			input := &authorizedRequest{key: key, endpoint: e2ee.EndpointChat}
+			input := &authorizedRequest{provider: &provider.Provider{Name: key.ProviderName()}, key: key, endpoint: e2ee.EndpointChat}
 			var body io.Reader = strings.NewReader("upstream unavailable")
 			if tc.err != nil {
 				body = io.MultiReader(body, authorizedReadFailure{tc.err})
@@ -57,7 +58,7 @@ func TestAuthorizedNonStreamFailureDiagnostics(t *testing.T) {
 				server := newTLSBindingTestServerHandle()
 				defer server.Close()
 				key, value := testAuthorizationCandidate(t, "model")
-				input := &authorizedRequest{key: key, endpoint: e2ee.EndpointChat}
+				input := &authorizedRequest{provider: &provider.Provider{Name: key.ProviderName()}, key: key, endpoint: e2ee.EndpointChat}
 				const response = "private response"
 				var body io.Reader = strings.NewReader(response)
 				var writer http.ResponseWriter = newInferenceRecorder()

@@ -15,7 +15,6 @@ import (
 
 	"github.com/13rac1/teep/internal/attestation"
 	"github.com/13rac1/teep/internal/jsonstrict"
-	"github.com/13rac1/teep/internal/provider/nearroute"
 	"github.com/13rac1/teep/internal/reqid"
 )
 
@@ -92,8 +91,8 @@ func (s *Server) handleExploreAttest(w http.ResponseWriter, r *http.Request) {
 	}
 
 	prov, upstreamModel, ok := s.resolveModel(req.Model)
-	if prov != nil && (prov.Name == "neardirect" || prov.Name == "nearcloud") {
-		if err := nearroute.ValidateModel(upstreamModel); err != nil {
+	if prov != nil && prov.ValidateModel != nil {
+		if err := prov.ValidateModel(upstreamModel); err != nil {
 			s.logInferenceBlock(ctx, "validate_model", "explore_attest", prov.Name, "", http.StatusBadRequest, err)
 			writeRouteError(w, err)
 			return

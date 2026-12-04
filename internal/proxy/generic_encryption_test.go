@@ -12,7 +12,7 @@ import (
 
 func TestGenericInferenceRejectsEHBP(t *testing.T) {
 	key := authorizedTestKey(t)
-	prov := &provider.Provider{Name: "tinfoil_v3_direct", E2EE: true, Encryptor: tinfoil.NewE2EE()}
+	prov := &provider.Provider{Name: "tinfoil_v3_direct", AuthorizationKey: provider.AuthorizationKeyEHBP, SEVCertsFromProvider: true, E2EE: true, Encryptor: tinfoil.NewE2EE()}
 	server := &Server{}
 	raw := &attestation.RawAttestation{SigningKey: hex.EncodeToString(key.PublicKey().Bytes())}
 	result, err := server.buildUpstreamBody(t.Context(), []byte(`{"model":"model"}`), "model", true, prov, raw, e2ee.EndpointChat)

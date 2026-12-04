@@ -26,7 +26,7 @@ func testAuthorizationCandidate(t *testing.T, model string) (provider.Authorizat
 		t.Fatal(err)
 	}
 	report := &attestation.VerificationReport{Provider: "neardirect", Model: model, TLSAuthority: route.Authority(), TLSKeyFP: strings.Repeat("ab", 32), Metadata: map[string]string{"model": model}}
-	value, err := newAuthorization(key, report, "", false, false)
+	value, err := newAuthorization(key, report, "", false, false, testKeyPolicy(key.ProviderName()))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -310,7 +310,7 @@ func TestAuthorizationConstructorRejectsIncompleteMaterial(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			report := candidate.report.Clone()
 			tc.change(report)
-			if _, err := newAuthorization(key, report, tc.signingKey, tc.encrypt, false); err == nil {
+			if _, err := newAuthorization(key, report, tc.signingKey, tc.encrypt, false, testKeyPolicy(key.ProviderName())); err == nil {
 				t.Fatal("incomplete authorization accepted")
 			}
 		})
@@ -321,11 +321,11 @@ func TestAuthorizationConstructorRejectsIncompleteMaterial(t *testing.T) {
 // uncompressed secp256k1 point.
 func TestAuthorizationValidatesPhalaCloudKey(t *testing.T) {
 	gw := aciv2test.New(t)
-	if _, err := validateAuthorizationKey("phalacloud", gw.PubKeyHex()); err != nil {
+	if _, err := validateAuthorizationKey(provider.AuthorizationKeyACIv2, gw.PubKeyHex()); err != nil {
 		t.Fatalf("gateway key refused: %v", err)
 	}
 	for _, bad := range []string{"", strings.Repeat("ab", 32), "04" + strings.Repeat("00", 64), "zz"} {
-		if _, err := validateAuthorizationKey("phalacloud", bad); err == nil {
+		if _, err := validateAuthorizationKey(provider.AuthorizationKeyACIv2, bad); err == nil {
 			t.Errorf("key %q accepted", bad)
 		}
 	}

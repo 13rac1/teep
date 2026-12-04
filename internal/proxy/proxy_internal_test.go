@@ -135,41 +135,6 @@ func TestMonitoredListener_ThrottleLog(t *testing.T) {
 }
 
 // --------------------------------------------------------------------------
-// inapplicableForProvider
-// --------------------------------------------------------------------------
-
-func TestInapplicableForProvider(t *testing.T) {
-	tests := []struct {
-		provider      string
-		expectFactor  string
-		expectPresent bool
-	}{
-		{"venice", "compose_binding", false},
-		{"neardirect", "compose_binding", false},
-		{"nearcloud", "compose_binding", false},
-		{"nanogpt", "compose_binding", false},
-		{"phalacloud", "compose_binding", false},
-		{"tinfoil_v3_cloud", "compose_binding", true},
-		{"tinfoil_v3_direct", "event_log_integrity", true},
-		{"chutes", "compose_binding", true},
-		{"unknown", "compose_binding", false}, // falls through to default
-	}
-	for _, tc := range tests {
-		t.Run(tc.provider, func(t *testing.T) {
-			result := inapplicableForProvider(tc.provider)
-			if result == nil {
-				t.Fatal("expected non-nil result")
-			}
-			_, ok := result[tc.expectFactor]
-			if ok != tc.expectPresent {
-				t.Errorf("inapplicableForProvider(%q)[%q] = %v, want %v",
-					tc.provider, tc.expectFactor, ok, tc.expectPresent)
-			}
-		})
-	}
-}
-
-// --------------------------------------------------------------------------
 // truncTo
 // --------------------------------------------------------------------------
 

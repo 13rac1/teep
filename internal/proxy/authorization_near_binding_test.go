@@ -42,13 +42,13 @@ func TestAuthorizationNearModelKeyBinding(t *testing.T) {
 			// requires successful binding of the key it will retain.
 			report := &attestation.VerificationReport{Provider: name, Model: "model", TLSAuthority: route.Authority(), TLSKeyFP: strings.Repeat("ab", 32), Factors: []attestation.FactorResult{{Name: "tee_reportdata_binding", Status: attestation.Fail, Detail: bindingErr.Error(), Enforced: false}}}
 			for _, force := range []bool{false, true} {
-				value, err := newAuthorization(key, report, raw.SigningKey, true, force)
+				value, err := newAuthorization(key, report, raw.SigningKey, true, force, testKeyPolicy(key.ProviderName()))
 				if err == nil || value != nil {
 					t.Fatal("E2EE admitted an unauthenticated model key")
 				}
 			}
 			if name == "neardirect" {
-				if _, err := newAuthorization(key, report, raw.SigningKey, false, false); err != nil {
+				if _, err := newAuthorization(key, report, raw.SigningKey, false, false, testKeyPolicy(key.ProviderName())); err != nil {
 					t.Fatalf("TLS-only factor allowance changed: %v", err)
 				}
 			}

@@ -102,7 +102,7 @@ func TestAuthorizationCollateralCapacityRecovery(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	prov := &provider.Provider{Name: "neardirect", StaticRoute: route, UsesTLSBinding: true,
+	prov := &provider.Provider{Name: "neardirect", AuthorizationKey: provider.AuthorizationKeyNearModel, ReportRoute: provider.ReportRouteEstablished, StaticRoute: route, UsesTLSBinding: true,
 		SupplyChainPolicy: attestation.NoSupplyChainPolicy(),
 		Attester:          &mockAttesterWithRaw{raw: &attestation.RawAttestation{SEVReportBytes: []byte("injected verifier input")}}}
 	var wg sync.WaitGroup
@@ -142,7 +142,7 @@ func TestAllowedCollateralCapacityFailure(t *testing.T) {
 			s.sevVerifier = func(context.Context, []byte) *attestation.SEVVerifyResult {
 				return &attestation.SEVVerifyResult{CertChainErr: tlsct.ErrConnectionCapacity}
 			}
-			prov := &provider.Provider{Name: "neardirect", SupplyChainPolicy: attestation.NoSupplyChainPolicy(),
+			prov := &provider.Provider{Name: "neardirect", AuthorizationKey: provider.AuthorizationKeyNearModel, ReportRoute: provider.ReportRouteEstablished, SupplyChainPolicy: attestation.NoSupplyChainPolicy(),
 				Attester: &mockAttesterWithRaw{raw: &attestation.RawAttestation{SEVReportBytes: []byte("injected verifier input")}}}
 			report, _, _, err := s.fetchVerified(t.Context(), prov, "test", func(_ string, err error) {
 				t.Errorf("allowed failure triggered failure callback: %v", err)

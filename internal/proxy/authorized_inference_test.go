@@ -99,13 +99,13 @@ func TestAuthorizedEHBPConcurrentHTTP2(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		prov := &provider.Provider{Name: "tinfoil_v3_cloud", BaseURL: upstream.URL, StaticRoute: route, UsesTLSBinding: true, E2EE: true, Encryptor: tinfoil.NewE2EE(), Preparer: tinfoil.NewPreparer("test")}
+		prov := &provider.Provider{Name: "tinfoil_v3_cloud", AuthorizationKey: provider.AuthorizationKeyEHBP, SEVCertsFromProvider: true, BaseURL: upstream.URL, StaticRoute: route, UsesTLSBinding: true, E2EE: true, Encryptor: tinfoil.NewE2EE(), Preparer: tinfoil.NewPreparer("test")}
 		key, err := route.AuthorizationKey(prov.Name, "model")
 		if err != nil {
 			t.Fatal(err)
 		}
 		report := &attestation.VerificationReport{Provider: prov.Name, Model: "model", TLSAuthority: route.Authority(), TLSKeyFP: fp, Factors: []attestation.FactorResult{{Name: attestation.FactorTEEReportData, Status: attestation.Pass}, {Name: attestation.FactorE2EEUsable, Status: attestation.Skip}}}
-		value, err := newAuthorization(key, report, hex.EncodeToString(private.PublicKey().Bytes()), true, false)
+		value, err := newAuthorization(key, report, hex.EncodeToString(private.PublicKey().Bytes()), true, false, testKeyPolicy(key.ProviderName()))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -186,11 +186,11 @@ func TestAuthorizedRejectionPreservesReplacement(t *testing.T) {
 			t.Fatal(err)
 		}
 		report := &attestation.VerificationReport{Provider: key.ProviderName(), Model: key.Model(), TLSAuthority: route.Authority(), TLSKeyFP: fp, Factors: []attestation.FactorResult{{Name: attestation.FactorTEEReportData, Status: attestation.Pass}, {Name: attestation.FactorE2EEUsable, Status: attestation.Skip}}}
-		candidate, err := newAuthorization(key, report, hex.EncodeToString(oldKey.PublicKey().Bytes()), true, false)
+		candidate, err := newAuthorization(key, report, hex.EncodeToString(oldKey.PublicKey().Bytes()), true, false, testKeyPolicy(key.ProviderName()))
 		if err != nil {
 			t.Fatal(err)
 		}
-		replacement, err = newAuthorization(key, report, hex.EncodeToString(newKey.PublicKey().Bytes()), true, false)
+		replacement, err = newAuthorization(key, report, hex.EncodeToString(newKey.PublicKey().Bytes()), true, false, testKeyPolicy(key.ProviderName()))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -243,7 +243,7 @@ func TestAuthorizedReportLookup(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	server.providers = map[string]*provider.Provider{"neardirect": {Name: "neardirect", UsesTLSBinding: true, StaticRoute: route, Attester: neardirect.NewAttester(route.BaseURL(), "test")}}
+	server.providers = map[string]*provider.Provider{"neardirect": {Name: "neardirect", AuthorizationKey: provider.AuthorizationKeyNearModel, ReportRoute: provider.ReportRouteEstablished, UsesTLSBinding: true, StaticRoute: route, Attester: neardirect.NewAttester(route.BaseURL(), "test")}}
 	loadTestAuthorization(t, server.authorizations, key, value)
 	req := httptest.NewRequest(http.MethodGet, "https://proxy.test/report?provider=neardirect&model=model", http.NoBody)
 	rec := newInferenceRecorder()
@@ -352,14 +352,14 @@ func TestAuthorizedDecryptFailureRequiresFreshAuthorization(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		prov := &provider.Provider{Name: "tinfoil_v3_cloud", BaseURL: upstream.URL, StaticRoute: route, UsesTLSBinding: true, E2EE: true, Encryptor: tinfoil.NewE2EE(), Preparer: tinfoil.NewPreparer("test")}
+		prov := &provider.Provider{Name: "tinfoil_v3_cloud", AuthorizationKey: provider.AuthorizationKeyEHBP, SEVCertsFromProvider: true, BaseURL: upstream.URL, StaticRoute: route, UsesTLSBinding: true, E2EE: true, Encryptor: tinfoil.NewE2EE(), Preparer: tinfoil.NewPreparer("test")}
 		key, err := route.AuthorizationKey(prov.Name, "model")
 		if err != nil {
 			t.Fatal(err)
 		}
 		fp := sha256.Sum256(upstream.Certificate().RawSubjectPublicKeyInfo)
 		report := &attestation.VerificationReport{Provider: prov.Name, Model: "model", TLSAuthority: route.Authority(), TLSKeyFP: hex.EncodeToString(fp[:]), Factors: []attestation.FactorResult{{Name: attestation.FactorTEEReportData, Status: attestation.Pass}, {Name: attestation.FactorE2EEUsable, Status: attestation.Skip}}}
-		candidate, err := newAuthorization(key, report, hex.EncodeToString(private.PublicKey().Bytes()), true, false)
+		candidate, err := newAuthorization(key, report, hex.EncodeToString(private.PublicKey().Bytes()), true, false, testKeyPolicy(key.ProviderName()))
 		if err != nil {
 			t.Fatal(err)
 		}

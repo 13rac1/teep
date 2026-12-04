@@ -87,7 +87,7 @@ func tlsAuthorizationInput(t *testing.T, server *Server, name, model, origin, fi
 		report.Factors = []attestation.FactorResult{{Name: attestation.FactorTEEReportData, Status: attestation.Pass}}
 		prov.Preparer = nearcloud.NewPreparer("test")
 	}
-	candidate, err := newAuthorization(key, report, signingKey, false, false)
+	candidate, err := newAuthorization(key, report, signingKey, false, false, testKeyPolicy(key.ProviderName()))
 	if err != nil {
 		t.Fatal(err)
 	}

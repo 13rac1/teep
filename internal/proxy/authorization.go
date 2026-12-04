@@ -37,7 +37,18 @@ type authorization struct {
 	publishedAt time.Time
 }
 
-func newAuthorization(key provider.AuthorizationKey, report *attestation.VerificationReport, signingKey string, requireE2EE, force bool) (*authorization, error) {
+// keyPolicy is how an authorization of a provider checks its E2EE key.
+type keyPolicy struct {
+	kind             provider.AuthorizationKeyKind
+	routesByModelKey bool
+}
+
+// keyPolicyOf returns the key policy that construction set for p.
+func keyPolicyOf(p *provider.Provider) keyPolicy {
+	return keyPolicy{kind: p.AuthorizationKey, routesByModelKey: p.RoutesByModelKey}
+}
+
+func newAuthorization(key provider.AuthorizationKey, report *attestation.VerificationReport, signingKey string, requireE2EE, force bool, policy keyPolicy) (*authorization, error) {
 	if report == nil || report.Provider != key.ProviderName() || report.Model != key.Model() {
 		return nil, errors.New("authorization report does not match provider and model")
 	}
@@ -52,11 +63,11 @@ func newAuthorization(key provider.AuthorizationKey, report *attestation.Verific
 		return nil, errors.New("authorization authority does not match route")
 	}
 	var modelKey e2ee.NearModelKey
-	if requireE2EE || key.ProviderName() == "nearcloud" {
+	if requireE2EE || policy.routesByModelKey {
 		if !report.ReportDataBindingPassed() {
 			return nil, errors.New("authorization model key is not authenticated by REPORTDATA")
 		}
-		modelKey, err = validateAuthorizationKey(key.ProviderName(), signingKey)
+		modelKey, err = validateAuthorizationKey(policy.kind, signingKey)
 		if err != nil {
 			return nil, err
 		}
@@ -66,11 +77,11 @@ func newAuthorization(key provider.AuthorizationKey, report *attestation.Verific
 	return &authorization{key: key, report: report.Clone(), signingKey: signingKey, modelKey: modelKey, identity: identity}, nil
 }
 
-func validateAuthorizationKey(name, key string) (e2ee.NearModelKey, error) {
-	switch name {
-	case "nearcloud", "neardirect":
+func validateAuthorizationKey(kind provider.AuthorizationKeyKind, key string) (e2ee.NearModelKey, error) {
+	switch kind {
+	case provider.AuthorizationKeyNearModel:
 		return e2ee.ParseNearModelKey(key)
-	case "tinfoil_v3_cloud", "tinfoil_v3_direct":
+	case provider.AuthorizationKeyEHBP:
 		decoded, err := hex.DecodeString(key)
 		if err != nil {
 			return e2ee.NearModelKey{}, fmt.Errorf("invalid EHBP public key: %w", err)
@@ -82,7 +93,7 @@ func validateAuthorizationKey(name, key string) (e2ee.NearModelKey, error) {
 		}
 		session.Zero()
 		return e2ee.NearModelKey{}, nil
-	case "phalacloud":
+	case provider.AuthorizationKeyACIv2:
 		// Open a production E2EE v2 session to reject a key that is not an
 		// uncompressed secp256k1 point.
 		session, err := e2ee.NewACIv2Session(key, "model", time.Now())
