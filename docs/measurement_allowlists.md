@@ -254,8 +254,11 @@ defines only the SEAMLDR system information table. The same modulus (`sha256` of
 `c821f41f83e0dc73...`) signs the sigstructs of 1.5.24
 (`sha256:fae7ed9959506398...`) and 2.0.18 (`sha256:18b9cee4314c864e...`),
 whose MRSEAMs are in Intel's table. The modulus was not compared with a key
-that Intel publishes. The MRSIGNERSEAM of the captured quotes is zero, so
-the quote does not identify the key.
+that Intel publishes. The MRSIGNERSEAM of the captured quotes is zero; per
+the Intel TDX DCAP Quoting Library API (Appendix A.3.2) and Intel PCS API v4
+(`tdxModule.mrsigner`), all-zero MRSIGNERSEAM is the defined value for an
+Intel-signed TDX module, and `go-tdx-guest` checks it against Intel PCS TCB
+Info during online verification.
 
 Only the Phala Cloud session audit of the model CVM accepts this value
 (`modelCVMMeasurementPolicy` in
