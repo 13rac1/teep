@@ -6,15 +6,17 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/url"
 	"strconv"
-	"strings"
 	"sync/atomic"
+	"syscall"
 
 	"github.com/13rac1/teep/internal/attestation"
 	"github.com/13rac1/teep/internal/provider"
 	"github.com/13rac1/teep/internal/reqid"
+	"github.com/13rac1/teep/internal/tlsct"
 )
 
 // errReportInvalidated fails a shared verification whose provider and model
@@ -137,12 +139,12 @@ func (s *Server) verifyReportShared(prov *provider.Provider, upstreamModel strin
 	ctx, cancel := s.authorizations.verificationContext()
 	defer cancel()
 	ctx = withCacheModel(ctx, key.model)
-	report, raw, admission, _ := s.fetchVerified(ctx, prov, upstreamModel, func(action string, err error) {
+	report, raw, admission, err := s.fetchVerified(ctx, prov, upstreamModel, func(action string, err error) {
 		s.recordNegativeCache(ctx, prov, upstreamModel, action, nil, err)
 	})
 	if report == nil {
 		// fetchVerified logs the cause, and the callback records the negative cache entry.
-		return nil, errors.New("attestation fetch failed")
+		return nil, fmt.Errorf("attestation fetch failed: %w", err)
 	}
 	if raw == nil {
 		slog.ErrorContext(ctx, "attestation verification returned a report without raw attestation", "provider", prov.Name, "model", upstreamModel)
@@ -388,16 +390,38 @@ func writeReportLoadError(ctx context.Context, w http.ResponseWriter, prov *prov
 	}
 }
 
-// attestationErrorText returns the text of an attestation fetch or
-// verification error for the client. A URL in the error is reduced to its
-// scheme, host and path: the query of an attestation request carries the
-// client nonce.
+// attestationErrorText returns the text of a failed attestation fetch for
+// the client, chosen by the class of the error and never copied from it: the
+// text of an error can hold provider response bodies, a redirect target or a
+// panic message. A transport error (*url.Error) gives a short reason and the
+// scheme, host and path of its parsed URL, without the query, which carries
+// the client nonce. Every other error gives a fixed text; the server log
+// holds the full error.
 func attestationErrorText(err error) string {
-	text := err.Error()
-	if ue, ok := errors.AsType[*url.Error](err); ok {
-		if u, perr := url.Parse(ue.URL); perr == nil && u.RawQuery != "" {
-			text = strings.ReplaceAll(text, ue.URL, u.Scheme+"://"+u.Host+u.Path)
-		}
+	const fixed = "see server logs"
+	ue, ok := errors.AsType[*url.Error](err)
+	if !ok {
+		return fixed
 	}
-	return text
+	u, perr := url.Parse(ue.URL)
+	if perr != nil || u.Host == "" {
+		return fixed
+	}
+	return transportReason(ue) + " (" + u.Scheme + "://" + u.Host + u.EscapedPath() + ")"
+}
+
+// transportReason names the class of a transport error.
+func transportReason(ue *url.Error) string {
+	var dnsErr *net.DNSError
+	switch {
+	case ue.Timeout():
+		return "timeout"
+	case errors.Is(ue, syscall.ECONNREFUSED):
+		return "connection refused"
+	case errors.As(ue, &dnsErr):
+		return "DNS lookup failed"
+	case tlsct.IsTrustFailure(ue):
+		return "TLS certificate not trusted"
+	}
+	return "connection failed"
 }
