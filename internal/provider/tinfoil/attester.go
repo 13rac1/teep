@@ -83,7 +83,7 @@ func asGatewayEvidence(raw *attestation.RawAttestation) error {
 }
 
 // DirectDisabledMessage is the error that refuses the tinfoil_v3_direct
-// provider. proxy.fromConfig and verify.newAttester return it before they
+// provider. registry.New and verify.newAttester return it before they
 // construct anything, and teep verify returns it when the provider is not
 // configured, because TINFOIL_API_KEY no longer configures it. To enable the
 // provider again, delete this constant and its uses, and restore the
