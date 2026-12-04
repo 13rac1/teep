@@ -7,7 +7,9 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"net/url"
 	"strconv"
+	"strings"
 	"sync/atomic"
 
 	"github.com/13rac1/teep/internal/attestation"
@@ -381,7 +383,21 @@ func writeReportLoadError(ctx context.Context, w http.ResponseWriter, prov *prov
 		http.Error(w, "request ended before attestation completed", http.StatusBadGateway)
 		return "canceled"
 	default:
-		http.Error(w, "attestation fetch failed; see server logs", http.StatusBadGateway)
+		http.Error(w, "attestation fetch failed: "+attestationErrorText(err), http.StatusBadGateway)
 		return "attest_failed"
 	}
+}
+
+// attestationErrorText returns the text of an attestation fetch or
+// verification error for the client. A URL in the error is reduced to its
+// scheme, host and path: the query of an attestation request carries the
+// client nonce.
+func attestationErrorText(err error) string {
+	text := err.Error()
+	if ue, ok := errors.AsType[*url.Error](err); ok {
+		if u, perr := url.Parse(ue.URL); perr == nil && u.RawQuery != "" {
+			text = strings.ReplaceAll(text, ue.URL, u.Scheme+"://"+u.Host+u.Path)
+		}
+	}
+	return text
 }
