@@ -223,7 +223,7 @@ exposes none, and the core `tee_*` factors state that.
 | 46 | `gateway_tee_hardware_config` | Gateway RTMR[0] matches the hardware config allowlist. For an SEV-SNP gateway, the guest policy forbids debug, the migration agent and single-socket mode, allows SMT, and the firmware build and version meet the minimums. |
 | 47 | `gateway_tee_boot_config` | Gateway RTMR[1] and RTMR[2] match the boot config allowlists. Not applicable to an SEV-SNP gateway, whose launch measurement (`gateway_tee_measurement`) covers the boot. |
 | 48 | `gateway_tee_reportdata_binding` | Gateway REPORTDATA binding verified: nearcloud binds `sha256(signing_address ‖ tls_fingerprint)`; Venice ACI/1 binds `keccak256(signing key)` + nonce; Tinfoil binds the HPKE key and endorsed section hashes. |
-| 49 | `gateway_compose_binding` | Gateway `sha256(app_compose)` matches TDX MRConfigID, with the `app_compose` rules of `compose_binding`. Enforced for Venice ACI/1 — the gateway publishes its manifest with digest-pinned images. |
+| 49 | `gateway_compose_binding` | Gateway `sha256(app_compose)` matches TDX MRConfigID, with the `app_compose` rules of `compose_binding`. When `gateway_compose_hash_allow` is set for the provider, the hash must also be in that list, and an SEV-SNP gateway fails. Enforced for Venice ACI/1 — the gateway publishes its manifest with digest-pinned images. |
 | 50 | `gateway_cpu_id_registry` | Gateway CPU PPID verified against the Proof of Cloud registry. |
 | 51 | `gateway_event_log_integrity` | Gateway event log replayed; all 4 RTMRs match the gateway TDX quote. |
 | 52 | `gateway_tee_tcb_current` | Gateway TCB SVN meets minimum threshold (SEV-SNP; TDX defers to Intel PCS collateral). |

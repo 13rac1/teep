@@ -93,11 +93,12 @@ func (a SessionAuditor) auditEvidence(ctx context.Context, s *aci.Session, ev *s
 	if s.VerifierID != verifierPhalaDirect {
 		return checks, nil
 	}
-	if err := checkModelCVMIntegrity(ev.raw, tdx); err != nil {
+	imageChecked, err := checkModelCVMIntegrity(ev.raw, tdx)
+	if err != nil {
 		return nil, err
 	}
 	checks = append(checks, auditCheckEventLog, auditCheckCompose)
-	if hex.EncodeToString(tdx.MRTD) == dstack06MRTD {
+	if imageChecked {
 		checks = append(checks, auditCheckImage)
 	}
 	return checks, nil
@@ -185,19 +186,19 @@ func dstack06Images() []dstack06Image {
 }
 
 // checkDstack06Image requires a quote with dstack06MRTD to have the RTMR1
-// and RTMR2 of one release image. A quote with another MRTD has no RTMR
-// policy here.
-func checkDstack06Image(tdx *attestation.TDXVerifyResult) error {
+// and RTMR2 of one release image, and reports whether it checked them. A
+// quote with another MRTD has no RTMR policy here.
+func checkDstack06Image(tdx *attestation.TDXVerifyResult) (bool, error) {
 	if subtle.ConstantTimeCompare([]byte(hex.EncodeToString(tdx.MRTD)), []byte(dstack06MRTD)) != 1 {
-		return nil
+		return false, nil
 	}
 	rtmr1, rtmr2 := hex.EncodeToString(tdx.RTMRs[1][:]), hex.EncodeToString(tdx.RTMRs[2][:])
 	for _, img := range dstack06Images() {
 		if subtle.ConstantTimeCompare([]byte(rtmr1), []byte(img.rtmr1)) == 1 && subtle.ConstantTimeCompare([]byte(rtmr2), []byte(img.rtmr2)) == 1 {
-			return nil
+			return true, nil
 		}
 	}
-	return fmt.Errorf("RTMR1 %s and RTMR2 %s are not those of a dstack 0.6 release image", rtmr1, rtmr2)
+	return false, fmt.Errorf("RTMR1 %s and RTMR2 %s are not those of a dstack 0.6 release image", rtmr1, rtmr2)
 }
 
 func checkSessionMeasurements(tdx *attestation.TDXVerifyResult, policy attestation.MeasurementPolicy) error {
@@ -258,24 +259,26 @@ func checkSessionGPUResult(result *attestation.NvidiaVerifyResult, nonce attesta
 // and the quote's MRConfigID to bind the app compose: version 1 binds its
 // hash, version 3 (dstack 0.6 with a key_provider_id) a launch document
 // that holds its hash and values of the event log. The model CVM has GPUs:
-// checkSessionGPU has required its GPU evidence.
-func checkModelCVMIntegrity(raw *attestation.RawAttestation, tdx *attestation.TDXVerifyResult) error {
-	if err := checkDstack06Image(tdx); err != nil {
-		return err
+// checkSessionGPU has required its GPU evidence. It reports whether
+// checkDstack06Image checked the image.
+func checkModelCVMIntegrity(raw *attestation.RawAttestation, tdx *attestation.TDXVerifyResult) (bool, error) {
+	imageChecked, err := checkDstack06Image(tdx)
+	if err != nil {
+		return false, err
 	}
 	rtmrs, err := attestation.ReplayEventLog(raw.EventLog)
 	if err != nil {
-		return fmt.Errorf("event log: %w", err)
+		return false, fmt.Errorf("event log: %w", err)
 	}
 	for i := range rtmrs {
 		if subtle.ConstantTimeCompare(rtmrs[i][:], tdx.RTMRs[i][:]) != 1 {
-			return fmt.Errorf("event log does not reproduce RTMR%d of the quote", i)
+			return false, fmt.Errorf("event log does not reproduce RTMR%d of the quote", i)
 		}
 	}
 	if err := checkModelCVMComposeBinding(raw, tdx.MRConfigID); err != nil {
-		return fmt.Errorf("compose binding: %w", err)
+		return false, fmt.Errorf("compose binding: %w", err)
 	}
-	return nil
+	return imageChecked, nil
 }
 
 // checkModelCVMComposeBinding verifies an MRConfigID of version 1 or 3 and

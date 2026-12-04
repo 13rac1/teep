@@ -229,10 +229,15 @@ func AuditSessions(ctx context.Context, auditor SessionAuditor, raw *attestation
 			continue
 		}
 		if len(result.Pinned) > 0 {
-			checks = slices.DeleteFunc(checks, func(c string) bool { return !slices.Contains(result.Checked, c) })
+			checks = intersectChecks(checks, result.Checked)
 		}
 		result.Checked = checks
 		result.Pinned = append(result.Pinned, attestation.ACIPinnedSession{ID: s.ID, EstablishedAt: s.EstablishedAt, ExpiresAt: s.ExpiresAt})
 	}
 	return result
+}
+
+// intersectChecks keeps the checks that also occur in shared.
+func intersectChecks(checks, shared []string) []string {
+	return slices.DeleteFunc(checks, func(c string) bool { return !slices.Contains(shared, c) })
 }

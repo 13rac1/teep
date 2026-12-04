@@ -25,7 +25,7 @@ func TestACISessionChecksDoNotPassHostFactors(t *testing.T) {
 
 	r := build(PhalaCloudACIDefaultAllowFail, MeasurementPolicy{})
 	if f := findFactor(t, r, FactorACISessionVerified); f.Status != Pass || !f.Enforced ||
-		!strings.Contains(f.Detail, "2 attested sessions pinned (0 refused). The audit of each checked: "+strings.Join(checked, "; ")+". It checks no workload policy beyond these checks") {
+		!strings.Contains(f.Detail, "2 attested sessions pinned (0 refused). The audit of each checked: "+strings.Join(checked, "; ")+". It does not check the workload policy") {
 		t.Errorf("aci_session_verified: %+v, want an enforced pass that lists the checks", f)
 	}
 	for _, name := range []string{FactorTEEQuotePresent, FactorTEECertChain, FactorTEEQuoteSignature, FactorTEEMeasurement,
@@ -35,10 +35,11 @@ func TestACISessionChecksDoNotPassHostFactors(t *testing.T) {
 		}
 	}
 
-	narrow := MeasurementPolicy{MRTDAllow: map[string]struct{}{strings.Repeat("ab", 48): {}}}
+	// With no host quote, an enforced tee_measurement blocks: a pinned
+	// session does not stand in for it.
 	enforced := slices.DeleteFunc(slices.Clone(PhalaCloudACIDefaultAllowFail), func(f string) bool { return f == FactorTEEMeasurement })
-	r = build(enforced, narrow)
+	r = build(enforced, MeasurementPolicy{})
 	if f := findFactor(t, r, FactorTEEMeasurement); f.Status != Fail || !f.Enforced || !r.Blocked() {
-		t.Errorf("tee_measurement with a narrow mrtd_allow: %+v blocked=%v, want an enforced failure that blocks", f, r.Blocked())
+		t.Errorf("enforced tee_measurement without a host quote: %+v blocked=%v, want an enforced failure that blocks", f, r.Blocked())
 	}
 }
