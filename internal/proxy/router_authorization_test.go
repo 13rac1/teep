@@ -18,7 +18,7 @@ func routerCandidate(t *testing.T, model string) *authorization {
 	if err != nil {
 		t.Fatal(err)
 	}
-	key, err := route.AuthorizationKey("tinfoil_v3_cloud", model)
+	key, err := route.AuthorizationKey(testCapabilityProvider("tinfoil_v3_cloud"), model)
 	if err != nil {
 		t.Fatal(err)
 	}

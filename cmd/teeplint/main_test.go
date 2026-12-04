@@ -195,36 +195,6 @@ func (T) target() {}
 }
 
 // =============================================================================
-// collectSwitchCases
-// =============================================================================
-
-func TestCollectSwitchCases(t *testing.T) {
-	f, _ := parseGo(t, `package p
-func fn(s string) {
-	switch s {
-	case "alpha", "beta":
-	case "gamma":
-	default:
-	}
-}
-`)
-	fd := findFunc(f, "fn")
-	cases := collectSwitchCases(fd.Body)
-	for _, k := range []string{"alpha", "beta", "gamma"} {
-		if !cases[k] {
-			t.Errorf("expected case %q", k)
-		}
-	}
-}
-
-func TestCollectSwitchCases_Nil(t *testing.T) {
-	cases := collectSwitchCases(nil)
-	if len(cases) != 0 {
-		t.Error("expected empty for nil body")
-	}
-}
-
-// =============================================================================
 // detectArchetype
 // =============================================================================
 
@@ -1096,10 +1066,10 @@ func fn(b []byte) { var x interface{}; json.Unmarshal(b, &x) }
 }
 
 // =============================================================================
-// checkFromConfigDefaultError
+// checkRegistryDefaultError
 // =============================================================================
 
-func TestCheckFromConfigDefaultError_Pass(t *testing.T) {
+func TestCheckRegistryDefaultError_Pass(t *testing.T) {
 	f, _ := parseGo(t, `package p
 import "fmt"
 func fromConfig(s string) error {
@@ -1113,13 +1083,13 @@ func fromConfig(s string) error {
 `)
 	fd := findFunc(f, "fromConfig")
 	r := newResult()
-	checkFromConfigDefaultError(r, fd, []string{"alpha", "beta"})
+	checkRegistryDefaultError(r, fd, []string{"alpha", "beta"})
 	if r.failed != 0 {
 		t.Errorf("expected pass, got %d failures", r.failed)
 	}
 }
 
-func TestCheckFromConfigDefaultError_NoDefault(t *testing.T) {
+func TestCheckRegistryDefaultError_NoDefault(t *testing.T) {
 	f, _ := parseGo(t, `package p
 func fromConfig(s string) {
 	switch s {
@@ -1129,13 +1099,13 @@ func fromConfig(s string) {
 `)
 	fd := findFunc(f, "fromConfig")
 	r := newResult()
-	checkFromConfigDefaultError(r, fd, []string{"alpha"})
+	checkRegistryDefaultError(r, fd, []string{"alpha"})
 	if r.failed == 0 {
 		t.Error("expected failure: no default case")
 	}
 }
 
-func TestCheckFromConfigDefaultError_MissingProvider(t *testing.T) {
+func TestCheckRegistryDefaultError_MissingProvider(t *testing.T) {
 	f, _ := parseGo(t, `package p
 import "fmt"
 func fromConfig(s string) error {
@@ -1147,14 +1117,14 @@ func fromConfig(s string) error {
 `)
 	fd := findFunc(f, "fromConfig")
 	r := newResult()
-	checkFromConfigDefaultError(r, fd, []string{"alpha", "beta"})
+	checkRegistryDefaultError(r, fd, []string{"alpha", "beta"})
 	// "beta" is not in the error string → fail.
 	if r.failed == 0 {
 		t.Error("expected failure for missing provider in error string")
 	}
 }
 
-func TestCheckFromConfigDefaultError_NoErrorf(t *testing.T) {
+func TestCheckRegistryDefaultError_NoErrorf(t *testing.T) {
 	f, _ := parseGo(t, `package p
 func fromConfig(s string) {
 	switch s {
@@ -1165,17 +1135,17 @@ func fromConfig(s string) {
 `)
 	fd := findFunc(f, "fromConfig")
 	r := newResult()
-	checkFromConfigDefaultError(r, fd, []string{"alpha"})
+	checkRegistryDefaultError(r, fd, []string{"alpha"})
 	if r.failed == 0 {
 		t.Error("expected failure: no fmt.Errorf in default")
 	}
 }
 
 // =============================================================================
-// checkFromConfigFieldAssignment
+// checkRegistryFieldAssignment
 // =============================================================================
 
-func TestCheckFromConfigFieldAssignment_Pass(t *testing.T) {
+func TestCheckRegistryFieldAssignment_Pass(t *testing.T) {
 	f, _ := parseGo(t, `package p
 func fromConfig(name string) {
 	switch name {
@@ -1186,13 +1156,51 @@ func fromConfig(name string) {
 `)
 	fd := findFunc(f, "fromConfig")
 	r := newResult()
-	checkFromConfigFieldAssignment(r, fd, []string{"alpha"}, "ChatPath")
+	checkRegistryFieldAssignment(r, fd, []string{"alpha"}, "ChatPath")
 	if r.failed != 0 {
 		t.Errorf("expected pass, got %d failures", r.failed)
 	}
 }
 
-func TestCheckFromConfigFieldAssignment_Fail(t *testing.T) {
+// A case of another name in the same provider package does not set the field
+// for a case without it.
+func TestCheckRegistryFieldAssignment_EachCase(t *testing.T) {
+	f, _ := parseGo(t, `package p
+func New(name string) {
+	switch name {
+	case "alpha_cloud":
+		_ = 1
+	case "alpha_direct":
+		p.ChatPath = "/v1/chat"
+	}
+}
+`)
+	fd := findFunc(f, "New")
+	r := newResult()
+	checkRegistryFieldAssignment(r, fd, []string{"alpha"}, "ChatPath")
+	if r.failed != 1 {
+		t.Errorf("failed = %d, want 1 for alpha_cloud", r.failed)
+	}
+}
+
+func TestCheckRegistryFieldAssignment_NoCaseForPackage(t *testing.T) {
+	f, _ := parseGo(t, `package p
+func New(name string) {
+	switch name {
+	case "alpha":
+		p.ChatPath = "/v1/chat"
+	}
+}
+`)
+	fd := findFunc(f, "New")
+	r := newResult()
+	checkRegistryFieldAssignment(r, fd, []string{"alpha", "beta"}, "ChatPath")
+	if r.failed != 1 {
+		t.Errorf("failed = %d, want 1 for beta", r.failed)
+	}
+}
+
+func TestCheckRegistryFieldAssignment_Fail(t *testing.T) {
 	f, _ := parseGo(t, `package p
 func fromConfig(name string) {
 	switch name {
@@ -1203,7 +1211,7 @@ func fromConfig(name string) {
 `)
 	fd := findFunc(f, "fromConfig")
 	r := newResult()
-	checkFromConfigFieldAssignment(r, fd, []string{"alpha"}, "ChatPath")
+	checkRegistryFieldAssignment(r, fd, []string{"alpha"}, "ChatPath")
 	if r.failed == 0 {
 		t.Error("expected failure")
 	}
@@ -1398,7 +1406,7 @@ func TestCheckMakefile_MissingTargets(t *testing.T) {
 	}
 }
 
-func TestCheckProxyWiring_Pass(t *testing.T) {
+func TestCheckProviderConstruction_Pass(t *testing.T) {
 	repoRoot(t)
 	providers, err := discoverProviders()
 	if err != nil {
@@ -1409,22 +1417,22 @@ func TestCheckProxyWiring_Pass(t *testing.T) {
 		names[i] = p.name
 	}
 	r := newResult()
-	checkProxyWiring(r, names)
+	checkProviderConstruction(r, names)
 	if r.failed != 0 {
-		t.Errorf("expected proxy wiring checks to pass, got %d failures", r.failed)
+		t.Errorf("expected provider construction checks to pass, got %d failures", r.failed)
 	}
 }
 
-func TestCheckProxyWiring_MissingFile(t *testing.T) {
+func TestCheckProviderConstruction_MissingFile(t *testing.T) {
 	t.Chdir(t.TempDir())
 	r := newResult()
-	checkProxyWiring(r, []string{"alpha"})
+	checkProviderConstruction(r, []string{"alpha"})
 	if r.failed == 0 {
-		t.Error("expected failure when proxy.go is absent")
+		t.Error("expected failure when registry.go is absent")
 	}
 }
 
-func TestCheckCLIMain_Pass(t *testing.T) {
+func TestCheckProviderEnvVars_Pass(t *testing.T) {
 	repoRoot(t)
 	providers, err := discoverProviders()
 	if err != nil {
@@ -1435,18 +1443,17 @@ func TestCheckCLIMain_Pass(t *testing.T) {
 		names[i] = p.name
 	}
 	r := newResult()
-	checkCLIMain(r, names)
+	checkProviderEnvVars(r, names)
 	if r.failed != 0 {
 		t.Errorf("expected CLI main checks to pass, got %d failures", r.failed)
 	}
 }
 
-func TestCheckCLIMain_MissingFile(t *testing.T) {
-	t.Chdir(t.TempDir())
+func TestCheckProviderEnvVars_MissingKey(t *testing.T) {
 	r := newResult()
-	checkCLIMain(r, []string{"alpha"})
+	checkProviderEnvVars(r, []string{"no_such_provider"})
 	if r.failed == 0 {
-		t.Error("expected failure when internal/verify/factory.go is absent")
+		t.Error("expected failure for a provider without an API key variable")
 	}
 }
 
@@ -1596,119 +1603,24 @@ func TestDiscoverProviders_LoadError(t *testing.T) {
 }
 
 // =============================================================================
-// checkProxyWiring — fromConfig not found
+// checkProviderConstruction — New not found
 // =============================================================================
 
-func TestCheckProxyWiring_NoFromConfig(t *testing.T) {
+func TestCheckProviderConstruction_NoNew(t *testing.T) {
 	dir := t.TempDir()
-	proxyDir := filepath.Join(dir, "internal", "proxy")
-	if err := os.MkdirAll(proxyDir, 0o755); err != nil {
+	registryDir := filepath.Join(dir, "internal", "provider", "registry")
+	if err := os.MkdirAll(registryDir, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	src := "package proxy\nfunc otherFunc() {}\n"
-	if err := os.WriteFile(filepath.Join(proxyDir, "proxy.go"), []byte(src), 0o600); err != nil {
+	src := "package registry\nfunc otherFunc() {}\n"
+	if err := os.WriteFile(filepath.Join(registryDir, "registry.go"), []byte(src), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	t.Chdir(dir)
 	r := newResult()
-	checkProxyWiring(r, []string{"alpha"})
+	checkProviderConstruction(r, []string{"alpha"})
 	if r.failed == 0 {
-		t.Error("expected failure: fromConfig not found")
-	}
-}
-
-// =============================================================================
-// checkCLIMain — missing function paths
-// =============================================================================
-
-func writeCLIMainDir(t *testing.T, src string) {
-	t.Helper()
-	dir := t.TempDir()
-	factoryDir := filepath.Join(dir, "internal", "verify")
-	if err := os.MkdirAll(factoryDir, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(factoryDir, "factory.go"), []byte(src), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	t.Chdir(dir)
-}
-
-func TestCheckCLIMain_MissingNewAttester(t *testing.T) {
-	writeCLIMainDir(t, `package verify
-var providerEnvVars = map[string]string{"alpha": "ALPHA_KEY"}
-func newReportDataVerifier(p string) {}
-func supplyChainPolicy(p string) {}
-`)
-	r := newResult()
-	checkCLIMain(r, []string{"alpha"})
-	if r.failed == 0 {
-		t.Error("expected failure: newAttester not found")
-	}
-}
-
-func TestCheckCLIMain_MissingRDV(t *testing.T) {
-	writeCLIMainDir(t, `package verify
-var providerEnvVars = map[string]string{"alpha": "ALPHA_KEY"}
-func newAttester(p string) {
-	switch p {
-	case "alpha":
-	}
-}
-func supplyChainPolicy(p string) {}
-`)
-	r := newResult()
-	checkCLIMain(r, []string{"alpha"})
-	if r.failed == 0 {
-		t.Error("expected failure: newReportDataVerifier not found")
-	}
-}
-
-func TestCheckCLIMain_MissingSCP(t *testing.T) {
-	writeCLIMainDir(t, `package verify
-var providerEnvVars = map[string]string{"alpha": "ALPHA_KEY"}
-func newAttester(p string) {
-	switch p {
-	case "alpha":
-	}
-}
-func newReportDataVerifier(p string) {
-	switch p {
-	case "alpha":
-	}
-}
-`)
-	r := newResult()
-	checkCLIMain(r, []string{"alpha"})
-	if r.failed == 0 {
-		t.Error("expected failure: supplyChainPolicy not found")
-	}
-}
-
-func TestCheckCLIMain_MissingProviderInSwitches(t *testing.T) {
-	writeCLIMainDir(t, `package verify
-var providerEnvVars = map[string]string{"alpha": "ALPHA_KEY"}
-func newAttester(p string) {
-	switch p {
-	case "other":
-	}
-}
-func newReportDataVerifier(p string) {
-	switch p {
-	case "other":
-	}
-}
-func supplyChainPolicy(p string) {
-	switch p {
-	case "other":
-	}
-}
-`)
-	r := newResult()
-	checkCLIMain(r, []string{"alpha"})
-	// alpha is missing from all three switches.
-	if r.failed == 0 {
-		t.Error("expected failures: provider missing from switches")
+		t.Error("expected failure: New not found")
 	}
 }
 
@@ -1799,27 +1711,6 @@ var myMap = map[string]string{k: "val"}
 }
 
 // =============================================================================
-// collectSwitchCases — non-string case literal
-// =============================================================================
-
-func TestCollectSwitchCases_IntCase(t *testing.T) {
-	f, _ := parseGo(t, `package p
-func fn(n int) {
-	switch n {
-	case 1:
-	case 2:
-	}
-}
-`)
-	fd := findFunc(f, "fn")
-	cases := collectSwitchCases(fd.Body)
-	// Integer literals should not be collected.
-	if len(cases) != 0 {
-		t.Errorf("expected no cases for int switch, got %v", cases)
-	}
-}
-
-// =============================================================================
 // readProviderEnvVars — non-BasicLit key/value paths
 // =============================================================================
 
@@ -1905,10 +1796,10 @@ func TestHasStruct_NonStructTypeDecl(t *testing.T) {
 }
 
 // =============================================================================
-// checkFromConfigFieldAssignment — non-string case (skipped)
+// checkRegistryFieldAssignment — non-string case (skipped)
 // =============================================================================
 
-func TestCheckFromConfigFieldAssignment_IntCase(t *testing.T) {
+func TestCheckRegistryFieldAssignment_IntCase(t *testing.T) {
 	f, _ := parseGo(t, `package p
 func fromConfig(n int) {
 	switch n {
@@ -1920,7 +1811,7 @@ func fromConfig(n int) {
 	fd := findFunc(f, "fromConfig")
 	r := newResult()
 	// "alpha" is not an int case, so the assignment won't be found.
-	checkFromConfigFieldAssignment(r, fd, []string{"alpha"}, "ChatPath")
+	checkRegistryFieldAssignment(r, fd, []string{"alpha"}, "ChatPath")
 	if r.failed == 0 {
 		t.Error("expected failure: provider not found in int-cased switch")
 	}

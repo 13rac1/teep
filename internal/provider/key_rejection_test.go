@@ -35,7 +35,7 @@ func TestKeyRejection(t *testing.T) {
 	} {
 		t.Run(tc.name+tc.body[:min(len(tc.body), 35)], func(t *testing.T) {
 			resp := &http.Response{StatusCode: tc.status, Header: http.Header{"Content-Type": {tc.media}}, Body: io.NopCloser(strings.NewReader(tc.body))}
-			got, err := KeyRejection(resp, tc.name, "/v1/chat/completions")
+			got, err := KeyRejection(resp, keyRejectionProvider(tc.name), "/v1/chat/completions")
 			defer resp.Body.Close()
 			if got != tc.want || (err != nil) != tc.bad {
 				t.Fatalf("rejection=%v err=%v", got, err)
@@ -53,10 +53,10 @@ func TestKeyRejection(t *testing.T) {
 func TestNearKeyRejectionEndpoints(t *testing.T) {
 	for _, name := range []string{"neardirect", "nearcloud"} {
 		for _, path := range []string{"/v1/chat/completions", "/v1/embeddings", "/v1/images/generations", "/v1/rerank", "/v1/score", "/v1/audio/transcriptions"} {
-			expected, known := nearRejectionType(name, path)
+			expected, known := nearRejectionType(keyRejectionProvider(name), path)
 			body := `{"error":{"type":"` + expected + `","message":"Decryption failed"}}`
 			resp := &http.Response{StatusCode: http.StatusBadRequest, Header: http.Header{"Content-Type": {"application/json"}}, Body: io.NopCloser(strings.NewReader(body))}
-			rejected, err := KeyRejection(resp, name, path)
+			rejected, err := KeyRejection(resp, keyRejectionProvider(name), path)
 			resp.Body.Close()
 			if err != nil || rejected != known {
 				t.Fatalf("%s %s: rejected=%v err=%v", name, path, rejected, err)
@@ -76,7 +76,7 @@ func TestNearKeyRejectionRejectsMalformedDetail(t *testing.T) {
 	} {
 		t.Run(detail, func(t *testing.T) {
 			resp := &http.Response{StatusCode: http.StatusBadRequest, Header: http.Header{"Content-Type": {"application/json"}}, Body: io.NopCloser(strings.NewReader(`{"error":` + detail + `}`))}
-			retry, err := KeyRejection(resp, "neardirect", "/v1/chat/completions")
+			retry, err := KeyRejection(resp, keyRejectionProvider("neardirect"), "/v1/chat/completions")
 			defer resp.Body.Close()
 			if retry || err == nil {
 				t.Fatalf("malformed detail: retry=%v err=%v", retry, err)
@@ -102,7 +102,7 @@ func TestNearCloudExactStaleKeyRejection(t *testing.T) {
 		{"nearcloud", "/v1/chat/completions", strings.Replace(valid, "retry.", "retry!", 1), 421, false},
 	} {
 		resp := &http.Response{StatusCode: tt.status, Header: http.Header{"Content-Type": {"application/json"}}, Body: io.NopCloser(strings.NewReader(tt.body))}
-		got, err := KeyRejection(resp, tt.name, tt.path)
+		got, err := KeyRejection(resp, keyRejectionProvider(tt.name), tt.path)
 		resp.Body.Close()
 		if err != nil || got != tt.want {
 			t.Fatalf("%s %s status %d: rejected=%v err=%v", tt.name, tt.path, tt.status, got, err)
@@ -112,7 +112,7 @@ func TestNearCloudExactStaleKeyRejection(t *testing.T) {
 		for _, value := range []string{`"text"`, `0`, `false`, `[]`, `{}`} {
 			body := strings.TrimSuffix(valid, "}}") + `,"` + field + `":` + value + `}}`
 			resp := &http.Response{StatusCode: http.StatusMisdirectedRequest, Header: http.Header{"Content-Type": {"application/json"}}, Body: io.NopCloser(strings.NewReader(body))}
-			got, err := KeyRejection(resp, "nearcloud", "/v1/chat/completions")
+			got, err := KeyRejection(resp, keyRejectionProvider("nearcloud"), "/v1/chat/completions")
 			resp.Body.Close()
 			if got || err == nil {
 				t.Fatal("non-null optional stale-key field authorized recovery")
@@ -127,10 +127,28 @@ func TestNearCloudExactStaleKeyRejection(t *testing.T) {
 		strings.Repeat("x", (64<<10)+1),
 	} {
 		resp := &http.Response{StatusCode: http.StatusMisdirectedRequest, Header: http.Header{"Content-Type": {"application/json"}}, Body: io.NopCloser(strings.NewReader(body))}
-		got, err := KeyRejection(resp, "nearcloud", "/v1/chat/completions")
+		got, err := KeyRejection(resp, keyRejectionProvider("nearcloud"), "/v1/chat/completions")
 		resp.Body.Close()
 		if got || err == nil {
 			t.Fatal("malformed stale-key response authorized recovery")
 		}
 	}
+}
+
+// keyRejectionProvider is a provider with the name and the fields that
+// select its key rejection, as construction sets them. An unknown name gets
+// none.
+func keyRejectionProvider(name string) *Provider {
+	p := &Provider{Name: name}
+	switch name {
+	case "phalacloud":
+		p.AuthorizationKey, p.ACISessions = AuthorizationKeyACIv2, true
+	case "neardirect":
+		p.AuthorizationKey = AuthorizationKeyNearModel
+	case "nearcloud":
+		p.AuthorizationKey, p.RoutesByModelKey = AuthorizationKeyNearModel, true
+	case "tinfoil_v3_cloud", "tinfoil_v3_direct":
+		p.AuthorizationKey = AuthorizationKeyEHBP
+	}
+	return p
 }

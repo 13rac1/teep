@@ -573,8 +573,9 @@ Proof of Cloud outage does not block the gateway. For Phala Cloud,
 `aci_session_verified` and `aci_receipt_verified` are not in
 `PhalaCloudACIDefaultAllowFail`, so they are enforced.
 
-**E2EE:** `provider.GatewayBindsE2EEKey` returns true for an ACI/1
-response of Venice, Phala Cloud and NanoGPT, so their E2EE authorization
+**E2EE:** `registry.New` sets `E2EEKeyBoundByACIGateway` for Venice,
+Phala Cloud and NanoGPT, so `Provider.GatewayBindsE2EEKey` returns true for
+an ACI/1 response of these providers, and their E2EE authorization
 reads the gateway REPORTDATA factor; it returns false for their other
 formats. Venice uses its own protocol. Phala Cloud and NanoGPT use E2EE v2
 of the gateway with the secp256k1 suite (`aci.E2EE`, `e2ee.ACIv2Session`),

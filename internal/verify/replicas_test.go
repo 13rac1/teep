@@ -15,8 +15,8 @@ import (
 func TestMergeReplicasGatewayOnce(t *testing.T) {
 	calls := make(map[string]int)
 	ev := &evidenceVerifier{
-		opts: &Options{ProviderName: "nearcloud", ModelName: "m", Offline: true, Config: &config.Config{},
-			Provider: &config.Provider{Name: "nearcloud", E2EE: true}},
+		opts: withProvider(t, &Options{ProviderName: "nearcloud", ModelName: "m", Offline: true, Config: &config.Config{},
+			Provider: &config.Provider{Name: "nearcloud", E2EE: true}}),
 		client: &http.Client{},
 		tdx: func(_ context.Context, quote string) *attestation.TDXVerifyResult {
 			calls[quote]++
@@ -32,10 +32,7 @@ func TestMergeReplicasGatewayOnce(t *testing.T) {
 	raw := instance("quote-a", "19ae")
 	raw.Replicas = []*attestation.RawAttestation{instance("quote-b", "a8a2"), instance("quote-c", "cc79")}
 	noE2EE := func() *attestation.E2EETestResult { return nil }
-	first, _, err := ev.report(t.Context(), raw, noE2EE)
-	if err != nil {
-		t.Fatal(err)
-	}
+	first, _ := ev.report(t.Context(), raw, noE2EE)
 	if _, _, err := ev.mergeReplicas(t.Context(), raw, first, attestation.AdmissionTime{}, nil); err != nil {
 		t.Fatal(err)
 	}
@@ -50,8 +47,8 @@ func TestMergeReplicasGatewayOnce(t *testing.T) {
 // fails on one replica fails the factor in the report and names the replica.
 func TestMergeReplicasReplicaFailure(t *testing.T) {
 	ev := &evidenceVerifier{
-		opts: &Options{ProviderName: "nearcloud", ModelName: "m", Offline: true, Config: &config.Config{},
-			Provider: &config.Provider{Name: "nearcloud", E2EE: true}},
+		opts: withProvider(t, &Options{ProviderName: "nearcloud", ModelName: "m", Offline: true, Config: &config.Config{},
+			Provider: &config.Provider{Name: "nearcloud", E2EE: true}}),
 		client: &http.Client{},
 		tdx: func(_ context.Context, quote string) *attestation.TDXVerifyResult {
 			if quote == "replica-quote" {
@@ -63,15 +60,9 @@ func TestMergeReplicasReplicaFailure(t *testing.T) {
 	}
 	noE2EE := func() *attestation.E2EETestResult { return nil }
 	raw := &attestation.RawAttestation{IntelQuote: "first-quote", ModelInstanceID: "19ae"}
-	alone, _, err := ev.report(t.Context(), raw, noE2EE)
-	if err != nil {
-		t.Fatal(err)
-	}
+	alone, _ := ev.report(t.Context(), raw, noE2EE)
 	raw.Replicas = []*attestation.RawAttestation{{IntelQuote: "replica-quote", ModelInstanceID: "cc79"}}
-	first, _, err := ev.report(t.Context(), raw, noE2EE)
-	if err != nil {
-		t.Fatal(err)
-	}
+	first, _ := ev.report(t.Context(), raw, noE2EE)
 	merged, _, err := ev.mergeReplicas(t.Context(), raw, first, attestation.AdmissionTime{}, nil)
 	if err != nil {
 		t.Fatal(err)

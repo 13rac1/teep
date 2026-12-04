@@ -15,11 +15,6 @@ import (
 	"github.com/13rac1/teep/internal/config"
 	"github.com/13rac1/teep/internal/e2ee"
 	"github.com/13rac1/teep/internal/provider"
-	"github.com/13rac1/teep/internal/provider/aci"
-	"github.com/13rac1/teep/internal/provider/nearcloud"
-	"github.com/13rac1/teep/internal/provider/neardirect"
-	"github.com/13rac1/teep/internal/provider/phalacloud"
-	"github.com/13rac1/teep/internal/provider/tinfoil"
 	"github.com/13rac1/teep/internal/tlsct"
 )
 
@@ -31,16 +26,12 @@ func standaloneAttesterForRoute(ctx context.Context, opts *Options, attester pro
 		}); ok {
 			*route, err = resolver.ResolveRoute(ctx, opts.ModelName)
 		} else {
-			origin, repo := opts.Provider.BaseURL, tinfoil.RouterRepo
-			switch opts.ProviderName {
-			case "nearcloud":
-				origin, repo = "https://"+nearcloud.GatewayHost(), ""
-			case "phalacloud":
-				// The base URL host serves the canonical report and the
-				// inference requests; the keyset lists its TLS key.
-				origin, repo = opts.Provider.BaseURL, ""
+			// A provider without route resolution has the static route
+			// that construction sets.
+			if opts.prov.StaticRoute.Authority() == "" {
+				return nil, errors.New("provider has neither route resolution nor a static route")
 			}
-			*route, err = provider.NewResolvedRoute(origin, repo)
+			*route = opts.prov.StaticRoute
 		}
 		if err != nil {
 			return nil, err
@@ -54,7 +45,7 @@ func standaloneAttesterForRoute(ctx context.Context, opts *Options, attester pro
 	if scoped, ok := attester.(provider.RouteAttester); ok {
 		return provider.AttesterForRoute(scoped, *route)
 	}
-	if opts.ProviderName != "tinfoil_v3_cloud" && opts.ProviderName != "nearcloud" && opts.ProviderName != "phalacloud" {
+	if opts.prov.StaticRoute.Authority() == "" {
 		return nil, errors.New("dynamic provider has no route attester")
 	}
 	return attester, nil
@@ -180,11 +171,7 @@ func markUnprobedModel(opts *Options, report *attestation.VerificationReport) bo
 	if report == nil || report.Blocked() || !opts.Provider.E2EE || opts.CapturedE2EE != nil {
 		return false
 	}
-	kindOf := unprobedModels(opts.ProviderName)
-	if kindOf == nil {
-		return false
-	}
-	kind, ok := kindOf(opts.ModelName)
+	kind, ok := opts.prov.UnprobedModels(opts.ModelName)
 	if !ok {
 		return false
 	}
@@ -231,21 +218,13 @@ type standaloneProbe struct {
 }
 
 func testStandaloneInference(ctx context.Context, opts *Options, route provider.ResolvedRoute, raw *attestation.RawAttestation, modelKey e2ee.NearModelKey, pinned []attestation.ACIPinnedSession, client *http.Client) (*standaloneProbe, bool, error) {
-	prov := &provider.Provider{Name: opts.ProviderName, E2EE: !nearTLSOnly(opts)}
-	switch opts.ProviderName {
-	case "nearcloud":
-		prov.Encryptor, prov.Preparer = neardirect.NewE2EE(), nearcloud.NewPreparer(opts.Provider.APIKey)
-	case "neardirect":
-		prov.Encryptor, prov.Preparer = neardirect.NewE2EE(), neardirect.NewPreparer(opts.Provider.APIKey)
-	case "tinfoil_v3_cloud", "tinfoil_v3_direct":
-		prov.Encryptor, prov.Preparer = tinfoil.NewE2EE(), tinfoil.NewPreparer(opts.Provider.APIKey)
-	case "phalacloud":
-		prov.Encryptor, prov.Preparer = aci.NewE2EE(), phalacloud.NewPreparer(opts.Provider.APIKey)
-	default:
+	if !opts.prov.UsesTLSBinding {
 		return nil, false, errors.New("unsupported TLS-binding inference provider")
 	}
+	prov := *opts.prov
+	prov.E2EE = !nearTLSOnly(opts)
 	request := map[string]any{"model": opts.ModelName, "messages": []map[string]string{{"role": "user", "content": "Say hello"}}, "stream": true}
-	if opts.ProviderName == "phalacloud" {
+	if prov.ACISessions {
 		// As in testE2EEACIv2: max_tokens bounds the run time of a reasoning
 		// model and the cost of the probe to the provider.
 		request["max_tokens"] = aciv2ProbeMaxTokens
@@ -259,7 +238,7 @@ func testStandaloneInference(ctx context.Context, opts *Options, route provider.
 		sessionIDs = append(sessionIDs, s.ID)
 	}
 	phase := &tlsct.InferenceAttempt{}
-	req, encrypted, err := provider.PrepareInference(phase.Context(ctx), prov, route, &provider.InferenceInput{Body: body, SigningKey: raw.SigningKey, BackendFormat: raw.BackendFormat, ACISessionIDs: sessionIDs, ModelKey: modelKey, Path: "/v1/chat/completions", ContentType: "application/json", Stream: true, Endpoint: e2ee.EndpointChat})
+	req, encrypted, err := provider.PrepareInference(phase.Context(ctx), &prov, route, &provider.InferenceInput{Body: body, SigningKey: raw.SigningKey, BackendFormat: raw.BackendFormat, ACISessionIDs: sessionIDs, ModelKey: modelKey, Path: "/v1/chat/completions", ContentType: "application/json", Stream: true, Endpoint: e2ee.EndpointChat})
 	if err != nil {
 		return nil, false, err
 	}
@@ -281,7 +260,7 @@ func testStandaloneInference(ctx context.Context, opts *Options, route provider.
 		return nil, false, err
 	}
 	if rejected {
-		return nil, prov.E2EE, &standaloneKeyRejectionError{sessions: opts.ProviderName == "phalacloud"}
+		return nil, prov.E2EE, &standaloneKeyRejectionError{sessions: prov.ACISessions}
 	}
 	if resp.StatusCode != http.StatusOK {
 		return nil, false, standaloneInferenceError(resp, encrypted.EHBP, opts.Provider.APIKey)
@@ -295,7 +274,7 @@ func testStandaloneInference(ctx context.Context, opts *Options, route provider.
 	if encrypted.EHBP != nil {
 		return &standaloneProbe{e2ee: verifyEHBPStreamResponse(resp, encrypted.EHBP)}, false, nil
 	}
-	if v2, ok := encrypted.Session.(*e2ee.ACIv2Session); ok && opts.ProviderName == "phalacloud" {
+	if v2, ok := encrypted.Session.(*e2ee.ACIv2Session); ok && prov.ACISessions {
 		pr := &probeReceipt{client: client, route: route, pinned: pinned, requestHash: provider.ReceiptRequestHash(encrypted)}
 		return &standaloneProbe{e2ee: verifyPhalaProbe(ctx, opts, raw, resp, v2, pr)}, false, nil
 	}
@@ -343,10 +322,10 @@ func (e *standaloneKeyRejectionError) Error() string {
 }
 
 func standaloneKeyRejection(resp *http.Response, opts *Options, encrypted bool) (bool, error) {
-	if !encrypted && (opts.ProviderName != "nearcloud" || resp.StatusCode != http.StatusMisdirectedRequest) {
+	if !encrypted && (!opts.prov.RoutesByModelKey || resp.StatusCode != http.StatusMisdirectedRequest) {
 		return false, nil
 	}
-	return provider.KeyRejection(resp, opts.ProviderName, "/v1/chat/completions")
+	return provider.KeyRejection(resp, opts.prov, "/v1/chat/completions")
 }
 
 // Captured inference success cannot authorize a key that current verification rejects.
@@ -354,10 +333,10 @@ func validateStandaloneAuthorization(opts *Options, result *verificationOutcome)
 	if result.report == nil || result.raw == nil {
 		return errors.New("standalone verification has no attestation result")
 	}
-	if (!nearTLSOnly(opts) || opts.ProviderName == "nearcloud") && !result.report.ReportDataBindingPassed() {
+	if (!nearTLSOnly(opts) || opts.prov.RoutesByModelKey) && !result.report.ReportDataBindingPassed() {
 		return errors.New("attestation does not authenticate the model key")
 	}
-	if opts.ProviderName == "nearcloud" || (opts.ProviderName == "neardirect" && opts.Provider.E2EE) {
+	if opts.prov.AuthorizationKey == provider.AuthorizationKeyNearModel && (opts.prov.RoutesByModelKey || opts.Provider.E2EE) {
 		var err error
 		result.modelKey, err = e2ee.ParseNearModelKey(result.raw.SigningKey)
 		return err

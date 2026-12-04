@@ -208,20 +208,16 @@ func RepoForModel(model string) string {
 	return "tinfoilsh/confidential-" + strings.ToLower(slug)
 }
 
-// RepoForProvider returns the Sigstore GitHub repo for supply chain
-// verification based on the provider name and model. For tinfoil_v3_cloud,
-// the router enclave is attested, so the repo is always the router repo.
-// For tinfoil_v3_direct, the per-model inference enclave is attested, so
-// the repo is resolved via RepoForModel.
-func RepoForProvider(providerName, model string) string {
-	switch providerName {
-	case "tinfoil_v3_cloud":
+// RepoForEvidence returns the Sigstore GitHub repo for supply chain
+// verification of model. Router evidence (tinfoil_v3_cloud) attests the
+// router enclave, so the repo is always the router repo. Otherwise
+// (tinfoil_v3_direct) the per-model inference enclave is attested, and the
+// repo is resolved via RepoForModel.
+func RepoForEvidence(routerEvidence bool, model string) string {
+	if routerEvidence {
 		return RouterRepo
-	case "tinfoil_v3_direct":
-		return RepoForModel(model)
-	default:
-		return RepoForModel(model)
 	}
+	return RepoForModel(model)
 }
 
 // hexEqual compares two hex strings constant-time after normalization.

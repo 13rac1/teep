@@ -32,8 +32,8 @@ func authorizedFailureFixture(t *testing.T, upstream *httptest.Server, private *
 	if err != nil {
 		t.Fatal(err)
 	}
-	prov := &provider.Provider{Name: "tinfoil_v3_cloud", AuthorizationKey: provider.AuthorizationKeyEHBP, SEVCertsFromProvider: true, BaseURL: upstream.URL, StaticRoute: route, UsesTLSBinding: true, E2EE: true, Encryptor: tinfoil.NewE2EE(), Preparer: tinfoil.NewPreparer("test")}
-	key, err := route.AuthorizationKey(prov.Name, "model")
+	prov := &provider.Provider{Name: "tinfoil_v3_cloud", AuthorizationKey: provider.AuthorizationKeyEHBP, SEVCertsFromProvider: true, E2EEKeyBinding: provider.E2EEKeyBoundByGateway, RouterEvidence: true, BaseURL: upstream.URL, StaticRoute: route, UsesTLSBinding: true, E2EE: true, Encryptor: tinfoil.NewE2EE(), Preparer: tinfoil.NewPreparer("test")}
+	key, err := route.AuthorizationKey(prov, "model")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -238,10 +238,11 @@ func TestAuthorizedConcurrentProviderModelMetrics(t *testing.T) {
 		models := make([]string, 0, 4)
 		for _, name := range []string{"tinfoil_v3_cloud", "tinfoil_v3_direct"} {
 			prov := *input.provider
-			prov.Name, prov.ChatPath = name, input.path
+			setTestCapabilities(&prov, name)
+			prov.ChatPath = input.path
 			server.providers[name] = &prov
 			for _, model := range []string{"one", "two"} {
-				key, err := input.route.AuthorizationKey(name, model)
+				key, err := input.route.AuthorizationKey(testCapabilityProvider(name), model)
 				if err != nil {
 					t.Fatal(err)
 				}

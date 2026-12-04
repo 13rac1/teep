@@ -18,19 +18,19 @@ import (
 // authorization pinned can serve the request, and the gateway did not
 // forward it (ACI/1 §5.3, §10). A changed keyset is reported by
 // X-ACI-Keyset-Digest, which the caller checks.
-func KeyRejection(resp *http.Response, name, path string) (bool, error) {
-	if name == "phalacloud" {
+func KeyRejection(resp *http.Response, prov *Provider, path string) (bool, error) {
+	if prov.ACISessions {
 		return sessionRejection(resp)
 	}
-	if name != "nearcloud" && name != "neardirect" && name != "tinfoil_v3_cloud" && name != "tinfoil_v3_direct" {
+	if prov.AuthorizationKey != AuthorizationKeyNearModel && prov.AuthorizationKey != AuthorizationKeyEHBP {
 		return false, errors.New("unsupported key rejection provider")
 	}
 	if resp == nil {
 		return false, nil
 	}
-	isTinfoil := name == "tinfoil_v3_cloud" || name == "tinfoil_v3_direct"
-	nearType, isNear := nearRejectionType(name, path)
-	staleKey := name == "nearcloud" && path == "/v1/chat/completions" && resp.StatusCode == http.StatusMisdirectedRequest
+	isTinfoil := prov.AuthorizationKey == AuthorizationKeyEHBP
+	nearType, isNear := nearRejectionType(prov, path)
+	staleKey := prov.RoutesByModelKey && path == "/v1/chat/completions" && resp.StatusCode == http.StatusMisdirectedRequest
 	if staleKey && len(resp.Header.Values("Content-Type")) != 1 {
 		return false, errors.New("stale-key response requires one content type")
 	}
@@ -141,14 +141,20 @@ func nearKeyRejection(body []byte, expected string) (bool, error) {
 	return *detail.Type == expected && *detail.Message == "Decryption failed", nil
 }
 
-func nearRejectionType(name, path string) (string, bool) {
-	if name == "neardirect" {
+// nearRejectionType returns the error type of a NEAR key rejection on path.
+// The NEAR gateway, which routes by model key, and the NEAR model hosts use
+// different error types.
+func nearRejectionType(prov *Provider, path string) (string, bool) {
+	if prov.AuthorizationKey != AuthorizationKeyNearModel {
+		return "", false
+	}
+	if !prov.RoutesByModelKey {
 		switch path {
 		case "/v1/chat/completions", "/v1/embeddings", "/v1/images/generations", "/v1/rerank", "/v1/score":
 			return "bad_request", true
 		}
 	}
-	if name == "nearcloud" {
+	if prov.RoutesByModelKey {
 		switch path {
 		case "/v1/chat/completions":
 			return "invalid_request_error", true

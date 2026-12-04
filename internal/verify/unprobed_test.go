@@ -32,7 +32,7 @@ func e2eeFactor(r *attestation.VerificationReport) attestation.FactorResult {
 // with a captured probe outcome keep their path.
 func TestMarkUnprobedModel(t *testing.T) {
 	opts := func(provider, model string, e2ee bool) *Options {
-		return &Options{ProviderName: provider, ModelName: model, Provider: &config.Provider{Name: provider, E2EE: e2ee}}
+		return withProvider(t, &Options{ProviderName: provider, ModelName: model, Provider: &config.Provider{Name: provider, E2EE: e2ee}})
 	}
 	for _, tc := range []struct{ provider, model, kind string }{
 		{"neardirect", "Qwen/Qwen3-Embedding-0.6B", "embeddings"},
@@ -98,7 +98,7 @@ func TestMarkUnprobedModelReceipt(t *testing.T) {
 		Name: attestation.FactorACIReceiptVerified, Status: attestation.Skip, Enforced: true, Deferred: true,
 		Detail: "no probe: teep serve checks the receipt of every response",
 	})
-	opts := &Options{ProviderName: "phalacloud", ModelName: "jaredpalmer/kev-4b", Provider: &config.Provider{Name: "phalacloud", E2EE: true}}
+	opts := withProvider(t, &Options{ProviderName: "phalacloud", ModelName: "jaredpalmer/kev-4b", Provider: &config.Provider{Name: "phalacloud", E2EE: true}})
 	if !markUnprobedModel(opts, r) {
 		t.Fatal("listed model was probed")
 	}

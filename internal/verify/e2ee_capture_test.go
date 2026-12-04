@@ -38,7 +38,7 @@ func TestE2EETestExchangeIsCaptured(t *testing.T) {
 		capture := &verificationCapture{}
 		ctx := withE2EERecorder(context.Background(), capture.recordE2EE)
 		raw := &attestation.RawAttestation{BackendFormat: attestation.FormatACI1, SigningKey: gw.PubKeyHex()}
-		got := testE2EE(ctx, raw, "phalacloud", &config.Provider{APIKey: "secret-api-key", BaseURL: ts.URL}, "TEE/m", false)
+		got := testE2EE(ctx, raw, testProvider(t, "phalacloud", ts.URL), &config.Provider{APIKey: "secret-api-key", BaseURL: ts.URL}, "TEE/m", false)
 		if got == nil || got.Err != nil {
 			t.Fatalf("testE2EE = %+v", got)
 		}

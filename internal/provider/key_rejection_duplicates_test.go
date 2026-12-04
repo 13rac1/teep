@@ -35,7 +35,7 @@ func TestKeyRejectionRejectsDuplicateMembers(t *testing.T) {
 			}
 			for _, body := range bodies {
 				resp := &http.Response{StatusCode: status, Header: http.Header{"Content-Type": {media}}, Body: io.NopCloser(strings.NewReader(body))}
-				retry, err := KeyRejection(resp, name, "/v1/chat/completions")
+				retry, err := KeyRejection(resp, keyRejectionProvider(name), "/v1/chat/completions")
 				retained, readErr := io.ReadAll(resp.Body)
 				resp.Body.Close()
 				if retry || err == nil {
