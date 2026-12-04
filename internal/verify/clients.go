@@ -15,11 +15,11 @@ func (o *Options) initializeClients() func() {
 		factory := config.NewAttestationClientFactory(o.Offline, tlsct.NewAttestationSocketBudget(tlsct.MaxConnectionsPerHost), nil)
 		o.Client = factory.NewClient()
 		owned = append(owned, o.Client)
-		if o.ProviderName == "neardirect" && o.AttestationClientFactory == nil {
+		if _, ok := o.prov.Attester.(interface{ SetClientFactory(func() *http.Client) }); ok && o.AttestationClientFactory == nil {
 			o.AttestationClientFactory = factory.NewFreshClient
 		}
 	}
-	if o.ProviderName == "neardirect" && o.MetadataClient == nil {
+	if _, ok := o.prov.Attester.(interface{ SetMetadataClient(*http.Client) }); ok && o.MetadataClient == nil {
 		o.MetadataClient = config.NewAttestationClient(o.Offline)
 		owned = append(owned, o.MetadataClient)
 	}
