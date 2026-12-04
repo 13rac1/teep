@@ -246,7 +246,7 @@ verification: the next request verifies again, and a gateway that passes
 the verification can do it again. A non-stream response is held until its
 receipt verifies, so it is not delivered before the check. The gateway
 publishes no signed statement about a stream before its end, so a client
-that leaves early cannot check what it received (residual exposure 12 of
+that leaves early cannot check what it received (see [relay and compatibility-route gaps](../../attestation_gaps/aci_gateway.md#relay-and-compatibility-route-gaps) of
 the [gateway gap document](../../attestation_gaps/aci_gateway.md)).
 
 When the relay of a stream fails after content went out, teep names the
@@ -374,7 +374,7 @@ The latency on the live gateway is not measured yet.
 
 The alternative is no receipt check: E2EE v2 responses then stay
 confidential but not authenticated against a party on the TLS path
-(residual exposure 10 of the
+(see [relay and compatibility-route gaps](../../attestation_gaps/aci_gateway.md#relay-and-compatibility-route-gaps) of the
 [ACI gateway gaps](../../attestation_gaps/aci_gateway.md)).
 
 ## Point of discussion: the bounded set of sessions

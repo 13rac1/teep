@@ -715,7 +715,7 @@ var VeniceACIDefaultAllowFail = append(slices.Clone(ACIDefaultAllowFail),
 	// nvidia_payload (observed 2026-11-12), so the GPU signature and its
 	// client nonce cannot be checked. The failure is reported and does
 	// not block requests until the response carries GPU evidence again.
-	// SEE: docs/attestation_gaps/aci_gateway.md, residual exposure 11.
+	// SEE: docs/attestation_gaps/aci_gateway.md#inference-host-and-upstream-gaps.
 	FactorNvidiaSignature,
 	FactorNvidiaClientNonce,
 )
