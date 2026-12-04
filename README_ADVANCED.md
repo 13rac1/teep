@@ -227,6 +227,23 @@ exposes none, and the core `tee_*` factors state that.
 | 52 | `gateway_tee_tcb_current` | Gateway TCB SVN meets minimum threshold (SEV-SNP; TDX defers to Intel PCS collateral). |
 | 53 | `gateway_tee_tcb_not_revoked` | Same check as `gateway_tee_tcb_current` for an SEV-SNP gateway; teep does not read the AMD CRL, so this factor does not test revocation. TDX defers to Intel PCS collateral. |
 
+## Published Results: "Not yet handled by TEE Proof"
+
+"Not yet handled by TEE Proof" is the state of a published result that teep
+could not verify, in one of these cases:
+
+- The reason is in teep. For example, teep does not implement a check, a list
+  in teep is not updated, or teep did not run the E2EE probe. The probe also
+  does not run for some refused results: the result stays refused, and the
+  label is the cause of the missing E2EE result.
+- The cause is not decided: it can be in teep or at the provider.
+
+The label does not say that the provider passed or failed, and it is not a
+refusal of the provider. It is also not a factor result: each factor stays
+PASS, FAIL or SKIP, and teep still blocks requests when an enforced factor
+fails. The label is applied to a result when it is published from captures;
+teep prints factor results only.
+
 ## TOML Configuration
 
 Config file path is set via `TEEP_CONFIG`. File should have `0600` permissions — teep warns on startup if it is group- or world-readable.
