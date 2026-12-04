@@ -1731,7 +1731,7 @@ factors shared with compose-based providers:
 - `component_recognition`: recognizes the component repo under verification.
   `tinfoil_v3_cloud` records `tinfoilsh/confidential-model-router`;
   `tinfoil_v3_direct` records the per-model repo returned by
-  `RepoForProvider`; TDX hardware-measurement validation records
+  `RepoForEvidence`; TDX hardware-measurement validation records
   `tinfoilsh/hardware-measurements` when that registry is fetched. This factor
   is in the default `allow_fail` set.
 - `provider_signer_recognition`: requires each signed component to be in the
