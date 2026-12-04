@@ -45,8 +45,9 @@ something it does not keep.
 - **What they get:** the user's prompts on a machine whose current state
   nobody checked.
 - **What stops it today:** nothing in the protocol: the user can recheck
-  the service's last check, but cannot ask the machine itself; only the
-  service's own schedule of checks limits the period.
+  the service's last check, but cannot ask the machine itself. The service
+  writes a validity period into its record of the check. Only that period
+  limits the exposure, and the protocol sets no maximum.
 
 A deployment can pass on hardware evidence that answers the user's own
 challenge (one passed on GPU evidence of this kind on 2026-08-26), but the
@@ -88,9 +89,11 @@ reseller's.
 - **What they get:** a user's prompt on any machine they choose, also a
   machine without TEE protection on a service address that does not
   require it.
-- **What stops it today:** a client that checks the next-hop machines
-  itself and allows only those, or that asks for TEE-protected machines
-  only; the proven code then refuses every other machine.
+- **What stops it today:** only a client that checks the next-hop machines
+  itself and allows only those; the proven code then refuses every other
+  machine. A client that only asks for TEE-protected machines excludes
+  machines without TEE protection, but the operator still chooses which
+  TEE-protected machines get its prompts.
 
 The user cannot encrypt a prompt to one next-hop machine: the user's
 encryption ends at the service, which decrypts the prompt and sends it on
@@ -142,16 +145,17 @@ of the model weights, and no independent time on the records.**
 The service's signed records of each request carry no independent time, so
 the service can also withhold or reorder them without anyone seeing it.
 
-**Gap 7: a streamed answer reaches the user before any signed record of it.**
+**Gap 7: the content of a streamed answer reaches the user before its signed record.**
 
 - **Who:** a party that controls the service or its keys.
 - **What they do:** changes a streamed answer while it is sent, or sends a
   forged answer and stops before its end.
-- **What they get:** the content reaches the user before any signed
-  statement about it exists.
+- **What they get:** the content reaches the user before the signed
+  record of the answer can be fetched; the record exists only when the
+  stream reaches its end.
 - **What stops it today:** nothing before delivery. A client that fetches
-  the signed record after the stream ends finds the change afterwards; a
-  client that leaves the stream early has no record to check.
+  the signed record at the end of the stream finds the change afterwards;
+  a client that leaves the stream early may have no record to check.
 
 **Gap 8: the records of the next-hop machines have no size limit.**
 
@@ -228,14 +232,19 @@ channel material", and reuse "MUST NOT modify the session document" (§8).
 collection" (§8). For the deep audit, "Later revalidation is the
 aggregator's assertion (§7.5)", and "A policy requiring independently
 verifiable evidence from each authorizing round MUST reject a session
-snapshot as insufficient" (§9.2 step 4). A verified event "does not
-independently prove a later revalidation or reconstruct the verification
-round that authorized a particular request" (§7.5).
+snapshot as insufficient" (§9.2 step 4). A verified event "is the attested
+aggregator's assertion" that its policy authorized the forwarding attempt,
+and the deep audit "does not independently prove a later revalidation or
+reconstruct the verification round that authorized a particular request"
+(§7.5).
 
 **The gap.** The specification does not require or define upstream
-evidence that answers a client's challenge. The evidence in a session
-answers the aggregator's challenge at session creation, and no defined
-mechanism gives a client evidence for the round that admitted its request.
+evidence that answers a client's challenge. It does not say whether the
+evidence in a session is fresh, or whose challenge it answers; how the
+aggregator
+verifies an upstream is "verifier-specific and out of scope" (§1.2). No
+defined mechanism gives a client evidence for the round that admitted its
+request.
 Two consequences follow:
 
 - The aggregator's own report describes the aggregator's workload (§4).
@@ -246,8 +255,9 @@ Two consequences follow:
   nonce; its response of 2026-10-30 carried no GPU evidence.
 - A session's evidence is a snapshot whose collection time the client
   cannot learn: `established_at` "records session creation, not
-  necessarily evidence collection" (§8), and the nonce that the upstream
-  evidence binds is the aggregator's, not the client's.
+  necessarily evidence collection" (§8). In the Phala Cloud sessions that
+  teep audits, the upstream evidence binds the gateway's own nonce, not
+  the client's.
 
 **What a deployment must add.** A path that carries a client nonce to the
 upstream and returns evidence bound to it, or one session per verification
@@ -260,9 +270,9 @@ does not make the evidence newer.
 
 ### Gap 2: No role for an intermediary that is not an ACI service
 
-**What the specification defines.** The report is a public GET whose quote
-answers the client's nonce (§4, §3.2), so a client can verify it whoever
-relays it. The protocol has two roles on the serving side: an ACI service and an aggregator, which "is itself the
+**What the specification defines.** The report is the same for every
+client and its quote answers the client's nonce (§1.3, §4, §3.2), so a
+client can verify it whoever relays it. The protocol has two roles on the serving side: an ACI service and an aggregator, which "is itself the
 client-facing workload" (§1.2). A client must "Send sensitive data only over
 channels bound to the attested keyset" (§1.4 item 9). The `Authorization`
 header "binds the receipt to this credential" (§5.1), and a receipt "is
@@ -344,9 +354,11 @@ configuration outside the measurement:
 content-addressed routing document that each session or receipt cites (see
 Remediation).
 
-**What a verifier cannot assume.** A client that pins verified sessions, or
-sets `aci_verified`, depends on the routing configuration only for which of
-its accepted upstreams serves it, or for a refusal. A client that does
+**What a verifier cannot assume.** A client that pins verified sessions
+depends on the routing configuration only for which of its accepted
+upstreams serves it, or for a refusal. A client that sets `aci_verified`
+excludes upstreams without a TEE, but the aggregator's own unmeasured
+verification policy still decides which TEE upstreams qualify. A client that does
 neither cannot assume that the quote describes where its prompt goes: an
 operator can add or change an upstream without a new quote. On a TEE-only
 route the attested code still verifies each upstream and records a session
@@ -376,9 +388,11 @@ the deployment" (§3.4).
 
 - **Renewal rollback within a family.** A service presents an older,
   unexpired renewal. It has the same keys, provenance and family workload
-  identifier; `not_after` is earlier. For dstack the family compares only
-  `sha256(app_compose)` (§3.1): MRTD, RTMR0-2 (OS image and firmware) and
-  the TCB level are not family identifiers and can differ between members.
+  identifier; `not_after` is earlier. For dstack the measured-workload
+  term of the family is `sha256(app_compose)`, and "other changing
+  verification evidence" is not a family identifier (§3.1), so MRTD,
+  RTMR0-2 (OS image and firmware) and the TCB level can differ between
+  members.
   The renewal loses no confidentiality or integrity only when the
   verifier's §9.1 policy pins those values. With that policy, a renewal
   cannot carry a security signal: a key rotation or a change of
@@ -409,8 +423,9 @@ it checks key custody, and any platform-specific checks such as dstack KMS
 validation" (§1.3). Under the dstack `tdx` policy, the evidence carries "KMS
 `key_custody`" (§4.2).
 
-**The gap.** The specification requires custody checking and lets a
-verifier preconfigure the roots it trusts. It does not define a standard
+**The gap.** The specification requires custody checking. The verifier
+policy names the TEE roots that it trusts and how it checks custody
+(§1.3). The specification does not define a standard
 custody profile: which key-release authority a verifier should accept for
 a custody mechanism, where that authority publishes its root, and how a
 verifier authenticates the root.
@@ -454,14 +469,15 @@ verifier can treat it only as its stated `source`. A receipt proves what the
 service signed, not when, and the service can withhold or reorder receipts
 without a third party being able to see it.
 
-### Gap 7: A stream receipt exists only after the stream ends
+### Gap 7: The content of a stream precedes its receipt
 
 **What the specification defines.** A receipt is "a signed, per-request
 event log" (§7) whose `response.returned` event hashes the exact bytes
 returned on the wire, including the framing of a stream (e2ee-v2 §8). It is
 served by a separate endpoint (`GET /v1/aci/receipts/{id}`, §7.1). For a
-streamed response, the gateway publishes the receipt when the stream
-reaches its protocol terminal (§7.1). "Cancellation or failure can leave a
+streamed response, the gateway "MUST finalize and publish the receipt
+before returning" the final event of the stream to the client. It does this
+when the upstream sends its final event or ends the stream cleanly (§7.1). "Cancellation or failure can leave a
 reserved id unpublished even if an error terminal was returned", and "A
 receipt records the gateway's observed exchange; it does not prove client
 delivery or model-generation completeness" (§7.1). E2EE v2 authenticates
@@ -469,9 +485,11 @@ each encrypted field with its AEAD tag; "Stream order and truncation are
 checked against the signed ACI receipt over the complete wire bytes"
 (e2ee-v2 §7).
 
-**The gap.** The specification defines no authentication of a single chunk
-or of a prefix of a stream. A client reads every chunk of a stream before
-any signed statement about it exists, so the receipt check can find a
+**The gap.** The AEAD tag of a field authenticates the field and its
+associated data, not who encrypted it: E2EE v2 encrypts each field with a
+new ephemeral key (e2ee-v2 §4). The specification defines no check of the
+origin, order or completeness of a stream before the receipt. A client
+reads every content chunk of a stream before the receipt can be fetched, so the receipt check can find a
 changed or forged stream only after delivery. A client that stops reading
 a stream early has bytes that no receipt covers: the receipt of the full
 stream hashes bytes it never received, and a cancelled stream may have no
@@ -627,13 +645,16 @@ not implement it yet.
 - **Gap 1.** For Phala Cloud, teep lists the sessions of the model, fetches
   and audits a bounded set (`aci_session_verified`, enforced), pins the
   verified sessions on every request (`aci_session_ids`), and checks that
-  each receipt cites a pinned session whose period holds `served_at`. The
+  each receipt cites at least one required, verified session that the
+  request pinned, and whose period holds `served_at`. The
   evidence is still a snapshot that answers the gateway's nonce. *Why not
   more:* the protocol defines no upstream evidence that answers the
   client's nonce, and Phala Cloud sends none; requiring it would block
   every request. For Venice and NanoGPT, teep fetches no sessions: not
-  implemented yet. Since 2026-11-12 the Venice response carries no GPU
-  evidence, so the GPU factors fail and are allowed for Venice.
+  implemented yet. Venice responses carried no GPU evidence for some
+  models from 2026-11-12; teep allows `nvidia_signature` and
+  `nvidia_nonce_client_bound` to fail for every Venice ACI/1 model. Without
+  a payload they are skipped; with one that does not verify they fail.
 - **Gap 2.** NanoGPT is the reseller case. It makes the gateway request
   under its own API key, and it did not forward E2EE v2 on 2026-10-30, so
   teep sends NanoGPT requests without E2EE by default and NanoGPT reads
@@ -641,7 +662,8 @@ not implement it yet.
   because §7.6 ties each receipt to the API key that made the request, and
   that key is NanoGPT's. Refusing NanoGPT's ACI/1 route without E2EE would
   block all of its requests. E2EE would not keep the answers from NanoGPT
-  either (Gap 2).
+  either: it could replace teep's public key (residual exposure 10 of the
+  gateway document).
 - **Gap 3.** For Phala Cloud, the session pins limit routing to upstreams
   that teep verified. For Venice and NanoGPT, teep reports the measured
   gateway compose through `gateway_compose_binding` and cannot observe the
@@ -653,38 +675,48 @@ not implement it yet.
   every route, and rejects a `not_after` more than 365 days ahead. For
   Phala Cloud the §3.2 statement binds `not_after`; on the compatibility
   route of Venice and NanoGPT it is self-asserted (residual exposure 7 of
-  the [gateway document](aci_gateway.md)). teep pins the gateway app ids
-  and the image names of the gateway compose, not a compose hash or image
-  digests, so it accepts an older release of the same app with the same
-  image names and does not report it. *Why not more:* a compiled
-  compose-hash list would block every request each time the gateway
-  redeploys, until a teep release or an operator's configuration updated
-  it. A common order or deny-list: the protocol defines neither. A
+  the [gateway document](aci_gateway.md)). teep enforces the gateway app
+  id (`aci_key_custody`) and that the quote measures the compose that the
+  response carries (`gateway_compose_binding`). It checks nothing in that compose: no
+  image, digest, commit or source provenance (residual exposure 6 of the
+  gateway document). It therefore accepts any release that the app's
+  operator deploys, older or newer, published or not. *Why not more:* a
+  compiled list of compose hashes would block every request each time the
+  gateway redeploys, until a teep release or an operator's configuration
+  updated it; checking the images and provenance is not implemented yet. A common order or deny-list: the protocol defines neither. A
   deny-list source of teep's own: not implemented yet.
-- **Gap 5.** teep pins the dstack-KMS roots and gateway app ids it accepts
-  (`aci.GatewayPins`). The pair of the 2026-11-12 deployment was read once
-  from Phala's KMS contract (residual exposure 2 of the gateway document).
+- **Gap 5.** teep pins two lists, the accepted dstack-KMS roots and the
+  accepted gateway app ids (`aci.GatewayPins`), and does not pair a root
+  with an app id. The root and app id of the 2026-11-12 deployment were
+  read once from Phala's KMS contract; those of 2026-08-25, which the
+  contract does not register, are still accepted (residual exposure 2 of
+  the gateway document).
   *Why not more:* reading the contract at run time is not implemented yet.
 - **Gap 6.** `cpu_gpu_chain` and `measured_model_weights` fail and are
   allowed by default for ACI/1, and teep verifies Phala Cloud receipts but
   keeps no record of them. *Why not more:* the protocol defines no evidence
   for either factor, and no ACI/1 deployment sends any; enforcing the two
   factors would block every ACI/1 request.
-- **Gap 7.** teep checks the receipt of every Phala Cloud stream after it
-  ends and ends the shared authorization on a failure (residual exposure 12
-  of the gateway document); it holds a non-stream response until its
-  receipt verifies. *Why not more:* the protocol defines no signature over
+- **Gap 7.** teep checks the receipt of every HTTP 200 Phala Cloud
+  response. For a stream, teep reads to the end. When the client leaves
+  after the content starts, teep reads the rest for up to 2 minutes and
+  16 MiB, then checks the receipt. A failure that the gateway causes ends
+  the [authorization generation](../transport/README.md) that the request
+  used; a receipt that names another request does not end it (residual
+  exposure 12 of the gateway document). teep holds a non-stream response,
+  up to 10 MiB, until its receipt verifies. *Why not more:* the protocol defines no signature over
   part of a stream. Holding each stream until its receipt verifies would
   deliver no chunk before the stream ends, so clients would lose
   streaming.
-- **Gap 8.** teep fetches the Phala model CVM bundles first, then Chutes
-  bundles within its own bound of 8 MiB, rebuilds the sessions of a fetched
+- **Gap 8.** teep fetches up to 4 Phala model CVM bundles first, then
+  Chutes bundles within a bound of 8 MiB on the Chutes records, rebuilds the sessions of a fetched
   bundle from one full record, and pins only the sessions it verified.
   *Why not more:* fetching every record would cost about 39 MB on each full
   verification (10 bundles of 3.9 MB on 2026-10-31), and the protocol sets
   no limit.
 
-teep's report for an ACI/1 response says which of these limits apply on
-every request, because the allowed factors render as failed, not skipped.
+teep's report for an ACI/1 response lists each allowed failure on every
+request. A few allowed factors are skipped instead of failed, for example
+the NVIDIA factors when a response carries no GPU payload.
 When a deployment adds the evidence for a gap, teep can verify it and move
 the matching factors out of the default allow-fail list.
