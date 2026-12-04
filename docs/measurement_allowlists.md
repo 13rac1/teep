@@ -194,10 +194,18 @@ Hashes":
 
 **Procedure:** take the full hash of the module version from Intel's table,
 check its prefix against the MRSEAM of a captured quote, and add it with its
-version label to the shared list (`internal/attestation/dstack_defaults.go`)
+version label. Intel's signed binary is the source only when a captured
+quote reports a value that the table does not give for that version: the
+value must be the SHA-384 of `tdx_module_<version>.bin` in
+`intel/confidential-computing.tdx.tdx-module.binaries` and equal bytes
+900-947 of its `tdx_module_<version>.sigstruct`, and both methods must give
+the table's value for another version. The comment of the entry and its row
+in the table below name the binary as the source, and such a value goes
+only to the policy of the provider whose quote reported it. Add a value
+from the table to the shared list (`internal/attestation/dstack_defaults.go`)
 or to the Chutes extension (`internal/provider/chutes/policy.go`). The
 shared list reaches Venice, NanoGPT, NEAR Direct, NEAR Cloud (model and
-gateway), Tinfoil and Chutes.
+gateway), Tinfoil, Chutes and the Phala Cloud session audit.
 
 **Allowed values:**
 
@@ -210,6 +218,7 @@ gateway), Tinfoil and Chutes.
 | `476a2997c62bccc7...` | 2.0.08 | Granite Rapids | shared list |
 | `685f891ea5c20e8f...` | 2.0.02 | Granite Rapids | shared list |
 | `2d2de102461684f1...` | 2.0.18 | Granite Rapids / Clearwater Forest | shared list |
+| `eddfa0c1750b39ba...` | 2.0.20 | Granite Rapids / Clearwater Forest | Phala Cloud model CVM only (see below) |
 | `5b38e33a6487958b...` | 1.5.06 | Sapphire/Emerald Rapids | Chutes only |
 | `346bc77a1846cac2...` | 1.5.28 | Sapphire/Emerald Rapids | Chutes only |
 | `ab62561a173acbd1...` | 1.5.34 | Sapphire/Emerald Rapids | Chutes only |
@@ -221,6 +230,40 @@ gateway), Tinfoil and Chutes.
 `phalacloud`, which use the Chutes policy. Intel's table does not name the
 platform of a module; the platform of a Chutes-only module is that of the
 quotes that have it.
+
+For 2.0.20, Intel's hash table and the release notes of `TDX_MODULE_2.0.20`
+give `57a1a66f3704887a...`. The SHA-384 of the signed binary
+`separate_files/2.0/2.0.20/tdx_module_2.0.20.bin` in
+`intel/confidential-computing.tdx.tdx-module.binaries` (commit `73b2a66e`,
+`sha256:4b21e19bff97e3f8...`), and the MRSEAM in its sigstruct at offset 900
+(`sha256:f22b980590b66c7b...`), are `eddfa0c1750b39ba...`. The same two
+methods give the table's value for 2.0.08. Phala Cloud's
+`deepseek/deepseek-v4.1-flash-1017` and `qwen/qwen3.8-27b` model CVMs
+reported `eddfa0c1...` on 2026-11-19 (sessions `1b1391ca...` and
+`2fe1110a...`).
+
+The signature of the 2.0.20 sigstruct verifies. The sigstruct is 2048
+bytes: a 128-byte header, the RSA-3072 modulus (bytes 128-511), the
+exponent 65537 (512-515) and the signature (516-899), all little-endian,
+then the body from byte 900, which starts with the MRSEAM. The signature is
+RSASSA-PKCS1-v1_5 with SHA-384 over the header and the body (bytes 0-127
+and 900-2047); the whole encoded message matches. This layout was taken
+from the files: at `TDX_MODULE_2.0.20` no file of the tdx-module source
+has "sigstruct" in its name, and `src/common/data_structures/loader_data.h`
+defines only the SEAMLDR system information table. The same modulus (`sha256` of its bytes
+`c821f41f83e0dc73...`) signs the sigstructs of 1.5.24
+(`sha256:fae7ed9959506398...`) and 2.0.18 (`sha256:18b9cee4314c864e...`),
+whose MRSEAMs are in Intel's table. The modulus was not compared with a key
+that Intel publishes. The MRSIGNERSEAM of the captured quotes is zero; per
+the Intel TDX DCAP Quoting Library API (Appendix A.3.2) and Intel PCS API v4
+(`tdxModule.mrsigner`), all-zero MRSIGNERSEAM is the defined value for an
+Intel-signed TDX module, and `go-tdx-guest` checks it against Intel PCS TCB
+Info during online verification.
+
+Only the Phala Cloud session audit of the model CVM accepts this value
+(`modelCVMMeasurementPolicy` in
+`internal/provider/phalacloud/session_audit.go`). Intel's table is the
+source for the other rows.
 
 A reasonable policy is to allow the set of non-deprecated module versions for
 your target platform family. This does not require provider cooperation.
@@ -259,6 +302,7 @@ dstack-mr measure
 | `df4d77c857de652b...` | dstack-nvidia-0.5.11 and 0.5.12 |
 | `7fe60787222bd394...` | dstack-0.5.12 (`Dstack-TEE/meta-dstack` `v0.5.12`, `is_dev: false`, `os_image_hash` `8db40cb23008d621...`) |
 | `e107136c99ae1745...` | dstack-nvidia-0.5.15 (`Dstack-TEE/meta-dstack` `v0.5.15`, `is_dev: false`, `os_image_hash` `3bb7d262416f47db...`) |
+| `83baf004a06c83f6...` | dstack-0.6.3 and 0.6.4 (`Dstack-TEE/dstack` `mkosi-os-v0.6.3` and `mkosi-os-v0.6.4`, `is_dev: false`, `os_image_hash` `38a6f97b60e47eb9...` and `feff3645893ad910...`); Phala Cloud session audit only |
 
 For dstack-0.5.12, MRTD (`7fe60787222bd394...`), RTMR0 (`d090162bff4b1d1d...`),
 RTMR1 (`4ae609807c765916...`), and RTMR2 (`764489f277a85401...`) were reproduced
@@ -270,6 +314,64 @@ deployment parameters (`--cpu 4 --memory 8589934592 --qemu-version 8.2.2
 --hotplug-off true`). NearCloud and ACI/1 gateway policies include the
 reproduced MRTD. The NearCloud gateway policy also includes the reproduced
 RTMR0, RTMR1, and RTMR2.
+
+For dstack-0.6.3, the MRTD `83baf004a06c83f6...` is reproduced from
+`ovmf.fd` (`sha256:ca9f1ac2ff25096f...`) of the published
+`dstack-0.6.3.tar.gz` asset (`sha256:c37744eb421bb64b...`, `metadata.json`
+`is_dev: false`, `ovmf_variant: pre202505`), with the single-pass page order
+of `dstack-mr`:
+
+```sh
+# Dstack-TEE/dstack c5df598f (mkosi-os-v0.6.3)
+dstack-mr measure --two-pass-add-pages false dstack-0.6.3/metadata.json
+```
+
+The single-pass order is the `dstack-mr` default for QEMU 9.0 and later. The
+MRTD depends only on `ovmf.fd` and this order, not on the CPU, memory or GPU
+parameters. The value was computed with a port of the MRTD code of
+`dstack-mr`. It is also the `tdx_mrtd` of `image-hashes.txt` of the
+`mkosi-os-v0.6.3` release (`sha256:1bcec55ac0ff7a40...`, `git_revision`
+`c5df598f`). For dstack-0.6.4 the value is the `tdx_mrtd` of
+`image-hashes.txt` of `mkosi-os-v0.6.4` (`sha256:c7d2768aac9cc556...`,
+`git_revision` `bb800914`); its firmware was not measured. The captured Phala
+model CVM sessions run these two images.
+
+The MRTD does not exclude a dstack 0.6 dev image. The releases publish no
+dev image to measure, but at `c5df598f` the OVMF build
+(`os/mkosi/components/ovmf/ovmf-build.sh`) reads only `OVMF_REVISION` and
+`OVMF_VARIANT`, and the image flavor does not change its input. A dev image
+built from the same source therefore has the same `ovmf.fd` and MRTD. A dev
+image has a different root file system, and the kernel command line that
+RTMR2 measures holds its dm-verity hash (`dstack.rootfs_hash`,
+`os/image/kernel-cmdline.sh`). The session audit therefore accepts this
+MRTD only with the RTMR1 and RTMR2 of one release image
+(`checkDstack06Image`):
+
+| Image | RTMR1 (truncated) | RTMR2 (truncated) | `dstack.rootfs_hash` (truncated) |
+|-------|-------------------|-------------------|----------------------------------|
+| dstack-0.6.3 | `549dd5172adaa95c...` | `1fc033f6517d587d...` | `22a7b7dac173d974...` |
+| dstack-0.6.4 | `0d390cdff163d981...` | `df939336955fec7a...` | `4910dee53b84eed0...` |
+
+The values come from the published `os_image_hash` of each release. The
+`vm_config` of each captured session (0.6.3: session `1b1391ca...`, 0.6.4:
+session `2fe1110a...`) carries `tdx_measurement.checksum_file`, whose
+SHA-256 is the `os_image_hash` of `image-hashes.txt`, and
+`tdx_measurement.measurement`, whose SHA-256 is the
+`measurement.tdx.cbor` line of that checksum file. Its `image` map gives
+the kernel command line, `kernel_authenticode` and `initrd_sha384`. From
+these, `dstack-mr` (`dstack/dstack-mr/src/tdx.rs`, dstack `247c3add`)
+computes RTMR1 as the kernel authenticode and four fixed boot events, and
+RTMR2 as the UTF-16 command line with `" initrd=initrd"` and the initrd
+digest. The results are the RTMR1 and RTMR2 of both captured quotes.
+`image-hashes.txt` does not list the rootfs hash; it reaches RTMR2 through
+this chain. `TestDstack06ImagesFromRelease` repeats the computation from the
+command line, kernel and initrd values. The images do not depend on the
+CPU, memory or GPU parameters; RTMR0 does, and has no allowlist here.
+
+This MRTD is not in the shared `dstackMRTDAllow` list. It is the MRTD of a
+non-GPU `dstack-*` image, and only the Phala Cloud session audit of the Phala
+model CVM accepts it (`modelCVMMeasurementPolicy` in
+`internal/provider/phalacloud/session_audit.go`).
 
 For dstack-nvidia-0.5.12, RTMR1 and RTMR2 are not allowed until they are
 computed with `mk-image-mr` from meta-dstack on the release files: no

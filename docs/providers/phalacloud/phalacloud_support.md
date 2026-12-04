@@ -115,8 +115,10 @@ one is not pinned:
 
 1. The TDX quote: structure, Intel certificate chain, signature, debug off,
    and online a TCB that is UpToDate.
-2. MRTD and MRSEAM: the Phala model CVM against the dstack base list, a
-   Chutes instance against the Chutes list.
+2. MRTD and MRSEAM: the Phala model CVM against the dstack base list, the
+   MRTD of dstack-0.6.3 and 0.6.4 and the MRSEAM of TDX module 2.0.20,
+   which no other provider accepts (`modelCVMMeasurementPolicy`), a Chutes
+   instance against the Chutes list.
 3. REPORTDATA with the session's own nonce: for the Phala model CVM
    sha256(signing_address ‖ tls_cert_fingerprint) and the gateway's request
    nonce, with an ecdsa address that binds the signing key; for Chutes
@@ -127,8 +129,32 @@ one is not pinned:
 5. The GPU evidence, verified locally with the session nonce, without NRAS:
    the certificate chain and SPDM signature of every GPU must verify, as for
    `nvidia_signature`.
-6. For the Phala model CVM, the compose binding (MRConfigID) and the
-   event-log replay of RTMR0-3.
+6. For the Phala model CVM with the dstack 0.6 MRTD, the RTMR1 and RTMR2
+   of the dstack-0.6.3 or 0.6.4 release image (`checkDstack06Image`, see
+   [measurement allowlists](../../measurement_allowlists.md)). A dev image
+   has the same MRTD and a different `dstack.rootfs_hash` in the kernel
+   command line that RTMR2 measures. Then the event-log replay of RTMR0-3
+   and the compose binding. An MRConfigID of version 1 is 0x01 and
+   sha256(app_compose). A dstack 0.6 VMM writes version 3 when app_compose
+   has a `key_provider_id`, and version 1 when it has none
+   (`mr_config_version` in dstack `vmm/src/app/mr_config.rs`). Version 3
+   is 0x03 and the hash of a launch document that the quote does not
+   carry. teep builds the document that the dstack VMM builds: compose_hash,
+   key_provider, key_provider_id and, from manifest version 3, the init
+   script hashes from app_compose; app_id, instance_id and gpu_policy_hash
+   from the RTMR3 events of the replayed log
+   (`attestation.VerifyComposeBindingV3`). Each of these events must occur
+   once, with the payload length that dstack writes: 20 bytes for `app-id`
+   and `instance-id`, 32 bytes for `gpu-policy-hash`. For version 3,
+   app_compose must name `key_provider` (`none`, `kms`, `local` or `tpm`),
+   a non-empty hex `key_provider_id`, a `manifest_version` string in
+   canonical form, and `init_script`, if present, as a list. dstack also
+   reads a compose without `key_provider` (from `kms_enabled`), with a
+   numeric version, with `init_script` as one string, or with
+   `no_instance_id` (an empty `instance-id` event); teep refuses those.
+   teep refuses every other MRConfigID version by name, including version 2
+   and an MRConfigID of zero bytes, which the dstack guest accepts. A
+   refusal names the expected and the actual MRConfigID.
 
 The parts of a session's evidence must have exactly the members that teep
 reads. For a Chutes bundle these include the newer members of the Chutes
@@ -141,8 +167,10 @@ key for it.
 
 `aci_session_verified` (enforced) passes when at least one session passes.
 Its detail states what a pinned session proves: genuine TDX and GPU
-evidence with an allowed MRTD and MRSEAM. The workload policy of the
-upstream (RTMR values, compose content, images) is not checked.
+evidence with an allowed MRTD and MRSEAM, and states that the workload
+policy is not checked. Of that policy, the audit checks only RTMR1 and
+RTMR2 for the dstack 0.6 MRTD (check 6); RTMR0, RTMR3, the RTMRs of other
+images, the compose content and the container images are not checked.
 The report and the authorization carry the ids of the passed sessions, and
 every Phala Cloud request carries them in `provider.aci_session_ids`; a
 request without a verified session is not sent, and a client's own `aci_`
@@ -438,8 +466,10 @@ stream failed.
   the gateway's verification at `established_at`, with the gateway's own
   nonce. teep pins sessions that a verification passed until the
   authorization ends.
-- teep has no policy for the RTMR values, the compose content and the images
-  of the Phala model CVM, and checks only MRTD, MRSEAM, RTMR1 and RTMR2 of a
+- teep checks RTMR1 and RTMR2 of a Phala model CVM only with the dstack 0.6
+  MRTD, and has no policy for RTMR0, RTMR3, the compose content and the
+  container images. A dstack 0.6 release after 0.6.4 is refused until its
+  values are added. teep checks only MRTD, MRSEAM, RTMR1 and RTMR2 of a
   Chutes instance. It sends no Sigstore, Proof of Cloud or NRAS request for a
   session.
 - The bounded set narrows routing to the pinned upstreams (see the point of
@@ -501,11 +531,19 @@ stream failed.
   [session tests](../../../internal/provider/aci/session_test.go), and
   `TestPinSessions` and `TestPinSessionsRefuses` in
   [pin tests](../../../internal/provider/aci/pin_test.go).
-- `TestSessionAuditPhalaModelCVM`, `TestSessionAuditChutes` and
+- `TestSessionAuditPhalaModelCVM`, `TestSessionAuditPhalaModelCVMDstack063`,
+  `TestSessionAuditPhalaModelCVMDstack064`, `TestDstack06ImagesFromRelease`,
+  `TestDstack06ImageRefuses`, `TestDstack06MRTDOnlyInModelCVMPolicy`,
+  `TestComposeBindingV3Sessions`, `TestComposeBindingV3Refuses`,
+  `TestComposeBindingV3RefusalIsBounded`,
+  `TestModelCVMComposeBindingRefusesVersion`, `TestSessionAuditChutes` and
   `TestSessionAuditRefuses` in
   [session audit tests](../../../internal/provider/phalacloud/session_audit_test.go);
   `TestFetchSessionsSelectsBoundedBundles` and `TestSelectBundles` in
   [session fetch tests](../../../internal/provider/phalacloud/sessions_test.go).
+- `TestMRConfigV3DocumentBytes`, `TestMRConfigV3DocumentMembers` and
+  `TestMRConfigV3DocumentRefuses` in
+  [version 3 document tests](../../../internal/attestation/compose_v3_test.go).
 - `TestAuthorizedPhalaCloudRequiresPinnedSessions`, and the
   `sessions refused` case of `TestAuthorizedPhalaCloudACIv2`.
 - `TestVerifyReceiptLive`, `TestVerifyReceiptRefuses`,
