@@ -19,6 +19,7 @@ import (
 	"go/ast"
 	"go/parser"
 	"go/token"
+	"maps"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -1057,21 +1058,22 @@ func checkProviderConstruction(r *result, providers []string) {
 		return
 	}
 
-	checkFromConfigDefaultError(r, fd, providers)
-	checkFromConfigFieldAssignment(r, fd, providers, "ChatPath")
-	checkFromConfigFieldAssignment(r, fd, providers, "Attester")
-	checkFromConfigFieldAssignment(r, fd, providers, "ReportDataVerifier")
-	checkFromConfigFieldAssignment(r, fd, providers, "SupplyChainPolicy")
+	checkRegistryDefaultError(r, fd, providers)
+	checkRegistryFieldAssignment(r, fd, providers, "ChatPath")
+	checkRegistryFieldAssignment(r, fd, providers, "Attester")
+	checkRegistryFieldAssignment(r, fd, providers, "ReportDataVerifier")
+	checkRegistryFieldAssignment(r, fd, providers, "SupplyChainPolicy")
 
-	checkFromConfigFieldAssignment(r, fd, providers, "Inapplicable")
-	checkFromConfigFieldAssignment(r, fd, providers, "E2EETest")
-	checkFromConfigFieldAssignment(r, fd, providers, "E2EEKeyBinding")
-	checkFromConfigFieldAssignment(r, fd, providers, "RouterEvidence")
-	checkFromConfigFieldAssignment(r, fd, providers, "UnprobedModels")
-	checkFromConfigFieldAssignment(r, fd, providers, "AuthorizationKey")
-	checkFromConfigFieldAssignment(r, fd, providers, "RoutesByModelKey")
-	checkFromConfigFieldAssignment(r, fd, providers, "ACISessions")
-	checkFromConfigFieldAssignment(r, fd, providers, "ReportRoute")
+	checkRegistryFieldAssignment(r, fd, providers, "Inapplicable")
+	checkRegistryFieldAssignment(r, fd, providers, "E2EETest")
+	checkRegistryFieldAssignment(r, fd, providers, "E2EEKeyBinding")
+	checkRegistryFieldAssignment(r, fd, providers, "RouterEvidence")
+	checkRegistryFieldAssignment(r, fd, providers, "UnprobedModels")
+	checkRegistryFieldAssignment(r, fd, providers, "AuthorizationKey")
+	checkRegistryFieldAssignment(r, fd, providers, "RoutesByModelKey")
+	checkRegistryFieldAssignment(r, fd, providers, "ACISessions")
+	checkRegistryFieldAssignment(r, fd, providers, "ReportRoute")
+	checkRegistryFieldAssignment(r, fd, providers, "UsesTLSBinding")
 	fmt.Println()
 }
 
@@ -1301,9 +1303,9 @@ func findFunc(f *ast.File, name string) *ast.FuncDecl {
 	return nil
 }
 
-// checkFromConfigDefaultError finds the default case in registry.New's switch and
+// checkRegistryDefaultError finds the default case in registry.New's switch and
 // verifies its fmt.Errorf format string mentions every provider name.
-func checkFromConfigDefaultError(r *result, fd *ast.FuncDecl, providers []string) {
+func checkRegistryDefaultError(r *result, fd *ast.FuncDecl, providers []string) {
 	var defaultClause *ast.CaseClause
 	ast.Inspect(fd.Body, func(n ast.Node) bool {
 		cc, ok := n.(*ast.CaseClause)
@@ -1367,10 +1369,11 @@ func checkFromConfigDefaultError(r *result, fd *ast.FuncDecl, providers []string
 	}
 }
 
-// checkFromConfigFieldAssignment verifies that each provider's case clause in
+// checkRegistryFieldAssignment verifies that each provider's case clause in
 // registry.New assigns p.{field}.
-func checkFromConfigFieldAssignment(r *result, fd *ast.FuncDecl, providers []string, field string) {
-	// Build a map of provider name → whether p.{field} is assigned.
+func checkRegistryFieldAssignment(r *result, fd *ast.FuncDecl, providers []string, field string) {
+	// Build a map of case name → whether p.{field} is assigned.
+	cases := make(map[string]bool)
 	assigned := make(map[string]bool)
 	ast.Inspect(fd.Body, func(n ast.Node) bool {
 		sw, ok := n.(*ast.SwitchStmt)
@@ -1394,6 +1397,7 @@ func checkFromConfigFieldAssignment(r *result, fd *ast.FuncDecl, providers []str
 			if provName == "" {
 				continue
 			}
+			cases[provName] = true
 			// Walk the case body for p.{field} assignment.
 			for _, s := range cc.Body {
 				ast.Inspect(s, func(n ast.Node) bool {
@@ -1421,21 +1425,26 @@ func checkFromConfigFieldAssignment(r *result, fd *ast.FuncDecl, providers []str
 		return false // don't recurse into nested switches
 	})
 
+	// Each case must assign the field: a case of another name in the same
+	// provider package does not count for it.
+	for _, name := range slices.Sorted(maps.Keys(cases)) {
+		if assigned[name] {
+			r.passf("registry.New %q sets p.%s", name, field)
+		} else {
+			r.failf("registry.New %q missing p.%s assignment", name, field)
+		}
+	}
+	// Each provider package must have a case.
 	for _, prov := range providers {
-		found := assigned[prov]
-		if !found {
-			// Check prefix matches for multi-name providers.
-			for k := range assigned {
-				if strings.HasPrefix(k, prov) {
-					found = true
-					break
-				}
+		found := false
+		for name := range cases {
+			if strings.HasPrefix(name, prov) {
+				found = true
+				break
 			}
 		}
-		if found {
-			r.passf("registry.New %q sets p.%s", prov, field)
-		} else {
-			r.failf("registry.New %q missing p.%s assignment", prov, field)
+		if !found {
+			r.failf("registry.New has no case for provider package %q", prov)
 		}
 	}
 }
