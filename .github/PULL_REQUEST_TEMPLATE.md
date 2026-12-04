@@ -24,5 +24,4 @@
 - [ ] `make check` passes.
 - [ ] For a major feature: `make integration` and `make reports` pass.
 - [ ] I updated the documentation that this change affects.
-- [ ] For a changed document in `docs/attestation_gaps/` or `docs/providers/`: I checked each statement about teep in the code, and each statement about a provider at the commit or capture that the document cites.
 - [ ] I signed the [Contributor License Agreement](https://github.com/13rac1/teep/blob/cla-v1/CLA/INDIVIDUAL.md), or I will sign it in a comment on this pull request.
