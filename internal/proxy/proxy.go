@@ -455,6 +455,7 @@ type Server struct {
 	signingKeyCache    *attestation.SigningKeyCache
 	rekorClient        *attestation.RekorClient
 	composeSources     *attestation.ComposeSources
+	registryClient     *attestation.RegistryClient
 	nvidiaVerifier     *attestation.NVIDIAVerifier
 	mux                *http.ServeMux
 	attestClient       *http.Client            // for attestation fetches
@@ -528,6 +529,7 @@ func New(cfg *config.Config) (*Server, error) {
 
 	s.rekorClient = attestation.NewRekorClient(attestClient)
 	s.composeSources = attestation.NewComposeSources(attestClient, cfg.Offline)
+	s.registryClient = attestation.NewRegistryClient(attestClient)
 	s.nvidiaVerifier = attestation.DefaultNVIDIAVerifier()
 	s.collateral = attestation.NewCollateralGetter(s.attestClient)
 	// Zero time.Time means "use the real wall clock": passing a zero verifyTime
@@ -1468,13 +1470,8 @@ func (s *Server) verifySupplyChain(
 	}
 
 	if len(sc.Sigstore) > 0 && !s.cfg.Offline {
-		var okDigests []string
-		for _, sr := range sc.Sigstore {
-			if sr.OK {
-				okDigests = append(okDigests, sr.Digest)
-			}
-		}
-		sc.Rekor = memo.FetchRekorProvenancesForPolicy(ctx, s.rekorClient, okDigests, sc.DigestToRepo, scPolicy)
+		sc.Sigstore = memo.ResolveSignedIndexes(ctx, s.rekorClient, s.registryClient, sc.Sigstore, sc.DigestToRepo, scPolicy)
+		sc.Rekor = memo.FetchRekorForResults(ctx, s.rekorClient, sc.Sigstore, sc.DigestToRepo, scPolicy)
 	}
 
 	return sc, time.Since(start)
