@@ -238,6 +238,11 @@ const (
 	chutesMeasurePart   = "<chutes.measurements>"
 )
 
+// chutesBindingProvider is the provider field of the e2ee_public_key_sha256
+// binding of a Chutes session: a value of the ACI/1 session protocol, not a
+// teep provider name.
+const chutesBindingProvider = "chutes"
+
 // chutesSessionEvidence parses the evidence bundle of a Chutes session and
 // selects the instance that the session's E2EE binding names. REPORTDATA is
 // sha256(nonce_hex + e2e_pubkey) over the nonce of the evidence request.
@@ -246,7 +251,7 @@ func chutesSessionEvidence(ctx context.Context, s *aci.Session) (*sessionEvidenc
 		return nil, errors.New("a Chutes session needs exactly one e2ee_public_key_sha256 binding")
 	}
 	b := s.ChannelBindings[0]
-	if b.Provider != "chutes" || b.Algorithm != "chutes-ml-kem-768" || b.KeyID == "" {
+	if b.Provider != chutesBindingProvider || b.Algorithm != "chutes-ml-kem-768" || b.KeyID == "" {
 		return nil, fmt.Errorf("chutes binding is %s/%s with key id %q, want chutes/chutes-ml-kem-768 with a key id", b.Provider, b.Algorithm, b.KeyID)
 	}
 	parts, err := s.Evidence.Parts()

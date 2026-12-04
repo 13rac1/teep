@@ -22,6 +22,15 @@ import (
 	"github.com/13rac1/teep/internal/provider/venice"
 )
 
+// Disabled returns the error that refuses a disabled provider, and nil for
+// another name.
+func Disabled(name string) error {
+	if name == "tinfoil_v3_direct" {
+		return errors.New(tinfoil.DirectDisabledMessage)
+	}
+	return nil
+}
+
 // New constructs a provider.Provider from a config.Provider. It is the one
 // place that selects behavior by provider name: teep serve and teep verify
 // read the fields it sets.
@@ -31,8 +40,8 @@ func New(
 	policy attestation.MeasurementPolicy,
 	gatewayPolicy attestation.MeasurementPolicy,
 ) (*provider.Provider, error) {
-	if cp.Name == "tinfoil_v3_direct" {
-		return nil, errors.New(tinfoil.DirectDisabledMessage)
+	if err := Disabled(cp.Name); err != nil {
+		return nil, err
 	}
 	p := &provider.Provider{
 		Name:                     cp.Name,

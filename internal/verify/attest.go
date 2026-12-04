@@ -277,7 +277,8 @@ func verifyTinfoilSupplyChain(
 	raw *attestation.RawAttestation,
 	tdxResult *attestation.TDXVerifyResult,
 	sevResult *attestation.SEVVerifyResult,
-	providerName, modelName string,
+	routerEvidence bool,
+	modelName string,
 	policy attestation.MeasurementPolicy,
 	offline bool,
 	client *http.Client,
@@ -287,16 +288,16 @@ func verifyTinfoilSupplyChain(
 		return nil
 	}
 	// Use the repo from the proxy discovery endpoint if available (direct
-	// provider), otherwise fall back to RepoForProvider. The proxy endpoint
+	// provider), otherwise fall back to RepoForEvidence. The proxy endpoint
 	// returns the correct repo name which may differ from the convention
 	// (e.g. "glm-5-2" → "tinfoilsh/confidential-glm5-2" not "confidential-glm-5-2").
 	sigstoreRepo := raw.TinfoilRepo
 	if sigstoreRepo == "" {
-		sigstoreRepo = tinfoil.RepoForProvider(providerName, modelName)
+		sigstoreRepo = tinfoil.RepoForEvidence(routerEvidence, modelName)
 	}
 	if sigstoreRepo == "" {
 		return &attestation.TinfoilSupplyChainResult{
-			SigstoreErr: fmt.Errorf("no Tinfoil Sigstore repo for provider %q model %q", providerName, modelName),
+			SigstoreErr: fmt.Errorf("no Tinfoil Sigstore repo for model %q", modelName),
 		}
 	}
 	slog.Debug("Tinfoil supply chain verification starting", "repo", sigstoreRepo)
