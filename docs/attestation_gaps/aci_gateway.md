@@ -2,10 +2,14 @@
 
 Venice, Phala Cloud and NanoGPT send some of their TEE models through one
 shared, hardware-attested gateway that forwards each prompt to a separate
-inference service. The gateway is well attested, but the machine that runs
-the model is not attested to the client, so whoever operates that machine
+inference service. The gateway's hardware and keys are attested, but teep
+does not check which code the gateway runs. The machine that runs the
+model is not attested to the client, so whoever operates that machine
 can read prompts and responses. This document records the evidence, what
-teep verifies and allows, and what remains for each provider.
+teep verifies and allows, and what remains for each provider. The limits
+of the ACI/1 protocol itself, which apply to every deployment, are in
+[ACI/1 Specification: Assurance Limits and Deployment Requirements](aci_specification.md);
+this document covers what these deployments add or lack.
 
 ## The Problem
 
@@ -35,7 +39,9 @@ measured gateway code verifies that each upstream runs in a TEE before it
 forwards a prompt, but the client receives none of that upstream evidence.
 
 What the user keeps bounds the exposure. The gateway is a genuine TDX CVM
-that runs a measured compose manifest of digest-pinned images. Its keys
+whose quote measures its compose manifest; teep checks that binding but not
+the manifest's images, commit or source provenance (residual exposure 6),
+so the operator of the gateway app can deploy other code. Its keys
 are issued by a pinned key-release authority to the pinned gateway
 application, and its quote binds its signing key and the client's fresh
 challenge. A network attacker, an attacker who holds only a WebPKI
@@ -46,7 +52,9 @@ For each provider, the remaining exposure is:
 
 - **Venice:** the inference host operator, and Venice as the party that
   composes the attestation response. Venice's servers relay the encrypted
-  content but cannot read it.
+  message content and cannot read it, but they read every other request
+  field, and they can read and forge each response by replacing teep's
+  public key (residual exposure 10).
 - **Phala Cloud:** the upstreams that teep verified and pinned: Phala's
   model CVM and Chutes instances, whose attested sessions teep audits
   (residual exposure 1). The client's TLS connection ends inside the gateway
@@ -192,13 +200,12 @@ NanoGPT relay the compatibility route.
   `ghcr.io/redpill-ai/private-ai-launcher`,
   `ghcr.io/dstack-tee/dstack-verifier`,
   `ghcr.io/edgelesssys/privatemode/privatemode-proxy` and
-  `prom/node-exporter`, all compose-pinned. The Privatemode proxy is
-  Edgeless Systems' client for an upstream; teep verifies only its digest
-  pin in the measured compose, not an attestation of its own. The Venice
-  ACI/1 replay fixtures were captured in August 2026, when the compose ran
-  `dstacktee/dstack-ingress`. That image is not in the policy, so their
-  replay reports it as unrecognized in `provider_signer_recognition` and
-  `component_signature_recognition`, which are allowed failures.
+  `prom/node-exporter`; the policy lists them but teep does not compare them. The Privatemode proxy is
+  Edgeless Systems' client for an upstream; teep checks neither its digest
+  nor an attestation of its own. teep's gateway image list is never
+  compared today: `component_recognition` fails first because an ACI/1
+  report has no model compose, and that factor is allowed to fail
+  (residual exposure 6).
 - The relayed NVIDIA evidence of NanoGPT: per-GPU cert chains and SPDM
   signatures verify, and the EAT nonce matches the client nonce. On
   2026-11-14, 2 of 7 NanoGPT ACI/1 models (TEE/gemma-4-31b-it,
@@ -339,8 +346,10 @@ date.
    `89c51ab8…`, root `02a335ae…`) was read once from Phala's Base KMS
    contract at block 56,649,485: the contract registers the app id and
    pairs the root with the KMS CA key that the gateway quote measures. The
-   pair of 2026-08-25 is not registered there. teep does not read the
-   contract itself; the lists are still a pin.
+   pair of 2026-08-25 is not registered there, and teep still accepts it.
+   The roots and the app ids are two separate lists, so teep accepts any
+   listed root with any listed app id. teep does not read the contract
+   itself; the lists are still a pin.
 3. **A provider can downgrade a dstack model to ACI/1 reporting.** teep has
    no authenticated binding from a model name to its expected attestation
    format, so the provider chooses the format per response and thereby
@@ -367,11 +376,17 @@ date.
    it names `api.redpill.ai`, a hostname teep does not connect to. The field
    sits under `attestation.evidence` and is covered by neither the keyset
    digest nor the custody chain, so it is a self-asserted claim.
-6. **Gateway image provenance can be stricter.** The policy records the
-   gateway images as `ComposeBindingOnly`: the digest pin in the measured
-   manifest. Where an image has signed build provenance in a transparency
-   log, a signed provenance entry would add signer identity checks; teep
-   has not checked which of the current gateway images have it.
+6. **teep does not check which code the gateway runs.** `gateway_compose_binding`
+   checks only that the quote measures the compose the response carries.
+   teep checks no compose hash, image, digest, launcher commit
+   (`PRIVATE_AI_GATEWAY_REPO_COMMIT`) or `source_provenance`, although ACI/1
+   §9.1 step 4 says a verifier must reject a report without acceptable
+   provenance. The gateway image list in the policy is never compared:
+   `component_recognition` fails first because an ACI/1 report has no
+   model compose, and it is allowed to fail. The gateway MRTD, MRSEAM and
+   RTMR factors are allowed to fail too (residual exposure 4). The operator
+   of the gateway app can therefore have the KMS release its keys to other
+   code, and every enforced factor still passes.
 7. **Keyset metadata is not hardware-anchored for Venice and NanoGPT.** On
    the compatibility route the gateway REPORTDATA binds only the signing key
    and the client nonce, so `not_after`,
@@ -401,14 +416,15 @@ date.
    over TLS to `nano-gpt.com`, which no attestation covers, and forward it
    to the gateway. E2EE is off by default for NanoGPT, so they read the
    whole request. With `e2ee = true` they would relay the message content
-   and the generated content as ciphertext, but they see the other request fields
-   and choose the gateway hostname, and they can forge, drop, reorder or
+   as ciphertext, but they see the other request fields and choose the
+   gateway hostname, they can read the generated content by replacing
+   teep's public key in the request, and they can forge, drop, reorder or
    repeat response content (residual exposure 10).
    In the 2026-10-29 capture, NanoGPT fetched the attestation report
    through `api.redpill.ai`, which is not TEE-only; the hostname of its
    inference requests is not observed. NanoGPT does not forward E2EE v2:
    a live E2EE v2 request on 2026-10-30 (`TEE/gemma-4-26b-a4b-uncensored`) received an SSE stream whose second chunk carried `choices.0.delta.content` in plaintext. teep refused the response (`e2ee_usable` failed: "expected encrypted string but not recognised"). The request content left teep as ciphertext. The gateway did not encrypt the response: this is consistent with NanoGPT not forwarding the E2EE v2 headers, or not forwarding the request to the gateway; a changed model would have made the gateway refuse the request instead. Until NanoGPT forwards E2EE v2, a NanoGPT ACI/1 model does not serve while E2EE is enabled.
-10. **E2EE v2 responses are not authenticated.** E2EE v2 makes the content confidential against a relay, not authenticated against it. The gateway encrypts each response field to teep's public key with a fresh ephemeral key, and the associated data is public, so a relay (NanoGPT, or a party on the TLS path) can encrypt fields of its own, drop, reorder or repeat chunks, append `[DONE]`, and set the role, `finish_reason`, usage, id and other clear fields; teep then decrypts the forged fields and reports `e2ee_usable` passed. The specification authenticates the response through the signed ACI receipt (e2ee-v2 §3.2 and §7, ACI/1 §7). For Phala Cloud, `teep serve` verifies the receipt of every successful response and `teep verify` the receipt of its probe ([Receipts](../providers/phalacloud/phalacloud_support.md#receipts)); a stream reaches the client before the check. teep pins the response id of a stream and requires `[DONE]`; these checks detect only an honest error, not a relay.
+10. **E2EE v2 responses are not authenticated.** E2EE v2 makes the content confidential against a relay, not authenticated against it. The gateway encrypts each response field to teep's public key with a fresh ephemeral key, and the associated data is public, so a relay (NanoGPT, or a party on the TLS path) can encrypt fields of its own, drop, reorder or repeat chunks, append `[DONE]`, and set the role, `finish_reason`, usage, id and other clear fields; teep then decrypts the forged fields and reports `e2ee_usable` passed. The specification authenticates the response through the signed ACI receipt (e2ee-v2 §3.2 and §7, ACI/1 §7). For Phala Cloud, `teep serve` verifies the receipt of every successful response and `teep verify` the receipt of its probe ([Receipts](../providers/phalacloud/phalacloud_support.md#receipts)); a stream reaches the client before the check. teep pins the response id of a stream and requires `[DONE]`; these checks detect only an honest error, not a relay. The associated data also does not bind `X-Client-Pub-Key` (e2ee-v2 §6), so a relay that replaces teep's public key with its own receives each response field encrypted to its own key and can read it ([ACI/1 specification, Gap 2](aci_specification.md)). NanoGPT's servers are such a relay; only the receipt shows the change. Venice's E2EE is not E2EE v2. Its response encryption has no associated data (`internal/e2ee/venice.go`). Venice's servers can replace teep's key in `X-Venice-Tee-Client-Pub-Key`, read each response field, and encrypt it again to teep's key. teep fetches no receipt for Venice.
     Under ACI/1 §7.6 a receipt is fetched with the API key that made the
     request. For Phala Cloud, teep holds that key and can fetch the
     receipt; for NanoGPT, NanoGPT made the gateway request with its own key,
@@ -430,18 +446,17 @@ date.
     signature blocks no Venice ACI/1 model. Enforcing them again needs a
     change of that list. Phala Cloud and NanoGPT are not
     affected by this allowance.
-12. **A streamed response reaches the client before any signed statement
-    about it exists.**
+12. **The content of a streamed response reaches the client before its receipt.**
 
     - **Who:** a party that controls the attested gateway or its keys.
     - **What they do:** change a streamed response in flight, or send a
       forged one and stall before its end.
-    - **What they get:** the content reaches the client before any signed
-      statement about it exists.
+    - **What they get:** the content reaches the client before its receipt
+      can be fetched.
     - **What stops it today:** nothing before delivery. teep reads the
-      stream to its end, checks the receipt, and ends the shared
-      authorization on a failure, so the attacker gets one such stream per
-      verification.
+      stream to its end, checks the receipt, and ends the
+      [authorization generation](../transport/README.md) that the request
+      used on a failure that the gateway causes, so the attacker gets one such stream per verification.
 
     The receipt is one signed record over the whole exchange: its
     `response.returned` event hashes the exact wire bytes of the response
@@ -477,6 +492,14 @@ date.
     received. What would close it, as gateway changes: a signature or a
     running hash for each chunk, or a receipt for a cancelled stream over
     the bytes that the gateway sent.
+
+13. **The gateway's TCB level and PCK revocation are fetched but not evaluated.**
+    teep fetches the Intel PCS collateral of the gateway quote, but no factor
+    reads the TCB status or the result of the fetch.
+    `gateway_tee_tcb_current` and `gateway_tee_tcb_not_revoked` do not apply
+    to a TDX gateway. `intel_pcs_collateral` reads only the quote of the
+    model's own CVM, and an ACI/1 report has none. A gateway on a revoked or out-of-date platform passes
+    every enforced gateway factor; it still needs keys from an accepted KMS.
 
 ---
 
