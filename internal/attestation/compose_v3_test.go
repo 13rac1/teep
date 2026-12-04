@@ -30,23 +30,13 @@ func v3GoodEvents() []EventLogEntry {
 // MRConfigID (computed outside teep) verifies.
 func TestMRConfigV3DocumentBytes(t *testing.T) {
 	tail := `"instance_id":"` + strings.Repeat("44", 20) + `","key_provider":"kms","key_provider_id":"` + strings.Repeat("33", 32) + `","version":3}`
-	for _, tc := range []struct {
-		name, compose string
-		gpu           bool
-		want          string
-	}{
-		{"GPU launch", v3Compose, true, `{"app_id":"` + strings.Repeat("11", 20) + `","compose_hash":"` + v3ComposeHash + `","gpu_policy_hash":"` + strings.Repeat("55", 32) + `","init_script_hashes":` + v3InitHashes + `,` + tail},
-		{"no GPU", v3Compose, false, `{"app_id":"` + strings.Repeat("11", 20) + `","compose_hash":"` + v3ComposeHash + `","init_script_hashes":` + v3InitHashes + `,` + tail},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			doc, err := mrConfigV3Document(tc.compose, v3GoodEvents(), tc.gpu)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if string(doc) != tc.want {
-				t.Errorf("document\n got %s\nwant %s", doc, tc.want)
-			}
-		})
+	want := `{"app_id":"` + strings.Repeat("11", 20) + `","compose_hash":"` + v3ComposeHash + `","gpu_policy_hash":"` + strings.Repeat("55", 32) + `","init_script_hashes":` + v3InitHashes + `,` + tail
+	doc, err := mrConfigV3Document(v3Compose, v3GoodEvents())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(doc) != want {
+		t.Errorf("document\n got %s\nwant %s", doc, want)
 	}
 	// The test vector of mr_config_v3_generates_jcs_but_hashes_document_bytes
 	// in dstack-types src/mr_config.rs (dstack c5df598f).
@@ -59,7 +49,7 @@ func TestMRConfigV3DocumentBytes(t *testing.T) {
 		t.Errorf("dstack vector\n got %s\nwant %s", got, want)
 	}
 	id, _ := hex.DecodeString(v3MRConfigID)
-	if err := VerifyComposeBindingV3(v3Compose, v3GoodEvents(), true, id); err != nil {
+	if err := VerifyComposeBindingV3(v3Compose, v3GoodEvents(), id); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -77,7 +67,7 @@ func TestMRConfigV3DocumentMembers(t *testing.T) {
 		{"uppercase key_provider_id", strings.Replace(v3Compose, strings.Repeat("33", 32), "AB"+strings.Repeat("33", 31), 1), `"key_provider_id":"ab` + strings.Repeat("33", 31) + `"`, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			doc, err := mrConfigV3Document(tc.compose, v3GoodEvents(), true)
+			doc, err := mrConfigV3Document(tc.compose, v3GoodEvents())
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -124,7 +114,7 @@ func TestMRConfigV3DocumentRefuses(t *testing.T) {
 		{"no gpu-policy-hash", v3Compose, v3GoodEvents()[:2], "0 gpu-policy-hash events"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			_, err := mrConfigV3Document(tc.compose, tc.events, true)
+			_, err := mrConfigV3Document(tc.compose, tc.events)
 			if err == nil || !strings.Contains(err.Error(), tc.want) {
 				t.Fatalf("err = %v, want %q", err, tc.want)
 			}

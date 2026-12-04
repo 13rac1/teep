@@ -281,7 +281,7 @@ func MergeComposeDigests(model, gateway ComposeDigests) (allDigests []string, di
 type mrConfigV3 struct {
 	AppID            string    `json:"app_id"`
 	ComposeHash      string    `json:"compose_hash"`
-	GPUPolicyHash    string    `json:"gpu_policy_hash,omitempty"`
+	GPUPolicyHash    string    `json:"gpu_policy_hash"`
 	InitScriptHashes *[]string `json:"init_script_hashes,omitempty"`
 	InstanceID       string    `json:"instance_id"`
 	KeyProvider      string    `json:"key_provider"`
@@ -312,10 +312,11 @@ const (
 // VerifyComposeBindingV3 checks a TDX MRConfigID of version 3: 0x03, then
 // sha256("dstack-mr-config-v3:" || 0x00 || document), then 15 zero bytes.
 // The quote carries no document, so teep builds the one that the dstack
-// VMM builds (mrConfigV3Document). The caller must have checked that
-// events reproduce the RTMRs of the quote.
-func VerifyComposeBindingV3(appCompose string, events []EventLogEntry, gpu bool, mrConfigID []byte) error {
-	document, err := mrConfigV3Document(appCompose, events, gpu)
+// VMM builds (mrConfigV3Document) for a launch with GPUs; the only caller
+// audits GPU model CVMs. The caller must have checked that events reproduce
+// the RTMRs of the quote.
+func VerifyComposeBindingV3(appCompose string, events []EventLogEntry, mrConfigID []byte) error {
+	document, err := mrConfigV3Document(appCompose, events)
 	if err != nil {
 		return err
 	}
@@ -333,10 +334,10 @@ func VerifyComposeBindingV3(appCompose string, events []EventLogEntry, gpu bool,
 // vmm/src/app/mr_config.rs, dstack c5df598f): compose_hash is
 // sha256(appCompose); key_provider, key_provider_id and, from manifest
 // version 3, the sha256 of each init script come from appCompose; app_id,
-// instance_id and, for a launch with GPUs, gpu_policy_hash come from the
-// RTMR3 events. The VMM writes version 3 only for a compose with a
+// instance_id and gpu_policy_hash come from the RTMR3 events. dstack leaves
+// out gpu_policy_hash for a launch without GPUs; teep requires it. The VMM writes version 3 only for a compose with a
 // key_provider_id (mr_config_version), so teep requires one.
-func mrConfigV3Document(appCompose string, events []EventLogEntry, gpu bool) ([]byte, error) {
+func mrConfigV3Document(appCompose string, events []EventLogEntry) ([]byte, error) {
 	var ac appComposeV3
 	_, missing, err := jsonstrict.Unmarshal([]byte(appCompose), &ac)
 	if err != nil {
@@ -377,10 +378,8 @@ func mrConfigV3Document(appCompose string, events []EventLogEntry, gpu bool) ([]
 	if doc.InstanceID, err = runtimeEventPayload(events, "instance-id", instanceIDLen); err != nil {
 		return nil, err
 	}
-	if gpu {
-		if doc.GPUPolicyHash, err = runtimeEventPayload(events, "gpu-policy-hash", gpuPolicyHashLen); err != nil {
-			return nil, err
-		}
+	if doc.GPUPolicyHash, err = runtimeEventPayload(events, "gpu-policy-hash", gpuPolicyHashLen); err != nil {
+		return nil, err
 	}
 	document, err := json.Marshal(doc)
 	if err != nil {

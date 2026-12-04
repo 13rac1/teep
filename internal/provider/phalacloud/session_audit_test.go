@@ -224,7 +224,7 @@ func TestComposeBindingV3Refuses(t *testing.T) {
 		t.Fatal(err)
 	}
 	tdx := offlineAuditor(s).TDX(context.Background(), ev.raw.IntelQuote)
-	if err := attestation.VerifyComposeBindingV3(ev.raw.AppCompose, ev.raw.EventLog, true, tdx.MRConfigID); err != nil {
+	if err := attestation.VerifyComposeBindingV3(ev.raw.AppCompose, ev.raw.EventLog, tdx.MRConfigID); err != nil {
 		t.Fatal(err)
 	}
 	event := func(name string) int {
@@ -245,17 +245,17 @@ func TestComposeBindingV3Refuses(t *testing.T) {
 		name       string
 		appCompose string
 		events     []attestation.EventLogEntry
-		gpu        bool
 		want       string
 	}{
-		{"app compose", ev.raw.AppCompose + " ", ev.raw.EventLog, true, "does not bind"},
-		{"no GPU policy", ev.raw.AppCompose, ev.raw.EventLog, false, "does not bind"},
-		{"instance id", ev.raw.AppCompose, withEvent("instance-id", strings.Repeat("00", 20)), true, "does not bind"},
-		{"app id", ev.raw.AppCompose, withEvent("app-id", strings.Repeat("00", 20)), true, "does not bind"},
-		{"second app id", ev.raw.AppCompose, append(slices.Clone(ev.raw.EventLog), ev.raw.EventLog[event("app-id")]), true, "2 app-id events"},
+		{"app compose", ev.raw.AppCompose + " ", ev.raw.EventLog, "does not bind"},
+		{"GPU policy hash", ev.raw.AppCompose, withEvent("gpu-policy-hash", strings.Repeat("00", 32)), "does not bind"},
+		{"no GPU policy hash", ev.raw.AppCompose, slices.Delete(slices.Clone(ev.raw.EventLog), event("gpu-policy-hash"), event("gpu-policy-hash")+1), "0 gpu-policy-hash events"},
+		{"instance id", ev.raw.AppCompose, withEvent("instance-id", strings.Repeat("00", 20)), "does not bind"},
+		{"app id", ev.raw.AppCompose, withEvent("app-id", strings.Repeat("00", 20)), "does not bind"},
+		{"second app id", ev.raw.AppCompose, append(slices.Clone(ev.raw.EventLog), ev.raw.EventLog[event("app-id")]), "2 app-id events"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			err := attestation.VerifyComposeBindingV3(tc.appCompose, tc.events, tc.gpu, tdx.MRConfigID)
+			err := attestation.VerifyComposeBindingV3(tc.appCompose, tc.events, tdx.MRConfigID)
 			if err == nil || !strings.Contains(err.Error(), tc.want) {
 				t.Fatalf("err = %v, want %q", err, tc.want)
 			}
@@ -272,9 +272,9 @@ func TestComposeBindingV3RefusalIsBounded(t *testing.T) {
 		t.Fatal(err)
 	}
 	tdx := offlineAuditor(s).TDX(context.Background(), ev.raw.IntelQuote)
-	err = attestation.VerifyComposeBindingV3(ev.raw.AppCompose, ev.raw.EventLog, false, tdx.MRConfigID)
+	err = attestation.VerifyComposeBindingV3(ev.raw.AppCompose+" ", ev.raw.EventLog, tdx.MRConfigID)
 	if err == nil {
-		t.Fatal("binding without the GPU policy hash passed")
+		t.Fatal("binding of a changed app_compose passed")
 	}
 	msg := err.Error()
 	if !strings.Contains(msg, "actual="+hex.EncodeToString(tdx.MRConfigID)) || !strings.Contains(msg, "expected=03") {

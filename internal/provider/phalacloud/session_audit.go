@@ -257,7 +257,7 @@ func checkModelCVMComposeBinding(raw *attestation.RawAttestation, mrConfigID []b
 	case 1:
 		return attestation.VerifyComposeBinding(raw.AppCompose, mrConfigID)
 	case 3:
-		return attestation.VerifyComposeBindingV3(raw.AppCompose, raw.EventLog, true, mrConfigID)
+		return attestation.VerifyComposeBindingV3(raw.AppCompose, raw.EventLog, mrConfigID)
 	}
 	return fmt.Errorf("MRConfigID version %d is not supported, only 1 and 3", mrConfigID[0])
 }
