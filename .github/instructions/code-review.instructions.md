@@ -351,6 +351,12 @@ constraint, rather than requesting documentation without saying what is needed.
   review checks, rather than requiring verbatim duplication.
 - Verify affected links, code references, and examples. Prefer correcting a
   maintained explanation and its links over adding another copy.
+- For a change to `docs/attestation_gaps/` or `docs/providers/`, check each
+  statement about teep against the code, and each statement about a provider
+  against the commit or dated capture that the document cites. Report the
+  statement, the source line that contradicts it, and the correction. Check
+  the attacker, the gain and the control of each Impact item. A review of such
+  a document without these source checks is not a review; check style last.
 
 ## Writing Style Review
 
