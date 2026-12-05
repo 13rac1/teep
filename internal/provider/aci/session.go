@@ -39,10 +39,11 @@ const (
 	BindingE2EEPublicKey = "e2ee_public_key_sha256"
 )
 
-// sessionClaimNames is the typed-claim vocabulary of ACI/1 §8.3.
+// sessionClaimNames is the typed-claim vocabulary of ACI/1 §8.3, with
+// gpu_attested, the earlier name of no_unattested_accelerators.
 var sessionClaimNames = []string{
-	"tee_attested", "gpu_attested", "tcb_up_to_date", "os_known_good",
-	"serving_software_known_good", "model_weights_provenance",
+	"tee_attested", "no_unattested_accelerators", "gpu_attested", "tcb_up_to_date",
+	"os_known_good", "serving_software_known_good", "model_weights_provenance",
 }
 
 // ChannelBinding is one channel_binding entry of a session (ACI/1 §8.2).
@@ -145,10 +146,13 @@ var bindingMembers = map[string]struct{ required, optional []string }{
 
 var allBindingMembers = []string{"type", "origin", "spki_sha256", "provider", "key_id", "algorithm", "public_key_sha256"}
 
-// sessionClaimsJSON holds the six typed claims of §8.3 and extra.
+// sessionClaimsJSON holds the six typed claims of §8.3 and extra. The
+// earlier name of no_unattested_accelerators is gpu_attested. A record has
+// one of the two names or both.
 type sessionClaimsJSON struct {
 	TEEAttested              sessionClaimJSON           `json:"tee_attested"`
-	GPUAttested              sessionClaimJSON           `json:"gpu_attested"`
+	NoUnattestedAccelerators *sessionClaimJSON          `json:"no_unattested_accelerators"`
+	GPUAttested              *sessionClaimJSON          `json:"gpu_attested"`
 	TCBUpToDate              sessionClaimJSON           `json:"tcb_up_to_date"`
 	OSKnownGood              sessionClaimJSON           `json:"os_known_good"`
 	ServingSoftwareKnownGood sessionClaimJSON           `json:"serving_software_known_good"`
@@ -156,14 +160,29 @@ type sessionClaimsJSON struct {
 	Extra                    map[string]json.RawMessage `json:"extra"`
 }
 
+// byName returns the claims that the record has, by name.
 func (c *sessionClaimsJSON) byName() map[string]sessionClaimJSON {
-	return map[string]sessionClaimJSON{
+	claims := map[string]sessionClaimJSON{
 		"tee_attested":                c.TEEAttested,
-		"gpu_attested":                c.GPUAttested,
 		"tcb_up_to_date":              c.TCBUpToDate,
 		"os_known_good":               c.OSKnownGood,
 		"serving_software_known_good": c.ServingSoftwareKnownGood,
 		"model_weights_provenance":    c.ModelWeightsProvenance,
+	}
+	for name, claim := range c.acceleratorClaims() {
+		if claim != nil {
+			claims[name] = *claim
+		}
+	}
+	return claims
+}
+
+// acceleratorClaims returns the accelerator claim under each of its two
+// names. A name that the record does not have is nil.
+func (c *sessionClaimsJSON) acceleratorClaims() map[string]*sessionClaimJSON {
+	return map[string]*sessionClaimJSON{
+		"no_unattested_accelerators": c.NoUnattestedAccelerators,
+		"gpu_attested":               c.GPUAttested,
 	}
 }
 
@@ -335,7 +354,8 @@ func listEntry(entry *sessionJSON, value any, prefix string, unknown, missing []
 // caller to report; no check reads them. An absent member fails unless the rules
 // allow it: identity may be absent; a full record has evidence.data and no
 // session_id, a list entry the reverse; each channel binding has exactly
-// the members of its type; a claim has source and reason exactly when its
+// the members of its type; the claims have no_unattested_accelerators,
+// gpu_attested or both; a claim has source and reason exactly when its
 // status is not unknown (§8.3).
 func checkSessionMembers(r *sessionJSON, prefix string, unknown, missing []string, full bool) ([]string, error) {
 	var reported []string
@@ -386,6 +406,20 @@ func checkSessionAbsent(r *sessionJSON, prefix string, missing []string, full bo
 				allowed[at+m] = true
 			}
 		}
+	}
+	accelerator := false
+	for name, c := range r.Claims.acceleratorClaims() {
+		switch {
+		case absent["claims."+name]:
+			allowed["claims."+name] = true
+		case c == nil:
+			return fmt.Errorf("claims.%s: expected an object", name)
+		default:
+			accelerator = true
+		}
+	}
+	if !accelerator {
+		return errors.New("claims: no no_unattested_accelerators and no gpu_attested")
 	}
 	for name, c := range r.Claims.byName() {
 		at := "claims." + name + "."

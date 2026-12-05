@@ -1,11 +1,13 @@
 package aci
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"os"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -202,7 +204,15 @@ func TestParseSessionRejectsMalformedRecords(t *testing.T) {
 			b := v["channel_binding"].([]any)[0].(map[string]any)
 			b["spki_sha256"] = strings.ToUpper(b["spki_sha256"].(string))
 		}},
-		{"missing claim", func(v map[string]any) { delete(claims(v), "gpu_attested") }},
+		{"missing claim", func(v map[string]any) { delete(claims(v), "tee_attested") }},
+		{"no accelerator claim", func(v map[string]any) { delete(claims(v), "gpu_attested") }},
+		{"null accelerator claim", func(v map[string]any) { claims(v)["no_unattested_accelerators"] = nil }},
+		{"other status of the new accelerator claim", func(v map[string]any) {
+			claims(v)["no_unattested_accelerators"] = map[string]any{"status": "probably", "source": "hardware_proven", "reason": "x"}
+		}},
+		{"unknown accelerator claim with source", func(v map[string]any) {
+			claims(v)["no_unattested_accelerators"] = map[string]any{"status": "unknown", "source": "hardware_proven", "reason": "x"}
+		}},
 		{"no extra", func(v map[string]any) { delete(claims(v), "extra") }},
 		{"unknown claim with source", func(v map[string]any) {
 			claims(v)["model_weights_provenance"] = map[string]any{"status": "unknown", "source": "hardware_proven", "reason": "x"}
@@ -231,6 +241,82 @@ func TestParseSessionRejectsMalformedRecords(t *testing.T) {
 				t.Fatal("malformed session accepted")
 			}
 		})
+	}
+}
+
+// Gateways served the claim no_unattested_accelerators first as
+// gpu_attested. A record with either name or with both parses, and Claims
+// holds each claim under the name that the record has.
+func TestParseSessionAcceleratorClaimNames(t *testing.T) {
+	newClaim := map[string]any{"status": "unknown"}
+	for _, tc := range []struct {
+		name   string
+		change func(map[string]any)
+		want   []string
+	}{
+		{"earlier name", func(map[string]any) {}, []string{"gpu_attested"}},
+		{"current name", func(v map[string]any) {
+			claims(v)["no_unattested_accelerators"] = claims(v)["gpu_attested"]
+			delete(claims(v), "gpu_attested")
+		}, []string{"no_unattested_accelerators"}},
+		{"both names", func(v map[string]any) {
+			claims(v)["no_unattested_accelerators"] = newClaim
+		}, []string{"gpu_attested", "no_unattested_accelerators"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			value := smallSession(t)
+			old := claims(value)["gpu_attested"].(map[string]any)
+			tc.change(value)
+			s, err := ParseSession(withID(t, value))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(s.Unknown) != 0 {
+				t.Errorf("members not defined: %q", s.Unknown)
+			}
+			var got []string
+			for name := range s.Claims {
+				if name == "gpu_attested" || name == "no_unattested_accelerators" {
+					got = append(got, name)
+				}
+			}
+			slices.Sort(got)
+			if !slices.Equal(got, tc.want) {
+				t.Fatalf("accelerator claims %q, want %q", got, tc.want)
+			}
+			if c, ok := s.Claims["gpu_attested"]; ok && (c.Status != old["status"] || c.Source != old["source"]) {
+				t.Errorf("gpu_attested = %+v, want %v", c, old)
+			}
+			if c, ok := s.Claims["no_unattested_accelerators"]; ok && tc.name == "both names" && c != (SessionClaim{Status: "unknown"}) {
+				t.Errorf("no_unattested_accelerators = %+v, want status unknown", c)
+			}
+			if len(s.Claims) != 5+len(tc.want) {
+				t.Errorf("%d claims, want %d", len(s.Claims), 5+len(tc.want))
+			}
+		})
+	}
+}
+
+// A list entry follows the same rule for the two names of the accelerator
+// claim.
+func TestParseSessionListAcceleratorClaimNames(t *testing.T) {
+	body := readTestdata(t, "session_list.json")
+	renamed := bytes.ReplaceAll(body, []byte(`"gpu_attested":`), []byte(`"no_unattested_accelerators":`))
+	if bytes.Equal(renamed, body) {
+		t.Fatal("test did not change the list")
+	}
+	sessions, _, err := ParseSessionList(renamed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, s := range sessions {
+		if _, ok := s.Claims["no_unattested_accelerators"]; !ok || len(s.Unknown) != 0 {
+			t.Errorf("session %s: claims %v, members not defined %q", s.ID, s.Claims, s.Unknown)
+		}
+	}
+	removed := bytes.Replace(renamed, []byte(`"no_unattested_accelerators":`), []byte(`"not_a_claim":`), 1)
+	if _, _, err := ParseSessionList(removed); err == nil {
+		t.Error("list entry without an accelerator claim accepted")
 	}
 }
 
