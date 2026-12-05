@@ -5,8 +5,10 @@ import (
 	_ "embed"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -288,6 +290,40 @@ func TestVerifyTDXQuoteOnlineNoRace(t *testing.T) {
 // NewTDXVerifier
 // ---------------------------------------------------------------------------
 
+// requireTDXNilGetterPanic runs fn and fails the test unless fn panics with a
+// message that names a nil getter as a teep configuration error.
+func requireTDXNilGetterPanic(t *testing.T, fn func()) {
+	t.Helper()
+	defer func() {
+		r := recover()
+		if r == nil {
+			t.Fatal("no panic; a nil TDX collateral getter must not reach the provider report")
+		}
+		msg := fmt.Sprint(r)
+		if !strings.Contains(msg, "teep configuration error") || !strings.Contains(msg, "TDX collateral getter") {
+			t.Fatalf("panic %q does not name a teep configuration error for the TDX collateral getter", msg)
+		}
+	}()
+	fn()
+}
+
+// TestNewTDXVerifierOnlineNilGetterPanics verifies that an online verifier
+// cannot be constructed without a collateral getter.
+func TestNewTDXVerifierOnlineNilGetterPanics(t *testing.T) {
+	requireTDXNilGetterPanic(t, func() { NewTDXVerifier(false, nil, time.Time{}) })
+}
+
+// TestVerifyTDXQuoteOnlineNilGetterPanics verifies that a nil getter is not
+// recorded as a provider collateral failure.
+func TestVerifyTDXQuoteOnlineNilGetterPanics(t *testing.T) {
+	requireTDXNilGetterPanic(t, func() {
+		result := VerifyTDXQuoteOnline(context.Background(), realTDXQuoteHex(), nil, time.Time{})
+		t.Errorf("result returned: collateral=%v", result.CollateralErr)
+	})
+}
+
+// TestNewTDXVerifier_Offline verifies that an offline verifier does not
+// require a getter, and that a nil getter does not cause a panic offline.
 func TestNewTDXVerifier_Offline(t *testing.T) {
 	v := NewTDXVerifier(true, nil, time.Time{})
 	if v == nil {
