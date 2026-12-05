@@ -132,6 +132,15 @@ structured field (i.e., any non-V3 response).
 | Trust boundary | Inference enclave directly; no router intermediary; smaller TCB |
 | Model discovery | `GET https://inference.tinfoil.sh/.well-known/tinfoil-proxy` maps model names to actual backend enclave domains and per-model Sigstore repos. The resolver validates Tinfoil-owned domain suffixes, caches mappings for 5 minutes, and uses `prompt_cache_key` for sticky backend selection. |
 
+### Router Boundary Selection and Request-Policy Guardrails
+
+Because `tinfoil_v3_cloud` attests only the confidential model router and `tinfoil_v3_direct` has been disabled since 2026-11-12 (see [Tinfoil Cloud Integrity](../../attestation_gaps/tinfoil_cloud_integrity.md)), operators and maintainers follow these guardrails:
+
+- **Backend-reporting guardrail:** Never report `tinfoil_v3_cloud`'s passing router factors as Teep having independently verified the identity, freshness, GPU state, release, or model weights of the backend selected for a request.
+- **Router tools and helper enclaves:** Teep applies EHBP to the entire request body without inspecting or blocking router-specific tool fields, so `tinfoil_v3_cloud` callers can activate `websearch`, `code-execution`, or `doc-upload` without Teep attesting those helpers or receiving execution receipts.
+- **Request policy and isolation:** A Teep deployment that intends to prohibit server-side actions must enforce that as request policy, because attestation alone does not disable them. A `tinfoil_v3_cloud` deployment can reject router-specific tool controls before EHBP encapsulation and isolate authenticated request construction from model-controlled configuration; this is defense in depth only and does not remove the router from the plaintext path.
+- **Boundary selection and deployment guidance:** Direct mode (`tinfoil_v3_direct`) — or future opaque routed EHBP — removes the router from the plaintext path, though direct mode still does not produce a durable backend-signed request/response receipt. Users requiring end-to-inference body encryption, fresh backend hardware evidence, or verified model-weight releases must reject `tinfoil_v3_cloud` (no active Tinfoil route in Teep meets that requirement today). Users requiring backend-authenticated request attribution for later audit must wait for Tinfoil protocol support or use NEAR AI.
+
 ## Supported Endpoints
 
 Teep handles the Tinfoil inference API surface exposed through the router and
@@ -155,8 +164,8 @@ The endpoint coverage differs between providers:
 | TTS (text-to-speech) | `/v1/audio/speech` | Yes (EHBP) | Supported | Supported | OpenAI-compatible speech synthesis |
 | Audio endpoints (generic) | `/v1/audio/*` | Depends on registered route | Only registered `/v1/audio/transcriptions` and `/v1/audio/speech` | Only registered `/v1/audio/transcriptions` and `/v1/audio/speech` | Teep currently registers transcription and speech only |
 | Models list | `/v1/models` | No (bodyless GET) | Supported (proxy-aggregated router list) | Supported (proxy-aggregated router list) | Teep's proxy aggregates provider model lists and prefixes IDs; direct routing does not use `/v1/models` for backend domain selection |
-| Realtime (WebSocket) | `/v1/realtime` | — | — | — | Deferred to `tinfoil_endpoints.md` |
-| File conversion | `/v1/convert/file` | — | — | — | Deferred to `tinfoil_endpoints.md` |
+| Realtime (WebSocket) | `/v1/realtime` | — | — | — | Not implemented in teep (see [API support](../../api_support.md)) |
+| File conversion | `/v1/convert/file` | — | — | — | Not implemented in teep (see [API support](../../api_support.md)) |
 | Router operational endpoints | `/health`, `/.well-known/tinfoil-proxy`, etc. | No | Reject fail-closed as client API routes | Discovery use only for direct resolver | Operational/admin surface is not exposed as an inference provider API |
 
 **Endpoint availability by provider**: Teep only exposes the registered proxy
@@ -167,8 +176,8 @@ own `tinfoil-config.yml` `api_routes` determines whether the upstream accepts
 the path. Unsupported registered paths are propagated as upstream errors after
 model resolution and attestation. Unregistered paths such as
 `/v1/images/generations`, `/v1/rerank`, and `/v1/score` fail closed locally with
-HTTP 400. `/v1/realtime` and `/v1/convert/file` are deferred to
-`tinfoil_endpoints.md`.
+HTTP 400. `/v1/realtime` and `/v1/convert/file` are not implemented in teep
+(see [API support](../../api_support.md)).
 
 Vision models (qwen3-vl-30b, gemma4-31b, kimi-k2-6) use the chat completions
 endpoint with multimodal content arrays — no separate vision endpoint is needed.
@@ -216,8 +225,13 @@ not in the table gets the probe, so a new model without chat completions fails
 [`internal/provider/tinfoil/kinds.go`](../../../internal/provider/tinfoil/kinds.go),
 copied from the `endpoints` field of Tinfoil's model list of 2026-11-14. In
 `teep serve`, EHBP still encrypts the request body to the attested key for
-supported endpoints (`nomic-embed-text`, `qwen3-tts`, `voxtral-tts`) and refuses
-unsupported endpoints. To close this verifier limitation, `teep verify` should
+supported endpoints (`nomic-embed-text`, `qwen3-tts`, `voxtral-tts`), where
+the first real request checks the encryption and a decryption failure blocks
+the request; `teep serve` refuses audio transcription while E2EE is enabled
+and has no route for `/redact`, `/v1/convert/file`, `/v1/realtime`, or
+`/v1/decisions`. No request to these models is sent unencrypted, but nothing
+confirms their encryption before use. To close this verifier limitation
+([#269](https://github.com/13rac1/teep/issues/269)), `teep verify` should
 read `endpoints` from Tinfoil's model list and probe each model on an endpoint
 it serves.
 
@@ -1041,8 +1055,12 @@ Status rule:
    factors must fail closed. (The earlier NVSwitch JSON re-encoding hash
    mismatch only affected the superseded V3 format and was resolved when
    Tinfoil moved to base64-encoded `device_evidence` sections in
-   `https://tinfoil.sh/report-data/v1`; `teep` refuses the superseded format
-   and no longer carries the reported-hash workaround.)
+   `https://tinfoil.sh/report-data/v1` — see `BuildAttestation` in
+   [`tinfoilsh/cvmimage` `tinfoil/internal/attestation/attestation.go#L139-L144`](https://github.com/tinfoilsh/cvmimage/blob/4fcf46f8f081660129329656f3d70c7430dac534/tinfoil/internal/attestation/attestation.go#L139-L144)
+   and `parseDeviceEvidence` in
+   [`tinfoilsh/tinfoil-go` `verify/document/document.go#L267-L275`](https://github.com/tinfoilsh/tinfoil-go/blob/f7cfa26cc5970e5848684cb2d5cab8619a8150e5/verify/document/document.go#L267-L275);
+   `teep` refuses the superseded format in `rejectSupersededDocument` and
+   refuses non-empty `device_evidence` in `checkDeviceEvidence`.)
 
 #### REPORTDATA Verification
 
@@ -1059,9 +1077,13 @@ Status rule:
    `nvswitch` field (if present; omitted from hash input when absent). Same raw-byte
    requirement as the GPU evidence hash above. (In the current V3 envelope
    format `https://tinfoil.sh/report-data/v1`, `device_evidence` is serialized
-   once, hashed into `REPORT_DATA`, and transmitted base64-encoded, so the
-   earlier JSON re-encoding mismatch cannot occur and `teep`'s superseded-format
-   workaround has been removed.)
+   once, hashed into `REPORT_DATA`, and transmitted base64-encoded — see
+   `BuildAttestation` in
+   [`tinfoilsh/cvmimage` `tinfoil/internal/attestation/attestation.go#L139-L144`](https://github.com/tinfoilsh/cvmimage/blob/4fcf46f8f081660129329656f3d70c7430dac534/tinfoil/internal/attestation/attestation.go#L139-L144)
+   and `parseDeviceEvidence` in
+   [`tinfoilsh/tinfoil-go` `verify/document/document.go#L267-L275`](https://github.com/tinfoilsh/tinfoil-go/blob/f7cfa26cc5970e5848684cb2d5cab8619a8150e5/verify/document/document.go#L267-L275)
+   — so the earlier JSON re-encoding mismatch cannot occur and `teep`'s
+   superseded-format workaround has been removed.)
 4. Enforce field/hash consistency:
     - `gpu` evidence is REQUIRED. If `gpu` is absent or empty, fail closed
        and set `cpu_gpu_chain` and NVIDIA evidence factors to `Fail`.
@@ -1089,14 +1111,12 @@ Status rule:
          fail closed and set `cpu_gpu_chain` and NVIDIA evidence factors to
          `Fail`.
     - If `nvswitch_expected` is true, `nvswitch` evidence is REQUIRED and
-       `report_data.nvswitch_evidence_hash` must be present. Raw-byte hash
-       equality is required for `nvswitch_binding=Pass`. Missing evidence,
-       missing hash, malformed evidence, or invalid SPDM evidence is
-       fail-closed. A hash mismatch caused by the known server-side JSON
-       re-encoding bug is isolated to `nvswitch_binding`: teep verifies
-       REPORTDATA using the reported hash value, sets `nvswitch_bound=false`
-       in detail, and leaves `cpu_gpu_chain` able to pass when GPU evidence
-       hash binding succeeds.
+       `report_data.nvswitch_evidence_hash` must be present. Missing evidence,
+       missing hash, hash mismatch, malformed evidence, or invalid SPDM
+       evidence is fail-closed. In the current endorsed-section format, `teep`
+       refuses superseded documents in `rejectSupersededDocument` and fails
+       closed on any non-empty `device_evidence` section in
+       `checkDeviceEvidence` until device-evidence parsing is implemented.
     - If `nvswitch_expected` is false (for example single-GPU systems or
        8-GPU Blackwell MPT systems),
        `nvswitch` may be absent.
@@ -1112,24 +1132,25 @@ Status rule:
 7. Verify each GPU evidence SPDM report (nonce matches client nonce,
    certificate chain validates against NVIDIA root).
 8. If `nvswitch_expected` is true, verify NVSwitch evidence and fail closed
-   on missing/invalid evidence. If only the raw JSON bytes fail to hash to the
-   reported value, preserve REPORTDATA verification with the reported hash and
-   fail `nvswitch_binding` with a server-side JSON re-encoding detail. If
-   `nvswitch_expected` is false, NVSwitch verification is not required.
+   on missing, mismatched, or invalid evidence. If `nvswitch_expected` is
+   false, NVSwitch verification is not required. In the current
+   endorsed-section format, `checkDeviceEvidence` fails closed whenever
+   `device_evidence` contains items, so GPU and NVSwitch items are not
+   accepted until device-evidence parsing is implemented.
 
 This gives both `tinfoil_v3_cloud` and `tinfoil_v3_direct` three properties:
 - **GPU attestation binding**: GPU evidence hash is hardware-authenticated via CPU quote REPORTDATA.
 - **Client nonce freshness**: Nonce in REPORTDATA proves attestation is fresh.
 - **NVSwitch topology**: NVSwitch evidence validates the 8-GPU Hopper interconnect when required.
 
-With the NVSwitch workaround active, factor behavior is:
-- `tee_reportdata_binding`: `Pass` when the REPORTDATA hash verifies using
-  the reported NVSwitch hash; detail includes `nvswitch_bound=false`.
-- `cpu_gpu_chain`: `Pass` when `GPUHashBound=true`, because GPU evidence,
-  TLS SPKI, HPKE key, and nonce are still authenticated by REPORTDATA.
-- `nvswitch_binding`: `Fail` when `NVSwitchExpected=true` and
-  `NVSwitchHashBound=false`, with detail identifying the server-side JSON
-  re-encoding mismatch.
+Current `teep` behavior for the endorsed-section format:
+- `rejectSupersededDocument` rejects enclaves that still serve the superseded
+  attestation document, so the earlier NVSwitch JSON re-encoding workaround is
+  no longer present.
+- `checkDeviceEvidence` verifies that `device_evidence` is hash-bound into
+  `REPORT_DATA`, accepts an empty `device_evidence` section (as on the
+  CPU-only cloud router), and fails closed on any non-empty `device_evidence`
+  section until `teep` parses device-evidence items.
 
 ### Attestation Freshness
 
@@ -1552,11 +1573,11 @@ even if strict schema validation is loosened for forward compatibility):
        present and equal `SHA-256(raw_gpu_json)`.
     - Determine `nvswitch_expected` with the normalization algorithm defined
       in "REPORTDATA Verification" above.
-    - If `nvswitch_expected` is true, `nvswitch` field and
-       `report_data.nvswitch_evidence_hash` are required. Matching raw bytes
-       set `nvswitch_bound=true`; the known JSON re-encoding mismatch sets
-       `nvswitch_bound=false`, verifies REPORTDATA with the reported hash, and
-       fails only the `nvswitch_binding` factor.
+    - If `nvswitch_expected` is true, `nvswitch` evidence is required. (In
+       Tinfoil's current V3 envelope `https://tinfoil.sh/report-data/v1`,
+       `device_evidence` is base64-encoded so the earlier JSON re-encoding
+       mismatch cannot occur; `teep` refuses the superseded format and
+       currently rejects non-empty `device_evidence` in `checkDeviceEvidence`.)
     - If `nvswitch_expected` is false (including Blackwell B200/B300 MPT
        systems), `nvswitch` may be absent.
     - Verify all hex strings in `report_data` are exactly 64 characters when
@@ -2075,10 +2096,11 @@ cache, 5-minute TTL, and `singleflight` to collapse concurrent refreshes.
      - Retrieve raw NVSwitch JSON (may be empty) from raw attestation.
      - Recompute `gpu_evidence_hash = SHA-256(raw_gpu_json)`.
      - Determine `nvswitch_expected` using the normalization algorithm.
-     - Compute/validate `nvswitch_evidence_hash` when required. If the raw
-       NVSwitch JSON hash mismatches the reported hash, teep records
-       `nvswitch_bound=false` but verifies REPORTDATA with the reported hash
-       so the TLS, HPKE, nonce, and GPU-hash binding remain authenticated.
+     - Compute/validate `nvswitch_evidence_hash` when required. (In Tinfoil's
+       current V3 envelope `https://tinfoil.sh/report-data/v1`, the earlier
+       JSON re-encoding workaround has been removed; `teep` refuses superseded
+       documents via `rejectSupersededDocument` and rejects non-empty
+       `device_evidence` via `checkDeviceEvidence`.)
      - Recompute `expected[0:32] = SHA-256(tls_fp || hpke_key || nonce || gpu_hash || nvswitch_hash)`.
      - Constant-time compare `expected[0:32]` against `reportData[0:32]`.
      - Verify `reportData[32:64]` is all zeros.
@@ -2681,7 +2703,7 @@ detail-string level.
 | `measured_model_weights` | `enforced` (transitive) | Model weights attested via dm-verity + Sigstore chain |
 | `nonce_in_reportdata` | `enforced` | Client nonce in REPORTDATA hash |
 | `cpu_gpu_chain` | `enforced` for direct; `allow_fail` for cloud | GPU evidence hash is verified in REPORTDATA; cloud currently allows this factor to fail while live GPU evidence compatibility settles |
-| `nvswitch_binding` | `allow_fail` (default) | NVSwitch evidence/hash are reported separately when topology implies NVSwitch; fails for the known Tinfoil server-side JSON re-encoding mismatch while REPORTDATA/GPU binding can still pass |
+| `nvswitch_binding` | `allow_fail` (default) | NVSwitch evidence/hash verification when topology implies NVSwitch; currently skipped when no GPU/device evidence is returned (the superseded-format JSON re-encoding workaround has been removed) |
 | `nvidia_payload_present`, `nvidia_signature`, `nvidia_claims` | `enforced` for direct; `allow_fail` for cloud | NVIDIA SPDM evidence is checked when present; cloud currently allows these factors to fail while live GPU evidence compatibility settles |
 | `response_schema` | `allow_fail` (default) | V3 attestation response schema compatibility signal |
 
