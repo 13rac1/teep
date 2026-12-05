@@ -29,6 +29,11 @@ type NearCloudSession struct {
 	// ed25519PubHex is the client's Ed25519 public key (64 hex chars),
 	// sent in the X-Client-Pub-Key header.
 	ed25519PubHex string
+	// ed25519Pub is the same key as bytes. E2EE v3 binds it to each
+	// encrypted request field.
+	ed25519Pub ed25519.PublicKey
+	// encryptedFields counts the request fields that carry the binding.
+	encryptedFields int
 	// modelKey retains the validated model key for encryption and routing headers.
 	modelKey NearModelKey
 	// x25519Priv is the client's X25519 private key (derived from Ed25519
@@ -52,6 +57,7 @@ func NewNearCloudSession() (*NearCloudSession, error) {
 	}
 	return &NearCloudSession{
 		ed25519PubHex: hex.EncodeToString(pub),
+		ed25519Pub:    pub,
 		x25519Priv:    x25519Priv,
 	}, nil
 }
@@ -154,7 +160,7 @@ func (s *NearCloudSession) IsResponseFieldEncrypted(fieldPath string, endpoint E
 		EncFieldLogprobsContentToken, EncFieldLogprobsContentBytes,
 		EncFieldLogprobsRefusalToken, EncFieldLogprobsRefusalBytes,
 		EncFieldB64JSON, EncFieldRevisedPrompt,
-		EncFieldEmbedding, EncFieldRerankDocumentText, EncFieldCompletionText:
+		EncFieldEmbedding, EncFieldRerankDocumentText, EncFieldRerankRelevanceScore, EncFieldCompletionText:
 		return true
 	}
 
@@ -181,7 +187,62 @@ const hkdfInfoEd25519 = "ed25519_encryption"
 //	ephemeral_x25519_pub (32 bytes) || nonce (24 bytes) || ciphertext+tag
 //
 // HKDF info = "ed25519_encryption", no salt. Matches the NEAR AI protocol.
+// It uses no associated data, as for a response field. A request field uses
+// the E2EE v3 associated data of NearRequestAAD.
 func EncryptXChaCha20(plaintext []byte, recipientX25519Pub *ecdh.PublicKey) (string, error) {
+	return EncryptXChaCha20WithAAD(plaintext, recipientX25519Pub, nil)
+}
+
+// NearRequestAADPrefix starts the associated data of each E2EE v3 request
+// field. The Ed25519 suite byte, the client's reply public key, a zero byte
+// and the field label follow it.
+const NearRequestAADPrefix = "nearai-e2ee-request-v3"
+
+// nearSuiteEd25519 is the E2EE v3 suite byte for Ed25519 reply keys.
+const nearSuiteEd25519 = 2
+
+// NearRequestAAD returns the E2EE v3 associated data for one request field.
+// The model decrypts the field with the reply key that it received, so a
+// request whose reply key was replaced in transit does not decrypt.
+func NearRequestAAD(replyPub ed25519.PublicKey, field string) []byte {
+	aad := make([]byte, 0, len(NearRequestAADPrefix)+1+len(replyPub)+1+len(field))
+	aad = append(aad, NearRequestAADPrefix...)
+	aad = append(aad, nearSuiteEd25519)
+	aad = append(aad, replyPub...)
+	aad = append(aad, 0)
+	return append(aad, field...)
+}
+
+// ErrNoEncryptedField marks an E2EE request in which no field is encrypted.
+// Such a request carries no binding of the reply key, so it is not sent.
+var ErrNoEncryptedField = errors.New("E2EE request has no field to encrypt, so the reply key is not bound")
+
+// encryptField encrypts one request field for the model key, with the E2EE
+// v3 associated data for label.
+func (s *NearCloudSession) encryptField(label string, plaintext []byte) (json.RawMessage, error) {
+	ct, err := EncryptXChaCha20WithAAD(plaintext, s.ModelX25519Pub(), NearRequestAAD(s.ed25519Pub, label))
+	if err != nil {
+		return nil, err
+	}
+	s.encryptedFields++
+	out, _ := json.Marshal(ct) //nolint:errchkjson // strings always marshal
+	return out, nil
+}
+
+// boundBody marshals the encrypted request body. It fails and zeroes the
+// session when no field was encrypted.
+func boundBody(full map[string]json.RawMessage, session *NearCloudSession) ([]byte, *NearCloudSession, error) {
+	if session.encryptedFields == 0 {
+		session.Zero()
+		return nil, nil, ErrNoEncryptedField
+	}
+	out, _ := json.Marshal(full) //nolint:errchkjson // re-marshaling previously-unmarshaled JSON
+	return out, session, nil
+}
+
+// EncryptXChaCha20WithAAD is EncryptXChaCha20 with associated data, such as
+// the NearRequestAAD of an E2EE v3 request field.
+func EncryptXChaCha20WithAAD(plaintext []byte, recipientX25519Pub *ecdh.PublicKey, aad []byte) (string, error) {
 	ephPriv, err := ecdh.X25519().GenerateKey(rand.Reader)
 	if err != nil {
 		return "", fmt.Errorf("generate ephemeral x25519 key: %w", err)
@@ -204,7 +265,7 @@ func EncryptXChaCha20(plaintext []byte, recipientX25519Pub *ecdh.PublicKey) (str
 		return "", fmt.Errorf("generate nonce: %w", err)
 	}
 
-	ct := aead.Seal(nil, nonce, plaintext, nil)
+	ct := aead.Seal(nil, nonce, plaintext, aad)
 
 	// Wire: ephemeral_pub(32) + nonce(24) + ciphertext+tag
 	wire := make([]byte, 0, 32+24+len(ct))
@@ -218,6 +279,12 @@ func EncryptXChaCha20(plaintext []byte, recipientX25519Pub *ecdh.PublicKey) (str
 // DecryptXChaCha20 decrypts a hex-encoded NearCloud E2EE ciphertext using the
 // session's X25519 private key. Returns an error if decryption fails.
 func DecryptXChaCha20(ciphertextHex string, x25519Priv *ecdh.PrivateKey) ([]byte, error) {
+	return DecryptXChaCha20WithAAD(ciphertextHex, x25519Priv, nil)
+}
+
+// DecryptXChaCha20WithAAD is DecryptXChaCha20 with associated data, such as
+// the NearRequestAAD of an E2EE v3 request field.
+func DecryptXChaCha20WithAAD(ciphertextHex string, x25519Priv *ecdh.PrivateKey, aad []byte) ([]byte, error) {
 	raw, err := hex.DecodeString(ciphertextHex)
 	if err != nil {
 		return nil, fmt.Errorf("decode hex: %w", err)
@@ -249,7 +316,7 @@ func DecryptXChaCha20(ciphertextHex string, x25519Priv *ecdh.PrivateKey) ([]byte
 		return nil, fmt.Errorf("create xchacha20: %w", err)
 	}
 
-	plaintext, err := aead.Open(nil, nonce, ciphertext, nil)
+	plaintext, err := aead.Open(nil, nonce, ciphertext, aad)
 	if err != nil {
 		return nil, errors.New("authentication failed")
 	}
@@ -319,9 +386,7 @@ func EncryptChatMessagesNearCloud(body []byte, modelKey NearModelKey) ([]byte, *
 	messagesJSON, _ := json.Marshal(messages) //nolint:errchkjson // re-marshaling previously-unmarshaled JSON
 	full["messages"] = messagesJSON
 	full["stream"] = json.RawMessage("true")
-
-	out, _ := json.Marshal(full) //nolint:errchkjson // re-marshaling previously-unmarshaled JSON
-	return out, session, nil
+	return boundBody(full, session)
 }
 
 // encryptMessageFields encrypts all supported fields of a single chat message.
@@ -329,16 +394,16 @@ func encryptMessageFields(msg map[string]json.RawMessage, idx int, session *Near
 	if err := encryptMessageContent(msg, idx, session); err != nil {
 		return err
 	}
-	if err := encryptOptionalStringField(msg, "reasoning_content", session); err != nil {
+	if err := encryptOptionalStringField(msg, "reasoning_content", "messages[].reasoning_content", session); err != nil {
 		return fmt.Errorf("message %d reasoning_content: %w", idx, err)
 	}
-	if err := encryptOptionalStringField(msg, "reasoning", session); err != nil {
+	if err := encryptOptionalStringField(msg, "reasoning", "messages[].reasoning", session); err != nil {
 		return fmt.Errorf("message %d reasoning: %w", idx, err)
 	}
-	if err := encryptOptionalStringField(msg, "refusal", session); err != nil {
+	if err := encryptOptionalStringField(msg, "refusal", "messages[].refusal", session); err != nil {
 		return fmt.Errorf("message %d refusal: %w", idx, err)
 	}
-	if err := encryptOptionalStringField(msg, "name", session); err != nil {
+	if err := encryptOptionalStringField(msg, "name", "messages[].name", session); err != nil {
 		return fmt.Errorf("message %d name: %w", idx, err)
 	}
 	if err := encryptAudioDataField(msg, idx, session); err != nil {
@@ -372,11 +437,10 @@ func encryptMessageContent(msg map[string]json.RawMessage, idx int, session *Nea
 	if err != nil {
 		return fmt.Errorf("message %d content: %w", idx, err)
 	}
-	ct, err := EncryptXChaCha20(plaintext, session.ModelX25519Pub())
+	ctJSON, err := session.encryptField("messages[].content", plaintext)
 	if err != nil {
 		return fmt.Errorf("encrypt NearCloud message %d: %w", idx, err)
 	}
-	ctJSON, _ := json.Marshal(ct) //nolint:errchkjson // strings always marshal
 	msg["content"] = ctJSON
 	return nil
 }
@@ -412,10 +476,10 @@ func encryptToolsDefinitions(full map[string]json.RawMessage, session *NearCloud
 		if err := json.Unmarshal(fnRaw, &fn); err != nil {
 			return fmt.Errorf("parse tools[%d].function: %w", i, err)
 		}
-		if err := encryptOptionalStringField(fn, "name", session); err != nil {
+		if err := encryptOptionalStringField(fn, "name", "tools[].function.name", session); err != nil {
 			return fmt.Errorf("tools[%d].function.name: %w", i, err)
 		}
-		if err := encryptOptionalStringField(fn, "description", session); err != nil {
+		if err := encryptOptionalStringField(fn, "description", "tools[].function.description", session); err != nil {
 			return fmt.Errorf("tools[%d].function.description: %w", i, err)
 		}
 		if err := encryptParametersField(fn, session); err != nil {
@@ -450,7 +514,7 @@ func encryptToolChoiceFunctionName(full map[string]json.RawMessage, session *Nea
 	if err := json.Unmarshal(fnRaw, &fn); err != nil {
 		return fmt.Errorf("parse tool_choice.function: %w", err)
 	}
-	if err := encryptOptionalStringField(fn, "name", session); err != nil {
+	if err := encryptOptionalStringField(fn, "name", "tool_choice.function.name", session); err != nil {
 		return fmt.Errorf("tool_choice.function.name: %w", err)
 	}
 	fnOut, _ := json.Marshal(fn) //nolint:errchkjson // re-marshaling previously-unmarshaled JSON
@@ -473,7 +537,7 @@ func encryptTopLevelFunctionCallName(full map[string]json.RawMessage, session *N
 	if err := json.Unmarshal(fcRaw, &fc); err != nil {
 		return fmt.Errorf("parse function_call: %w", err)
 	}
-	if err := encryptOptionalStringField(fc, "name", session); err != nil {
+	if err := encryptOptionalStringField(fc, "name", "function_call.name", session); err != nil {
 		return fmt.Errorf("function_call.name: %w", err)
 	}
 	fcOut, _ := json.Marshal(fc) //nolint:errchkjson // re-marshaling previously-unmarshaled JSON
@@ -490,7 +554,7 @@ func encryptAudioDataField(msg map[string]json.RawMessage, idx int, session *Nea
 	if err := json.Unmarshal(audioRaw, &audio); err != nil {
 		return fmt.Errorf("message %d audio: %w", idx, err)
 	}
-	if err := encryptOptionalStringField(audio, "data", session); err != nil {
+	if err := encryptOptionalStringField(audio, "data", "messages[].audio.data", session); err != nil {
 		return fmt.Errorf("message %d audio.data: %w", idx, err)
 	}
 	audioOut, _ := json.Marshal(audio) //nolint:errchkjson // re-marshaling previously-unmarshaled JSON
@@ -517,7 +581,7 @@ func encryptToolCallsField(msg map[string]json.RawMessage, idx int, session *Nea
 			return fmt.Errorf("message %d tool_calls[%d].function: %w", idx, j, err)
 		}
 		for _, field := range functionObjectFields {
-			if err := encryptOptionalStringField(fn, field, session); err != nil {
+			if err := encryptOptionalStringField(fn, field, "messages[].tool_calls[].function."+field, session); err != nil {
 				return fmt.Errorf("message %d tool_calls[%d].function.%s: %w", idx, j, field, err)
 			}
 		}
@@ -543,7 +607,7 @@ func encryptFunctionCallField(msg map[string]json.RawMessage, idx int, session *
 		return fmt.Errorf("message %d function_call: %w", idx, err)
 	}
 	for _, field := range functionObjectFields {
-		if err := encryptOptionalStringField(fc, field, session); err != nil {
+		if err := encryptOptionalStringField(fc, field, "messages[].function_call."+field, session); err != nil {
 			return fmt.Errorf("message %d function_call.%s: %w", idx, field, err)
 		}
 	}
@@ -552,7 +616,9 @@ func encryptFunctionCallField(msg map[string]json.RawMessage, idx int, session *
 	return nil
 }
 
-func encryptOptionalStringField(obj map[string]json.RawMessage, key string, session *NearCloudSession) error {
+// encryptOptionalStringField encrypts obj[key] when it is present and not
+// null. label is the field's E2EE v3 label.
+func encryptOptionalStringField(obj map[string]json.RawMessage, key, label string, session *NearCloudSession) error {
 	raw, ok := obj[key]
 	if !ok || IsJSONNull(raw) {
 		return nil
@@ -561,11 +627,10 @@ func encryptOptionalStringField(obj map[string]json.RawMessage, key string, sess
 	if err := json.Unmarshal(raw, &plaintext); err != nil {
 		return fmt.Errorf("parse string field %q: %w", key, err)
 	}
-	ct, err := EncryptXChaCha20([]byte(plaintext), session.ModelX25519Pub())
+	ctJSON, err := session.encryptField(label, []byte(plaintext))
 	if err != nil {
 		return fmt.Errorf("encrypt field %q: %w", key, err)
 	}
-	ctJSON, _ := json.Marshal(ct) //nolint:errchkjson // strings always marshal
 	obj[key] = ctJSON
 	return nil
 }
@@ -586,11 +651,10 @@ func encryptParametersField(fn map[string]json.RawMessage, session *NearCloudSes
 	} else {
 		plaintext = trimmed
 	}
-	ct, err := EncryptXChaCha20(plaintext, session.ModelX25519Pub())
+	ctJSON, err := session.encryptField("tools[].function.parameters", plaintext)
 	if err != nil {
 		return fmt.Errorf("encrypt parameters: %w", err)
 	}
-	ctJSON, _ := json.Marshal(ct) //nolint:errchkjson // strings always marshal
 	fn["parameters"] = ctJSON
 	return nil
 }
@@ -669,17 +733,13 @@ func EncryptImagePromptNearCloud(body []byte, modelKey NearModelKey) ([]byte, *N
 		return nil, nil, fmt.Errorf("parse prompt for NearCloud image E2EE: %w", err)
 	}
 
-	ct, err := EncryptXChaCha20([]byte(prompt), session.ModelX25519Pub())
+	encPrompt, err := session.encryptField("prompt", []byte(prompt))
 	if err != nil {
 		session.Zero()
 		return nil, nil, fmt.Errorf("encrypt NearCloud image prompt: %w", err)
 	}
-
-	encPrompt, _ := json.Marshal(ct) //nolint:errchkjson // strings always marshal
 	full["prompt"] = encPrompt
-
-	out, _ := json.Marshal(full) //nolint:errchkjson // re-marshaling previously-unmarshaled JSON
-	return out, session, nil
+	return boundBody(full, session)
 }
 
 // EncryptEmbeddingsNearCloud creates a NearCloud E2EE session and encrypts the
@@ -709,12 +769,11 @@ func EncryptEmbeddingsNearCloud(body []byte, modelKey NearModelKey) ([]byte, *Ne
 				session.Zero()
 				return nil, nil, fmt.Errorf("parse input string: %w", err)
 			}
-			ct, err := EncryptXChaCha20([]byte(s), session.ModelX25519Pub())
+			ctJSON, err := session.encryptField("input", []byte(s))
 			if err != nil {
 				session.Zero()
 				return nil, nil, fmt.Errorf("encrypt input: %w", err)
 			}
-			ctJSON, _ := json.Marshal(ct) //nolint:errchkjson // strings always marshal
 			full["input"] = ctJSON
 		case len(trimmed) > 0 && trimmed[0] == '[':
 			// Array: every element must be a string.
@@ -734,12 +793,11 @@ func EncryptEmbeddingsNearCloud(body []byte, modelKey NearModelKey) ([]byte, *Ne
 					session.Zero()
 					return nil, nil, fmt.Errorf("parse input[%d]: %w", i, err)
 				}
-				ct, err := EncryptXChaCha20([]byte(s), session.ModelX25519Pub())
+				ctJSON, err := session.encryptField("input", []byte(s))
 				if err != nil {
 					session.Zero()
 					return nil, nil, fmt.Errorf("encrypt input[%d]: %w", i, err)
 				}
-				ctJSON, _ := json.Marshal(ct) //nolint:errchkjson // strings always marshal
 				arr[i] = ctJSON
 			}
 			arrOut, _ := json.Marshal(arr) //nolint:errchkjson // re-marshaling previously-unmarshaled JSON
@@ -749,9 +807,7 @@ func EncryptEmbeddingsNearCloud(body []byte, modelKey NearModelKey) ([]byte, *Ne
 			return nil, nil, errors.New("unsupported embeddings input type for E2EE")
 		}
 	}
-
-	out, _ := json.Marshal(full) //nolint:errchkjson // re-marshaling previously-unmarshaled JSON
-	return out, session, nil
+	return boundBody(full, session)
 }
 
 // ErrCompletionsShape marks a completions request that NEAR's E2EE cannot
@@ -823,11 +879,10 @@ func EncryptCompletionsNearCloud(body []byte, modelKey NearModelKey) (out []byte
 		if err := json.Unmarshal(item, &s); err != nil {
 			return nil, fmt.Errorf("%w: %s is not a string", ErrCompletionsShape, what)
 		}
-		ct, err := EncryptXChaCha20([]byte(s), session.ModelX25519Pub())
+		enc, err := session.encryptField("prompt", []byte(s))
 		if err != nil {
 			return nil, fmt.Errorf("encrypt %s: %w", what, err)
 		}
-		enc, _ := json.Marshal(ct) //nolint:errchkjson // strings always marshal
 		return enc, nil
 	}
 	if trimmed := bytes.TrimSpace(promptRaw); len(trimmed) > 0 && trimmed[0] == '[' {
@@ -851,8 +906,7 @@ func EncryptCompletionsNearCloud(body []byte, modelKey NearModelKey) (out []byte
 		}
 		full["prompt"] = enc
 	}
-	out, _ = json.Marshal(full) //nolint:errchkjson // re-marshaling previously-unmarshaled JSON
-	return out, session, nil
+	return boundBody(full, session)
 }
 
 // EncryptRerankNearCloud creates a NearCloud E2EE session and encrypts the
@@ -868,7 +922,7 @@ func EncryptRerankNearCloud(body []byte, modelKey NearModelKey) ([]byte, *NearCl
 	}
 
 	// Encrypt query field.
-	if err := encryptOptionalStringField(full, "query", session); err != nil {
+	if err := encryptOptionalStringField(full, "query", "query", session); err != nil {
 		session.Zero()
 		return nil, nil, fmt.Errorf("query: %w", err)
 	}
@@ -891,9 +945,7 @@ func EncryptRerankNearCloud(body []byte, modelKey NearModelKey) ([]byte, *NearCl
 		docsOut, _ := json.Marshal(docs) //nolint:errchkjson // re-marshaling previously-unmarshaled JSON
 		full["documents"] = docsOut
 	}
-
-	out, _ := json.Marshal(full) //nolint:errchkjson // re-marshaling previously-unmarshaled JSON
-	return out, session, nil
+	return boundBody(full, session)
 }
 
 func encryptRerankDocument(docRaw json.RawMessage, idx int, session *NearCloudSession) (json.RawMessage, error) {
@@ -908,18 +960,17 @@ func encryptRerankDocument(docRaw json.RawMessage, idx int, session *NearCloudSe
 		if err := json.Unmarshal(docRaw, &doc); err != nil {
 			return nil, fmt.Errorf("parse document %d string: %w", idx, err)
 		}
-		ct, err := EncryptXChaCha20([]byte(doc), session.ModelX25519Pub())
+		out, err := session.encryptField("documents[]", []byte(doc))
 		if err != nil {
 			return nil, fmt.Errorf("encrypt document %d: %w", idx, err)
 		}
-		out, _ := json.Marshal(ct) //nolint:errchkjson // strings always marshal
 		return out, nil
 	case '{':
 		var doc map[string]json.RawMessage
 		if err := json.Unmarshal(docRaw, &doc); err != nil {
 			return nil, fmt.Errorf("parse document %d object: %w", idx, err)
 		}
-		if err := encryptOptionalStringField(doc, "text", session); err != nil {
+		if err := encryptOptionalStringField(doc, "text", "documents[].text", session); err != nil {
 			return nil, fmt.Errorf("encrypt document %d text: %w", idx, err)
 		}
 		out, _ := json.Marshal(doc) //nolint:errchkjson // re-marshaling previously-unmarshaled JSON
@@ -941,14 +992,12 @@ func EncryptScoreNearCloud(body []byte, modelKey NearModelKey) ([]byte, *NearClo
 
 	// Encrypt text_1 and text_2 fields.
 	for _, key := range []string{"text_1", "text_2"} {
-		if err := encryptOptionalStringField(full, key, session); err != nil {
+		if err := encryptOptionalStringField(full, key, key, session); err != nil {
 			session.Zero()
 			return nil, nil, fmt.Errorf("%s: %w", key, err)
 		}
 	}
-
-	out, _ := json.Marshal(full) //nolint:errchkjson // re-marshaling previously-unmarshaled JSON
-	return out, session, nil
+	return boundBody(full, session)
 }
 
 // ValidateModelKeyEd25519 checks if the given hex string is a valid Ed25519

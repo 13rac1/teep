@@ -7,6 +7,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"strings"
 	"testing"
 )
@@ -100,6 +101,64 @@ func TestEncryptDecryptXChaCha20_RoundTrip(t *testing.T) {
 
 	if !bytes.Equal(decrypted, plaintext) {
 		t.Errorf("decrypted = %q, want %q", decrypted, plaintext)
+	}
+}
+
+// The E2EE v3 associated data is the prefix, the Ed25519 suite byte, the reply
+// key, a zero byte and the field label.
+func TestNearRequestAADLayout(t *testing.T) {
+	reply := ed25519.PublicKey(bytes.Repeat([]byte{0x0b}, ed25519.PublicKeySize))
+	want := append([]byte("nearai-e2ee-request-v3\x02"), reply...)
+	want = append(want, 0)
+	want = append(want, "messages[].content"...)
+	if got := NearRequestAAD(reply, "messages[].content"); !bytes.Equal(got, want) {
+		t.Fatalf("NearRequestAAD = %x, want %x", got, want)
+	}
+}
+
+// A request field decrypts only with the reply key and the label that the
+// client bound to it. A gateway that replaces X-Client-Pub-Key makes the model
+// refuse the request instead of encrypting the response to the gateway.
+func TestNearRequestFieldBindsReplyKeyAndLabel(t *testing.T) {
+	pubHex, seed := ed25519KeyPairHex(t)
+	body := []byte(`{"model":"m","messages":[{"role":"user","content":"hello"}]}`)
+	enc, session, err := EncryptChatMessagesNearCloud(body, testNearModelKey(t, pubHex))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer session.Zero()
+	if hex.EncodeToString(session.ed25519Pub) != session.ClientEd25519PubHex() {
+		t.Fatal("the bound reply key differs from the X-Client-Pub-Key value")
+	}
+	var out struct {
+		Messages []struct {
+			Content string `json:"content"`
+		} `json:"messages"`
+	}
+	if err := json.Unmarshal(enc, &out); err != nil || len(out.Messages) != 1 {
+		t.Fatalf("unmarshal: %v", err)
+	}
+	ct := out.Messages[0].Content
+	modelPriv, err := ed25519SeedToX25519(seed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pt, err := DecryptXChaCha20WithAAD(ct, modelPriv, NearRequestAAD(session.ed25519Pub, "messages[].content"))
+	if err != nil || string(pt) != "hello" {
+		t.Fatalf("decrypt with the bound reply key = %q, %v", pt, err)
+	}
+	gatewayPub, _, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, aad := range map[string][]byte{
+		"replaced reply key": NearRequestAAD(gatewayPub, "messages[].content"),
+		"other field label":  NearRequestAAD(session.ed25519Pub, "messages[].name"),
+		"no associated data": nil,
+	} {
+		if pt, err := DecryptXChaCha20WithAAD(ct, modelPriv, aad); err == nil || pt != nil {
+			t.Errorf("%s: the field decrypted", name)
+		}
 	}
 }
 
@@ -582,7 +641,7 @@ func TestEncryptChatMessagesNearCloud_VLContent(t *testing.T) {
 	if err != nil {
 		t.Fatalf("derive x25519: %v", err)
 	}
-	pt, err := DecryptXChaCha20(messages[0].Content, x25519Priv)
+	pt, err := requestOpener(x25519Priv, session)(messages[0].Content, "messages[].content")
 	if err != nil {
 		t.Fatalf("decrypt VL content: %v", err)
 	}
@@ -675,7 +734,7 @@ func TestEncryptChatMessagesNearCloud_ToolCallConversation(t *testing.T) {
 
 	// Message 0: user — content encrypted, role preserved.
 	assertRole(t, messages[0], "user")
-	assertContentEncrypted(t, messages[0], x25519Priv, "What's the weather in NYC?")
+	assertContentEncrypted(t, messages[0], requestOpener(x25519Priv, session), "What's the weather in NYC?")
 
 	// Message 1: assistant with null content and tool_calls.
 	assertRole(t, messages[1], "assistant")
@@ -695,11 +754,11 @@ func TestEncryptChatMessagesNearCloud_ToolCallConversation(t *testing.T) {
 	if tcID != "call_123" {
 		t.Errorf("tool_calls[0].id = %q, want call_123", tcID)
 	}
-	assertToolCallFunctionEncrypted(t, toolCalls[0], x25519Priv, "get_weather", `{"location":"New York City"}`)
+	assertToolCallFunctionEncrypted(t, toolCalls[0], requestOpener(x25519Priv, session), "get_weather", `{"location":"New York City"}`)
 
 	// Message 2: tool — content encrypted, tool_call_id preserved, name encrypted.
 	assertRole(t, messages[2], "tool")
-	assertContentEncrypted(t, messages[2], x25519Priv, "72°F and sunny")
+	assertContentEncrypted(t, messages[2], requestOpener(x25519Priv, session), "72°F and sunny")
 	assertFieldPresent(t, messages[2], "tool_call_id")
 	assertFieldPresent(t, messages[2], "name")
 	var toolCallID string
@@ -709,11 +768,11 @@ func TestEncryptChatMessagesNearCloud_ToolCallConversation(t *testing.T) {
 	if toolCallID != "call_123" {
 		t.Errorf("tool_call_id = %q, want call_123", toolCallID)
 	}
-	assertStringFieldEncrypted(t, messages[2], "name", x25519Priv, "get_weather")
+	assertStringFieldEncrypted(t, messages[2], "name", "messages[].name", requestOpener(x25519Priv, session), "get_weather")
 
 	// Message 3: user — content encrypted.
 	assertRole(t, messages[3], "user")
-	assertContentEncrypted(t, messages[3], x25519Priv, "Thanks! What about tomorrow?")
+	assertContentEncrypted(t, messages[3], requestOpener(x25519Priv, session), "Thanks! What about tomorrow?")
 }
 
 // TestEncryptChatMessagesNearCloud_PreservesExtraFields verifies that
@@ -776,7 +835,7 @@ func TestEncryptChatMessagesNearCloud_PreservesExtraFields(t *testing.T) {
 
 	// Message-level name field must be encrypted.
 	assertFieldPresent(t, messages[0], "name")
-	assertStringFieldEncrypted(t, messages[0], "name", x25519Priv, "test_user")
+	assertStringFieldEncrypted(t, messages[0], "name", "messages[].name", requestOpener(x25519Priv, session), "test_user")
 
 	// Tool function name/description must be encrypted.
 	var tools []map[string]json.RawMessage
@@ -790,8 +849,8 @@ func TestEncryptChatMessagesNearCloud_PreservesExtraFields(t *testing.T) {
 	if err := json.Unmarshal(tools[0]["function"], &fn); err != nil {
 		t.Fatalf("unmarshal tools[0].function: %v", err)
 	}
-	assertStringFieldEncrypted(t, fn, "name", x25519Priv, "get_weather")
-	assertStringFieldEncrypted(t, fn, "description", x25519Priv, "Get weather")
+	assertStringFieldEncrypted(t, fn, "name", "tools[].function.name", requestOpener(x25519Priv, session), "get_weather")
+	assertStringFieldEncrypted(t, fn, "description", "tools[].function.description", requestOpener(x25519Priv, session), "Get weather")
 }
 
 // TestEncryptChatMessagesNearCloud_NullContentVariants tests handling of
@@ -904,7 +963,16 @@ func assertRole(t *testing.T, msg map[string]json.RawMessage, want string) {
 	}
 }
 
-func assertContentEncrypted(t *testing.T, msg map[string]json.RawMessage, x25519Priv *ecdh.PrivateKey, wantPlaintext string) {
+// requestOpener returns a function that decrypts the request fields of
+// session with the model key x25519Priv and the E2EE v3 associated data of
+// each field label.
+func requestOpener(x25519Priv *ecdh.PrivateKey, session *NearCloudSession) func(ct, label string) ([]byte, error) {
+	return func(ct, label string) ([]byte, error) {
+		return DecryptXChaCha20WithAAD(ct, x25519Priv, NearRequestAAD(session.ed25519Pub, label))
+	}
+}
+
+func assertContentEncrypted(t *testing.T, msg map[string]json.RawMessage, open func(ct, label string) ([]byte, error), wantPlaintext string) {
 	t.Helper()
 	var ct string
 	if err := json.Unmarshal(msg["content"], &ct); err != nil {
@@ -913,7 +981,7 @@ func assertContentEncrypted(t *testing.T, msg map[string]json.RawMessage, x25519
 	if !IsEncryptedChunkXChaCha20(ct) {
 		t.Fatalf("content not encrypted: %q", SafePrefix(ct, 40))
 	}
-	pt, err := DecryptXChaCha20(ct, x25519Priv)
+	pt, err := open(ct, "messages[].content")
 	if err != nil {
 		t.Fatalf("decrypt content: %v", err)
 	}
@@ -940,7 +1008,7 @@ func assertFieldPresent(t *testing.T, msg map[string]json.RawMessage, field stri
 	}
 }
 
-func assertStringFieldEncrypted(t *testing.T, obj map[string]json.RawMessage, field string, x25519Priv *ecdh.PrivateKey, wantPlaintext string) {
+func assertStringFieldEncrypted(t *testing.T, obj map[string]json.RawMessage, field, label string, open func(ct, label string) ([]byte, error), wantPlaintext string) {
 	t.Helper()
 	raw, ok := obj[field]
 	if !ok {
@@ -953,7 +1021,7 @@ func assertStringFieldEncrypted(t *testing.T, obj map[string]json.RawMessage, fi
 	if !IsEncryptedChunkXChaCha20(ct) {
 		t.Fatalf("field %q not encrypted: %q", field, SafePrefix(ct, 40))
 	}
-	pt, err := DecryptXChaCha20(ct, x25519Priv)
+	pt, err := open(ct, label)
 	if err != nil {
 		t.Fatalf("decrypt %s: %v", field, err)
 	}
@@ -962,14 +1030,14 @@ func assertStringFieldEncrypted(t *testing.T, obj map[string]json.RawMessage, fi
 	}
 }
 
-func assertToolCallFunctionEncrypted(t *testing.T, toolCall map[string]json.RawMessage, x25519Priv *ecdh.PrivateKey, wantName, wantArguments string) {
+func assertToolCallFunctionEncrypted(t *testing.T, toolCall map[string]json.RawMessage, open func(ct, label string) ([]byte, error), wantName, wantArguments string) {
 	t.Helper()
 	var fn map[string]json.RawMessage
 	if err := json.Unmarshal(toolCall["function"], &fn); err != nil {
 		t.Fatalf("unmarshal tool_call.function: %v", err)
 	}
-	assertStringFieldEncrypted(t, fn, "name", x25519Priv, wantName)
-	assertStringFieldEncrypted(t, fn, "arguments", x25519Priv, wantArguments)
+	assertStringFieldEncrypted(t, fn, "name", "messages[].tool_calls[].function.name", open, wantName)
+	assertStringFieldEncrypted(t, fn, "arguments", "messages[].tool_calls[].function.arguments", open, wantArguments)
 }
 
 func TestEncryptImagePromptNearCloud(t *testing.T) {
@@ -1024,7 +1092,7 @@ func TestEncryptImagePromptNearCloud(t *testing.T) {
 	if err != nil {
 		t.Fatalf("derive x25519: %v", err)
 	}
-	pt, err := DecryptXChaCha20(prompt, x25519Priv)
+	pt, err := requestOpener(x25519Priv, session)(prompt, "prompt")
 	if err != nil {
 		t.Fatalf("decrypt prompt: %v", err)
 	}
@@ -1085,7 +1153,7 @@ func TestEncryptEmbeddingsNearCloud_StringArray(t *testing.T) {
 		if !IsEncryptedChunkXChaCha20(arr[i]) {
 			t.Fatalf("input[%d] is not encrypted: %q", i, SafePrefix(arr[i], 20))
 		}
-		pt, err := DecryptXChaCha20(arr[i], x25519Priv)
+		pt, err := requestOpener(x25519Priv, session)(arr[i], "input")
 		if err != nil {
 			t.Fatalf("decrypt input[%d]: %v", i, err)
 		}
@@ -1145,7 +1213,7 @@ func TestEncryptRerankNearCloud_ObjectDocuments(t *testing.T) {
 	if err := json.Unmarshal(out["query"], &query); err != nil {
 		t.Fatalf("unmarshal query: %v", err)
 	}
-	queryPlaintext, err := DecryptXChaCha20(query, x25519Priv)
+	queryPlaintext, err := requestOpener(x25519Priv, session)(query, "query")
 	if err != nil {
 		t.Fatalf("decrypt query: %v", err)
 	}
@@ -1168,7 +1236,7 @@ func TestEncryptRerankNearCloud_ObjectDocuments(t *testing.T) {
 	if err := json.Unmarshal(firstDoc["text"], &textCipher); err != nil {
 		t.Fatalf("unmarshal documents[0].text: %v", err)
 	}
-	textPlaintext, err := DecryptXChaCha20(textCipher, x25519Priv)
+	textPlaintext, err := requestOpener(x25519Priv, session)(textCipher, "documents[].text")
 	if err != nil {
 		t.Fatalf("decrypt documents[0].text: %v", err)
 	}
@@ -1186,7 +1254,7 @@ func TestEncryptRerankNearCloud_ObjectDocuments(t *testing.T) {
 	if err := json.Unmarshal(rawDocs[1], &stringCipher); err != nil {
 		t.Fatalf("unmarshal documents[1]: %v", err)
 	}
-	stringPlaintext, err := DecryptXChaCha20(stringCipher, x25519Priv)
+	stringPlaintext, err := requestOpener(x25519Priv, session)(stringCipher, "documents[]")
 	if err != nil {
 		t.Fatalf("decrypt documents[1]: %v", err)
 	}
@@ -1286,18 +1354,26 @@ func TestEncryptScoreNearCloud(t *testing.T) {
 	}
 }
 
-func TestEncryptScoreNearCloud_NoTextField(t *testing.T) {
+// A request in which no field is encrypted carries no binding of the reply
+// key, so it fails with ErrNoEncryptedField and is not sent.
+func TestNearRequestWithoutEncryptedFieldIsRefused(t *testing.T) {
 	pubHex, _ := ed25519KeyPairHex(t)
-	body := []byte(`{"model":"m"}`)
-	enc, session, err := EncryptScoreNearCloud(body, testNearModelKey(t, pubHex))
-	if err != nil {
-		t.Fatalf("EncryptScoreNearCloud: %v", err)
-	}
-	defer session.Zero()
-	// Body should still be valid JSON.
-	var obj map[string]json.RawMessage
-	if err := json.Unmarshal(enc, &obj); err != nil {
-		t.Fatalf("unmarshal encrypted: %v", err)
+	for _, tc := range []struct {
+		name    string
+		encrypt func([]byte, NearModelKey) ([]byte, *NearCloudSession, error)
+		body    string
+	}{
+		{"score without text", EncryptScoreNearCloud, `{"model":"m"}`},
+		{"embeddings with null input", EncryptEmbeddingsNearCloud, `{"model":"m","input":null}`},
+		{"rerank without query or documents", EncryptRerankNearCloud, `{"model":"m","documents":[]}`},
+		{"chat with only null content", EncryptChatMessagesNearCloud, `{"model":"m","messages":[{"role":"assistant","content":null}]}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			enc, session, err := tc.encrypt([]byte(tc.body), testNearModelKey(t, pubHex))
+			if !errors.Is(err, ErrNoEncryptedField) || enc != nil || session != nil {
+				t.Fatalf("got body %d bytes, session %v, error %v; want ErrNoEncryptedField", len(enc), session != nil, err)
+			}
+		})
 	}
 }
 
@@ -1328,24 +1404,6 @@ func TestEncryptEmbeddingsNearCloud_SingleString(t *testing.T) {
 	}
 	if input == "hello world" {
 		t.Error("input was not encrypted")
-	}
-}
-
-func TestEncryptEmbeddingsNearCloud_NullInput(t *testing.T) {
-	pubHex, _ := ed25519KeyPairHex(t)
-	body := []byte(`{"model":"m","input":null}`)
-	enc, session, err := EncryptEmbeddingsNearCloud(body, testNearModelKey(t, pubHex))
-	if err != nil {
-		t.Fatalf("EncryptEmbeddingsNearCloud(null input): %v", err)
-	}
-	defer session.Zero()
-	// Null input is passed through unchanged.
-	var obj map[string]json.RawMessage
-	if err := json.Unmarshal(enc, &obj); err != nil {
-		t.Fatalf("unmarshal: %v", err)
-	}
-	if string(obj["input"]) != "null" {
-		t.Errorf("expected null input passthrough, got %s", obj["input"])
 	}
 }
 
@@ -1658,7 +1716,7 @@ func TestEncryptChatMessagesNearCloud_WithToolCalls(t *testing.T) {
 func TestEncryptChatMessagesNearCloud_NullContent(t *testing.T) {
 	pubHex, _ := ed25519KeyPairHex(t)
 	// Null content is standard for tool-call assistant messages.
-	body := []byte(`{"model":"m","messages":[{"role":"assistant","content":null}]}`)
+	body := []byte(`{"model":"m","messages":[{"role":"user","content":"hi"},{"role":"assistant","content":null}]}`)
 	enc, session, err := EncryptChatMessagesNearCloud(body, testNearModelKey(t, pubHex))
 	if err != nil {
 		t.Fatalf("EncryptChatMessagesNearCloud: %v", err)
@@ -1673,8 +1731,8 @@ func TestEncryptChatMessagesNearCloud_NullContent(t *testing.T) {
 	if err := json.Unmarshal(obj["messages"], &msgs); err != nil {
 		t.Fatalf("unmarshal messages: %v", err)
 	}
-	if string(msgs[0]["content"]) != "null" {
-		t.Errorf("null content should pass through, got %s", msgs[0]["content"])
+	if string(msgs[1]["content"]) != "null" {
+		t.Errorf("null content should pass through, got %s", msgs[1]["content"])
 	}
 }
 
