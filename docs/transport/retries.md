@@ -1,12 +1,34 @@
 # Inference retry contracts
 
-The shared proxy and standalone inference loop permits at most two attempts
-(one retry) under one caller deadline. Each attempt obtains valid
-authorization and creates a fresh encryption session. Clean up the rejected
-attempt before starting the next one. Connection-establishment retries apply to TLS-only probes as well as encrypted
-requests. They reuse the current evidence; key-rejection replay remains
-restricted to E2EE attempts. An HTTP error alone does not prove that
-the provider did not process inference.
+Teep runs inference through two proxy paths with different retry behavior:
+
+- **TLS-binding providers** (`neardirect`, `nearcloud`, `tinfoil_v3_cloud`,
+  `tinfoil_v3_direct`, `phalacloud`) use the shared authorized-inference loop in
+  both the proxy and standalone `teep verify`. That loop permits at most two
+  attempts (one retry) under one caller deadline. Each attempt obtains valid
+  authorization and creates a fresh encryption session, and cleans up the
+  rejected attempt before starting the next one. Connection-establishment
+  retries apply to TLS-only probes as well as encrypted requests and reuse the
+  current evidence; key-rejection replay remains restricted to E2EE attempts.
+- **Report-cache providers** (`chutes`, `venice`, `nanogpt`) use the proxy relay
+  loop (`relayWithRetry` and `doUpstreamRoundtrip`). Only Chutes with E2EE
+  enabled retries in that loop; Venice, NanoGPT, and Chutes without E2EE make a
+  single attempt and do not retry inference.
+
+An HTTP error alone does not prove that the provider did not process inference.
+
+## Provider summary
+
+| Provider | Proxy path | Connection-establishment retry | Pre-inference key/session rejection retry | Other inference retries | Standalone `teep verify` probe |
+| --- | --- | --- | --- | --- | --- |
+| `neardirect` | Shared authorized-inference loop | At most 1 (before `GotConn`) | At most 1 (E2EE: HTTP 400 `bad_request` / `Decryption failed` on 5 endpoints) | None | Same shared loop (at most 1) |
+| `nearcloud` | Shared authorized-inference loop | At most 1 (before `GotConn`) | At most 1 (E2EE: HTTP 400 `Decryption failed` on chat/embeddings; HTTP 421 stale key on chat) | None | Same shared loop (at most 1) |
+| `tinfoil_v3_cloud`, `tinfoil_v3_direct` (disabled) | Shared authorized-inference loop | At most 1 (before `GotConn`) | At most 1 (E2EE: HTTP 422 `urn:ietf:params:ehbp:error:key-config` without `Ehbp-Response-Nonce`) | None | Same shared loop (at most 1) |
+| `phalacloud` | Shared authorized-inference loop | At most 1 (before `GotConn`) | At most 1 (E2EE: HTTP 412 `session_not_accepted`; TLS-only removes generation without replay) | Post-response receipt `GET` polls on HTTP 404 (not an inference replay) | Same shared loop (at most 1) |
+| `chutes` (E2EE) | Report-cache relay loop | Covered by inner roundtrip loop | None (no `KeyRejection` envelope) | Inner roundtrip: up to 3 attempts on transport errors, nil response, retryable body-build errors, or HTTP 500/502/503/504; outer relay: up to 3 attempts before headers on roundtrip error, missing E2EE session, or `e2ee.ErrDecryptionFailed` | Single probe (no retry) |
+| `chutes` (no E2EE) | Report-cache relay loop | None | None | None | Single probe (no retry) |
+| `venice` | Report-cache relay loop | None | None | None | Single probe (no retry) |
+| `nanogpt` | Report-cache relay loop | None | None | None | Single probe (no retry) |
 
 ## Retry and invalidation decisions
 
@@ -14,7 +36,7 @@ the provider did not process inference.
 | --- | --- | --- |
 | Typed DNS error marked temporary or timed out, or a dial error, before any `GotConn` | At most once, if the context remains valid | Retain; acquire valid authorization again |
 | Exact supported key rejection before inference, E2EE attempt | At most once | Conditionally remove the generation used; acquire authorization again |
-| Phala Cloud ACI/1 `session_not_accepted` (HTTP 412): the gateway refused the pinned attested sessions and did not forward the request | At most once, E2EE attempt | Conditionally remove the generation used; the next acquisition verifies the sessions again |
+| Phala Cloud ACI/1 `session_not_accepted` (HTTP 412): the gateway refused the pinned attested sessions and did not forward the request | At most once, E2EE attempt; TLS-only returns HTTP 412 without replay | Conditionally remove the generation used; the next acquisition verifies the sessions again |
 | Phala Cloud ACI/1 receipt whose signature, keyset, response hash, cited session or `served_at` fails, a malformed receipt, or a successful response without one `X-Receipt-Id` | No | Conditionally remove the generation used |
 | Phala Cloud ACI/1 response with a 2xx status other than 200 | No | Refuse before relaying anything; conditionally remove the generation used, with the failure cooldown |
 | Phala Cloud ACI/1 receipt whose request hash differs from the request sent, after the service's own statements verified | No | Retain; the statement depends on one client's request |
@@ -25,12 +47,15 @@ the provider did not process inference.
 | Phala Cloud ACI/1 stream whose relay error is the downstream write error (not on teep's write deadline) or the error of the client's ended request context, after content reached the client | No | Read the rest of the stream within the drain bound (2 min, 16 MiB from the client's end), then check the receipt; on a failure (a stall past the bound, a receipt not served or not verified), conditionally remove the generation used; an honest gateway retains it |
 | Phala Cloud ACI/1 stream that the client leaves before any content reached it | No | Cancel the upstream request; retain |
 | Exact NearCloud chat 421 stale-key rejection, TLS-only attempt | No | Conditionally remove the generation used; the next request acquires authorization |
+| Chutes E2EE inner roundtrip: transport error (other than `context.Canceled` or `tlsct.ErrConnectionCapacity`), retryable E2EE body-build error, nil response, or HTTP 500, 502, 503, or 504 | Up to 3 attempts (`chutesMaxAttempts = 3`) per outer relay attempt | For post-selection failures, lower the failed `instance_id`'s preference in the Chutes nonce pool (`MarkFailed`; retryable body-build errors retry without `MarkFailed`, because a body-build error returns no instance even when one was already taken from the pool) and take the next available instance from the pool (which may be the same instance if it is the only one with nonces) |
+| Chutes E2EE outer relay (before response headers are sent): any `doUpstreamRoundtrip` error (other than `tlsct.ErrConnectionCapacity`, including build errors, redirects, and exhausted transport errors), missing E2EE session, or `e2ee.ErrDecryptionFailed` | Up to 3 outer attempts (`chutesMaxAttempts = 3`) while no headers have been sent (a 2xx status other than 200 is refused on the attempt that receives it, with no further retry) | On `e2ee.ErrDecryptionFailed`, call `MarkFailed` on `instance_id` and retry with another instance from the pool; only when `e2ee.ErrDecryptionFailed` exhausts outer attempts or occurs after headers — or when `refuseUncheckedRelaySuccess` refuses a 2xx status other than 200 — invalidate the chute's nonce pool (`Invalidate`) and delete the cached report and signing key for the used publication |
+| Report-cache providers (`venice`, `nanogpt`, `chutes` without E2EE): transport error, HTTP error, or response decryption failure | No | On E2EE decryption failure or unchecked 2xx status (`!= 200`), delete the cached report and signing key for the used publication; `venice` and `nanogpt` also mark the provider and model in `e2eeFailed` until re-attestation |
 | Origin TLS WebPKI, CT, or SPKI authentication failure | No | Conditionally remove the generation used |
 | HTTPS forward-proxy handshake failure | No | Retain origin authorization, including replacement generations |
 | Response authentication, decryption, or encryption-policy failure | No | Conditionally remove the generation used and record a negative-cache cooldown |
 | Cancellation, deadline, ordinary I/O failure, ambiguous EOF or connection reset, or protocol error after connection assignment | No | Retain; evidence expiration does not invalidate authorization |
 | Local outbound socket capacity exhausted | No | Retain; return HTTP 503 with `Retry-After: 1` before response headers |
-| Redirect, generic service error, or malformed rejection envelope | No | No invalidation solely for this outcome |
+| Redirect, generic service error, or malformed rejection envelope | No (except Chutes E2EE redirects, which `relayWithRetry` retries up to twice before headers) | No invalidation solely for this outcome |
 
 Malformed JSON, invalid SSE structure, and response size limits fail the
 request without invalidating authorization. Only an authentication,
@@ -79,7 +104,10 @@ Intel PCS and AMD KDS getters delegate retries
 to that client; they must not add a second retry loop. The client permits up
 to three attempts for eligible transport errors and HTTP 5xx responses, under
 one HTTP timeout and the enclosing verification deadline. Local socket
-capacity exhaustion does not retry.
+capacity exhaustion does not retry. Separately, NRAS JWT verification
+re-fetches the NVIDIA JWKS and retries signature verification once when it sees
+an unverifiable token (`jwt.ErrTokenUnverifiable`, such as after key rotation)
+and the cached JWKS is not too fresh to re-fetch.
 
 An intermediate collateral failure does not establish that verification has
 failed. Finish the bounded retrieval operation before recording a negative
@@ -133,8 +161,9 @@ fails, the event is logged with the reason `unexpected_success_status`, and
 the request is not sent again. For a TLS-binding provider the authorization
 generation ends and a failure cooldown is recorded, as for a response that
 fails authentication; for a report-cache provider the publication ends as for
-a decryption failure. Without E2EE no response body is decrypted, and such a
-response is relayed as an upstream failure, as before.
+a decryption failure. Without E2EE no response body is decrypted, and such a response is relayed as
+an upstream failure, except for Phala Cloud, which refuses any 2xx status other
+than 200 with or without E2EE (`refusesUncheckedSuccess`).
 
 Unknown provider names return an error from rejection parsing. Provider-wide
 TLS/E2EE flags do not establish an endpoint-specific rejection contract.
@@ -209,3 +238,74 @@ The next full verification uses a fresh attestation pool on that same authority.
 Metadata expiry, backend failure, key change, or authorization eviction cannot
 trigger rediscovery for an established model or invalidate other models' routes.
 See the [NEAR routing contract](../providers/near/near_attestation.md#neardirect-backend-selection).
+
+## Report-cache providers (Chutes, Venice, NanoGPT)
+
+Providers without TLS-SPKI binding (`chutes`, `venice`, `nanogpt`) run inference
+through `relayWithRetry` and `doUpstreamRoundtrip` rather than the shared
+authorized-inference loop or `KeyRejection` envelope parser.
+
+### Chutes E2EE instance failover
+
+Chutes E2EE runs two nested instance-failover loops, each bounded by
+`chutesMaxAttempts = 3`:
+
+1. **Inner upstream roundtrip (`doUpstreamRoundtrip`, up to 3 attempts):**
+   - `chutesRetryableError` classifies transport errors (excluding
+     `context.Canceled` and `tlsct.ErrConnectionCapacity`), nil responses,
+     retryable E2EE body-build errors before dispatch, and HTTP 500, 502, 503,
+     and 504 responses as retryable. HTTP 4xx statuses (including 401, 403, and
+     429) are not retried.
+   - On each retryable failure after an instance was selected, the proxy lowers
+     the failed `instance_id`'s preference in the Chutes nonce pool
+     (`MarkFailed`), zeroes the discarded E2EE session, drains and closes any
+     response body, and clears the initial attestation on the next attempt so
+     the nonce pool prefers another attested instance (it can still return the
+     same instance if no other instance has available nonces). Retryable
+     E2EE body-build errors retry without calling `MarkFailed`, because a
+     body-build error returns no instance, even when one was already taken
+     from the pool.
+2. **Outer relay loop (`relayWithRetry`, up to 3 attempts before response headers are sent):**
+   - Retries with a new instance from the nonce pool when no response headers
+     have been written to the client and any of these outcomes occur:
+     - `doUpstreamRoundtrip` returns any error other than
+       `tlsct.ErrConnectionCapacity` (including body-build errors, upstream
+       redirects, and exhausted inner transport retries).
+     - Chutes E2EE metadata is present without an established E2EE session.
+     - Response relay returns `e2ee.ErrDecryptionFailed`. In this case the proxy
+       also calls `MarkFailed` on the failing `instance_id` before retrying.
+   - Because the two loops nest, a request whose transport attempts keep failing
+     before headers are sent can make up to 9 upstream attempts (3 outer × 3
+     inner), bounded by the caller context and per-attempt upstream timeout. A
+     retryable HTTP 5xx status that persists through all 3 inner attempts
+     returns the HTTP response without error and is forwarded to the client
+     without outer retry (3 upstream attempts total).
+   - Only when `e2ee.ErrDecryptionFailed` exhausts all outer attempts or occurs
+     after headers have already been sent — or when `refuseUncheckedRelaySuccess`
+     refuses a 2xx status other than 200 on the attempt that receives it, with
+     no further retry —
+     does `handleE2EEDecryptionFailure` invalidate the chute's nonce pool
+     (`Invalidate`) and delete the cached report and signing key for the used
+     publication (without setting the `e2eeFailed` flag). Roundtrip error
+     exhaustion does not invalidate the nonce pool.
+
+Chutes without E2EE sets `maxRelayAttempts = 1` and `maxAttempts = 1` (no
+inference retry). Standalone `teep verify` sends a single Chutes E2EE self-test
+probe without retry.
+
+### Venice and NanoGPT
+
+Venice and NanoGPT run `relayWithRetry` with `maxRelayAttempts = 1` and
+`doUpstreamRoundtrip` with `maxAttempts = 1`. Neither retries inference on
+transport errors, HTTP errors, key rejections, or decryption failures, and
+standalone `teep verify` sends a single probe without retry.
+
+When an E2EE response fails decryption (`e2ee.ErrDecryptionFailed`) or returns a
+2xx status other than 200, `handleE2EEDecryptionFailure` deletes the cached
+report and signing key for the used publication and sets `e2eeFailed` for that
+provider and model so subsequent requests require fresh attestation.
+
+Implementation:
+[report-cache relay and Chutes retry loops](../../internal/proxy/proxy.go),
+[Chutes nonce pool](../../internal/provider/chutes/noncepool.go), and
+[NRAS JWKS key-rotation retry](../../internal/attestation/nvidia.go).

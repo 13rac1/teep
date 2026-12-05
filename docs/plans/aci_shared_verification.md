@@ -263,12 +263,12 @@ pass, so that the provider stays usable.
 ### Problem
 
 An E2EE v2 response is confidential but not authenticated (aci_gateway.md
-residual exposure 10). The signed ACI receipt authenticates it, but only if
+[relay and compatibility-route gaps](../attestation_gaps/aci_gateway.md#relay-and-compatibility-route-gaps)). The signed ACI receipt authenticates it, but only if
 teep trusts the receipt key. On the route that teep uses,
 `/v1/attestation/report` (the gateway's dstack-vllm-proxy compatibility
 route), the quote binds only keccak256(signing key) and the nonce, so the
-keyset, and with it `receipt_signing_keys`, is self-asserted (residual
-exposure 7). The key custody chain cannot fill the gap: the chain of
+keyset, and with it `receipt_signing_keys`, is self-asserted (see
+[relay and compatibility-route gaps](../attestation_gaps/aci_gateway.md#relay-and-compatibility-route-gaps)). The key custody chain cannot fill the gap: the chain of
 `aci.receipt.ed25519.v1` signs the secp256k1 key of the released scalar
 (`kms_counterpart_public_key_hex`, gateway `src/dstack.rs:215-219`), not
 the ed25519 public key that the keyset lists.
@@ -306,7 +306,7 @@ quote, event log and compose binding as today and the §3.2 binding:
 recompute the keyset digest, build the statement with the client nonce,
 require REPORTDATA = sha256(statement) ‖ 32 zero bytes. Every keyset field
 is then hardware-bound (E2EE, receipt and TLS keys, `not_after`); this
-closes residual exposure 7 for Phala Cloud. The report has no GPU
+closes the compatibility-route self-asserted keyset gap for Phala Cloud. The report has no GPU
 evidence: `nvidia_signature`, `nvidia_nonce_client_bound` and the other GPU
 factors fail for Phala Cloud ACI/1 and are allowed to fail by default.
 
@@ -322,7 +322,7 @@ and another family becomes a new authorization (§3.1).
 
 **7c. TLS key pin.** Compare the live certificate key of `tee.redpill.ai`
 with the hardware-bound keyset entry for that host before any request
-bytes are sent (residual exposure 8). Phala Cloud becomes a TLS-binding
+bytes are sent (see [relay and compatibility-route gaps](../attestation_gaps/aci_gateway.md#relay-and-compatibility-route-gaps)). Phala Cloud becomes a TLS-binding
 provider in addition to E2EE, with the SPKI pool rules of the transport
 reference. Own commit.
 
@@ -412,7 +412,7 @@ model CVM sessions only (the gateway refused that pin). Details:
 3. 7d: session verification and pinning.
 4. 7e: receipt verification in the proxy, then in `teep verify` and the
    capture.
-5. Documentation: aci_gateway.md residual exposures 7, 8 and 10, the
+5. Documentation: `aci_gateway.md` relay and compatibility-route gaps, the
    provider document and api_support.md.
 
 ## Tests

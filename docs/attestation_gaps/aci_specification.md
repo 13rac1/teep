@@ -1,204 +1,128 @@
 # ACI/1 Specification: Assurance Limits and Deployment Requirements
 
-> **Specification read:** `spec/aci.md` and `spec/e2ee-v2.md` of
-> Dstack-TEE/private-ai-gateway at commit
-> [`8d0018f81e8dbadfe7b733bb294a0350f82b338c`](https://github.com/Dstack-TEE/private-ai-gateway/blob/8d0018f81e8dbadfe7b733bb294a0350f82b338c/spec/aci.md)
-> (version `aci/1`, marked draft). Section numbers below refer to that text.
-> Gaps 1 to 6 were first read at commit `dd333b24`; the changes up to
-> `8d0018f8` (a multipart constraint carrier, an E2EE v2 replay rule, and
-> the publication of stream receipts at the protocol terminal) close none
-> of them.
+The ACI/1 protocol attests an aggregator gateway and signs per-request receipts, but it does not require client-challenged upstream evidence, measured routing configuration, a reseller role, release-rollback ordering, or a standard key-custody profile. Without deployment-level additions, clients cannot verify where prompts are routed, whether an upstream changed since its last snapshot, or which key-release authority governs the gateway.
 
-This document lists security properties that the attested inference
-specification does not require. For each one, it states what the
-specification defines, what a deployment must add to get the property, and
-what a verifier cannot assume when the deployment does not add it.
-It covers the protocol only. What the deployments that teep verifies
-(Venice, Phala Cloud and NanoGPT) add or lack is in
-[ACI/1 Gateway: Attested Gateway, Unattested Inference Host](aci_gateway.md).
+> **Audited specification:** [`spec/aci.md`](https://github.com/Dstack-TEE/private-ai-gateway/blob/55d2bb358e7a16b5298eb14b461036a1dc79624d/spec/aci.md) and [`spec/e2ee-v2.md`](https://github.com/Dstack-TEE/private-ai-gateway/blob/55d2bb358e7a16b5298eb14b461036a1dc79624d/spec/e2ee-v2.md) of `Dstack-TEE/private-ai-gateway` at commit `55d2bb35` (version `aci/1`, draft). For live deployment assessments (Venice, Phala Cloud, NanoGPT), see [ACI/1 Gateway: Attested Gateway, Unattested Inference Host](aci_gateway.md).
 
 ## The Problem
 
-Four parties can attack a user of an attested AI service that passes
-prompts on to other machines: the service operator, the operators of those
-next-hop machines, a reseller between the user and the service, and anyone
-who can intercept the user's connection. Through the gaps below they can
-get prompts onto a next-hop machine that nobody checked recently or that the
-service chose without proof, onto an older release of the service, or onto
-a copy of the service under a key service that the user cannot check. A key
-service gives a workload its private keys only after it checks the
-workload's attestation; for dstack it is the dstack KMS.
+An ACI/1 aggregator sits between a client and one or more upstream inference machines. The client attests the aggregator directly, while the aggregator attests upstream machines on its own schedule and forwards requests to them. Because the specification standardizes the aggregator's attestation and receipt format rather than its routing policy, key-release authority, intermediary handling, or rollback order — and leaves `service_capabilities` outside the hardware quote — several security properties remain outside the protocol.
 
-A user whose client follows the protocol and pins the service's TLS key
-keeps encryption that ends only inside the proven service, and can limit
-the next hop to machines that the client checked itself; each gap below is
-something it does not keep.
+| Gap | Category | Risk | Protocol / Deployment Fix |
+| --- | --- | --- | --- |
+| Gap 1: Snapshot upstream evidence | Data & Routing | Upstream machine can change after the aggregator's last check; client cannot challenge it directly | Carry client nonce to upstream or create one session per authorizing verification round |
+| Gap 2: No reseller role & unquoted capability tampering | Data & Routing | Unquoted capabilities let a relay flip `serving` to `direct` (or downgrade clients reading `supported_e2ee_versions` instead of the keyset); reseller still controls receipts and sees unkeyed prompt hashes | Bind `service_capabilities` in the quote; require E2EE v2.1; define an attested intermediary role with receipt access |
+| Gap 3: Unmeasured routing config | Data & Routing | Operator or control-plane compromise redirects prompts to arbitrary or non-TEE upstreams | Measure or content-address routing config and policy; optionally encrypt to upstream keys |
+| Gap 4: No rollback order or deny-list | Trust & Lifecycle | Operator re-deploys an older vulnerable release; leaked keys remain valid until expiry | Add monotonic provenance ordering, a maximum key lifetime, and a deny-list channel |
+| Gap 5: No standard custody profile | Trust & Lifecycle | Verifier without a pinned key-service root accepts an attacker's copy of the service | Define per-mechanism custody profiles with authenticated root publication |
+| Gap 7: Stream precedes receipt | Integrity & Limits | Altered or forged streamed content reaches the user before the post-stream receipt exists | Authenticate stream chunks incrementally or publish receipts for cancelled streams |
+| Gap 6: Stated ecosystem limits | Integrity & Limits | No CPU-GPU hardware binding, no model-weights proof, no independent receipt timestamp | Bind future GPU-CPU, model-signing, and transparency-log extensions |
+| Gap 8: Unbounded session records | Integrity & Limits | Large or numerous session records force clients to pay high fetch costs or verify only a subset | Bound record size and session count (or add paging) and codify shared evidence bundles |
+
+When a client follows the protocol and pins the service's TLS key, encryption terminates inside the attested aggregator and the client can restrict forwarding to upstream sessions it verified itself. Each gap below identifies a property that the protocol alone does not guarantee.
 
 ## Impact
 
-**Gap 1: the next-hop machine is checked only from time to time.**
+Each gap below identifies what is exposed, who can exploit it, how the attack works, what limits the attack today, and where current controls fall short.
 
-- **Who:** the operator of a machine that the service passes prompts to.
-- **What they do:** keeps serving from the machine after it changed, inside
-  the period in which the service reuses its last check of that machine
-  (one hour in the captures of 2026-10-31 and 2026-11-02).
-- **What they get:** the user's prompts on a machine whose current state
-  nobody checked.
-- **What stops it today:** nothing in the protocol: the user can recheck
-  the service's last check, but cannot ask the machine itself. The service
-  writes a validity period into its record of the check. Only that period
-  limits the exposure, and the protocol sets no maximum.
+### Data and Routing Exposure
 
-A deployment can pass on hardware evidence that answers the user's own
-challenge (one passed on GPU evidence of this kind on 2026-08-26), but the
-protocol does not require it.
+#### Gap 1: Upstream Machine Is Checked Only Periodically
 
-**Gap 2: no role for a reseller.**
+- **Exposure:** Customer prompts processed on a next-hop machine whose current state nobody verified.
+- **Attacker:** The operator of a next-hop machine that the aggregator forwards prompts to.
+- **Attack:** Keep serving traffic from the machine after it changed, inside the window in which the aggregator reuses its last verification of that machine.
+- **Current controls:** The client can re-verify the aggregator's saved snapshot, and the specification forbids forwarding to changed material and forbids extending the session expiry.
+- **Control gap:** The protocol does not let the client challenge the upstream directly or require the deployment to relay hardware evidence answering the client's own challenge; exposure is bounded only by how often the aggregator verifies again, which the protocol leaves open and the client cannot check.
 
-- **Who:** a reseller that buys the service under its own account and
-  sells it to users.
-- **What they do:** ends the users' connections at its own server and
-  forwards each request to the service. When the client uses E2EE, the
-  reseller replaces the client's public key in the request with its own.
-- **What they get:** every answer, and every prompt that the client does
-  not encrypt. The service encrypts each answer to the key that the
-  request names, and nothing signed binds that key to the client.
-- **What stops it today:** only a client that pins the service's TLS key,
-  so that the reseller can only pass the TLS connection through. E2EE
-  alone does not stop it.
+#### Gap 2: No Role for a Reseller and Unquoted Capability Tampering
 
-A client can verify the service's proof through a reseller: the proof
-answers the client's own challenge, so it does not matter who relays it,
-and the client gets the service's encryption key from it. With E2EE, the
-reseller cannot read the encrypted prompt and cannot replay a request. It
-reads the fields that E2EE leaves in the clear: the model name, the
-parameters such as the token limit, the tool definitions, the sizes and the
-timing. It can change every clear field except the model name. It can also
-forge the answer, or drop, reorder or repeat parts of a stream. The
-service's signed record of each request would show these changes, but only
-the account that made the request can fetch it, and that account is the
-reseller's.
+- **Exposure:** Every unencrypted prompt, all plaintext E2EE metadata, every response under E2EE v2, modification of unencrypted request fields, forgery or truncation of streamed responses, and exclusive access to the service's signed receipts (which carry an unkeyed hash of the plaintext prompt).
+- **Attacker:** A reseller that buys the service under its own account and resells access to end users, or an active network intermediary on an unpinned initial attestation fetch.
+- **Attack:** Terminate user TLS connections at its own server and forward requests to the service; change the unquoted serving mode from aggregator to direct so the client skips upstream session verification; and for v2-only clients (or clients selecting an E2EE version from the unquoted capability list instead of the hardware-bound keyset), force E2EE v2 and replace the client's response public key with its own.
+- **Current controls:** A client that pins the service's TLS key forces a reseller to pass TLS through, and selecting E2EE v2.1 from the hardware-bound keyset (refusing fallback to v2) hides encrypted prompt text and stops response-key substitution and clear-field tampering.
+- **Control gap:** The serving mode and capability advertisement are outside the hardware quote, E2EE v2 remains vulnerable to response-key substitution when selected, and the protocol defines no reseller role — so the service's signed receipt belongs to the reseller's API key rather than the end user's.
 
-**Gap 3: where a prompt goes is not part of the proof.**
+#### Gap 3: Routing Configuration Is Not Part of the Measurement
 
-- **Who:** the service operator, or whoever holds the credentials of its
-  control service.
-- **What they do:** changes the list of next-hop machines while the service
-  runs; on 2026-10-29 the proven code loaded the list from the control
-  service every 300 seconds.
-- **What they get:** a user's prompt on any machine they choose, also a
-  machine without TEE protection on a service address that does not
-  require it.
-- **What stops it today:** only a client that checks the next-hop machines
-  itself and allows only those; the proven code then refuses every other
-  machine. A client that only asks for TEE-protected machines excludes
-  machines without TEE protection, but the operator still chooses which
-  TEE-protected machines get its prompts.
+- **Exposure:** Customer prompts routed to any upstream the operator chooses, including a machine without TEE protection on an endpoint that does not require it.
+- **Attacker:** The service operator, or anyone holding credentials for its runtime control plane.
+- **Attack:** Change the list of upstream machines or model-to-upstream routing while the service runs.
+- **Current controls:** A client that verifies upstream sessions itself and pins only accepted sessions causes the attested gateway code to refuse all other upstreams; requesting TEE-only serving excludes non-TEE machines.
+- **Control gap:** Routing configuration is outside the hardware measurement, so on TEE-only endpoints without per-session pinning the operator still chooses which TEE upstreams receive prompts; because client encryption ends at the aggregator, the client cannot encrypt a prompt directly to one chosen upstream machine.
 
-The user cannot encrypt a prompt to one next-hop machine: the user's
-encryption ends at the service, which decrypts the prompt and sends it on
-over its own connection.
+### Trust and Lifecycle
 
-**Gap 4: the operator can deploy again a release that a security fix replaced.**
+#### Gap 4: Operator Can Re-Deploy a Superseded Release
 
-- **Who:** the service operator.
-- **What they do:** after a security fix, deploys the older release again:
-  its deployment file and container images, on genuine TEE hardware. This
-  is not a replay of an old proof: the older release answers each new
-  challenge with a new proof of its own code, under keys that have not
-  expired.
-- **What they get:** a verifier whose list of accepted releases still
-  holds the older one accepts the proof, and its users send prompts to a
-  release with the known defect.
-- **What stops it today:** only a verifier that removed the older release
-  from its list. The protocol defines no order between releases and no way
-  to publish a list of withdrawn releases or keys.
+- **Exposure:** Any verifier whose allowlist still accepts an older release sends prompts to a release with a known vulnerability.
+- **Attacker:** The service operator.
+- **Attack:** After a security fix, re-deploy an older release (its deployment file and container images) on genuine TEE hardware, answering fresh challenges with fresh proofs under unexpired keys.
+- **Current controls:** Verifiers can manually remove older releases from their local allowlists.
+- **Control gap:** The protocol defines no ordering between releases and no channel to publish withdrawn releases or leaked keys, so older releases and leaked keys remain valid until expiry for every verifier not updated out of band.
 
-A leaked key also stays usable until its expiry for every verifier that has
-not heard of the leak.
+#### Gap 5: No Standard Way to Authenticate the Key Service
 
-**Gap 5: no standard way to check the key service.**
+- **Exposure:** Any verifier that does not know which key service to expect accepts keys from an attacker-run copy of the service and sends prompts to it.
+- **Attacker:** Anyone who runs the published service code on genuine TEE hardware under their own key-release service and intercepts the user's connection.
+- **Attack:** Present their own copy of the service with keys issued by their own key service.
+- **Current controls:** Verifiers pre-configured with the provider's expected key service reject unknown key services.
+- **Control gap:** The protocol defines no standard way to discover or authenticate the provider's key service; a verifier that remembers the first key service it sees remains exposed on first contact.
 
-- **Who:** anyone who runs the published service code on genuine TEE
-  hardware under a key service of its own, and can intercept the user's
-  connection to the service address.
-- **What they do:** presents its own copy of the service, with keys that
-  its own key service issued.
-- **What they get:** a verifier that does not know which key service to
-  expect accepts the attacker's keys, and the user's prompts go to the
-  attacker.
-- **What stops it today:** a verifier configured with the provider's key
-  service. A verifier that remembers the key service it saw first is
-  exposed only on that first contact.
+### Integrity, Stated Limits, and Sizing
 
-**Gap 6: no proof that the GPU belongs to the checked machine, no proof
-of the model weights, and no independent time on the records.**
+#### Gap 6: No CPU-GPU Binding, Model-Weights Proof, or Independent Receipt Time
 
-- **Who:** the operator of the machine that runs the model.
-- **What they do:** runs the model on a genuine GPU that is not in the
-  checked machine, or with other model weights.
-- **What they get:** the GPU proof shows a genuine GPU but not which machine
-  it is in, and no proof shows which weights answered, so the user cannot
-  detect either change.
-- **What stops it today:** nothing; the protocol states these limits.
+- **Exposure:** Undetectable hardware or weight substitution, or unlogged receipt omission and reordering.
+- **Attacker:** The operator of the machine running the model, or the service operator.
+- **Attack:** Run the model on a genuine GPU outside the attested CPU TEE, substitute different model weights, or withhold and reorder signed receipts.
+- **Current controls:** None.
+- **Control gap:** The protocol provides no CPU-GPU cryptographic binding, model-weights proof, or independent receipt timestamping or log; the specification explicitly lists these properties as out-of-scope limits.
 
-The service's signed records of each request carry no independent time, so
-the service can also withhold or reorder them without anyone seeing it.
+#### Gap 7: Streamed Content Reaches the User Before Its Signed Receipt
 
-**Gap 7: the content of a streamed answer reaches the user before its signed record.**
+- **Exposure:** Unauthenticated content delivered to the user before any signed receipt exists.
+- **Attacker:** An attacker on the path between the service and the client: a reseller, a relay, or a holder of the service's TLS key.
+- **Attack:** Alter a streamed answer during transmission, or send a forged answer and terminate the stream early.
+- **Current controls:** On a direct, pinned connection (such as Phala Cloud), fetching the signed receipt after stream completion detects path tampering reactively for completed streams.
+- **Control gap:** Nothing authenticates streamed bytes before delivery; a client behind a reseller cannot fetch receipts (the specification ties receipt fetches to the API key that made the request, which the reseller holds); a receipt is signed by the service itself (so it cannot catch a dishonest service); and a client that leaves a stream early may have no receipt covering the bytes it received.
 
-- **Who:** a party that controls the service or its keys.
-- **What they do:** changes a streamed answer while it is sent, or sends a
-  forged answer and stops before its end.
-- **What they get:** the content reaches the user before the signed
-  record of the answer can be fetched; the record exists only when the
-  stream reaches its end.
-- **What stops it today:** nothing before delivery. A client that fetches
-  the signed record at the end of the stream finds the change afterwards;
-  a client that leaves the stream early may have no record to check.
+#### Gap 8: Upstream Session Records Have No Size Limit
 
-**Gap 8: the records of the next-hop machines have no size limit.**
+- **Exposure:** Clients that verify all sessions before sending pay unbounded bandwidth and compute cost, or must verify only a subset.
+- **Attacker:** The service operator.
+- **Attack:** Publish arbitrarily large or numerous upstream session records for a model.
+- **Current controls:** Clients can enforce their own local fetch budget.
+- **Control gap:** The protocol sets no size or count bound on upstream session records and does not permit verifying abbreviated list entries without fetching full records.
 
-- **Who:** the service operator.
-- **What they do:** serves records of the next-hop machines that are large
-  or many.
-- **What they get:** a client that verifies them before sending pays for
-  every record, or checks only some of them.
-- **What stops it today:** only the client's own limit: the protocol sets
-  none, and the list of records cannot be checked without the full record
-  of each.
+### Operational Impact
 
-**Operational impact.** The protocol leaves the choice of trusted key
-services, accepted releases and withdrawal lists to each verifier, so two
-verifiers can reach different results for the same service.
+- Because the protocol leaves trusted key services, accepted releases, and withdrawal lists to each verifier, two verifiers can reach conflicting trust decisions for the same service.
+- Unbounded upstream session lists force clients to trade verification coverage against latency and bandwidth on every initial attestation.
 
 ---
 
 ## Technical Background
 
-### The ACI/1 chain
+### Architecture and Trust Hops
 
-A service's identity is its **workload keyset**: the receipt-signing, E2EE
-and TLS public keys, an optional `subject`, and an expiry `not_after`
-(§3.1). The quote's `report_data` is the SHA-256 of a one-line statement
-that names the keyset digest and the client's nonce (§3.2), so one
-recomputation shows that the keyset is exactly what the hardware bound and
-that the quote is newer than the client's challenge (§9.1 step 2). Private
-keys must stay in TEE custody, and "Verifier policies MUST specify how
-custody is checked" (§3.3).
+```mermaid
+flowchart LR
+    Client["Client / Verifier"] -->|"TLS + optional E2EE v2"| Reseller["Optional Reseller<br/>(no ACI/1 role)"]
+    Reseller -->|"forwards under reseller API key"| Agg["ACI/1 Aggregator TEE<br/>(attested to client nonce)"]
+    Client -.->|"Direct path: SPKI-pinned TLS + E2EE v2"| Agg
+    Agg -->|"attested session (snapshot)<br/>plaintext or gateway-chosen TLS"| Up["Upstream Inference TEE"]
+    KMS["Key Service (e.g., dstack-kms)"] -.->|"issues keys (custody policy)"| Agg
+```
 
-An **aggregator** forwards prompts to **upstreams** (§1.2). It must verify
-each TEE upstream before it serves and reach it only over the channel that
-verification bound. A successful verification creates an **attested
-session**: an immutable, content-addressed snapshot of the upstream's
-identity, channel binding, typed claims and evidence (§8). Each request
-gets a signed **receipt** with an `upstream.verified` event (§7.5): a
-`verified` event cites the session admitted for the forwarding attempt, and
-a `failed` event carries a `reason` and no session. Before it sends, a client can list the sessions that
-currently back a model (§8.1), verify them (§9.2), and pin the ones it
-accepts with `aci_session_ids` (§5.3).
+### The ACI/1 Chain
 
-### Assurance compared with direct dstack attestation
+- **Workload keyset (§3.1, §3.2):** A service's identity is its receipt-signing, E2EE, and TLS public keys, an optional `subject`, and an expiry `not_after`. The hardware quote's `report_data` is the SHA-256 of a one-line statement binding the keyset digest and the client's nonce (§9.1 step 2).
+- **Key custody (§3.3):** Private keys must remain in TEE custody, and *"Verifier policies MUST specify how custody is checked..."* (for the receipt, E2EE, and TLS keys).
+- **Aggregator and attested sessions (§1.2, §8, §8.1, §9.2, §5.3):** An aggregator verifies each TEE upstream before serving and connects only over the verified channel, recording an immutable, content-addressed **attested session** snapshot. Clients can list sessions for a model, verify them, and pin accepted ones via `aci_session_ids`.
+- **Signed receipts (§7, §7.5):** Each request receives a signed receipt; for aggregators, the receipt carries an `upstream.verified` event citing the admitted session (or a `failed` event with a `reason` and no session), whereas direct services (`serving: "direct"`, §4.1) carry no `upstream.verified` event.
+
+### Assurance Compared with Direct Dstack Attestation
 
 | Property | Direct dstack attestation | ACI/1 aggregator |
 | --- | --- | --- |
@@ -212,11 +136,7 @@ accepts with `aci_session_ids` (§5.3).
 | Per-request record | None. | A signed receipt with hashes of the request, the forwarded bytes and the response (§7). |
 | Verified serving | Not applicable: there is no second hop. | Fail closed per request when the endpoint is TEE-only or the request carries `aci_verified` (§1.2, §5.3). |
 
-ACI/1 therefore adds auditable records and keyset rules, and replaces the
-upstream quote the client challenges with a snapshot the client can
-re-verify and pin but not challenge. A **direct** ACI/1 service
-(`serving: "direct"`, §4.1) has no second hop and keeps the one-TEE property
-of the left column with the records of the right one.
+ACI/1 adds auditable records and keyset rules, while replacing a client-challenged upstream quote with a snapshot the client can re-verify and pin but not challenge. A **direct** ACI/1 service (`serving: "direct"`, §4.1) has no second hop and combines the single-TEE property of the left column with the receipts and keyset rules of the right.
 
 ---
 
@@ -224,499 +144,136 @@ of the left column with the records of the right one.
 
 ### Gap 1: Upstream evidence is a snapshot, not an answer to the client
 
-**What the specification defines.** A session "is an immutable snapshot of
-the verification used to establish that channel" (§8). A service "MAY reuse
-an unexpired session when a successful verification establishes equivalent
-channel material", and reuse "MUST NOT modify the session document" (§8).
-`established_at` "records session creation, not necessarily evidence
-collection" (§8). For the deep audit, "Later revalidation is the
-aggregator's assertion (§7.5)", and "A policy requiring independently
-verifiable evidence from each authorizing round MUST reject a session
-snapshot as insufficient" (§9.2 step 4). A verified event "is the attested
-aggregator's assertion" that its policy authorized the forwarding attempt,
-and the deep audit "does not independently prove a later revalidation or
-reconstruct the verification round that authorized a particular request"
-(§7.5).
+**Spec basis:** `spec/aci.md` §1.2, §4, §4.2, §5.3, §7.5, §8, §9.2 step 4.
 
-**The gap.** The specification does not require or define upstream
-evidence that answers a client's challenge. It does not say whether the
-evidence in a session is fresh, or whose challenge it answers; how the
-aggregator
-verifies an upstream is "verifier-specific and out of scope" (§1.2). No
-defined mechanism gives a client evidence for the round that admitted its
-request.
-Two consequences follow:
-
-- The aggregator's own report describes the aggregator's workload (§4).
-  §4.2 leaves other evidence to the verifier policy, so client-bound
-  upstream evidence in the report is a deployment choice, not a protocol
-  property. A deployment can relay it: Venice's ACI/1 response of
-  2026-08-26 carried 8 upstream GPU entries whose EAT nonce is the client
-  nonce; its response of 2026-10-30 carried no GPU evidence.
-- A session's evidence is a snapshot whose collection time the client
-  cannot learn: `established_at` "records session creation, not
-  necessarily evidence collection" (§8). In the Phala Cloud sessions that
-  teep audits, the upstream evidence binds the gateway's own nonce, not
-  the client's.
-
-**What a deployment must add.** A path that carries a client nonce to the
-upstream and returns evidence bound to it, or one session per verification
-round that authorizes a request (see Remediation).
-
-**What a verifier cannot assume.** A verifier that accepts the snapshot
-accepts the aggregator's statement that the upstream did not change after
-the snapshot. Session pinning (§5.3) restricts which snapshot applies; it
-does not make the evidence newer.
+- **What the spec defines:** A session is *"an immutable snapshot of the verification used to establish that channel"* (§8) that a service *"MAY reuse ... when a successful verification establishes equivalent channel material"* without modifying the session document. `established_at` *"records session creation, not necessarily evidence collection"* (§8). A `verified` event is *"the attested aggregator's assertion"* (§7.5), and deep audit *"does not independently prove a later revalidation or reconstruct the verification round that authorized a particular request"* (§7.5; §9.2 step 4).
+- **The gap:** The specification defines no mechanism to carry a client nonce to the upstream or return client-challenged upstream evidence; how the aggregator verifies an upstream is *"verifier-specific and out of scope"* (§1.2).
+  - The aggregator's report describes the aggregator's own workload (§4); relaying client-bound upstream evidence is a deployment choice (§4.2) — for example, the checked-in Venice ACI/1 capture of 2026-08-26 ([`venice_aci_e2ee-gpt-oss-120b-p_20260826_010734`](https://github.com/13rac1/teep/blob/2741df3874483ce1e9c0152f662c5e17cfdd2ea4/internal/integration/testdata/venice_aci_e2ee-gpt-oss-120b-p_20260826_010734/responses/0001_api.venice.ai_api_v1_tee_attestation.body)) carried 8 client-nonce-bound GPU entries, whereas later Venice fixtures omit GPU evidence (see [aci_gateway.md](aci_gateway.md#inference-host-and-upstream-gaps)).
+  - Session evidence binds the aggregator's nonce (not the client's), and `established_at` does not reveal when the evidence was collected.
+- **Verifier limit:** Accepting a session snapshot accepts the aggregator's assertion that the upstream did not change afterward. Session pinning (§5.3) restricts which snapshot applies; it does not make the evidence newer.
 
 ### Gap 2: No role for an intermediary that is not an ACI service
 
-**What the specification defines.** The report is the same for every
-client and its quote answers the client's nonce (§1.3, §4, §3.2), so a
-client can verify it whoever relays it. The protocol has two roles on the serving side: an ACI service and an aggregator, which "is itself the
-client-facing workload" (§1.2). A client must "Send sensitive data only over
-channels bound to the attested keyset" (§1.4 item 9). The `Authorization`
-header "binds the receipt to this credential" (§5.1), and a receipt "is
-protected by the same API key: present the key that made the request to
-fetch its receipt" (§7.6).
+**Spec basis:** `spec/aci.md` §1.1, §1.2, §1.3, §1.4 item 9, §3.2, §4, §4.1, §5.1, §5.3, §7.1, §7.4, §7.6; `spec/e2ee-v2.md` §4, §6, §7, §8, §10.
 
-**The gap.** The specification does not define a delegation or intermediary
-role. A reseller that forwards requests to an aggregator under its own API
-key is neither an ACI service nor an aggregator. Its own TLS endpoint is not
-in any keyset (§1.1). A client stays on a bound channel only when the
-reseller passes TLS through to the service or forwards the service's E2EE
-unchanged (§1.4 item 9). The report and the sessions stay available to the
-client from the service. No defined mechanism lets a user fetch a receipt
-for a request that the reseller made under its own key (§7.6), or lets the
-reseller pass receipts on.
-
-E2EE v2 does not bind `X-Client-Pub-Key` or the clear request fields other
-than `model` into the associated data (e2ee-v2 §6), and the receipt hashes
-the restored request body, not the headers (e2ee-v2 §8). A reseller that
-forwards E2EE can therefore direct each answer to a key of its own; only
-the `response.returned` hash shows it.
-
-**What a deployment must add.** The reseller must run as an attested ACI
-service itself, or the protocol must define an intermediary role (see
-Remediation).
-
-**What a verifier cannot assume.** A verifier cannot treat an ACI/1 report
-that a reseller relays as evidence about the reseller's channel. A verifier
-on a bound channel through a reseller gets the report, the sessions and the
-channel binding, but not the receipts: it cannot authenticate the response
-or audit the upstream that served it. A verifier that sends over the
-reseller's own TLS endpoint does so outside the specification.
+- **What the spec defines:** Reports answer the client's nonce and can be verified regardless of who relays them (§1.3, §3.2, §4). The serving side has only two roles: an ACI service and an aggregator, which *"is itself the client-facing workload"* (§1.2). Clients must send sensitive data only over channels bound to the attested keyset (§1.4 item 9). The `Authorization` header binds receipts to that credential (§5.1), and fetching a receipt requires presenting the same API key that made the request (§7.6). At commit `55d2bb35`, **E2EE v2.1** (`spec/e2ee-v2.md` §10, added in [`dd75d13c`](https://github.com/Dstack-TEE/private-ai-gateway/commit/dd75d13cb8987c17f624833da7cb4979bcb1d21f)) seals a per-request secret and `SHA-256(JCS(body))` to the service key in `X-E2EE-Request-Key` (binding `X-Client-Pub-Key` in AAD) and adds a per-object `e2ee_mac` on responses.
+- **The gap:** The specification defines no intermediary or delegation role. A reseller forwarding under its own API key is neither an ACI service nor an aggregator, and its TLS endpoint is not in any keyset (§1.1). Even with E2EE v2.1 added at `55d2bb35`, the E2EE v2 gaps remain exploitable and several intermediary risks stay open:
+  - **Unquoted `service_capabilities` and `source_provenance` (§3.2, §4.1, `e2ee-v2` §10.1):** The hardware quote's `report_data` commits only to `workload_keyset_digest` and `nonce` (§3.2), leaving `service_capabilities` (`serving`, `supported_e2ee_versions`, `supported_multipart_constraint_endpoints`) and `source_provenance` unquoted (§4.1 requires — `MUST` — an SPKI-pinned fetch for `supported_multipart_constraint_endpoints`). Under `e2ee-v2` §10.1, the hardware quote covers `workload_keyset` (*"so an intermediary cannot remove a v2.1 entry"*), and a client that finds a v2.1 entry *"MUST NOT fall back"*; thus stripping `supported_e2ee_versions` does not downgrade a §10.1-compliant client, but still downgrades v2-only clients or clients that select the version from the unquoted list. On an unpinned or relayed `GET /v1/aci/attestation`, an intermediary can still flip `serving: "aggregator"` to `"direct"` so a client skips upstream session verification and `aci_session_ids` pinning.
+  - **E2EE v2 key substitution (v2-only clients or non-§10.1 version selection):** E2EE v2 does not bind `X-Client-Pub-Key` or clear request fields other than `model` into associated data (`e2ee-v2` §6), and receipts hash the restored body rather than headers (`e2ee-v2` §8). A reseller can therefore substitute its own `X-Client-Pub-Key` so the gateway encrypts every answer to the reseller; only `response.returned` would reveal this.
+  - **Inaccessible receipts and unkeyed prompt hashes (§7.4, §7.6, `e2ee-v2` §8 & §10.8):** No mechanism lets end users fetch receipts for requests made under the reseller's API key (§7.6). Moreover, `request.received.body_hash` is an unkeyed SHA-256 of the restored plaintext body, so a reseller holding the API key (or any party with receipt access) can confirm offline guesses of low-entropy encrypted prompts.
+  - **Additional protocol caveats:** Receipt retention is *"bounded, implementation-defined"* with no minimum floor (§7.1, §8); multipart `X-ACI-Provider` serving constraints are excluded from receipt body hashes (§5.3); long-lived static service E2EE keys provide no forward secrecy for recorded requests on KMS/key compromise (replies also require the client's private key, `e2ee-v2` §10.8); and in-memory replay state resets across service restarts within the ±300 s window (`e2ee-v2` §7, §10.8).
+- **Verifier limit:** A relayed ACI/1 report proves nothing about the reseller's TLS channel or unquoted `service_capabilities`; a verifier that sends over the reseller's own TLS endpoint does so outside the specification. Even on a bound E2EE v2.1 channel through a reseller, the client cannot fetch receipts to authenticate stream ordering or audit which upstream served the request.
 
 ### Gap 3: The routing configuration is not part of the measurement
 
-**What the specification defines.** ACI v1 "does **not** define routing
-policy" (introduction) and standardizes the aggregator's "transparency
-surface, not its routing policy" (§1.2). How the aggregator verifies an
-upstream "is verifier-specific and out of scope" (§1.2). Behind an
-aggregator, the session list "shows which upstreams currently back a model.
-Verify the ones you would accept (§9.2) before you send, and pin them with
-`aci_session_ids` (§5.3)" (§9.1). For a dishonest service, "the fail-closed
-rule (§1.2) rests on the attested code" (§9.3 step 6).
+**Spec basis:** `spec/aci.md` introduction, §1.2, §5.3, §7.5, §9.1, §9.2, §9.3 step 6; `spec/e2ee-v2.md` §2.
 
-Client E2EE "terminates at an aggregator" (e2ee-v2 §2): no defined
-mechanism lets a client encrypt to an upstream's key.
-
-**The gap.** The specification requires the code to be measured, but it
-does not require measurement of the configuration that tells that code
-which upstreams exist, which model maps to which upstream, and which
-upstream verification policy applies. The reference deployment keeps that
-configuration outside the measurement:
-
-- In the checked-in Venice capture of 2026-08-26
-  ([`venice_aci_e2ee-gpt-oss-120b-p_20260826_010734`](https://github.com/13rac1/teep/blob/2741df3874483ce1e9c0152f662c5e17cfdd2ea4/internal/integration/testdata/venice_aci_e2ee-gpt-oss-120b-p_20260826_010734/responses/0001_api.venice.ai_api_v1_tee_attestation.body)),
-  the measured `evidence.app_compose` (sha256 `21d93ac7…`) seeds the
-  upstream table with `[]` (`docker_compose_file` lines 194-196), with the
-  comment "then managed at runtime via PUT /v1/admin/upstreams" (line 193).
-  The middleware "consults the control plane at `control_url`" (lines
-  168-171), and `control_url` and `control_token` are `${VAR}` values that
-  dstack injects and does not measure (lines 186-188). The August
-  deployment therefore already depends on a control plane whose address is
-  not measured. The `tee_only_domains` list is in the measured static
-  configuration (line 189).
-- A live observation of 2026-10-29, not checked in: the report of
-  `tee.redpill.ai` (`GET /v1/aci/attestation`) had an `app_compose` of
-  sha256 `aa767dbc886174737fcc77083851e3dbdea093b976404755a3f5a68c0d9e7992`.
-  The line numbers below index the `docker_compose_file` member of that
-  `app_compose`. It keeps the same empty seed and runtime administration
-  (lines 283-287) and the same middleware `control_url` (lines 270-274).
-  It adds an `upstream_pull` section that fetches the upstream
-  configuration every 300 seconds (lines 256-261); the pull URL is a
-  measured literal, and its token and the content it returns are not
-  measured. The report is a public GET, so anyone can repeat the
-  observation and compare the compose hash; a redeployed gateway answers
-  with another hash.
-
-**What a deployment must add.** A measured routing configuration, or a
-content-addressed routing document that each session or receipt cites (see
-Remediation).
-
-**What a verifier cannot assume.** A client that pins verified sessions
-depends on the routing configuration only for which of its accepted
-upstreams serves it, or for a refusal. A client that sets `aci_verified`
-excludes upstreams without a TEE, but the aggregator's own unmeasured
-verification policy still decides which TEE upstreams qualify. A client that does
-neither cannot assume that the quote describes where its prompt goes: an
-operator can add or change an upstream without a new quote. On a TEE-only
-route the attested code still verifies each upstream and records a session
-the client can audit afterwards (§9.2). On a route that is not TEE-only the
-prompt can go to an upstream without a TEE. The receipt then records an
-`upstream.verified` event with `result: "failed"`, a `reason` and no
-`session_id` (§7.5). `required: false` alone is not that marker: it states
-that the policy did not demand verification, and it also appears on
-best-effort serving through a verified session.
+- **What the spec defines:** ACI/1 *"does **not** define routing policy"* (introduction) and *"standardizes the aggregator's **transparency surface**, not its routing policy"* (§1.2). Fail-closed serving rests on the attested code (§9.3 step 6), and clients can pin verified sessions with `aci_session_ids` (§5.3, §9.1). Client E2EE *"terminates at an aggregator"* (`e2ee-v2` §2) — unlike NEAR Cloud's model-terminated E2EE (see [near_gateway_integrity.md](near_gateway_integrity.md#encryption-modes-on-near-cloud)), ACI/1 defines no way to encrypt directly to an upstream's key.
+- **The gap:** The specification requires measuring code, not the runtime configuration that defines available upstreams, model-to-upstream routing, and upstream verification policy. In the reference deployment:
+  - In the checked-in Venice capture of 2026-08-26 ([`venice_aci_e2ee-gpt-oss-120b-p_20260826_010734`](https://github.com/13rac1/teep/blob/2741df3874483ce1e9c0152f662c5e17cfdd2ea4/internal/integration/testdata/venice_aci_e2ee-gpt-oss-120b-p_20260826_010734/responses/0001_api.venice.ai_api_v1_tee_attestation.body)), measured `evidence.app_compose` (sha256 `21d93ac7…`) seeds the upstream table as `[]` (`docker_compose_file` lines 194–196, `"then managed at runtime via PUT /v1/admin/upstreams"`, line 193) and reads unmeasured `${VAR}` values for `control_url` and `control_token` (lines 168–171, 186–188); only `tee_only_domains` is statically measured (line 189).
+  - In the checked-in `tee.redpill.ai` capture of 2026-10-29 ([`422be60c`](https://github.com/13rac1/teep/commit/422be60c), `app_compose` sha256 `aa767dbc886174737fcc77083851e3dbdea093b976404755a3f5a68c0d9e7992`), `docker_compose_file` keeps the empty seed and runtime admin API (lines 283–287), adds `upstream_pull` fetching routing every 300 seconds (lines 256–261), and measures only the pull URL — not its token or returned content.
+- **Verifier limit:** Clients that neither pin sessions nor enforce `aci_verified` cannot tell from the quote where prompts go. On non-TEE-only routes, prompts can reach unverified upstreams; receipts then record `upstream.verified` with `result: "failed"`, a `reason`, and no `session_id` (§7.5) — note that `required: false` alone also appears on best-effort verified serving.
 
 ### Gap 4: No order between keysets, and no deny-list channel
 
-**What the specification defines.** A renewal "changes only `not_after`
-within the family" (§3.1). Two reports are in one renewal family exactly
-when their keysets are identical apart from `not_after`, and their
-`tee_type`, source provenance and policy-verified measured workload are
-equal (§3.1). A fresh verification of a same-family keyset "keeps continuity
-while that keyset is unexpired, even when its `not_after` is earlier than
-the previous member's", and "This rule provides no monotonic version or
-rollback protection" (§3.1). A verifier "SHOULD reject an implausibly
-distant `not_after`" (§3.1), with no bound defined. To drop a compromised
-workload, "a relying party deny-lists its stable identifiers ... or one
-specific keyset digest", and "How the list reaches verifiers ... is up to
-the deployment" (§3.4).
+**Spec basis:** `spec/aci.md` §3.1, §3.4, §9.1.
 
-**The gap.** Two cases differ:
-
-- **Renewal rollback within a family.** A service presents an older,
-  unexpired renewal. It has the same keys, provenance and family workload
-  identifier; `not_after` is earlier. For dstack the measured-workload
-  term of the family is `sha256(app_compose)`, and "other changing
-  verification evidence" is not a family identifier (§3.1), so MRTD,
-  RTMR0-2 (OS image and firmware) and the TCB level can differ between
-  members.
-  The renewal loses no confidentiality or integrity only when the
-  verifier's §9.1 policy pins those values. With that policy, a renewal
-  cannot carry a security signal: a key rotation or a change of
-  provenance or compose produces a new family.
-- **Security rollback.** A service presents a workload at an older commit,
-  or with older keys. That is a different family. The specification
-  defines no order between families, no maximum keyset lifetime, and no
-  deny-list format or channel.
-
-**What a deployment must add.** A provenance policy that names the minimum
-accepted commit or measurement, a deny-list with a defined distribution
-channel, and a bound on `not_after`.
-
-**What a verifier cannot assume.** A verifier whose provenance policy
-accepts both an older and a newer commit accepts the older workload. A
-compromised keyset stays usable until its `not_after` for every verifier
-that has not received a deny-list entry for it.
+- **What the spec defines:** Two reports belong to the same renewal family when their keysets match except for `not_after`, along with equal `tee_type`, source provenance, and policy-verified measured workload (§3.1). Fresh verification of a same-family keyset keeps continuity even with an earlier `not_after`, which *"provides no monotonic version or rollback protection"* (§3.1). Verifiers *"SHOULD reject an implausibly distant `not_after`"* without a specified bound (§3.1), and deny-list distribution is left to deployments (§3.4).
+- **The gap:**
+  - **Within-family renewal rollback:** For dstack, the measured-workload family term is `sha256(app_compose)`, excluding MRTD, RTMR0–2 (OS image/firmware), and TCB level (§3.1; see [dstack_integrity.md](dstack_integrity.md) for dstack measurement discovery). Unless the verifier's §9.1 policy pins those values, an older renewal can downgrade OS/firmware within the same family; when pinned, same-family renewals carry no security change.
+  - **Cross-family security rollback:** Re-deploying an older commit or older keys creates a different family, and the specification defines no monotonic ordering between families, no maximum `not_after` lifetime, and no deny-list format or distribution channel.
+- **Verifier limit:** Any verifier whose provenance policy accepts both an older and newer commit accepts the older release, and compromised keysets remain usable until `not_after` for every verifier lacking a deny-list update.
 
 ### Gap 5: No standard custody profile
 
-**What the specification defines.** Custody means the private key is
-generated in, sealed to, or "released to it only after successful
-attestation of an equivalent workload (for example by an attestation-gated
-KMS)", and "Verifier policies MUST specify how custody is checked ... for
-example by validating a KMS signature chain published in the report's
-evidence" (§3.3). The verifier policy holds "the TEE roots it trusts ... how
-it checks key custody, and any platform-specific checks such as dstack KMS
-validation" (§1.3). Under the dstack `tdx` policy, the evidence carries "KMS
-`key_custody`" (§4.2).
+**Spec basis:** `spec/aci.md` §1.3, §3.3, §4.2.
 
-**The gap.** The specification requires custody checking. The verifier
-policy names the TEE roots that it trusts and how it checks custody
-(§1.3). The specification does not define a standard
-custody profile: which key-release authority a verifier should accept for
-a custody mechanism, where that authority publishes its root, and how a
-verifier authenticates the root.
-
-**What a deployment must add.** A published, authenticated root for its
-key-release authority, for example in a registry that the evidence names.
-
-**What a verifier cannot assume.** Two verifiers can check the same custody
-chain against different roots. A verifier that takes the root from the
-evidence itself, without a configured or independently authenticated root,
-accepts whichever authority signed the chain.
+- **What the spec defines:** Private keys must stay in TEE custody — generated in, sealed to, or *"released to it only after successful attestation of an equivalent workload (for example by an attestation-gated KMS)"* (§3.3). Verifier policies must specify trusted TEE roots and custody checks such as dstack KMS validation (§1.3, §3.3, §4.2).
+- **The gap:** The specification requires custody checking but defines no standard custody profile: which key-release authority to accept, where its root is published, or how verifiers authenticate that root. For dstack KMS specifically, even an authenticated KMS root does not by itself prove what code the serving KMS replica runs or which `compose_hash`es its authorization backend approves — see [Dstack KMS Key Custody](dstack_kms_key_custody.md#1-what-dstack-kms-enforces-locally-vs-what-it-delegates) and [Baseline 2](dstack_kms_key_custody.md#baseline-2-publish-dstack-kms-getmeta-evidence-and-pin-the-kms-root).
+- **Verifier limit:** Different verifiers can validate the same custody chain against different roots, and a verifier that reads the root from untrusted evidence accepts any authority that signed the chain.
 
 ### Gap 6: No CPU-GPU binding, no model proof, no independent receipt time
 
-**What the specification defines.** `gpu_attested` "attests the GPU exists
-and is genuine. It does not by itself prove the GPU is bound to the serving
-CPU TEE" (§8.3), and §11 lists the same limit. "How a verifier establishes
-that GPU evidence is fresh and belongs to this channel is its own policy"
-(§8.3). ACI v1 does not define "canonical model identifiers"
-(introduction). The claim `model_weights_provenance` means "The served
-weights match their claimed provenance" (§8.3), with no mechanism defined
-that establishes it. §11: "No non-repudiation: `served_at` is
-self-asserted, and nothing orders or timestamps receipts. Durable proof
-needs an external transparency log." §12 names SCITT as "the anticipated
-transparency-log binding".
+**Spec basis:** `spec/aci.md` introduction, §8.3, §11, §12.
 
-**The gap.** These are stated limits, not omissions. The specification does
-not require a CPU-GPU binding, a model identity, a mechanism for the weights
-claim, or an external record of receipts.
-
-**What a deployment must add.** A GPU-to-CPU binding extension, a model
-signing format that the weights claim cites, and a transparency log for
-receipts.
-
-**What a verifier cannot assume.** GPU evidence can show genuine hardware
-and, where the deployment relays it with the client's nonce, that it is
-bound to the client's request, but not that it belongs to the CPU workload
-the quote describes. A
-`model_weights_provenance` claim has no defined evidence behind it, so a
-verifier can treat it only as its stated `source`. A receipt proves what the
-service signed, not when, and the service can withhold or reorder receipts
-without a third party being able to see it.
+- **What the spec defines:** `gpu_attested` proves a genuine GPU exists, not that it is bound to the serving CPU TEE (§8.3, §11). Canonical model identifiers are out of scope (introduction), `model_weights_provenance` has no defined evidence mechanism (§8.3), and `served_at` is self-asserted with no receipt ordering or transparency log (§11; §12 anticipates SCITT).
+- **The gap (stated limits):** These are explicit specification limits rather than unstated omissions. See [gpu_cpu_binding.md](gpu_cpu_binding.md) and [model_weights.md](model_weights.md) for the underlying hardware and weight-authentication gaps.
+- **Verifier limit:** GPU evidence cannot bind a GPU to the attested CPU workload; `model_weights_provenance` carries only its stated `source`; receipts prove what the gateway signed, not when or whether others were omitted.
 
 ### Gap 7: The content of a stream precedes its receipt
 
-**What the specification defines.** A receipt is "a signed, per-request
-event log" (§7) whose `response.returned` event hashes the exact bytes
-returned on the wire, including the framing of a stream (e2ee-v2 §8). It is
-served by a separate endpoint (`GET /v1/aci/receipts/{id}`, §7.1). For a
-streamed response, the gateway "MUST finalize and publish the receipt
-before returning" the final event of the stream to the client. It does this
-when the upstream sends its final event or ends the stream cleanly (§7.1). "Cancellation or failure can leave a
-reserved id unpublished even if an error terminal was returned", and "A
-receipt records the gateway's observed exchange; it does not prove client
-delivery or model-generation completeness" (§7.1). E2EE v2 authenticates
-each encrypted field with its AEAD tag; "Stream order and truncation are
-checked against the signed ACI receipt over the complete wire bytes"
-(e2ee-v2 §7).
+**Spec basis:** `spec/aci.md` §7, §7.1; `spec/e2ee-v2.md` §4, §7, §8.
 
-**The gap.** The AEAD tag of a field authenticates the field and its
-associated data, not who encrypted it: E2EE v2 encrypts each field with a
-new ephemeral key (e2ee-v2 §4). The specification defines no check of the
-origin, order or completeness of a stream before the receipt. A client
-reads every content chunk of a stream before the receipt can be fetched, so the receipt check can find a
-changed or forged stream only after delivery. A client that stops reading
-a stream early has bytes that no receipt covers: the receipt of the full
-stream hashes bytes it never received, and a cancelled stream may have no
-receipt. Observed on 2026-11-13 on Phala Cloud (`qwen/qwen3.8-27b`): a
-client that cut a stream after 4 seconds got HTTP 404 for the receipt
-until it was served 25 seconds later, and its `response.returned` hash
-matched no prefix of the received bytes.
-
-**What a deployment must add.** A signature or a running hash for each
-chunk, or a receipt for a cancelled stream over the bytes sent.
-
-**What a verifier cannot assume.** A verifier cannot assume that streamed
-content it has delivered is authentic: the receipt check is reactive, not
-preventive. A verifier whose client leaves a stream early cannot check what
-that client received.
+- **What the spec defines:** Receipts hash exact wire bytes (`response.returned`, `e2ee-v2` §8) and are fetched from `GET /v1/aci/receipts/{id}` (§7.1). For streams, the gateway publishes the receipt before the terminal event once the upstream terminal is accepted or the adapter reaches clean EOF; cancellation or failure can leave a reserved ID unpublished, and *"a receipt records the gateway's observed exchange; it does not prove client delivery or model-generation completeness"* (§7.1). E2EE v2 encrypts each field with a fresh ephemeral key (`e2ee-v2` §4), so stream order and truncation rely on the post-stream receipt (`e2ee-v2` §7).
+- **The gap:** Field AEAD tags authenticate ciphertext integrity against the ephemeral key, not who encrypted it or stream continuity (E2EE v2.1 adds per-object `e2ee_mac`, which authenticates each individual chunk's origin against the request key but still does not sequence or detect truncation across chunks). Streamed content is delivered before any receipt exists, and early client disconnect leaves received bytes uncovered by any receipt.
+- **Verifier limit:** Stream receipt verification is reactive, not preventive, and cannot authenticate partial streams after early client disconnect.
 
 ### Gap 8: Session records have no size bound
 
-**What the specification defines.** `GET /v1/aci/sessions/{session_id}`
-returns one session with its full evidence, and the list endpoint returns
-abbreviated entries that keep `evidence.digest` and drop `evidence.data`;
-"An abbreviated entry does not hash to its id — fetch the full record to
-verify (§9.2)" (§8.1).
+**Spec basis:** `spec/aci.md` §8.1, §9.2.
 
-**The gap.** The specification sets no bound on the size of a session
-record or on the number of sessions that back a model, and defines no
-paging. Observed on 2026-11-13 on Phala Cloud (`qwen/qwen3.8-27b`): the list
-named 18 sessions, and the full record of one Chutes session was 4.2 MB.
-Sessions that share one evidence bundle carry the same `evidence.digest`,
-so one full record can stand for the bundle, but the specification does not
-say so.
-
-**What a deployment must add.** A bound on the record size and on the
-number of sessions per model, or paging; and a statement that sessions with
-the same `evidence.digest` share their evidence.
-
-**What a verifier cannot assume.** A verifier that bounds what it fetches
-verifies only part of the sessions that back a model. It cannot assume that
-the sessions it did not fetch would pass, and it pins only the sessions it
-verified.
+- **What the spec defines:** `GET /v1/aci/sessions/{session_id}` returns full evidence; the list endpoint returns abbreviated entries that retain `evidence.digest` and drop `evidence.data`, noting *"An abbreviated entry does not hash to its id — fetch the full record to verify (§9.2)"* (§8.1).
+- **The gap:** The specification sets no bound on session record size or session count per model, defines no paging, and does not state that sessions sharing an `evidence.digest` share one evidence bundle.
+- **Verifier limit:** A verifier that bounds its fetch verifies and pins only a subset of the model's sessions and cannot assume unverified sessions would pass.
 
 ---
 
 ## Remediation
 
-### Implementation Options
+The changes below are independent and complementary — grouped by whether they extend the ACI/1 specification or require deployment-level additions.
 
-**Gap 1: client-challenged upstream evidence.** Define an optional request
-member that carries a client nonce through the aggregator to the upstream,
-and an `upstream.verified` form that cites evidence bound to that nonce. A
-smaller change: require `established_at` to be the evidence collection
-time, and require a session for each verification round that authorizes a
-request, so that the snapshot a receipt cites is the round that admitted it.
+### Protocol Changes (ACI/1 Specification)
 
-**Gap 2: intermediaries.** Bind `X-Client-Pub-Key` into the request
-associated data, so that a relay cannot direct the answer to its own key.
-Define an intermediary role: it forwards the
-service's report unchanged, passes receipt and session lookups through for
-its own users' requests (or lets the service bind a receipt to a user-held
-token in addition to the API key), and states in an attested or signed
-document which service and format answer each model it lists.
+- **Gap 1 — Client-challenged upstream evidence:** Define an optional request field carrying a client nonce through the aggregator to the upstream and an `upstream.verified` form citing evidence bound to that nonce. As an incremental step, require `established_at` to record evidence collection time and require one session per authorizing verification round.
+- **Gap 2 — Intermediaries, capability binding, and E2EE v2.1 enforcement:** Bind `service_capabilities` (including `serving` and `supported_e2ee_versions`) and `source_provenance` into the hardware-bound keyset (or require a post-SPKI-pin re-fetch of `/v1/aci/attestation`) so an intermediary cannot flip `serving` to `direct` or tamper with `supported_e2ee_versions` for clients that read that list instead of the hardware-bound keyset. Require E2EE v2.1 (retiring v2) and key or salt `request.received.body_hash`. Define an intermediary role that forwards reports unchanged, proxies session/receipt lookups (or binds receipts to a user-held token alongside the API key), and publishes a signed/attested model-routing map.
+- **Gap 3 — Measured or content-addressed routing:** Require the upstream table, model-to-upstream mapping, and upstream verification policy to be measured in the workload or published as a content-addressed document cited by sessions/receipts. For stronger confidentiality, define an extension letting clients encrypt directly to an attested upstream E2EE key (moving E2EE termination past the aggregator).
+- **Gap 4 — Cross-family ordering and deny-list format:** Add a monotonic provenance sequence across families (verifiers reject lower sequences after verifying a higher one), define a maximum `not_after` lifetime, and specify a standard deny-list format and discovery channel (or transparency-log binding).
+- **Gap 5 — Standard custody profiles:** Define per-mechanism custody profiles specifying where the key-release authority publishes its root and how verifiers authenticate it (for dstack KMS, naming the on-chain contract, chain ID, and required KMS attestation state; see [dstack_kms_key_custody.md](dstack_kms_key_custody.md#baseline-2-publish-dstack-kms-getmeta-evidence-and-pin-the-kms-root)).
+- **Gap 7 — Incremental stream authentication:** Define per-chunk signatures or a running hash verifiable during streaming, or require publishing a receipt over bytes sent on cancelled streams.
+- **Gap 8 — Session bounds and bundle deduplication:** Set maximum session record size and session count per model (or add paging) and state normatively that sessions sharing an `evidence.digest` share their evidence bundle.
 
-**Gap 3: measured routing.** Require that the upstream table, the model to
-upstream mapping and the upstream verification policy are either part of
-the measured workload, or published as a content-addressed document whose
-digest the receipt or the session cites, so that a client can see the
-routing state that applied to its request. A stronger change: let a client
-encrypt to an upstream E2EE key that a session it verified records, so that
-the prompt is unreadable on any other upstream. E2EE v2 ends client
-encryption at the aggregator (e2ee-v2 §2), so this needs a new extension.
+### Ecosystem and External Extensions
 
-**Gap 4: order and deny-lists.** The security rollback is between
-families, so the remedy is an order between families: for example a
-provenance sequence in the source provenance, with a rule that a verifier
-rejects a family with a lower sequence once it has verified a higher one.
-A generation number inside one family, excluded from the family comparison,
-orders only renewals of the same family, which the analysis above finds
-harmless under a policy that pins the measurements; it does not address
-the gap. Define a maximum `not_after` distance. Define a deny-list
-document format and a discovery location, or a binding to a transparency
-log.
+- **Gap 6 — External bindings:** Bind a GPU-to-CPU hardware-binding extension when standardized, define a canonical model identifier and weights-signing evidence format for `model_weights_provenance`, and make the SCITT transparency-log binding normative for receipts.
 
-**Gap 5: custody profile.** Define, per custody mechanism, where the
-authority's root is published and how a verifier authenticates it. For the
-dstack KMS, the on-chain `KmsAuth` registry is a candidate: name the
-contract and chain in the evidence, and specify which registry state a
-verifier must read.
+### Rollout Summary
 
-**Gap 6: stated limits.** Bind a published GPU-to-CPU binding extension when
-one exists; define a model identifier and the evidence that
-`model_weights_provenance` requires (for example a model-signing format);
-and make the SCITT transparency-log binding normative for receipts.
-
-**Gap 7: chunk authentication.** Define a signature or a running hash
-over each chunk of a stream, which a client can check as it reads, or a
-receipt that the gateway publishes for a cancelled stream over the bytes it
-sent.
-
-**Gap 8: session size.** Define a maximum record size and a maximum number
-of sessions per model, or paging of the list; state that sessions with the
-same `evidence.digest` share their evidence, so that one full record per
-bundle suffices.
-
-### Deployment Priority
-
-1. Gap 3 (measured routing): it requires only that existing configuration
-   become measured or content-addressed, and it gives clients that do not
-   pin sessions a view of where their prompts go.
-2. Gap 4 (order and deny-list format): a common deny-list format lets
-   verifiers share revocations; an order between families needs a
-   provenance sequence that the deployment publishes.
-3. Gap 5 (custody profile): without it, each verifier configures and
-   authenticates the same authority's root on its own.
-4. Gap 2 (intermediaries): it needs a new role in the protocol.
-5. Gap 1 (client-challenged upstream evidence): it changes the request path
-   of every aggregator and upstream.
-6. Gap 6: depends on GPU binding, model signing and transparency log work
-   outside ACI.
-7. Gap 8 (session size): a bound and a statement about shared bundles;
-   it changes no message.
-8. Gap 7 (chunk authentication): it changes the stream format and the
-   receipt.
+| Gap | Change | Primary Owner | Protocol Wire Change? |
+| --- | --- | --- | --- |
+| Gap 8 | Session size/count bounds, paging, shared-bundle rule | Spec + Aggregator | Minimal (list paging / normative note) |
+| Gap 3 | Measured or content-addressed routing configuration | Spec + Aggregator | Small (digest field in session/receipt) |
+| Gap 4 | Cross-family provenance order, `not_after` cap, deny-list | Spec + Deployment | Small (provenance sequence + deny-list) |
+| Gap 5 | Standard custody profiles (e.g., dstack KMS root + quote) | Spec + Deployment | Small (custody profile metadata) |
+| Gap 2 | Require E2EE v2.1 + capability binding + intermediary role | Spec + Reseller | Yes (keyset/capability binding + receipt auth) |
+| Gap 1 | Client-challenged upstream evidence / per-round sessions | Spec + Aggregator + Upstream | Yes (request/report path) |
+| Gap 7 | Per-chunk stream auth or partial-stream receipts | Spec + Aggregator | Yes (stream/receipt format) |
+| Gap 6 | GPU-CPU binding, model signing, SCITT receipts | External standards + Spec | Yes (new evidence/log bindings) |
 
 ---
 
 ## References
 
-- **Specification:** [ACI/1, `spec/aci.md` at `8d0018f8`](https://github.com/Dstack-TEE/private-ai-gateway/blob/8d0018f81e8dbadfe7b733bb294a0350f82b338c/spec/aci.md) and [E2EE v2, `spec/e2ee-v2.md` at `8d0018f8`](https://github.com/Dstack-TEE/private-ai-gateway/blob/8d0018f81e8dbadfe7b733bb294a0350f82b338c/spec/e2ee-v2.md); Gaps 1 to 6 first read at [`dd333b24`](https://github.com/Dstack-TEE/private-ai-gateway/blob/dd333b24324a96468bc19137fbcf6c45aeecc366/spec/aci.md)
-- **Deployment evidence:** the measured gateway compose in
-  [the Venice ACI/1 capture of 2026-08-26](https://github.com/13rac1/teep/blob/2741df3874483ce1e9c0152f662c5e17cfdd2ea4/internal/integration/testdata/venice_aci_e2ee-gpt-oss-120b-p_20260826_010734/responses/0001_api.venice.ai_api_v1_tee_attestation.body)
-  (`evidence.app_compose`), and a live observation of 2026-10-29 of the
-  public report of `tee.redpill.ai`, not checked in (`app_compose` sha256
-  `aa767dbc886174737fcc77083851e3dbdea093b976404755a3f5a68c0d9e7992`)
+- **Specification:** [ACI/1, `spec/aci.md` at `55d2bb35`](https://github.com/Dstack-TEE/private-ai-gateway/blob/55d2bb358e7a16b5298eb14b461036a1dc79624d/spec/aci.md) and [E2EE v2 / v2.1, `spec/e2ee-v2.md` at `55d2bb35`](https://github.com/Dstack-TEE/private-ai-gateway/blob/55d2bb358e7a16b5298eb14b461036a1dc79624d/spec/e2ee-v2.md) (E2EE v2.1 added in [`dd75d13c`](https://github.com/Dstack-TEE/private-ai-gateway/commit/dd75d13cb8987c17f624833da7cb4979bcb1d21f); earlier reads at [`dd333b24`](https://github.com/Dstack-TEE/private-ai-gateway/blob/dd333b24324a96468bc19137fbcf6c45aeecc366/spec/aci.md) and [`8d0018f8`](https://github.com/Dstack-TEE/private-ai-gateway/blob/8d0018f81e8dbadfe7b733bb294a0350f82b338c/spec/aci.md))
+- **Deployment evidence:** Measured gateway compose in [the Venice ACI/1 capture of 2026-08-26](https://github.com/13rac1/teep/blob/2741df3874483ce1e9c0152f662c5e17cfdd2ea4/internal/integration/testdata/venice_aci_e2ee-gpt-oss-120b-p_20260826_010734/responses/0001_api.venice.ai_api_v1_tee_attestation.body) (`evidence.app_compose`), and the checked-in `tee.redpill.ai` capture of 2026-10-29 ([`422be60c`](https://github.com/13rac1/teep/commit/422be60c), `app_compose` sha256 `aa767dbc886174737fcc77083851e3dbdea093b976404755a3f5a68c0d9e7992`)
 - **Standards named by the specification:** [RFC 8785 (JCS)](https://www.rfc-editor.org/rfc/rfc8785), [RFC 9334 (RATS)](https://www.rfc-editor.org/rfc/rfc9334), [RFC 9458 (Oblivious HTTP)](https://www.rfc-editor.org/rfc/rfc9458), [RFC 9943 (SCITT architecture)](https://www.rfc-editor.org/rfc/rfc9943)
 - **Deployment-level analysis:** [ACI/1 Gateway: Attested Gateway, Unattested Inference Host](aci_gateway.md)
-- **Related gaps:** [Hardware Attestation Binding Issues and Mitigations](gpu_cpu_binding.md), [Model Weight Authentication](model_weights.md)
+- **Related gaps:** [Dstack KMS Key Custody: Unverified Key-Release Authority and Shared Secrets](dstack_kms_key_custody.md), [Dstack Integrity Chain: In-Band Discovery Gap](dstack_integrity.md), [NEAR Cloud Gateway Integrity: Direct Retirement, Gateway Plaintext, and Partial Backend Admission](near_gateway_integrity.md), [Hardware Attestation Binding Issues and Mitigations](gpu_cpu_binding.md), [Model Weight Authentication](model_weights.md)
 
 ---
 
 ## Teep Status
 
-teep verifies the ACI/1 responses of Venice, Phala Cloud and NanoGPT
-(`internal/provider/aci`). Phala Cloud answers with the canonical report of
-`/v1/aci/attestation`; Venice and NanoGPT answer on a compatibility route
-whose quote binds the signing key and the client nonce, not the §3.2
-statement.
+`teep` verifies ACI/1 responses from Phala Cloud (canonical `/v1/aci/attestation` bound to the §3.2 statement), Venice, and NanoGPT (compatibility route binding only the signing key and client nonce) in `internal/provider/aci`.
 
-For each gap: what teep does, and why it does not do more. The reasons are:
-the protocol defines no way to check it; the check would block most or all
-requests; the check would cost too much on each verification; or teep does
-not implement it yet.
+| Gap | Current `teep` Enforcement | Limitation / Next Step |
+| --- | --- | --- |
+| Gap 1 | **Phala Cloud:** audits a bounded session set (`aci_session_verified`, enforced), pins verified sessions (`aci_session_ids`), and checks receipt session/time bounds. **Venice / NanoGPT:** no session fetching; `nvidia_signature` and `nvidia_nonce_client_bound` allowed to fail for Venice ACI/1 (skipped if absent, failed if invalid). | Protocol defines no client-challenged upstream evidence; session fetching on compatibility routes is not yet implemented. |
+| Gap 2 | **NanoGPT:** sends requests without E2EE by default (the 2026-11-13 NanoGPT manifest records `e2ee.error`: `"expected encrypted string"`). | Cannot fetch NanoGPT receipts (§7.6 ties receipts to NanoGPT's API key); E2EE v2 also allows key substitution ([aci_gateway.md](aci_gateway.md#relay-and-compatibility-route-gaps)). |
+| Gap 3 | **Phala Cloud:** session pinning restricts routing to verified upstreams. **Venice / NanoGPT:** reports measured gateway compose (`gateway_compose_binding`). | No session pinning on compatibility routes; protocol defines no upstream E2EE key. |
+| Gap 4 | Ends authorization at `not_after` (rejects >365 days ahead; hardware-bound on Phala Cloud, self-asserted on compatibility routes). Enforces gateway `app_id` (`aci_key_custody`) and quote-to-compose binding (`gateway_compose_binding`). `sigstore_verification` looks up gateway digests (`verify.go:285-290`). | `checkComponentRepoPolicy` returns before gateway repositories when there is no model compose (always true for ACI/1), so `aci.GatewayImages()` is never compared; does not check ACI/1 `source_provenance` ([aci_gateway.md](aci_gateway.md#verifier-policy-and-enforcement-gaps), [dstack_kms_key_custody.md](dstack_kms_key_custody.md#gap-2-unverified-authorization-policy-and-unauthorized-container-releases)); no protocol rollback order or deny-list channel. |
+| Gap 5 | Checks `aci.GatewayPins` (unpaired compiled-in KMS roots and gateway app IDs; 2026-11-12 pair manually checked against Phala's on-chain contract, 2026-08-25 pair not checked against the contract and still accepted). | Runtime on-chain contract and KMS CVM quote verification not yet implemented ([aci_gateway.md](aci_gateway.md#verifier-policy-and-enforcement-gaps)). |
+| Gap 6 | `cpu_gpu_chain` and `measured_model_weights` fail and are in default `allow_fail`; Phala Cloud receipts are verified but not persisted. | No protocol evidence exists for CPU-GPU binding or model weights; enforcing would block all ACI/1 requests. |
+| Gap 7 | Verifies every HTTP 200 Phala Cloud receipt: holds non-stream responses (up to 10 MiB) until verified; drains streams to EOF (up to 2 min / 16 MiB after client disconnect) and ends the [authorization generation](../transport/README.md) on gateway-caused failures or `ErrReceiptRouteMismatch` (`proxy/receipt.go:259-268`) for a stream; for a held non-stream response, a route mismatch or a missing receipt fails the request and keeps the generation (and a request-hash mismatch also keeps the generation). | No per-chunk stream signature in ACI/1; holding streams until EOF would disable streaming. |
+| Gap 8 | Fetches up to 4 Phala model CVM bundles first, then Chutes bundles within an 8 MiB Chutes cap; reconstructs sessions sharing an `evidence.digest` from one full record and pins only verified sessions. | Protocol sets no size or count bound on session records, so unbounded full fetches carry no upper cost limit. |
 
-- **Gap 1.** For Phala Cloud, teep lists the sessions of the model, fetches
-  and audits a bounded set (`aci_session_verified`, enforced), pins the
-  verified sessions on every request (`aci_session_ids`), and checks that
-  each receipt cites at least one required, verified session that the
-  request pinned, and whose period holds `served_at`. The
-  evidence is still a snapshot that answers the gateway's nonce. *Why not
-  more:* the protocol defines no upstream evidence that answers the
-  client's nonce, and Phala Cloud sends none; requiring it would block
-  every request. For Venice and NanoGPT, teep fetches no sessions: not
-  implemented yet. Venice responses carried no GPU evidence for some
-  models from 2026-11-12; teep allows `nvidia_signature` and
-  `nvidia_nonce_client_bound` to fail for every Venice ACI/1 model. Without
-  a payload they are skipped; with one that does not verify they fail.
-- **Gap 2.** NanoGPT is the reseller case. It makes the gateway request
-  under its own API key, and it did not forward E2EE v2 on 2026-10-30, so
-  teep sends NanoGPT requests without E2EE by default and NanoGPT reads
-  them. *Why not more:* teep cannot fetch the receipts of NanoGPT requests,
-  because §7.6 ties each receipt to the API key that made the request, and
-  that key is NanoGPT's. Refusing NanoGPT's ACI/1 route without E2EE would
-  block all of its requests. E2EE would not keep the answers from NanoGPT
-  either: it could replace teep's public key (residual exposure 10 of the
-  gateway document).
-- **Gap 3.** For Phala Cloud, the session pins limit routing to upstreams
-  that teep verified. For Venice and NanoGPT, teep reports the measured
-  gateway compose through `gateway_compose_binding` and cannot observe the
-  routing configuration. *Why not more:* teep does not pin sessions on the
-  compatibility route, and has not checked whether Venice and NanoGPT serve
-  sessions there. The protocol defines no way to encrypt to an upstream
-  key.
-- **Gap 4.** teep ends an ACI/1 authorization at the keyset `not_after` on
-  every route, and rejects a `not_after` more than 365 days ahead. For
-  Phala Cloud the §3.2 statement binds `not_after`; on the compatibility
-  route of Venice and NanoGPT it is self-asserted (residual exposure 7 of
-  the [gateway document](aci_gateway.md)). teep enforces the gateway app
-  id (`aci_key_custody`) and that the quote measures the compose that the
-  response carries (`gateway_compose_binding`). It checks nothing in that compose: no
-  image, digest, commit or source provenance (residual exposure 6 of the
-  gateway document). It therefore accepts any release that the app's
-  operator deploys, older or newer, published or not. *Why not more:* a
-  compiled list of compose hashes would block every request each time the
-  gateway redeploys, until a teep release or an operator's configuration
-  updated it; checking the images and provenance is not implemented yet. A common order or deny-list: the protocol defines neither. A
-  deny-list source of teep's own: not implemented yet.
-- **Gap 5.** teep pins two lists, the accepted dstack-KMS roots and the
-  accepted gateway app ids (`aci.GatewayPins`), and does not pair a root
-  with an app id. The root and app id of the 2026-11-12 deployment were
-  read once from Phala's KMS contract; those of 2026-08-25, which the
-  contract does not register, are still accepted (residual exposure 2 of
-  the gateway document).
-  *Why not more:* reading the contract at run time is not implemented yet.
-- **Gap 6.** `cpu_gpu_chain` and `measured_model_weights` fail and are
-  allowed by default for ACI/1, and teep verifies Phala Cloud receipts but
-  keeps no record of them. *Why not more:* the protocol defines no evidence
-  for either factor, and no ACI/1 deployment sends any; enforcing the two
-  factors would block every ACI/1 request.
-- **Gap 7.** teep checks the receipt of every HTTP 200 Phala Cloud
-  response. For a stream, teep reads to the end. When the client leaves
-  after the content starts, teep reads the rest for up to 2 minutes and
-  16 MiB, then checks the receipt. A failure that the gateway causes ends
-  the [authorization generation](../transport/README.md) that the request
-  used; a receipt that names another request does not end it (residual
-  exposure 12 of the gateway document). teep holds a non-stream response,
-  up to 10 MiB, until its receipt verifies. *Why not more:* the protocol defines no signature over
-  part of a stream. Holding each stream until its receipt verifies would
-  deliver no chunk before the stream ends, so clients would lose
-  streaming.
-- **Gap 8.** teep fetches up to 4 Phala model CVM bundles first, then
-  Chutes bundles within a bound of 8 MiB on the Chutes records, rebuilds the sessions of a fetched
-  bundle from one full record, and pins only the sessions it verified.
-  *Why not more:* fetching every record would cost about 39 MB on each full
-  verification (10 bundles of 3.9 MB on 2026-10-31), and the protocol sets
-  no limit.
-
-teep's report for an ACI/1 response lists each allowed failure on every
-request. A few allowed factors are skipped instead of failed, for example
-the NVIDIA factors when a response carries no GPU payload.
-When a deployment adds the evidence for a gap, teep can verify it and move
-the matching factors out of the default allow-fail list.
+`teep`'s report records every allowed failure on each request (a few allowed factors are skipped when evidence is absent, such as NVIDIA checks without a GPU payload). As deployments add evidence for these gaps, `teep` can verify them and move the corresponding factors out of default `allow_fail`.

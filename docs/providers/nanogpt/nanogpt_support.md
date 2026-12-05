@@ -8,7 +8,7 @@ ACI/1 attestation. For an ACI/1 model teep verifies the gateway; it has no
 attestation of the machine that runs the model. The shared gateway analysis
 is in [ACI/1 Gateway: Attested Gateway, Unattested Inference Host](../../attestation_gaps/aci_gateway.md),
 and the limits of the ACI/1 specification are in
-[ACI/1 Specification: Gaps That No Deployment Can Close](../../attestation_gaps/aci_specification.md).
+[ACI/1 Specification: Assurance Limits and Deployment Requirements](../../attestation_gaps/aci_specification.md).
 
 ## Configuration
 
