@@ -1,59 +1,83 @@
 # NEAR Image Provenance: Platform Digest Discovery Gap
 
-NEAR's model deployments do not provide a reliable way to find NEAR's signed
-build records for the deployed launcher image. On 2026-11-14 every captured
-NEAR model had this problem, and so did every captured Venice model that runs
-the same launcher. Clients must
-either block requests when those records cannot be found or accept the image
-without verifying that NEAR's approved build process produced it. Accepting an
-unverified image can expose customer data to unapproved container code.
+NEAR and Venice model deployments that run NEAR's launcher image do not provide
+a reliable way for clients to find NEAR's signed build records for that image.
+Clients must either block requests when those records cannot be found or accept
+an unverified launcher image, which can expose customer data to unapproved
+container code.
 
 ## The Problem
 
-A malicious operator or an attacker who controls Docker deployments can choose
-the container code that runs inside a confidential machine. That code can read
-or change the customer data and credentials available to the container. Machine
-authentication and encrypted connections can protect the connection to that
-code without establishing that NEAR's approved GitHub Actions workflow built it.
+NEAR signs and logs a multi-architecture container image index for its launcher
+image, but affected deployments pin a platform-specific child manifest digest
+in their Docker Compose configuration instead of that signed index digest.
+Because neither the transparency log nor the container registry maps a child
+manifest back to its signed parent index, a client must search mutable registry
+tags to find a matching index. Normal publishing or rollback workflows can move
+or overwrite those tags with platform-specific images, and registry outages or
+rate limits can block tag searches, leaving clients unable to verify that
+NEAR's approved build workflow produced the running launcher code.
 
-NEAR publishes signed build records for its launcher image in Sigstore, but
-these deployments identify the launcher using a different Docker
-digest from the one that NEAR signed and logged. A client cannot find the
-signed record by looking up the digest in the deployed Docker Compose file.
-It must first find a Docker image index that contains the deployed image and
-then authenticate that index using NEAR's signed build record.
-
-Docker registry tags provide candidates for that search, but do not guarantee
-that the client can find the required index. Normal image publishing can move
-a tag to another build or copy a tag as a platform-specific image, leaving no
-searchable tag for the signed index. Registry outages and rate limits add
-further failure conditions. The client must then block requests even if the
-launcher was built by NEAR, or continue without authenticating its origin.
-This choice applies to any client verifying a deployment that uses this
-image reference; it is not caused by a particular client's configuration.
+Even when build-record discovery fails, a client that runs all other available
+checks still verifies hardware attestation, encrypted transport, and that the
+confidential machine runs the exact container digest recorded in its measured
+configuration. Those checks do not establish who built that container image, so
+the client must either block requests to a legitimate deployment or allow
+traffic to container code whose origin it cannot verify. This limitation comes
+from how the deployment identifies the image and applies to any independent
+verifier.
 
 ## Impact
 
+Each gap below identifies what is exposed, who can exploit it, how the attack
+works, what limits the attack today, and where current controls fall short.
+
 ### Security: accepting a Docker image without authenticating its build
 
-- **Who:** A malicious operator or an attacker who can replace a deployed Docker image.
-- **What they do:** Run a launcher image without verifiable evidence that NEAR's approved GitHub Actions workflow built it, when the customer accepts images whose signed build records cannot be found.
-- **What they get:** The ability to run container code with access to the customer data and credentials available to that container.
-- **What stops it today:** Blocking requests until the image's signed build record is found and its signature is verified would prevent this case. Machine authentication and encrypted connections do not establish who built the image.
-
-The missing build record leaves the client unable to distinguish a legitimate
-NEAR image from an unapproved image solely from the deployed image digest.
+- **Exposure:** Customer data and credentials accessible to the launcher
+  container can be read or modified by unapproved container code.
+- **Attacker:** A malicious operator or an attacker who can replace a deployed
+  Docker image.
+- **Attack:** Deploy a launcher image without verifiable evidence that NEAR's
+  approved GitHub Actions workflow built it, targeting clients that allow
+  requests when signed build records cannot be found.
+- **Current controls:** Hardware attestation and encrypted transport verify the
+  confidential machine and its measured container digest; clients that enforce
+  build-record verification block requests when no verified record is found.
+- **Control gap:**
+  - Machine authentication, encrypted connections, and measured image digests
+    do not establish who built the container image.
+  - Because the deployed digest has no direct signed record, clients cannot
+    distinguish a legitimate NEAR launcher image from an unapproved image from
+    the deployed digest alone.
+  - Clients that relax build-record checks to keep service running accept
+    unverified container code.
 
 ### Availability: preventing clients from finding NEAR's signed build record
 
-- **Who:** An attacker who can disrupt Docker registry access or control its tags.
-- **What they do:** Prevent a client from finding the signed image index that contains an otherwise legitimate deployed launcher image.
-- **What they get:** The ability to block requests from clients that require authentication of the Docker image's build.
-- **What stops it today:** Previously acquired and verified index and build records can avoid repeated discovery, but cannot supply records that a client has never obtained.
+- **Exposure:** Clients that enforce build-record verification cannot
+  authenticate legitimate launcher deployments and block inference requests.
+- **Attacker:** An attacker who can disrupt container registry access or modify
+  registry tags.
+- **Attack:** Block registry tag queries, exhaust rate limits, or overwrite
+  tags so clients cannot locate the signed image index that contains the
+  deployed launcher manifest.
+- **Current controls:** Clients that have already discovered and verified the
+  parent index and its signed build record can reuse that cached result without
+  repeating registry tag discovery.
+- **Control gap:** Cached results cannot supply records that a client has never
+  obtained, and no authenticated in-band or direct lookup path links the
+  deployed manifest digest to its signed parent index.
 
-Ordinary publishing changes, registry outages and rate limits can cause the
-same interruption without an attacker, even while NEAR's signed build record
-remains available in Sigstore.
+### Operational Impact
+
+- Routine image publishing, rollbacks that overwrite tags with
+  platform-specific manifests, registry outages, and registry rate limits can
+  break tag-based index discovery without an attacker, even while NEAR's signed
+  build record remains available in Sigstore.
+- Clients that require verified build provenance face unexpected service
+  interruptions during these events, pressuring operators to relax provenance
+  enforcement.
 
 ---
 
@@ -122,26 +146,14 @@ digest directly when that digest is a record's subject.
 ### Which digest the deployment names
 
 The deployment's attested Docker Compose file supplies the digest that a
-client must authenticate. The retained GLM captures of 2026-09-09 pin the
-signed index:
+client must authenticate. The affected deployments captured on 2026-11-14 pin
+the `linux/amd64` child manifest of the launcher build rather than the signed
+OCI image index:
 
 ```yaml
 compose-manager-launcher:
-  image: nearaidev/compose-manager-launcher@sha256:91fdff3cfa3543d72656b2368c7d8a0a83d95a0f1087378c897aa1537acdba56
+  image: nearaidev/compose-manager-launcher@sha256:079a14b41deb11e0e27f9b69648e8b3d89bd6fb9ccf6071643b8f447fa415085
 ```
-
-This excerpt is from the NearDirect capture of `z-ai/glm-5.3-flash` on
-2026-09-09; the NearCloud capture of the same day pinned the same digest. A pin
-in this form can be searched in Rekor directly, because the pinned digest is
-the subject digest of NEAR's records.
-[`TestNearIndexPinnedComposePassesEnforcedSigstore`](../../internal/attestation/sigstore_index_pin_test.go)
-checks that a compose with this pin passes the Rekor lookup, so
-`sigstore_verification` passes with the factor enforced; the Rekor answer is
-built in the test.
-
-The deployments captured on 2026-11-14 (and the DeepSeek deployments first
-observed on 2026-11-11) pin a different digest of the same build: the
-`linux/amd64` child manifest of that index.
 
 ```text
 nearaidev/compose-manager-launcher@sha256:91fdff3c…   OCI image index; NEAR's CI signs and logs this digest
@@ -149,18 +161,19 @@ nearaidev/compose-manager-launcher@sha256:91fdff3c…   OCI image index; NEAR's 
 └── sha256:c3e4bbb1…   unknown/unknown build-attestation manifest
 ```
 
-The affected compose pins
+While the compose pins
 `nearaidev/compose-manager-launcher@sha256:079a14b41deb11e0e27f9b69648e8b3d89bd6fb9ccf6071643b8f447fa415085`,
-while NEAR's workflow logged
+NEAR's workflow logged
 `sha256:91fdff3cfa3543d72656b2368c7d8a0a83d95a0f1087378c897aa1537acdba56`.
 The [provider reference](../providers/near/near_attestation.md#supply-chain-image-index-and-platform-manifest)
 lists both complete digests and commands for inspecting them. This is the
 whole gap: the compose names the manifest, NEAR's records name the index that
-lists it, and nothing connects the two. Searching Rekor for the pinned
-manifest digest returns no records (checked on 2026-11-12); searching for the
-index digest returns NEAR's records. A client that finds a containing index
-must then check the index hash and exact manifest membership before NEAR's
-signed record for that index applies to the pinned manifest.
+lists it, and nothing connects the two. Pinning the index digest allows a
+direct Rekor search because that digest is the record subject; searching Rekor
+for the pinned manifest digest returns no records (checked on 2026-11-12). A
+client that finds a containing index must then check the index hash and exact
+manifest membership before NEAR's signed record for that index applies to the
+pinned manifest.
 
 ### Why discovery depends on tags
 
@@ -180,46 +193,25 @@ workflows move them.
 
 ### Scope and evidence
 
-The lookup failure starts in the compose's launcher image reference. This
-report does not describe a change in the attestation response schema or the
-Rekor record format. The first reported affected models were:
-
-- `deepseek-ai/DeepSeek-V4.1-Flash-1017`
-- `deepseek-ai/DeepSeek-V4.1-Flash-1017-abliterated`
-
-On 2026-11-14 all 12 NearCloud and all 12 NearDirect model composes,
-including `z-ai/glm-5.3-flash`, pinned the same launcher manifest
-`compose-manager-launcher@sha256:079a14b4…`. Rekor returned no entries for
-that digest (teep's report shows this as "HTTP 404").
+The lookup failure starts in the compose's launcher image reference, not in the
+attestation response schema or the Rekor record format.
 
 | Evidence | Launcher digest named by compose | Rekor lookup for the pinned digest |
 | --- | --- | --- |
-| `z-ai/glm-5.3-flash`, NearDirect and NearCloud captures of 2026-09-09 | Index `91fdff3c…` | Direct lookup finds Rekor entries; `sigstore_verification`, which checks that an entry exists, passes with enforcement enabled. |
-| Both DeepSeek models, NearDirect investigation of 2026-11-11 | Platform manifest `079a14b4…` | No records; first find the containing signed index `91fdff3c…`. |
-| NearCloud model evidence reported with PR #191 for the affected DeepSeek deployment | Platform manifest `079a14b4…` | Same mismatch in model-tier evidence; this does not establish a changed gateway image format. |
-
-The [model investigation](https://github.com/13rac1/teep/issues/189#issuecomment-6807723408)
-and [PR #191](https://github.com/13rac1/teep/pull/191) record the DeepSeek
-observations. The GLM captures of 2026-09-09 established the earlier index
-pin; `TestNearIndexPinnedComposePassesEnforcedSigstore` checks the lookup of that pin with the factor
-enforced. The NearDirect and NearCloud captures of `qwen/qwen3.8-27b` on
-2026-11-13, and the Venice dstack capture of the same day, pin the platform
-manifest `079a14b4…`: `sigstore_verification` fails for them and is allowed
-by default. This comparison establishes lookup behavior for the two
-image-reference forms.
+| All 12 NearCloud and all 12 NearDirect model composes (2026-11-14) | Platform manifest `079a14b4…` | No records; a verifier must first find the containing signed index `91fdff3c…`. |
+| NearDirect and NearCloud `qwen/qwen3.8-27b` captures (2026-11-13) | Platform manifest `079a14b4…` | No records; NearCloud mismatch is in model-tier evidence, not the gateway image format. |
+| Venice dstack captures (2026-11-13 and 2026-11-14) | Platform manifest `079a14b4…` | No records; same launcher manifest mismatch. |
 
 These observations describe the backends that answered on the dates given,
-not every backend in the NEAR or Venice fleets. The GLM captures of
-2026-09-09 establish the prior index pin; the GLM captures of 2026-11-14 pin
-the platform manifest.
+not every backend in the NEAR or Venice fleets.
 
 ### Finding the containing index through registry tags
 
 The [NEAR provider reference](../providers/near/near_attestation.md#supply-chain-image-index-and-platform-manifest)
 records the affected digests: the compose pins launcher manifest `079a14b4…`,
 while the build provenance names containing index `91fdff3c…`. Searching
-Rekor for the pinned digest returns no entries; the previous index pin
-permitted a direct lookup of the measured digest.
+Rekor for the pinned digest returns no entries; pinning the index digest
+instead permits a direct lookup of the measured digest.
 
 The registry's tags are the only public candidates for a containing index.
 On 2026-11-12, the [Docker Hub tag listing](https://hub.docker.com/v2/repositories/nearaidev/compose-manager-launcher/tags?page_size=100)
@@ -300,7 +292,7 @@ signature check.
 ### Publish signed records for the digest in Docker Compose
 
 NEAR can sign the platform manifest that its composes pin, or pin the
-signed index in the measured compose again. Venice can pin the signed index
+signed index in the measured compose. Venice can pin the signed index
 in its dstack composes. Either choice removes reverse discovery.
 Alternatively, publish a stable parent-index hint with the deployment evidence
 and retain the index by digest. The hint need not be trusted if the client
@@ -313,11 +305,12 @@ A rollback that copies with `--all`, as the promotion workflow does, keeps
 
 ### Bound discovery and preserve enforcement
 
-Bound pagination, candidate counts, response sizes and verification time.
-Coalesce concurrent retrievals and reuse verified evidence under the applicable
-policy. A cache cannot recover evidence that was never acquired. Missing
-evidence or an exhausted search must fail an enforced check; it must not
-be converted into successful publisher verification.
+A verifier that implements tag-based index discovery should bound pagination,
+candidate counts, response sizes, and verification time. It should coalesce
+concurrent retrievals and reuse verified evidence under the applicable policy.
+A cache cannot recover evidence that was never acquired. Missing evidence or an
+exhausted search must fail an enforced check; the verifier must not convert it
+into successful publisher verification.
 
 Missing discovery evidence must remain visible as a failed check until it is
 resolved. Making NEAR's signed image records discoverable does not close the
@@ -327,24 +320,38 @@ separate [dstack boot-measurement gap](dstack_integrity.md).
 
 ## References
 
-- **Scope evidence:** [DeepSeek model investigation](https://github.com/13rac1/teep/issues/189#issuecomment-6807723408) and [PR #191](https://github.com/13rac1/teep/pull/191).
 - **Provider behavior:** [NEAR provider reference](../providers/near/near_attestation.md#supply-chain-image-index-and-platform-manifest), [Docker Hub tags](https://hub.docker.com/v2/repositories/nearaidev/compose-manager-launcher/tags?page_size=100), [build workflow](https://github.com/nearai/compose-manager/blob/bf97be3eb430e78898622c765a37e22fd40b2d22/.github/workflows/build.yml), [promotion workflow](https://github.com/nearai/compose-manager/blob/bf97be3eb430e78898622c765a37e22fd40b2d22/.github/workflows/promote.yml), [rollback workflow](https://github.com/nearai/compose-manager/blob/bf97be3eb430e78898622c765a37e22fd40b2d22/.github/workflows/rollback.yml).
 - **Formats and tools:** [OCI distribution definitions](https://github.com/opencontainers/distribution-spec/blob/97274622c11112caa21efb8c52acca3c6b8fa7f1/spec.md#definitions), [Skopeo copy options](https://github.com/containers/skopeo/blob/8360e9e41548eee4bd1e41d231955ba85529e303/docs/skopeo-copy.1.md#options).
-- **Client implementation:** [NEAR policy](../../internal/provider/neardirect/policy.go), [Rekor client](../../internal/attestation/rekor.go), [factor evaluation](../../internal/attestation/report.go), [verify retrieval](../../internal/verify/attest.go), [proxy retrieval](../../internal/proxy/proxy.go).
-- **Tests:** [index pin lookup](../../internal/attestation/sigstore_index_pin_test.go), [current NEAR fixtures](../../internal/integration/testdata/current/) and [capture replay tests](../../internal/verify/near_capture_test.go).
 - **Related gap:** [Dstack integrity](dstack_integrity.md).
 
 ---
 
 ## Teep Status
 
-The platform-manifest lookup failure is reported for every NEAR model
-observed on 2026-11-14 (see [Scope and evidence](#scope-and-evidence)): all
-24 NEAR reports showed `sigstore_verification` failed, allowed, for
-`sha256:079a14b4…`. The 5 Venice dstack reports pin the same digest, and all 5
-failed the factor the same way. Teep reports `sigstore_verification`
-failures as allowed for both NEAR providers and for Venice. The parent-index
-resolver described above is not implemented.
+- **Current policy and resolver status:** Teep reports `sigstore_verification`
+  failures as allowed by default for both NEAR providers and for Venice. Teep
+  does not implement the parent-index resolver described above. Implementation
+  and test files: [NEAR policy](../../internal/provider/neardirect/policy.go),
+  [Rekor client](../../internal/attestation/rekor.go),
+  [factor evaluation](../../internal/attestation/report.go),
+  [verify retrieval](../../internal/verify/attest.go),
+  [proxy retrieval](../../internal/proxy/proxy.go),
+  [index pin lookup](../../internal/attestation/sigstore_index_pin_test.go),
+  [current NEAR fixtures](../../internal/integration/testdata/current/), and
+  [capture replay tests](../../internal/verify/near_capture_test.go).
+- **Observed results (`2026-11-13`, `2026-11-14`):** All 24 NEAR reports
+  observed on 2026-11-14 (12 NearCloud and 12 NearDirect) and all 5 Venice
+  dstack reports pin `sha256:079a14b4…` and report `sigstore_verification`
+  failed, allowed (see [Scope and evidence](#scope-and-evidence)). The
+  checked-in 2026-11-13 `qwen/qwen3.8-27b` and Venice dstack captures fail
+  `sigstore_verification` the same way.
+- **Report display:** Teep's report displays the empty Rekor lookup as
+  `"HTTP 404"`.
+- **Signed-index test coverage:**
+  [`TestNearIndexPinnedComposePassesEnforcedSigstore`](../../internal/attestation/sigstore_index_pin_test.go)
+  checks that a compose pinning the signed index (`91fdff3c…`) passes the Rekor
+  lookup and passes `sigstore_verification` with the factor enforced (using a
+  test-built Rekor response).
 
 ### Temporary teep policy
 
