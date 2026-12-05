@@ -6,15 +6,19 @@ Verifying a dstack inference machine's hardware quote and container configuratio
 
 In dstack deployments, inference machines do not generate their own independent signing or encryption keys. Instead, every replica of an application requests deterministic keys from an external key management service (KMS), which verifies the machine's hardware quote and asks an external authorization backend whether that software release is allowed. Some deployments (such as NEAR's TLS sidecar) also back up a shared TLS private key to external object storage (S3) with unauthenticated encryption under a KMS-derived key, placing TLS keys under the same shared custody boundary.
 
-| Gap | Risk | Remediation |
-| --- | --- | --- |
-| Unverified KMS identity and configuration | KMS could run outside confidential hardware or in permissive development mode | Publish the KMS bootstrap attestation and pin its certificate authority (Baseline 2), plus attest the serving KMS separately; remove E2EE from KMS (Path A) |
-| Unverified key-release policy | Authorization backend can approve a modified container release or key transfer to an unauthorized KMS replica | Remove E2EE from KMS (Path A); for keys remaining on KMS, back authorization with public on-chain contracts and timelocked or locked upgrades (Path B) |
-| Shared keys across replicas and models | Any unlisted or compromised replica — or any other model sharing the same application identity — can derive identical static keys for the model; no forward secrecy | Move E2EE decryption to ephemeral per-instance keys bound directly to each machine's hardware quote (Path A), keep TLS keys ephemeral in RAM (Baseline 1), and isolate one model per CVM with its own application identity for any keys remaining on KMS (Path B) |
+Deterministic shared keys and backed-up TLS certificates simplify horizontal scaling, key persistence across restarts, and certificate rate-limit management. However, because inference attestation reports do not attest the KMS itself, expose its authorization policy, or isolate keys per replica and per model, an unverified KMS, a permissive release policy, or any other machine under the same application identity can derive identical decryption and signing keys across every replica and co-located model. Other key-management designs meet the same scaling and availability goals without sharing static secrets across an entire fleet or hiding key-release governance from clients.
 
 When a client runs every check available today against the inference machines, the user keeps proof that the inspected machines ran expected software on real confidential hardware, but cannot verify that only those inspected machines hold the decryption, signing, or backed-up TLS keys.
 
 ## Impact
+
+The table below summarizes the gaps in this report and links each one to its impact breakdown and remediation:
+
+| Gap | Risk | Remediation |
+| --- | --- | --- |
+| [Gap 1: Unverified KMS identity & config](#gap-1-unverified-key-management-service-identity-and-configuration) | KMS runs outside confidential hardware or in dev mode | Attest KMS & pin root ([Baseline 2](#baseline-2-publish-dstack-kms-getmeta-evidence-and-pin-the-kms-root)); drop KMS E2EE ([Path A](#path-a-ephemeral-per-instance-e2ee-keys-remove-dstack-kms-from-e2ee)) |
+| [Gap 2: Unverified key-release policy](#gap-2-unverified-authorization-policy-and-unauthorized-container-releases) | Authorization backend approves modified containers or rogue KMS replicas | Drop KMS E2EE ([Path A](#path-a-ephemeral-per-instance-e2ee-keys-remove-dstack-kms-from-e2ee)); on-chain timelocked policy ([Path B](#path-b-keep-shared-kms-e2ee-keys-constrain-dstack-kms-in-the-tcb)) |
+| [Gap 3: Shared keys across replicas & models](#gap-3-shared-keys-across-replicas-and-models-hide-unlisted-key-holders) | Unlisted replica or co-located model derives identical static keys | Ephemeral E2EE ([Path A](#path-a-ephemeral-per-instance-e2ee-keys-remove-dstack-kms-from-e2ee)) & TLS ([Baseline 1](#baseline-1-keep-tls-private-keys-ephemeral-in-cvm-ram-remove-s3-backup)); isolate models ([Path B](#path-b-keep-shared-kms-e2ee-keys-constrain-dstack-kms-in-the-tcb)) |
 
 Each gap below identifies what is exposed, who can exploit it, how the attack works, what limits the attack today, and where current controls fall short.
 
@@ -42,7 +46,7 @@ Each gap below identifies what is exposed, who can exploit it, how the attack wo
 - **Current controls:** None.
 - **Control gap:** Any unlisted replica that passes the authorization policy receives the same static, deterministic application key across restarts and replicas, and no client-visible inventory proves that listed machines are the only holders. Furthermore, because the local guest agent derives per-model keys by mixing only the caller-supplied path into the application key, deploying multiple models under one shared application identity allows any model's machine to derive every other model's E2EE, OHTTP, and signing keys. Compromising one replica of any model under that shared identity, the key management service, or its authorization backend compromises key secrecy for every replica and every model sharing that identity until the application's key version or identity rotates, and decrypts all previously recorded E2EE requests (plus responses under E2EE v4 and model-terminated OHTTP; v1–v3 responses are encrypted to the client's key).
 
-- **Secondary security exposure (unauthenticated S3 TLS backup and rollback):** Where a deployment backs up TLS private keys to S3 with unauthenticated encryption and unpacks the archive without checking `tar`'s exit status, the archive has no integrity check at all: any party with write access to the bucket can tamper with the encrypted archive before an instance unpacks it (leaving a corrupt unpack logged as success), or restore an older genuine archive to roll back a retired key (which authenticated encryption alone would not stop), even without KMS access.
+**Secondary security exposure (unauthenticated S3 TLS backup and rollback):** Where a deployment backs up TLS private keys to S3 with unauthenticated encryption and unpacks the archive without checking whether archive extraction succeeded, the archive has no integrity check at all: any party with write access to the bucket can tamper with the encrypted archive before an instance unpacks it (leaving a corrupt unpack logged as success), or restore an older genuine archive to roll back a retired key (which authenticated encryption alone would not stop), even without KMS access.
 
 ### Operational Impact
 
@@ -268,7 +272,7 @@ Citations in this report pin `Dstack-TEE/dstack@f76d3436`, `nearai/cloud-api@ce1
 - **Security advisories and checked-in captures:**
   - [NEAR AI Security Incident Report: SGLang Vulnerability](https://near.ai/blog/security-incident-report-sglang-vulnerability) (published 9 November 2026; updated 25 November 2026; fetched 2026-12-05)
   - Checked-in NEAR captures: `neardirect_z-ai_glm-5.3-flash_20260909_201111` and `nearcloud_z-ai_glm-5.3-flash_20260910_153519` at [`5573a79c`](https://github.com/13rac1/teep/commit/5573a79c), `current/neardirect_near` and `current/nearcloud_gateway` at [`9200d3d8`](https://github.com/13rac1/teep/commit/9200d3d8) (2026-11-13), and [`internal/attestation/testdata/near_compose_manager.json`](../../internal/attestation/testdata/near_compose_manager.json) (2026-11-21)
-- **Related teep documents:**
+- **Related documents:**
   - [NEAR Cloud Gateway Integrity: Direct Retirement, Gateway Plaintext, and Partial Backend Admission](near_gateway_integrity.md)
   - [Dstack Integrity Chain: In-Band Discovery Gap](dstack_integrity.md)
   - [NEAR Compose-Manager: Unverified In-CVM Builds and Runtime Deployment Gaps](near_compose_manager.md)
