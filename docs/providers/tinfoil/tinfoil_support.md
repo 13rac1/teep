@@ -171,21 +171,46 @@ the HTTP-body layer by design.
 
 ### Models the probe does not cover
 
-`teep verify` tests E2EE with one streaming chat completion, the probe. Ten
-models in Tinfoil's model list of 2026-11-14 serve no `/v1/chat/completions`:
-`nomic-embed-text`, `pii-filter`, `doc-upload`, `whisper-large-v3-turbo`,
-`qwen3-tts`, `voxtral-tts`, `voxtral-mini-4b-realtime`, and
-`decision-large`, `-medium` and `-small`. On 2026-11-14, the six of them that
-got the probe answered it with HTTP 404. `teep verify` sends these ten models
-no probe and logs a warning. `e2ee_usable` stays enforced with the status
-Skip and the detail "not probed: the model serves <endpoint>; the verify
-probe sends a chat completion", and does not block. A model that is not in
-the table gets the probe, so a new model without chat completions fails
+`teep verify` tests E2EE with one streaming chat completion, the probe. Tinfoil's
+model list (`inference.tinfoil.sh/v1/models`) already states each model's `type`
+and `endpoints`, so this is a `teep` verifier limitation rather than a Tinfoil
+attestation gap: `teep verify` does not yet read `endpoints` to select a
+model-appropriate probe.
+
+Ten models in Tinfoil's model list of 2026-11-14 serve no
+`/v1/chat/completions`:
+
+| Model | `type` | `endpoints` |
+| --- | --- | --- |
+| `nomic-embed-text` | embedding | `/v1/embeddings` |
+| `pii-filter` | safety | `/redact` |
+| `doc-upload` | document | `/v1/convert/file` |
+| `whisper-large-v3-turbo` | audio | `/v1/audio/transcriptions` |
+| `qwen3-tts` | tts | `/v1/audio/speech` |
+| `voxtral-tts` | tts | `/v1/audio/speech` |
+| `voxtral-mini-4b-realtime` | audio | `/v1/realtime` |
+| `decision-large` | decision | `/v1/decisions` |
+| `decision-medium` | decision | `/v1/decisions` |
+| `decision-small` | decision | `/v1/decisions` |
+
+(`voxtral-small-24b` serves both audio transcription and `/v1/chat/completions`,
+so it gets the chat probe.)
+
+On 2026-11-14, the six of these ten models that received the chat probe
+(`nomic-embed-text`, `pii-filter`, `qwen3-tts`, `voxtral-mini-4b-realtime`,
+`voxtral-tts`, and `whisper-large-v3-turbo`) answered with HTTP 404. `teep
+verify` sends these ten models no probe and logs a warning. `e2ee_usable` stays
+enforced with status `Skip` and detail `"not probed: the model serves <endpoint>;
+the verify probe sends a chat completion"`, and does not block. A model that is
+not in the table gets the probe, so a new model without chat completions fails
 `e2ee_usable` and is reported. The table is `unprobedKinds` in
 [`internal/provider/tinfoil/kinds.go`](../../../internal/provider/tinfoil/kinds.go),
-copied from the `endpoints` field of Tinfoil's model list of 2026-11-14. The
-gap is recorded in
-[Tinfoil Model Endpoints: Verify Probe Covers Chat Only](../../attestation_gaps/tinfoil_model_endpoints.md).
+copied from the `endpoints` field of Tinfoil's model list of 2026-11-14. In
+`teep serve`, EHBP still encrypts the request body to the attested key for
+supported endpoints (`nomic-embed-text`, `qwen3-tts`, `voxtral-tts`) and refuses
+unsupported endpoints. To close this verifier limitation, `teep verify` should
+read `endpoints` from Tinfoil's model list and probe each model on an endpoint
+it serves.
 
 ### Endpoint Routing and Request-Shape Mechanics
 
