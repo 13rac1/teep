@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/tls"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"net/http/httptrace"
@@ -72,5 +73,40 @@ func TestInferenceAttemptsBound(t *testing.T) {
 	_, err := RunInferenceAttempts(context.Background(), func(context.Context) (int, bool, error) { count++; return count, true, failure })
 	if count != 2 || !errors.Is(err, failure) {
 		t.Fatalf("attempts=%d err=%v", count, err)
+	}
+}
+
+func TestTransportReason(t *testing.T) {
+	certificate := &tls.CertificateVerificationError{Err: errors.New("certificate rejected")}
+	logList := func(err error) error {
+		return &ctVerificationError{err: fmt.Errorf("load CT log list: %w", &url.Error{Op: "Get", URL: "https://www.gstatic.com/ct/log_list/v3/all_logs_list.json", Err: err})}
+	}
+	proxyconnect := func(err error) error { return &net.OpError{Op: "proxyconnect", Net: "tcp", Err: err} }
+	for _, tc := range []struct {
+		name string
+		err  error
+		want string
+	}{
+		{"ct_log_list_timeout", logList(context.DeadlineExceeded), "certificate transparency check failed"},
+		{"ct_log_list_refused", logList(&net.OpError{Op: "dial", Err: syscall.ECONNREFUSED}), "certificate transparency check failed"},
+		{"ct_log_list_dns", logList(&net.DNSError{Err: "no such host", Name: "www.gstatic.com"}), "certificate transparency check failed"},
+		{"ct_log_list_http", logList(errors.New("HTTP 503")), "certificate transparency check failed"},
+		{"proxy_refused", proxyconnect(syscall.ECONNREFUSED), "proxy connection failed"},
+		{"proxy_untrusted", proxyconnect(certificate), "proxy connection failed"},
+		{"pinned_proxy_untrusted", &proxyHandshakeError{cause: certificate}, "proxy connection failed"},
+		{"origin_untrusted", certificate, "TLS certificate not trusted"},
+		{"origin_spki", ErrSPKIMismatch, "TLS certificate not trusted"},
+		{"canceled", context.Canceled, "request canceled"},
+		{"timeout", context.DeadlineExceeded, "timeout"},
+		{"refused", &net.OpError{Op: "dial", Err: syscall.ECONNREFUSED}, "connection refused"},
+		{"dns", &net.DNSError{Err: "no such host", Name: "api.example.com"}, "DNS lookup failed"},
+		{"other", io.EOF, "connection failed"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			err := &url.Error{Op: "Get", URL: "https://api.example.com/v1/attest", Err: tc.err}
+			if got := TransportReason(err); got != tc.want {
+				t.Fatalf("TransportReason = %q, want %q", got, tc.want)
+			}
+		})
 	}
 }

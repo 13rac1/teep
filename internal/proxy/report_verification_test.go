@@ -1000,6 +1000,7 @@ func TestReportLoadErrorNamesCause(t *testing.T) {
 		"provider body":         {errors.New("attestation endpoint returned HTTP 500: SECRET provider text"), "attestation fetch failed: see server logs"},
 		"untrusted certificate": {&url.Error{Op: "Get", URL: "https://enclave.example/attest", Err: tlsct.ErrSPKIMismatch}, "attestation fetch failed: TLS certificate not trusted (https://enclave.example/attest)"},
 		"no host":               {&url.Error{Op: "Get", URL: "SECRET provider text", Err: syscall.ECONNREFUSED}, "attestation fetch failed: see server logs"},
+		"proxy":                 {&url.Error{Op: "Get", URL: "https://enclave.example/attest", Err: &net.OpError{Op: "proxyconnect", Net: "tcp", Err: syscall.ECONNREFUSED}}, "attestation fetch failed: proxy connection failed (https://enclave.example/attest)"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			s, prov := newReportTestServer(t, errReportAttester{tc.err})

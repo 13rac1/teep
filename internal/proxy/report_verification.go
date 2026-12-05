@@ -6,12 +6,10 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"net"
 	"net/http"
 	"net/url"
 	"strconv"
 	"sync/atomic"
-	"syscall"
 
 	"github.com/13rac1/teep/internal/attestation"
 	"github.com/13rac1/teep/internal/provider"
@@ -395,8 +393,9 @@ func writeReportLoadError(ctx context.Context, w http.ResponseWriter, prov *prov
 // text of an error can hold provider response bodies, a redirect target or a
 // panic message. A transport error (*url.Error) gives a short reason and the
 // scheme, host and path of its parsed URL, without the query, which carries
-// the client nonce. Every other error gives a fixed text; the server log
-// holds the full error.
+// the client nonce. ue.URL is the URL teep requested, not a redirect target,
+// because every attestation client rejects redirects (tlsct.RejectRedirect).
+// Every other error gives a fixed text; the server log holds the full error.
 func attestationErrorText(err error) string {
 	const fixed = "see server logs"
 	ue, ok := errors.AsType[*url.Error](err)
@@ -407,21 +406,5 @@ func attestationErrorText(err error) string {
 	if perr != nil || u.Host == "" {
 		return fixed
 	}
-	return transportReason(ue) + " (" + u.Scheme + "://" + u.Host + u.EscapedPath() + ")"
-}
-
-// transportReason names the class of a transport error.
-func transportReason(ue *url.Error) string {
-	var dnsErr *net.DNSError
-	switch {
-	case ue.Timeout():
-		return "timeout"
-	case errors.Is(ue, syscall.ECONNREFUSED):
-		return "connection refused"
-	case errors.As(ue, &dnsErr):
-		return "DNS lookup failed"
-	case tlsct.IsTrustFailure(ue):
-		return "TLS certificate not trusted"
-	}
-	return "connection failed"
+	return tlsct.TransportReason(ue) + " (" + u.Scheme + "://" + u.Host + u.EscapedPath() + ")"
 }
