@@ -16,7 +16,7 @@ New reports should follow [TEMPLATE.md](TEMPLATE.md).
 - [NEAR Cloud Gateway Integrity: Direct Retirement, Gateway Plaintext, and Partial Backend Admission](near_gateway_integrity.md)
 - [NEAR Image Provenance: Platform Digest Discovery Gap](near_image_provenance.md)
 - [NEAR Model Endpoints: No Endpoint in the Model List](near_model_endpoints.md)
-- [NEAR Compose-Manager Deployments Run Code That No Digest Names](near_compose_manager.md)
+- [NEAR Compose-Manager: Unverified In-CVM Builds and Runtime Deployment Gaps](near_compose_manager.md)
 - [Hardware Attestation Binding Issues and Mitigations](gpu_cpu_binding.md)
 - [Model Weight Authentication: Runtime Weights Not Covered by TEE Measurements](model_weights.md)
 - [Sek8s Integrity Chain — Chutes Provider](sek8s_integrity.md)

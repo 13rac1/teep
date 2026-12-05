@@ -201,7 +201,7 @@ Citations in this report pin `nearai/cloud-api@ce159d28`, `nearai/inference-prox
 - **Related teep documents and issues:**
   - [Dstack KMS Key Custody: Unverified Key-Release Authority and Shared Secrets](dstack_kms_key_custody.md)
   - [Dstack Integrity Chain: In-Band Discovery Gap](dstack_integrity.md)
-  - [NEAR Compose-Manager Deployments Run Code That No Digest Names](near_compose_manager.md)
+  - [NEAR Compose-Manager: Unverified In-CVM Builds and Runtime Deployment Gaps](near_compose_manager.md)
   - [ACI/1 Gateway: Attested Gateway, Unattested Inference Host](aci_gateway.md)
   - [ACI/1 Specification: Assurance Limits and Deployment Requirements](aci_specification.md)
   - [NEAR Routing and Attestation](../providers/near/near_attestation.md)
