@@ -10,7 +10,6 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"github.com/13rac1/teep/internal/e2ee"
 	"github.com/13rac1/teep/internal/jsonstrict"
 	"github.com/13rac1/teep/internal/tlsct/testtls"
 )
@@ -78,11 +77,7 @@ func TestNearCloudTLSOnlyStaleKeyInvalidation(t *testing.T) {
 func TestNearCloudE2EEStaleKeyUsesPublishedReplacement(t *testing.T) {
 	testtls.RunWithFallbackRoot(t, func(t *testing.T, authority *testtls.Authority) {
 		t.Helper()
-		model, err := e2ee.NewNearCloudSession()
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer model.Zero()
+		model := newNearTestModel(t)
 		var calls atomic.Int32
 		var publish func()
 		ready := make(chan struct{})
@@ -103,7 +98,7 @@ func TestNearCloudE2EEStaleKeyUsesPublishedReplacement(t *testing.T) {
 				w.WriteHeader(http.StatusInternalServerError)
 				return
 			}
-			if subtle.ConstantTimeCompare([]byte(r.Header.Get("X-Model-Pub-Key")), []byte(model.ClientEd25519PubHex())) != 1 {
+			if subtle.ConstantTimeCompare([]byte(r.Header.Get("X-Model-Pub-Key")), []byte(model.pubHex)) != 1 {
 				t.Error("retry did not use replacement routing key")
 			}
 			if subtle.ConstantTimeCompare([]byte(r.Header.Get("X-Client-Pub-Key")), []byte(firstClientKey.Load().(string))) == 1 {
@@ -123,7 +118,7 @@ func TestNearCloudE2EEStaleKeyUsesPublishedReplacement(t *testing.T) {
 				t.Error("invalid encrypted retry request")
 				return
 			}
-			plain, err := model.Decrypt(request.Messages[0].Content)
+			plain, err := model.openRequestField(r, request.Messages[0].Content, "messages[].content")
 			if err != nil || string(plain) != "test" {
 				t.Error("retry was not encrypted to replacement backend")
 			}
@@ -132,7 +127,7 @@ func TestNearCloudE2EEStaleKeyUsesPublishedReplacement(t *testing.T) {
 		server, input, first := nearCompletionAuthorization(t, "nearcloud", upstream.URL, fp)
 		var replacement atomic.Pointer[authorization]
 		publish = func() {
-			candidate, err := newAuthorization(first.key, first.report, model.ClientEd25519PubHex(), true, false, testKeyPolicy(first.key.ProviderName()))
+			candidate, err := newAuthorization(first.key, first.report, model.pubHex, true, false, testKeyPolicy(first.key.ProviderName()))
 			if err != nil {
 				t.Error(err)
 				return

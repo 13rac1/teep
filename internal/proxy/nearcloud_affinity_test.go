@@ -10,7 +10,6 @@ import (
 	"testing"
 
 	"github.com/13rac1/teep/internal/attestation"
-	"github.com/13rac1/teep/internal/e2ee"
 	"github.com/13rac1/teep/internal/jsonstrict"
 	"github.com/13rac1/teep/internal/tlsct/testtls"
 )
@@ -28,21 +27,12 @@ func TestAuthorizedNearCloudIgnoredAffinity(t *testing.T) {
 
 func testCloudAffinity(t *testing.T, authority *testtls.Authority, mode string, encrypted bool) {
 	t.Helper()
-	a, err := e2ee.NewNearCloudSession()
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer a.Zero()
-	b, err := e2ee.NewNearCloudSession()
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer b.Zero()
+	a, b := newNearTestModel(t), newNearTestModel(t)
 	f := &cloudAffinityFixture{t: t, mode: mode, encrypted: encrypted, a: a, b: b, ready: make(chan struct{})}
 	upstream, fp := newTLSBindingTestServerWithHandler(t, authority, http.HandlerFunc(f.serve))
 	server, input, initial := nearCompletionAuthorization(t, "nearcloud", upstream.URL, fp)
 	input.provider.E2EE = encrypted
-	candidate, err := newAuthorization(initial.key, initial.report, a.ClientEd25519PubHex(), encrypted, false, testKeyPolicy(initial.key.ProviderName()))
+	candidate, err := newAuthorization(initial.key, initial.report, a.pubHex, encrypted, false, testKeyPolicy(initial.key.ProviderName()))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -95,7 +85,7 @@ type cloudAffinityFixture struct {
 	t                *testing.T
 	mode             string
 	encrypted        bool
-	a, b             *e2ee.NearCloudSession
+	a, b             *nearTestModel
 	calls, decrypted atomic.Int32
 	ready            chan struct{}
 }
@@ -103,18 +93,18 @@ type cloudAffinityFixture struct {
 func (f *cloudAffinityFixture) serve(w http.ResponseWriter, r *http.Request) {
 	t, mode, encrypted, a, b := f.t, f.mode, f.encrypted, f.a, f.b
 
-	if subtle.ConstantTimeCompare([]byte(r.Header.Get("X-Model-Pub-Key")), []byte(a.ClientEd25519PubHex())) != 1 {
+	if subtle.ConstantTimeCompare([]byte(r.Header.Get("X-Model-Pub-Key")), []byte(a.pubHex)) != 1 {
 		t.Error("hint differs from acquired key")
 	}
 	// These are the gateway's distinct routing preconditions. Unavailable key
 	// restrictions can select B even though the client supplied A's key.
 	enabled := mode != "disabled"
-	groups := map[string]*e2ee.NearCloudSession{}
+	groups := map[string]*nearTestModel{}
 	if mode != "empty_map" {
-		groups[b.ClientEd25519PubHex()] = b
+		groups[b.pubHex] = b
 	}
 	if mode == "honored" {
-		groups[a.ClientEd25519PubHex()] = a
+		groups[a.pubHex] = a
 	}
 	selected := b
 	if enabled {
@@ -137,7 +127,7 @@ func (f *cloudAffinityFixture) serve(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if encrypted {
-		plain, err := selected.Decrypt(input.Messages[0].Content)
+		plain, err := selected.openRequestField(r, input.Messages[0].Content, "messages[].content")
 		if err == nil {
 			f.decrypted.Add(1)
 			if string(plain) != "test" {
