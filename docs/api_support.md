@@ -166,11 +166,26 @@ endpoints that its E2EE covers and does not.
 
 ## Provider Details
 
-**Teep E2EE Header:** Teep automatically sets `X-Encrypt-All-Fields: true` on all E2EE-enabled requests to NearDirect and NearCloud. This enables full-field encryption of all sensitive request and response fields. The encryption coverage documented below reflects teep's behavior with this header active.
+**Teep E2EE Headers:** Teep sets `X-Encryption-Version: 3` and `X-Encrypt-All-Fields: true` on all E2EE-enabled requests to NearDirect and NearCloud. These enable full-field encryption of all sensitive request and response fields. The encryption coverage documented below reflects teep's behavior with these headers.
 
 ### NearAI Shared E2EE Behavior
 
 NearDirect and NearCloud both use the NearAI field-encryption protocol: Ed25519/X25519 ECDH + XChaCha20-Poly1305 with `X-Encrypt-All-Fields: true` on supported endpoints. In both providers, teep encrypts the sensitive fields listed below and leaves structural or numeric metadata plaintext.
+
+**Reply-key binding (E2EE version 3):** The model backend encrypts each response field to the client public key in `X-Client-Pub-Key`. Version 3 binds that key to the request:
+
+- The associated data of each encrypted request field holds the key and the name of the field: `nearai-e2ee-request-v3`, the suite byte 2 (Ed25519), the 32-byte key, a zero byte and the field label, such as `messages[].content` (`NearRequestAAD` in `internal/e2ee/nearcloud.go`). The labels are the ones that inference-proxy passes for each field ([`request_aad` and `decrypt_string_for_field` in inference-proxy `71ab6d13`](https://github.com/nearai/inference-proxy/blob/71ab6d13564af960efd860eee5af53e2d7fb8e3f/src/encryption.rs#L104-L118)).
+- The backend decrypts each field with the key that it receives. If the NearCloud gateway or another party on the path replaces the key, no field decrypts, and the backend refuses the request before inference. That party therefore cannot get a response to teep's encrypted fields encrypted to its own key.
+- That party can still replace every encrypted field with an empty string, which the backend does not decrypt, and replace the key. The backend then answers a request without teep's protected content.
+- Teep refuses a request in which it encrypts no field before it is sent (the proxy answers HTTP 502), because that request carries no binding. Examples are a chat request whose messages all have `null` content and no tool fields, and a score request without `text_1` and `text_2`.
+- A provider that refuses version 3 makes the request fail with its upstream error. Teep does not send the request again with an older version.
+- Response fields carry no associated data, and teep does not check the per-response signature of the backend.
+
+Version 3 leaves two limits, which version 4 of the NEAR protocol closes. Teep does not use version 4.
+
+- **Forged responses:** the backend encrypts each response field to the key in `X-Client-Pub-Key` only, without a key of its own ([`encrypt_string` in inference-proxy `71ab6d13`](https://github.com/nearai/inference-proxy/blob/71ab6d13564af960efd860eee5af53e2d7fb8e3f/src/encryption.rs#L712-L748)). The NearCloud gateway, or another party that sees that header, can therefore replace a response field with its own text encrypted to teep's key, and teep accepts it.
+- **Replay:** a party that has a copy of the encrypted request can send it again with the same key. The backend runs the request again and encrypts the response to teep's key, so that party cannot read it.
+- **Version 4:** it encrypts the whole request with a time stamp and a nonce, and the backend refuses a repeated nonce. It derives the response key from the key exchange of the request, so only the client and the model backend can make a response that decrypts ([`docs/e2ee.md` in inference-proxy `71ab6d13`](https://github.com/nearai/inference-proxy/blob/71ab6d13564af960efd860eee5af53e2d7fb8e3f/docs/e2ee.md)).
 
 **Known plaintext request fields (NearDirect and NearCloud):**
 
@@ -189,7 +204,7 @@ NearDirect and NearCloud both use the NearAI field-encryption protocol: Ed25519/
 | Chat completions | Structural metadata including top-level `id`, `object`, `created`, `model`, optional `system_fingerprint`; `choices[].index`, `choices[].finish_reason`, `choices[].message.role`/`choices[].delta.role`, tool-call metadata (`tool_call_id`, `id`, `type`), usage counters (`usage.*`), and other numeric/index metadata |
 | Embeddings | Top-level metadata (`id`, `object`, `created`, `model`, `usage.*`) and per-item metadata (`data[].index`, `data[].object`) |
 | Image generation | Top-level metadata (for example `created`); if upstream returns URL-form image output, `data[].url` remains plaintext while `b64_json`/`revised_prompt` are encrypted |
-| Reranking | Numeric/index metadata (for example `results[].index`, `results[].relevance_score`) |
+| Reranking | Numeric/index metadata (for example `results[].index`) |
 | Score | `data[].score` plaintext numeric response (known upstream NearAI limitation) |
 
 **E2EE request fields encrypted (NearDirect and NearCloud):**
@@ -237,6 +252,7 @@ NearDirect and NearCloud both use the NearAI field-encryption protocol: Ed25519/
 | `data[].revised_prompt` | Yes | Images |
 | `data[].embedding` | Yes | Embeddings |
 | `results[].document.text` | Yes | Reranking; other object metadata remains plaintext |
+| `results[].relevance_score` | Yes | Reranking. E2EE version 3 encrypts the score as a JSON number, and the backend sorts the results by score; a plaintext score fails |
 | `data[].score` | No | Score response is currently plaintext from upstream (known upstream NearAI limitation) |
 | `choices[].text` | Yes | Completions (NearDirect), JSON and streaming. Each choice must carry `text`; besides it only `index`, `finish_reason`, `stop_reason` and `matched_stop`, and `logprobs`, `prompt_logprobs`, `token_ids` and `prompt_token_ids` only as `null`. A NEAR completions stream must end with `[DONE]` |
 
@@ -494,7 +510,7 @@ Venice only exposes chat completions. No other endpoints are available.
 | E2EE headers | `X-Signing-Algo`, `X-Client-Pub-Key`, `X-Encryption-Version`, `X-Encrypt-All-Fields` | `X-Venice-TEE-Client-Pub-Key`, `X-Venice-TEE-Model-Pub-Key`, `X-Venice-TEE-Signing-Algo` | None (body-level AEAD) | `Ehbp-Encapsulated-Key` (request), `Ehbp-Response-Nonce` (response) |
 | Request encryption | All sensitive JSON fields | `messages[].content` | Entire body (gzipped) | Entire body (chunked EHBP frames) |
 | Response encryption | Selected sensitive fields encrypted (chat text/tool-call payloads/logprobs tokens, embeddings vectors, rerank document text, image `b64_json`/`revised_prompt`); structural and numeric metadata plaintext; score `data[].score` currently plaintext (known upstream NearAI limitation) | `choices[].delta.content` in SSE chunks | Entire SSE chunks | Entire body (chunked EHBP frames) |
-| Field coverage | Broad sensitive-field coverage with `X-Encrypt-All-Fields: true`; metadata fields (IDs, indexes, roles, finish reasons, usage counters, scores) remain plaintext | `messages[].content` (request); `choices[].delta.content` (response) | Complete — all fields encrypted by construction | Complete — all fields encrypted by construction |
+| Field coverage | Broad sensitive-field coverage with `X-Encrypt-All-Fields: true`; metadata fields (IDs, indexes, roles, finish reasons, usage counters, `/v1/score` scores) remain plaintext | `messages[].content` (request); `choices[].delta.content` (response) | Complete — all fields encrypted by construction | Complete — all fields encrypted by construction |
 | New field coverage | Requires explicit code change per field | Requires explicit code change per field | Automatic — new fields covered by construction | Automatic — new fields covered by construction |
 | Streaming | `stream=true` forced; relay decrypts SSE | `stream=true` forced; relay decrypts SSE | `e2e_init` + `e2e` SSE events; relay decrypts chunks | EHBP decrypts body to plaintext SSE; relay forwards decrypted stream |
 | Post-quantum | No | No | Yes (ML-KEM-768) | No |

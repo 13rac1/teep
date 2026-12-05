@@ -166,7 +166,7 @@ func (p *Preparer) PrepareRequest(req *http.Request, headers http.Header, _ *e2e
 			return fmt.Errorf("incomplete NEAR E2EE headers: %s", name)
 		}
 	}
-	if headers.Get("X-Signing-Algo") != "ed25519" || headers.Get("X-Encryption-Version") != "2" || headers.Get("X-Encrypt-All-Fields") != "true" {
+	if headers.Get("X-Signing-Algo") != "ed25519" || headers.Get("X-Encryption-Version") != "3" || headers.Get("X-Encrypt-All-Fields") != "true" {
 		return errors.New("invalid NEAR E2EE protocol headers")
 	}
 	for _, name := range names {

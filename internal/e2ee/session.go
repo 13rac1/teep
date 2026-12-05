@@ -74,6 +74,9 @@ const (
 	EncFieldRevisedPrompt        = "revised_prompt"
 	EncFieldEmbedding            = "embedding"
 	EncFieldRerankDocumentText   = "results[].document.text"
+	// EncFieldRerankRelevanceScore is results[].relevance_score, which NEAR
+	// E2EE version 3 encrypts.
+	EncFieldRerankRelevanceScore = "results[].relevance_score"
 	// EncFieldCompletionText is choices[].text of /v1/completions. The NEAR
 	// policy requires it encrypted on every endpoint; no other endpoint uses
 	// "text" as a policy path (chat uses content[].text, rerank
