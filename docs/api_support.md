@@ -181,6 +181,12 @@ NearDirect and NearCloud both use the NearAI field-encryption protocol: Ed25519/
 - A provider that refuses version 3 makes the request fail with its upstream error. Teep does not send the request again with an older version.
 - Response fields carry no associated data, and teep does not check the per-response signature of the backend.
 
+Version 3 leaves two limits, which version 4 of the NEAR protocol closes. Teep does not use version 4.
+
+- **Forged responses:** the backend encrypts each response field to the key in `X-Client-Pub-Key` only, without a key of its own ([`encrypt_string` in inference-proxy `71ab6d13`](https://github.com/nearai/inference-proxy/blob/71ab6d13564af960efd860eee5af53e2d7fb8e3f/src/encryption.rs#L712-L748)). The NearCloud gateway, or another party that sees that header, can therefore replace a response field with its own text encrypted to teep's key, and teep accepts it.
+- **Replay:** a party that has a copy of the encrypted request can send it again with the same key. The backend runs the request again and encrypts the response to teep's key, so that party cannot read it.
+- **Version 4:** it encrypts the whole request with a time stamp and a nonce, and the backend refuses a repeated nonce. It derives the response key from the key exchange of the request, so only the client and the model backend can make a response that decrypts ([`docs/e2ee.md` in inference-proxy `71ab6d13`](https://github.com/nearai/inference-proxy/blob/71ab6d13564af960efd860eee5af53e2d7fb8e3f/docs/e2ee.md)).
+
 **Known plaintext request fields (NearDirect and NearCloud):**
 
 | Endpoint | Plaintext request fields |
