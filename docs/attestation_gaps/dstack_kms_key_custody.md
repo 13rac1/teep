@@ -139,7 +139,7 @@ Whether the attacker could extract keys depended on isolation inside the comprom
 
 Remote clients cannot verify container isolation during a past intrusion; without rotating the shared `app_id` or KMS epoch (or moving to ephemeral per-instance keys under Path A), clients cannot rule out persistent compromise of active fleet keys.
 
-In addition, on platforms without a platform instance binding (not GCP or AWS EC2, and on SEV-SNP even on GCP or AWS EC2, [line 3260](https://github.com/Dstack-TEE/dstack/blob/f76d3436df76fe3613ba2b13ea1a187712e619f6/dstack/dstack-util/src/system_setup.rs#L3260)), `measure_app_info` ([dstack-util/src/system_setup.rs:3238-3268](https://github.com/Dstack-TEE/dstack/blob/f76d3436df76fe3613ba2b13ea1a187712e619f6/dstack/dstack-util/src/system_setup.rs#L3238-L3268); see also [near_compose_manager.md](near_compose_manager.md#equal-measurements-do-not-prove-one-td)) derives a CVM's `instance_id` in RTMR3 from a host-supplied `instance_id_seed` whenever a key provider is configured — and on SEV-SNP even without a key provider (`((!disk_reusable) && !is_snp) || seed.is_empty()` at [line 3239](https://github.com/Dstack-TEE/dstack/blob/f76d3436df76fe3613ba2b13ea1a187712e619f6/dstack/dstack-util/src/system_setup.rs#L3239)) — so a host can start two CVMs with identical measurements—including `instance_id`—that receive the same derived keys.
+In addition, on platforms without a platform instance binding (not GCP or AWS EC2, and on SEV-SNP even on GCP or AWS EC2, [line 3260](https://github.com/Dstack-TEE/dstack/blob/f76d3436df76fe3613ba2b13ea1a187712e619f6/dstack/dstack-util/src/system_setup.rs#L3260)), `measure_app_info` ([dstack-util/src/system_setup.rs:3238-3268](https://github.com/Dstack-TEE/dstack/blob/f76d3436df76fe3613ba2b13ea1a187712e619f6/dstack/dstack-util/src/system_setup.rs#L3238-L3268); see also [near_compose_manager.md](near_compose_manager.md#equal-td-measurements-do-not-prove-a-single-td)) derives a CVM's `instance_id` in RTMR3 from a host-supplied `instance_id_seed` whenever a key provider is configured — and on SEV-SNP even without a key provider (`((!disk_reusable) && !is_snp) || seed.is_empty()` at [line 3239](https://github.com/Dstack-TEE/dstack/blob/f76d3436df76fe3613ba2b13ea1a187712e619f6/dstack/dstack-util/src/system_setup.rs#L3239)) — so a host can start two CVMs with identical measurements—including `instance_id`—that receive the same derived keys.
 
 #### TLS Private Key Backup via `cvm-ingress`
 
@@ -271,7 +271,7 @@ Citations in this report pin `Dstack-TEE/dstack@f76d3436`, `nearai/cloud-api@ce1
 - **Related teep documents:**
   - [NEAR Cloud Gateway Integrity: Direct Retirement, Gateway Plaintext, and Partial Backend Admission](near_gateway_integrity.md)
   - [Dstack Integrity Chain: In-Band Discovery Gap](dstack_integrity.md)
-  - [NEAR Compose-Manager Deployments Run Code That No Digest Names](near_compose_manager.md)
+  - [NEAR Compose-Manager: Unverified In-CVM Builds and Runtime Deployment Gaps](near_compose_manager.md)
   - [ACI/1 Gateway: Attested Gateway, Unattested Inference Host](aci_gateway.md)
   - [ACI/1 Specification: Assurance Limits and Deployment Requirements](aci_specification.md)
   - [NEAR Routing and Attestation](../providers/near/near_attestation.md)
