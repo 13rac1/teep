@@ -4,18 +4,22 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"runtime"
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
 	"github.com/13rac1/teep/internal/attestation"
 	"github.com/13rac1/teep/internal/config"
 	"github.com/13rac1/teep/internal/provider"
+	"github.com/13rac1/teep/internal/tlsct"
 )
 
 // heldReportAttester holds every attestation fetch until the test releases it.
@@ -505,11 +509,15 @@ func (panicReportAttester) FetchAttestation(context.Context, string, attestation
 func TestReportVerificationPanicFailsWaiters(t *testing.T) {
 	s, prov := newReportTestServer(t, panicReportAttester{})
 	var status string
+	rec := httptest.NewRecorder()
 	logs := captureSlog(t, func() {
-		_, status = s.attestAndCache(t.Context(), httptest.NewRecorder(), prov, "model", &modelStats{})
+		_, status = s.attestAndCache(t.Context(), rec, prov, "model", &modelStats{})
 	})
 	if status != "attest_failed" {
 		t.Fatalf("status=%q, want attest_failed", status)
+	}
+	if body := strings.TrimSpace(rec.Body.String()); body != "attestation fetch failed: see server logs" {
+		t.Fatalf("response %q: the panic text reached the client", body)
 	}
 	if !strings.Contains(logs, "level=WARN") || !strings.Contains(logs, "shared attestation verification panicked") {
 		t.Fatalf("panic diagnostic missing:\n%s", logs)
@@ -967,5 +975,41 @@ func TestReportVerificationWaiterSkipsEndedPublication(t *testing.T) {
 	}
 	if !strings.Contains(logs, "level=WARN") || !strings.Contains(logs, "verifying again") {
 		t.Fatalf("ended publication diagnostic missing:\n%s", logs)
+	}
+}
+
+type errReportAttester struct{ err error }
+
+func (a errReportAttester) FetchAttestation(context.Context, string, attestation.Nonce) (*attestation.RawAttestation, error) {
+	return nil, a.err
+}
+
+// A failed attestation fetch returns the class of its cause to the client,
+// through attestAndCache as a request sees it. The text is never copied from
+// the error: the nonce in a URL query, a provider's response body and text
+// joined to a transport error do not reach the client.
+func TestReportLoadErrorNamesCause(t *testing.T) {
+	refused := &url.Error{Op: "Get", URL: "https://enclave.example/.well-known/attest?nonce=abcdef0123", Err: &net.OpError{Op: "dial", Net: "tcp", Err: syscall.ECONNREFUSED}}
+	timeout := &url.Error{Op: "Get", URL: "https://enclave.example/a b?nonce=abcdef0123", Err: context.DeadlineExceeded}
+	for name, tc := range map[string]struct {
+		err  error
+		want string
+	}{
+		"connection refused":    {fmt.Errorf("fetch attestation: %w", refused), "attestation fetch failed: connection refused (https://enclave.example/.well-known/attest)"},
+		"joined":                {errors.Join(errors.New("SECRET provider text"), timeout), "attestation fetch failed: timeout (https://enclave.example/a%20b)"},
+		"provider body":         {errors.New("attestation endpoint returned HTTP 500: SECRET provider text"), "attestation fetch failed: see server logs"},
+		"untrusted certificate": {&url.Error{Op: "Get", URL: "https://enclave.example/attest", Err: tlsct.ErrSPKIMismatch}, "attestation fetch failed: TLS certificate not trusted (https://enclave.example/attest)"},
+		"no host":               {&url.Error{Op: "Get", URL: "SECRET provider text", Err: syscall.ECONNREFUSED}, "attestation fetch failed: see server logs"},
+		"proxy":                 {&url.Error{Op: "Get", URL: "https://enclave.example/attest", Err: &net.OpError{Op: "proxyconnect", Net: "tcp", Err: syscall.ECONNREFUSED}}, "attestation fetch failed: proxy connection failed (https://enclave.example/attest)"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s, prov := newReportTestServer(t, errReportAttester{tc.err})
+			rec := httptest.NewRecorder()
+			_, status := s.attestAndCache(t.Context(), rec, prov, "model", &modelStats{})
+			body := strings.TrimSpace(rec.Body.String())
+			if status != "attest_failed" || rec.Code != http.StatusBadGateway || body != tc.want {
+				t.Fatalf("status %q, response %d %q, want %q", status, rec.Code, body, tc.want)
+			}
+		})
 	}
 }

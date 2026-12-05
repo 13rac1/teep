@@ -7,12 +7,14 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"net/url"
 	"strconv"
 	"sync/atomic"
 
 	"github.com/13rac1/teep/internal/attestation"
 	"github.com/13rac1/teep/internal/provider"
 	"github.com/13rac1/teep/internal/reqid"
+	"github.com/13rac1/teep/internal/tlsct"
 )
 
 // errReportInvalidated fails a shared verification whose provider and model
@@ -135,12 +137,12 @@ func (s *Server) verifyReportShared(prov *provider.Provider, upstreamModel strin
 	ctx, cancel := s.authorizations.verificationContext()
 	defer cancel()
 	ctx = withCacheModel(ctx, key.model)
-	report, raw, admission, _ := s.fetchVerified(ctx, prov, upstreamModel, func(action string, err error) {
+	report, raw, admission, err := s.fetchVerified(ctx, prov, upstreamModel, func(action string, err error) {
 		s.recordNegativeCache(ctx, prov, upstreamModel, action, nil, err)
 	})
 	if report == nil {
 		// fetchVerified logs the cause, and the callback records the negative cache entry.
-		return nil, errors.New("attestation fetch failed")
+		return nil, fmt.Errorf("attestation fetch failed: %w", err)
 	}
 	if raw == nil {
 		slog.ErrorContext(ctx, "attestation verification returned a report without raw attestation", "provider", prov.Name, "model", upstreamModel)
@@ -381,7 +383,28 @@ func writeReportLoadError(ctx context.Context, w http.ResponseWriter, prov *prov
 		http.Error(w, "request ended before attestation completed", http.StatusBadGateway)
 		return "canceled"
 	default:
-		http.Error(w, "attestation fetch failed; see server logs", http.StatusBadGateway)
+		http.Error(w, "attestation fetch failed: "+attestationErrorText(err), http.StatusBadGateway)
 		return "attest_failed"
 	}
+}
+
+// attestationErrorText returns the text of a failed attestation fetch for
+// the client, chosen by the class of the error and never copied from it: the
+// text of an error can hold provider response bodies, a redirect target or a
+// panic message. A transport error (*url.Error) gives a short reason and the
+// scheme, host and path of its parsed URL, without the query, which carries
+// the client nonce. ue.URL is the URL teep requested, not a redirect target,
+// because every attestation client rejects redirects (tlsct.RejectRedirect).
+// Every other error gives a fixed text; the server log holds the full error.
+func attestationErrorText(err error) string {
+	const fixed = "see server logs"
+	ue, ok := errors.AsType[*url.Error](err)
+	if !ok {
+		return fixed
+	}
+	u, perr := url.Parse(ue.URL)
+	if perr != nil || u.Host == "" {
+		return fixed
+	}
+	return tlsct.TransportReason(ue) + " (" + u.Scheme + "://" + u.Host + u.EscapedPath() + ")"
 }
