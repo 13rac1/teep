@@ -1,22 +1,17 @@
 # Tinfoil NVSwitch Evidence: JSON Re-encoding Hash Mismatch
 
-Tinfoil's V3 attestation endpoint serves NVSwitch evidence whose
-`report_data.nvswitch_evidence_hash` does not match the SHA-256 of the
-NVSwitch JSON bytes in the HTTP response. The server computes the hash
-over the raw `nvattest` CLI output (serialized by NVIDIA's C++
-`nlohmann/json` library), but Go's `json.Marshal` re-encodes the
-`json.RawMessage` when embedding it in the response, producing different
-bytes. Because the NVSwitch evidence hash is part of the REPORTDATA
-preimage, this mismatch prevents the entire REPORTDATA hash from being
-verified — meaning the TLS SPKI, HPKE key, nonce, and GPU evidence hash
-cannot be authenticated via the hardware-signed attestation report.
+> **Resolved:** Tinfoil fixed this re-encoding hash mismatch in its current V3 attestation envelope (`https://tinfoil.sh/report-data/v1`). In [`tinfoilsh/cvmimage`](https://github.com/tinfoilsh/cvmimage/blob/4fcf46f8f081660129329656f3d70c7430dac534/tinfoil/internal/attestation/attestation.go#L140-L165), `BuildAttestation` / `envelope.Build` serializes `device_evidence` (including raw `nvattest` NVSwitch output wrapped by [`DeviceEvidenceFromNVSwitch`](https://github.com/tinfoilsh/cvmimage/blob/4fcf46f8f081660129329656f3d70c7430dac534/tinfoil/internal/attestation/gpu.go#L215-L226)) once, hashes those exact bytes into `REPORT_DATA`, and transmits `device_evidence` base64-encoded so verifiers recover the exact hashed bytes ([`tinfoilsh/tinfoil-go`](https://github.com/tinfoilsh/tinfoil-go/blob/f7cfa26cc5970e5848684cb2d5cab8619a8150e5/verify/document/document.go#L267-L275)). Because the wire format no longer embeds re-marshaled `json.RawMessage` after hashing, this mismatch cannot recur in the current format (including if backend enclaves are relayed via `tinfoil_v3_cloud`). `teep` refuses the superseded format and removed the workaround.
 
-This document describes Tinfoil's superseded attestation format. teep
-refuses a document in that format. The current format hashes the
-base64-decoded bytes of each endorsed section, so this re-encoding
-mismatch cannot occur in it. The teep workaround that this document
-described was removed when teep moved to the current format. The
-[Teep Status](#teep-status) section gives the current results.
+Tinfoil's superseded V3 attestation endpoint served NVSwitch evidence whose
+`report_data.nvswitch_evidence_hash` did not match the SHA-256 of the
+NVSwitch JSON bytes in the HTTP response. The server computed the hash
+over the raw `nvattest` CLI output (serialized by NVIDIA's C++
+`nlohmann/json` library), but Go's `json.Marshal` re-encoded the
+`json.RawMessage` when embedding it in the response, producing different
+bytes. Because the NVSwitch evidence hash was part of the REPORTDATA
+preimage, this mismatch prevented the entire REPORTDATA hash from being
+verified — meaning the TLS SPKI, HPKE key, nonce, and GPU evidence hash
+could not be authenticated via the hardware-signed attestation report.
 
 ## The Problem
 

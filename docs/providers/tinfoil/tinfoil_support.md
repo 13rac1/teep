@@ -1030,14 +1030,14 @@ Status rule:
    evidence = `Fail`).
 6. NVSwitch evidence is topology-conditional: if GPU evidence indicates an
    NVSwitch-backed topology (for example 8-GPU HGX Hopper / mesh fabric),
-   `nvswitch` evidence and `report_data.nvswitch_evidence_hash` are required;
-   8-GPU Blackwell (B200/B300) may legitimately omit NVSwitch evidence under
-   MPT; if required evidence is missing, malformed, or cryptographically
-   invalid, GPU/NVSwitch-related factors must fail closed. If the evidence is
-   present but only the raw JSON hash mismatches because of the known
-   server-side re-encoding bug, `nvswitch_binding` fails while
-   `tee_reportdata_binding` and `cpu_gpu_chain` may still pass through the
-   reported-hash workaround described below.
+   `nvswitch` evidence is required; 8-GPU Blackwell (B200/B300) may
+   legitimately omit NVSwitch evidence under MPT; if required evidence is
+   missing, malformed, or cryptographically invalid, GPU/NVSwitch-related
+   factors must fail closed. (The earlier NVSwitch JSON re-encoding hash
+   mismatch only affected the superseded V3 format and was resolved when
+   Tinfoil moved to base64-encoded `device_evidence` sections in
+   `https://tinfoil.sh/report-data/v1`; `teep` refuses the superseded format
+   and no longer carries the reported-hash workaround.)
 
 #### REPORTDATA Verification
 
@@ -1052,13 +1052,11 @@ Status rule:
    (i.e., `sha256.Sum256([]byte(rawGPUMessage))`) without re-encoding.
 3. Recompute `nvswitch_evidence_hash = SHA-256(raw_nvswitch_json)` from the
    `nvswitch` field (if present; omitted from hash input when absent). Same raw-byte
-   requirement as the GPU evidence hash above. For the known Tinfoil
-   NVSwitch JSON re-encoding issue, teep records the raw-byte mismatch and
-   then verifies REPORTDATA with the reported `nvswitch_evidence_hash` so the
-   TLS SPKI, HPKE key, nonce, and GPU evidence hash remain hardware-bound.
-   See
-   [tinfoil_nvswitch_json.md](../../attestation_gaps/tinfoil_nvswitch_json.md)
-   for the detailed server-side cause.
+   requirement as the GPU evidence hash above. (In the current V3 envelope
+   format `https://tinfoil.sh/report-data/v1`, `device_evidence` is serialized
+   once, hashed into `REPORT_DATA`, and transmitted base64-encoded, so the
+   earlier JSON re-encoding mismatch cannot occur and `teep`'s superseded-format
+   workaround has been removed.)
 4. Enforce field/hash consistency:
     - `gpu` evidence is REQUIRED. If `gpu` is absent or empty, fail closed
        and set `cpu_gpu_chain` and NVIDIA evidence factors to `Fail`.
