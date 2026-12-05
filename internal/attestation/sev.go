@@ -80,6 +80,21 @@ func (e *SEVCertStatusError) rejectsRequest() bool {
 	return e.StatusCode >= 400 && e.StatusCode < 500
 }
 
+// SEVCertURLError reports a certificate URL that a getter refuses without
+// sending a request. go-sev-guest builds certificate URLs from report fields,
+// which the provider controls, so a refused URL is a rejection of the
+// evidence, the same as a 4xx answer. It is not a retrieval failure.
+type SEVCertURLError struct {
+	URL string
+	Err error
+}
+
+func (e *SEVCertURLError) Error() string {
+	return fmt.Sprintf("refused SEV-SNP certificate URL %s: %v", e.URL, e.Err)
+}
+
+func (e *SEVCertURLError) Unwrap() error { return e.Err }
+
 // maxCertResponseSize is the maximum body size accepted from any
 // AMD KDS or Intel PCS certificate endpoint.
 const maxCertResponseSize = 256 << 10 // 256 KiB — typical cert chains are well under 10 KiB
@@ -115,7 +130,8 @@ type SEVVerifyResult struct {
 	// VCEK certificate or its ASK/ARK chain because of a transport error, a
 	// 5xx response, a refused TLS connection or a capacity limit. The
 	// certificate chain and report signature are then not verified, and
-	// CertChainErr and SignatureErr are nil. A 4xx response is a rejection
+	// CertChainErr and SignatureErr are nil. A 4xx response, or a URL that
+	// the getter refuses without a request (*SEVCertURLError), is a rejection
 	// and sets CertChainErr and SignatureErr instead.
 	FetchErr error
 
@@ -404,8 +420,18 @@ func verifySEVEvidence(ctx context.Context, raw []byte, getter trust.HTTPSGetter
 		return sevEvidenceOutcome{verifyErr: err}
 	}
 	wrapped := &sevGetterError{verify: err, getter: getterErr}
-	if status := (*SEVCertStatusError)(nil); errors.As(getterErr, &status) && status.rejectsRequest() {
+	if sevGetterRejects(getterErr) {
 		return sevEvidenceOutcome{verifyErr: wrapped}
 	}
 	return sevEvidenceOutcome{fetchErr: wrapped}
+}
+
+// sevGetterRejects reports whether a getter error refuses the certificate URL
+// itself. The URL contains report fields, so a refusal rejects the evidence.
+func sevGetterRejects(err error) bool {
+	if refused := (*SEVCertURLError)(nil); errors.As(err, &refused) {
+		return true
+	}
+	status := (*SEVCertStatusError)(nil)
+	return errors.As(err, &status) && status.rejectsRequest()
 }
