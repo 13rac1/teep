@@ -55,8 +55,12 @@ func (g *sevClientHTTPSGetter) GetContext(ctx context.Context, url string) ([]by
 }
 
 // SEVCertStatusError reports a certificate server response with a status code
-// that is not 2xx. Certificate getters return it for AMD KDS and for the
-// Tinfoil KDS proxy.
+// that is not 2xx. A non-2xx status that reaches the getter is an
+// SEVCertStatusError; certificate getters return it for AMD KDS and for the
+// Tinfoil KDS proxy. With the shared attestation client, RetryTransport
+// replaces a 5xx with a transport error before it reaches the getter, so a
+// 5xx is a retrieval failure. rejectsRequest decides which statuses reject
+// the evidence.
 type SEVCertStatusError struct {
 	URL        string
 	StatusCode int

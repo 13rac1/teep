@@ -64,9 +64,11 @@ func (g *sevCertGetter) GetContext(ctx context.Context, target string) ([]byte, 
 		return nil, refuseURL(target, err)
 	}
 	u.Host = kdsProxyHost
-	// Return the error unchanged. A proxy answer that is not 2xx is an
-	// *attestation.SEVCertStatusError, which verification uses to classify a
-	// 4xx as a rejection and other failures as retrieval failures.
+	// Return the error unchanged. A non-2xx status that reaches the getter is
+	// an *attestation.SEVCertStatusError, which verification uses to classify
+	// a 4xx (except 408 and 429) as a rejection. With the shared attestation
+	// client, RetryTransport replaces a 5xx with a transport error before it
+	// reaches the getter, so a 5xx is a retrieval failure.
 	return trust.GetWith(ctx, g.remote, u.String())
 }
 

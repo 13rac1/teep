@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/13rac1/teep/internal/attestation"
+	"github.com/13rac1/teep/internal/config"
 	"github.com/13rac1/teep/internal/provider/tinfoil"
 	"github.com/13rac1/teep/internal/tlsct"
 	"github.com/13rac1/teep/internal/tlsct/testtls"
@@ -24,10 +25,14 @@ import (
 	"github.com/google/go-sev-guest/verify/trust"
 )
 
+// retryAttempts is the RetryTransport attempt count in the unavailable_retry
+// case.
+const retryAttempts = 2
+
 func TestTinfoilKDS(t *testing.T) {
 	testtls.RunWithFallbackRoot(t, func(t *testing.T, authority *testtls.Authority) {
 		t.Helper()
-		for _, mode := range []string{"valid", "report_signature", "certificate_signature", "not_found", "unavailable", "redirect", "oversized", "tls12", "unknown_chain", "foreign_host", "invalid_vcek_url"} {
+		for _, mode := range []string{"valid", "report_signature", "certificate_signature", "not_found", "unavailable", "redirect", "oversized", "tls12", "unknown_chain", "foreign_host", "invalid_vcek_url", "unavailable_retry"} {
 			t.Run(mode, func(t *testing.T) {
 				raw, cert := append([]byte(nil), testdata.AttestationBytes...), append([]byte(nil), testdata.VcekBytes...)
 				if mode == "report_signature" {
@@ -53,7 +58,7 @@ func TestTinfoilKDS(t *testing.T) {
 					switch mode {
 					case "not_found":
 						w.WriteHeader(http.StatusNotFound)
-					case "unavailable":
+					case "unavailable", "unavailable_retry":
 						w.WriteHeader(http.StatusServiceUnavailable)
 					case "redirect":
 						http.Redirect(w, r, "https://kdsintf.amd.com/", http.StatusFound)
@@ -75,6 +80,11 @@ func TestTinfoilKDS(t *testing.T) {
 					t.Fatal(err)
 				}
 				client.Transport = &kdsTestTransport{t: t, base: client.Transport, local: local}
+				if mode == "unavailable_retry" {
+					// The shared attestation client retries a 5xx in RetryTransport
+					// and returns a transport error, not the proxy status.
+					client.Transport = &config.RetryTransport{Base: client.Transport, MaxAttempts: retryAttempts, MaxDelay: time.Millisecond}
+				}
 
 				getter := tinfoil.NewSEVCertGetter(client)
 				refused := refusedKDSURL(mode, target)
@@ -176,6 +186,9 @@ func wantKDSRequests(mode string, refused bool) int32 {
 	if mode == "tls12" || refused {
 		return 0
 	}
+	if mode == "unavailable_retry" {
+		return 8 * retryAttempts
+	}
 	return 8
 }
 
@@ -250,6 +263,13 @@ func checkProxyStatus(t *testing.T, mode string, result *attestation.SEVVerifyRe
 		want = http.StatusNotFound
 	case "unavailable":
 		want, err = http.StatusServiceUnavailable, result.FetchErr
+	case "unavailable_retry":
+		// RetryTransport consumes each 5xx and returns a transport error, so
+		// no status error reaches verification. The class stays FetchErr.
+		if _, ok := errors.AsType[*attestation.SEVCertStatusError](result.FetchErr); ok || !strings.Contains(result.FetchErr.Error(), "HTTP 503 from kds-proxy.tinfoil.sh") {
+			t.Errorf("retrieval error %v; want the RetryTransport error for HTTP 503", result.FetchErr)
+		}
+		return
 	default:
 		return
 	}
