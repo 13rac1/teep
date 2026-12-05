@@ -344,7 +344,7 @@ Both Tinfoil providers share these differences from all existing teep providers:
    The `cpu.platform` field in the attestation response determines which
    hardware verification path to take.
 9. **GPU attestation binding**: GPU evidence is included in the attestation
-   response and hash-bound into REPORTDATA (Option 2 from gpu_cpu_binding.md).
+   response and hash-bound into REPORTDATA (Layer 2 in gpu_cpu_binding.md).
    GPU SPDM evidence and NVSwitch evidence are hash-bound into the CPU quote.
    Boot-time GPU attestation is fail-closed.
 10. **No TEE.fail mitigations**: Like all current providers, Tinfoil has no
@@ -431,7 +431,7 @@ model.
 | Configuration authenticity | Compose hash in MRCONFIGID | config.yml hash in kernel cmdline + Sigstore |
 | Measurement baseline maintenance | Manual operator burden | Automated via Sigstore transparency log |
 | GPU attestation (boot-time) | Not enforced at boot | nvattest + SPDM verified at boot; fail-closed |
-| GPU-CPU binding | Not implemented (`cpu_gpu_chain` = Fail) | GPU evidence hash in REPORTDATA (Option 2, Pass) |
+| GPU-CPU binding | Not implemented (`cpu_gpu_chain` = Fail) | GPU evidence hash in REPORTDATA (Layer 2, Pass) |
 | GPU topology validation | Not validated | 8-GPU + 4-NVSwitch PCIe mesh validated at boot |
 | TEE.fail defense | Proof of Cloud (conditional) | None (same vulnerability) |
 | vTPM / DCEA | Not implemented | Not implemented |
@@ -463,7 +463,7 @@ outputs, rather than narrative interpretation.
    (`measured_model_weights=Pass` with transitive detail). If the Sigstore
    chain fails/skip, this gap is `Open`.
 
-3. **GPU-to-CPU binding gap (Option 2):**
+3. **GPU-to-CPU binding gap (Layer 2):**
    `Closed` only when `cpu_gpu_chain` and the NVIDIA evidence factors
    (`nvidia_payload_present`, `nvidia_signature`, and `nvidia_claims`) pass in
    the same verification event. A failed factor that is allowed by policy may
@@ -903,7 +903,7 @@ provider-specific.
 ### Authentication Chain 5: GPU Attestation and CPU-GPU Binding
 
 Tinfoil uses NVIDIA GPUs (Hopper H100/H200, Blackwell) with NVIDIA
-Confidential Computing. GPU attestation uses Option 2 from
+Confidential Computing. GPU attestation uses Layer 2 in
 `docs/attestation_gaps/gpu_cpu_binding.md`: GPU evidence hash in TDX/SEV-SNP
 REPORTDATA.
 
@@ -942,7 +942,7 @@ REPORTDATA.
   The CPU hardware signs REPORTDATA, so the GPU evidence hash is
   hardware-authenticated.
 
-**This implements Option 2 from gpu_cpu_binding.md** (GPU evidence hash in
+**This implements Layer 2 in gpu_cpu_binding.md** (GPU evidence hash in
 TDX REPORTDATA). Tinfoil also extends it to include NVSwitch evidence.
 
 #### Router vs. Model Enclaves
@@ -964,9 +964,9 @@ absent GPU evidence must fail closed.
 | **Gap 2: CPU-to-GPU binding** | `Closed` only for router enclave evidence path; model enclave GPU proof is router-mediated | `Closed` when inference-enclave GPU hash binding verifies |
 | **GPU nonce freshness** | `Closed` for router attestation nonce path | `Closed` for inference-enclave nonce path |
 | **GPU topology validation** | `Closed` when topology-conditional NVSwitch rules pass for attested target | `Closed` when topology-conditional NVSwitch rules pass for attested target |
-| **vTPM / DCEA (Option 3)** | `Open` (not implemented) | `Open` (not implemented) |
-| **TDX Connect / TDISP (Option 5)** | `Open` (not implemented) | `Open` (not implemented) |
-| **Proof of Cloud (Option 1)** | `Open` (not implemented) | `Open` (not implemented) |
+| **vTPM / DCEA (Layer 3, Approach A)** | `Open` (not implemented) | `Open` (not implemented) |
+| **TDX Connect / TDISP (Layer 4)** | `Open` (not implemented) | `Open` (not implemented) |
+| **Proof of Cloud (Layer 1)** | `Open` (not implemented) | `Open` (not implemented) |
 
 Status rules:
 - `cpu_gpu_chain` is `Closed` only when `cpu_gpu_chain=Pass` and
@@ -2769,7 +2769,7 @@ Go module dependencies used by the Tinfoil implementation:
 
    Applies to: both providers equally.
 
-8. **GPU-CPU binding**: GPU evidence is bound into REPORTDATA (Option 2 from
+8. **GPU-CPU binding**: GPU evidence is bound into REPORTDATA (Layer 2 in
    gpu_cpu_binding.md), preventing GPU splicing attacks in the absence of
    TEE.fail. The nonce in REPORTDATA also provides freshness for GPU evidence.
 
