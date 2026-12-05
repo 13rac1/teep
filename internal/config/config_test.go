@@ -1598,6 +1598,144 @@ gateway_mrtd_allow = ["notvalidhex!"]
 	}
 }
 
+func TestLoadTOMLGatewayComposeHashAllow(t *testing.T) {
+	hash := strings.Repeat("ab", 32)
+	toml := `
+[providers.phalacloud]
+base_url = "https://example.com"
+
+[providers.phalacloud.policy]
+gateway_compose_hash_allow = ["` + strings.ToUpper(hash) + `"]
+`
+	path := writeConfigFile(t, toml, 0o600)
+	setenv(t, "TEEP_CONFIG", path)
+	cfg, err := Load()
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	merged := MergedGatewayMeasurementPolicy("phalacloud", cfg, attestation.MeasurementPolicy{})
+	if _, ok := merged.Compose.HashAllow[hash]; !ok || len(merged.Compose.HashAllow) != 1 {
+		t.Fatalf("HashAllow = %v, want only %s", merged.Compose.HashAllow, hash)
+	}
+}
+
+func TestLoadTOMLGatewayComposeTemplate(t *testing.T) {
+	tmpl := strings.Repeat("ab", 32)
+	launcher := strings.Repeat("cd", 32)
+	toml := `
+[providers.phalacloud]
+base_url = "https://example.com"
+
+[providers.phalacloud.policy]
+gateway_compose_template_allow = ["` + tmpl + `"]
+gateway_launcher_digest_allow = ["` + launcher + `"]
+gateway_min_commit = "` + strings.Repeat("e", 40) + `"
+`
+	path := writeConfigFile(t, toml, 0o600)
+	setenv(t, "TEEP_CONFIG", path)
+	cfg, err := Load()
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	merged := MergedGatewayMeasurementPolicy("phalacloud", cfg, attestation.MeasurementPolicy{})
+	if _, ok := merged.Compose.TemplateAllow[tmpl]; !ok || len(merged.Compose.TemplateAllow) != 1 {
+		t.Errorf("TemplateAllow = %v, want only %s", merged.Compose.TemplateAllow, tmpl)
+	}
+	if _, ok := merged.Compose.LauncherDigestAllow[launcher]; !ok || len(merged.Compose.LauncherDigestAllow) != 1 {
+		t.Errorf("LauncherDigestAllow = %v, want only %s", merged.Compose.LauncherDigestAllow, launcher)
+	}
+	if merged.Compose.MinCommit != strings.Repeat("e", 40) {
+		t.Errorf("MinCommit = %q", merged.Compose.MinCommit)
+	}
+}
+
+func TestLoadTOMLGatewayComposeTemplateHalfSet(t *testing.T) {
+	keys := map[string]string{
+		"gateway_compose_template_allow": `["` + strings.Repeat("ab", 32) + `"]`,
+		"gateway_launcher_digest_allow":  `["` + strings.Repeat("ab", 32) + `"]`,
+		"gateway_min_commit":             `"` + strings.Repeat("e", 40) + `"`,
+	}
+	for omit := range keys {
+		for only := range keys {
+			var body strings.Builder
+			body.WriteString("[policy]\n")
+			for k, v := range keys {
+				if k != omit && (only == omit || k == only) {
+					body.WriteString(k + " = " + v + "\n")
+				}
+			}
+			path := writeConfigFile(t, body.String(), 0o600)
+			setenv(t, "TEEP_CONFIG", path)
+			if _, err := Load(); err == nil || !strings.Contains(err.Error(), "set together") {
+				t.Errorf("%q: want a set-together error, got %v", body.String(), err)
+			}
+		}
+	}
+}
+
+// The gateway compose keys merge as one: a provider layer that sets only
+// gateway_compose_hash_allow replaces the template rule of the global layer,
+// and a provider layer without them keeps it.
+func TestMergedGatewayComposeKeysReplaceAsOne(t *testing.T) {
+	hash := strings.Repeat("ab", 32)
+	toml := `
+[policy]
+gateway_compose_template_allow = ["` + strings.Repeat("cd", 32) + `"]
+gateway_launcher_digest_allow = ["` + strings.Repeat("ef", 32) + `"]
+gateway_min_commit = "` + strings.Repeat("e", 40) + `"
+
+[providers.phalacloud]
+base_url = "https://example.com"
+
+[providers.phalacloud.policy]
+gateway_compose_hash_allow = ["` + hash + `"]
+
+[providers.venice]
+base_url = "https://example.com"
+`
+	path := writeConfigFile(t, toml, 0o600)
+	setenv(t, "TEEP_CONFIG", path)
+	cfg, err := Load()
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	phala := MergedGatewayMeasurementPolicy("phalacloud", cfg, attestation.MeasurementPolicy{})
+	if !phala.HasComposeHashPolicy() || phala.HasComposeTemplatePolicy() || phala.Compose.MinCommit != "" || len(phala.Compose.LauncherDigestAllow) != 0 {
+		t.Errorf("phalacloud: %+v, want only the hash list of the provider layer", phala.Compose)
+	}
+	venice := MergedGatewayMeasurementPolicy("venice", cfg, attestation.MeasurementPolicy{})
+	if venice.HasComposeHashPolicy() || !venice.HasComposeTemplatePolicy() || venice.Compose.MinCommit == "" {
+		t.Errorf("venice: %+v, want the rule of the global layer", venice.Compose)
+	}
+}
+
+func TestLoadTOMLGatewayMinCommitInvalid(t *testing.T) {
+	for _, commit := range []string{strings.Repeat("E", 40), strings.Repeat("e", 39), strings.Repeat("e", 64), "HEAD"} {
+		path := writeConfigFile(t, `[policy]
+gateway_compose_template_allow = ["`+strings.Repeat("ab", 32)+`"]
+gateway_launcher_digest_allow = ["`+strings.Repeat("ab", 32)+`"]
+gateway_min_commit = "`+commit+`"
+`, 0o600)
+		setenv(t, "TEEP_CONFIG", path)
+		if _, err := Load(); err == nil || !strings.Contains(err.Error(), "gateway_min_commit") {
+			t.Errorf("gateway_min_commit %q: want an error, got %v", commit, err)
+		}
+	}
+}
+
+func TestLoadTOMLGatewayComposeHashAllowWrongLength(t *testing.T) {
+	toml := `
+[policy]
+gateway_compose_hash_allow = ["` + strings.Repeat("ab", 48) + `"]
+`
+	path := writeConfigFile(t, toml, 0o600)
+	setenv(t, "TEEP_CONFIG", path)
+	_, err := Load()
+	if err == nil || !strings.Contains(err.Error(), "gateway_compose_hash_allow") {
+		t.Fatalf("want a gateway_compose_hash_allow length error, got %v", err)
+	}
+}
+
 func TestLoadTOMLGatewayMRSeamAllowInvalidHex(t *testing.T) {
 	toml := `
 [policy]

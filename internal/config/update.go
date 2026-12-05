@@ -108,6 +108,11 @@ type updatePolicy struct {
 	GatewayRTMR1Allow  []string `toml:"gateway_rtmr1_allow,omitempty"`
 	GatewayRTMR2Allow  []string `toml:"gateway_rtmr2_allow,omitempty"`
 	GatewayRTMR3Allow  []string `toml:"gateway_rtmr3_allow,omitempty"`
+
+	GatewayComposeHashAllow     []string `toml:"gateway_compose_hash_allow,omitempty"`
+	GatewayComposeTemplateAllow []string `toml:"gateway_compose_template_allow,omitempty"`
+	GatewayLauncherDigestAllow  []string `toml:"gateway_launcher_digest_allow,omitempty"`
+	GatewayMinCommit            string   `toml:"gateway_min_commit,omitempty"`
 }
 
 // mergeObserved adds observed values into the provider policy, deduplicating.

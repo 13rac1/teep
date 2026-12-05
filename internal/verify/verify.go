@@ -173,7 +173,8 @@ func runEvidence(ctx context.Context, opts *Options, route *provider.ResolvedRou
 	}
 
 	ev := evidenceVerifier{opts: opts, nonce: nonce, client: client, tdx: verifier, sev: sevVerifier,
-		supplyChain: attestation.NewSupplyChainMemo(), composeSources: attestation.NewComposeSources(client, opts.Offline)}
+		supplyChain: attestation.NewSupplyChainMemo(), composeSources: attestation.NewComposeSources(client, opts.Offline),
+		gatewaySources: attestation.NewGatewaySources(client, opts.Offline)}
 	report, nrasResult, err := ev.report(ctx, raw, func() *attestation.E2EETestResult {
 		e2eeResult = evidenceE2EEOutcome(ctx, opts, raw)
 		if e2eeResult != nil && e2eeResult.KeyType == "" {
@@ -215,6 +216,8 @@ type evidenceVerifier struct {
 	gateway        attestation.GatewayMemo
 	supplyChain    *attestation.SupplyChainMemo
 	composeSources *attestation.ComposeSources
+	// gatewaySources applies the gateway compose rule.
+	gatewaySources *attestation.GatewaySources
 }
 
 // mergeReplicas verifies every other instance of the model in raw and merges
@@ -304,6 +307,7 @@ func (ev *evidenceVerifier) report(ctx context.Context, raw *attestation.RawAtte
 	mDefaults, gwDefaults := defaults.MeasurementDefaults(ev.opts.ProviderName)
 	mergedPolicy := config.MergedMeasurementPolicy(ev.opts.ProviderName, ev.opts.Config, mDefaults)
 	mergedGWPolicy := config.MergedGatewayMeasurementPolicy(ev.opts.ProviderName, ev.opts.Config, gwDefaults)
+	gatewaySource := ev.gatewaySources.Check(ctx, raw.GatewayAppCompose, gatewayTDX, gatewayCompose, mergedGWPolicy)
 
 	scSEV := attestation.SupplyChainSEVResult(sevResult, gatewaySEVResult)
 	tinfoilSC := verifyTinfoilSupplyChain(ctx, raw, tdxResult, scSEV, ev.opts.ProviderName, ev.opts.ModelName, mergedPolicy, ev.opts.Offline, ev.client, sigstoreVerifierFor(ev.opts))
@@ -336,6 +340,7 @@ func (ev *evidenceVerifier) report(ctx context.Context, raw *attestation.RawAtte
 		GatewayNonceHex:        raw.GatewayNonceHex,
 		GatewayNonce:           ev.nonce,
 		GatewayCompose:         gatewayCompose,
+		GatewaySource:          gatewaySource,
 		GatewayEventLog:        raw.GatewayEventLog,
 		TinfoilSC:              tinfoilSC,
 		ACIKeyset:              aci.VerifyKeyset(raw, ev.opts.VerificationTime, aci.GatewayPins()),

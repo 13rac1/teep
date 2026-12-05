@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
+	"crypto/sha256"
 	"crypto/sha512"
 	"encoding/base64"
 	"encoding/hex"
@@ -3346,6 +3347,59 @@ func TestEvalGatewayComposeBinding_Pass(t *testing.T) {
 	}
 	if results[0].Status != Pass {
 		t.Errorf("status = %v, want Pass", results[0].Status)
+	}
+}
+
+func TestEvalGatewayComposeBinding_ComposeHashAllow(t *testing.T) {
+	compose := `{"manifest_version":"2"}`
+	sum := sha256.Sum256([]byte(compose))
+	match := hex.EncodeToString(sum[:])
+	other := strings.Repeat("ab", sha256.Size)
+	bound := &ComposeBindingResult{Checked: true}
+	tests := []struct {
+		name    string
+		allow   []string
+		binding *ComposeBindingResult
+		sev     *SEVVerifyResult
+		tdx     *TDXVerifyResult
+		want    Status
+		detail  string
+	}{
+		{"unset", nil, bound, nil, nil, Pass, ""},
+		{"match", []string{other, match}, bound, nil, nil, Pass, "gateway_compose_hash_allow"},
+		{"mismatch", []string{other}, bound, nil, nil, Fail, ""},
+		{"no compose", []string{match}, nil, nil, nil, Fail, "no gateway app_compose"},
+		{"quote not parseable", []string{match}, nil, nil, &TDXVerifyResult{ParseErr: errors.New("bad")}, Fail, "gateway TDX quote not parseable"},
+		{"binding failed", []string{match}, &ComposeBindingResult{Checked: true, Err: errors.New("bad")}, nil, nil, Fail, ""},
+		{"SEV-SNP gateway, unset", nil, nil, &SEVVerifyResult{}, nil, NotApplicable, ""},
+		{"SEV-SNP gateway, set", []string{match}, nil, &SEVVerifyResult{}, nil, Fail, "the SEV-SNP gateway has no app_compose"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var policy MeasurementPolicy
+			if tt.allow != nil {
+				policy.Compose = &GatewayComposePolicy{HashAllow: map[string]struct{}{}}
+				for _, h := range tt.allow {
+					policy.Compose.HashAllow[h] = struct{}{}
+				}
+			}
+			in := &ReportInput{
+				Raw:            &RawAttestation{GatewayAppCompose: compose},
+				GatewayCompose: tt.binding,
+				GatewayPolicy:  policy,
+				GatewaySEV:     tt.sev,
+				GatewayTDX:     tt.tdx,
+			}
+			got := evalGatewayComposeBinding(in)[0]
+			if got.Status != tt.want || !strings.Contains(got.Detail, tt.detail) {
+				t.Errorf("got %v (%s), want %v with %q", got.Status, got.Detail, tt.want, tt.detail)
+			}
+		})
+	}
+	in := &ReportInput{Raw: &RawAttestation{}, GatewaySEV: &SEVVerifyResult{},
+		GatewayPolicy: MeasurementPolicy{Compose: &GatewayComposePolicy{TemplateAllow: map[string]struct{}{other: {}}}}}
+	if got := evalGatewayComposeBinding(in)[0]; got.Status != Fail || !strings.Contains(got.Detail, "the SEV-SNP gateway has no app_compose") {
+		t.Errorf("template policy on an SEV-SNP gateway: %v (%s), want Fail", got.Status, got.Detail)
 	}
 }
 
