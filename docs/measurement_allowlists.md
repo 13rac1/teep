@@ -140,6 +140,15 @@ policy), omits the corresponding factor from `allow_fail`, and refreshes them
 when the gateway redeploys. See [the ACI/1 gateway attestation
 gaps](attestation_gaps/aci_gateway.md).
 
+`gateway_compose_hash_allow` lists the sha256 of the gateway app_compose
+values the gateway may run (32 bytes of hex, not 48). When it is set,
+`gateway_compose_binding` fails unless the compose binds to MRConfigID and its
+hash is in the list. When it is absent, the compose is not pinned. For an
+SEV-SNP gateway, which has no app_compose, a set list fails the factor. Set
+the list per provider in `[providers.<name>.policy]`: each gateway provider
+runs a different compose, and a list in the global `[policy]` applies to
+every gateway provider.
+
 ### Merge order
 
 Each allowlist field is resolved independently using:
