@@ -255,7 +255,7 @@ code, teep must follow these endpoint-specific routing mechanics:
 
 ### Additional API Protocol Formats
 
-`/v1/convert/file` and `/v1/realtime` are deferred to `tinfoil_endpoints.md`.
+`/v1/convert/file` and `/v1/realtime` are deferred to [docs/plans/tinfoil_endpoints.md](../../plans/tinfoil_endpoints.md).
 
 ## Architecture Comparison with Existing Providers
 
@@ -979,10 +979,6 @@ Status rules:
    directly verified by teep.
 - Missing required evidence, malformed normalization inputs, hash mismatch,
    SPDM failure, or required NVSwitch absence makes the gap `Open`.
-- The known NVSwitch JSON re-encoding mismatch is reported as a separate
-  `nvswitch_binding` failure; it does not by itself make `cpu_gpu_chain` fail
-  when the GPU evidence hash and REPORTDATA hash verify with the reported
-  NVSwitch hash.
 
 #### TEE.fail Implications for Tinfoil
 
@@ -1039,14 +1035,14 @@ Status rule:
    evidence = `Fail`).
 6. NVSwitch evidence is topology-conditional: if GPU evidence indicates an
    NVSwitch-backed topology (for example 8-GPU HGX Hopper / mesh fabric),
-   `nvswitch` evidence and `report_data.nvswitch_evidence_hash` are required;
-   8-GPU Blackwell (B200/B300) may legitimately omit NVSwitch evidence under
-   MPT; if required evidence is missing, malformed, or cryptographically
-   invalid, GPU/NVSwitch-related factors must fail closed. If the evidence is
-   present but only the raw JSON hash mismatches because of the known
-   server-side re-encoding bug, `nvswitch_binding` fails while
-   `tee_reportdata_binding` and `cpu_gpu_chain` may still pass through the
-   reported-hash workaround described below.
+   `nvswitch` evidence is required; 8-GPU Blackwell (B200/B300) may
+   legitimately omit NVSwitch evidence under MPT; if required evidence is
+   missing, malformed, or cryptographically invalid, GPU/NVSwitch-related
+   factors must fail closed. (The earlier NVSwitch JSON re-encoding hash
+   mismatch only affected the superseded V3 format and was resolved when
+   Tinfoil moved to base64-encoded `device_evidence` sections in
+   `https://tinfoil.sh/report-data/v1`; `teep` refuses the superseded format
+   and no longer carries the reported-hash workaround.)
 
 #### REPORTDATA Verification
 
@@ -1061,13 +1057,11 @@ Status rule:
    (i.e., `sha256.Sum256([]byte(rawGPUMessage))`) without re-encoding.
 3. Recompute `nvswitch_evidence_hash = SHA-256(raw_nvswitch_json)` from the
    `nvswitch` field (if present; omitted from hash input when absent). Same raw-byte
-   requirement as the GPU evidence hash above. For the known Tinfoil
-   NVSwitch JSON re-encoding issue, teep records the raw-byte mismatch and
-   then verifies REPORTDATA with the reported `nvswitch_evidence_hash` so the
-   TLS SPKI, HPKE key, nonce, and GPU evidence hash remain hardware-bound.
-   See
-   [tinfoil_nvswitch_json.md](../../attestation_gaps/tinfoil_nvswitch_json.md)
-   for the detailed server-side cause.
+   requirement as the GPU evidence hash above. (In the current V3 envelope
+   format `https://tinfoil.sh/report-data/v1`, `device_evidence` is serialized
+   once, hashed into `REPORT_DATA`, and transmitted base64-encoded, so the
+   earlier JSON re-encoding mismatch cannot occur and `teep`'s superseded-format
+   workaround has been removed.)
 4. Enforce field/hash consistency:
     - `gpu` evidence is REQUIRED. If `gpu` is absent or empty, fail closed
        and set `cpu_gpu_chain` and NVIDIA evidence factors to `Fail`.
@@ -1864,7 +1858,7 @@ Compatibility rule: for Tinfoil, apply EHBP behavior consistently across
 `/v1/audio/transcriptions` when E2EE is enabled because multipart uploads are
 not implemented through EHBP; with provider E2EE disabled, the same route can
 be forwarded over attested, SPKI-pinned TLS. `/v1/convert/file` is deferred
-to `tinfoil_endpoints.md`.
+to [docs/plans/tinfoil_endpoints.md](../../plans/tinfoil_endpoints.md).
 
 **Mode rule (mandatory)**:
 - If provider E2EE is enabled and the registered route supports Tinfoil EHBP:
@@ -1880,7 +1874,7 @@ to `tinfoil_endpoints.md`.
 - Never downgrade an encrypted exchange to plaintext on missing/invalid EHBP
    headers; fail closed.
 - WebSocket `/v1/realtime` is outside EHBP scope (deferred to
-  `tinfoil_endpoints.md`).
+  [docs/plans/tinfoil_endpoints.md](../../plans/tinfoil_endpoints.md)).
 
 #### HPKE Parameters
 
@@ -1985,7 +1979,7 @@ Response mode detection:
    parsing, and fail closed on any chunk authentication failure.
 4. For bodyless GET `/v1/models`, do not send EHBP headers and do not expect
    EHBP response headers.
-5. `/v1/convert/file` and `/v1/realtime` EHBP rules are in `tinfoil_endpoints.md`.
+5. `/v1/convert/file` and `/v1/realtime` EHBP rules are in [docs/plans/tinfoil_endpoints.md](../../plans/tinfoil_endpoints.md).
 
 #### Bodyless Requests (GET /v1/models)
 
@@ -2473,7 +2467,7 @@ attestation handling for cloud routes.
    - `tinfoil_v3_direct`: supports `/v1/responses` and `/v1/chat/completions`
      on all inference enclaves; audio/TTS only on enclaves that expose them
      per their `tinfoil-config.yml` `api_routes` configuration.
-    - `/v1/realtime` and `/v1/convert/file` are deferred to `tinfoil_endpoints.md`.
+    - `/v1/realtime` and `/v1/convert/file` are deferred to [docs/plans/tinfoil_endpoints.md](../../plans/tinfoil_endpoints.md).
     - Model is always required. Missing model is a fail-closed request error.
        The proxy must not silently inject default models — doing so makes a
        trust decision (which TEE to connect to) on behalf of the client.
@@ -2523,10 +2517,10 @@ Full API-key-based integration tests cover both `tinfoil_v3_cloud` and
 4. **Chat Completions (non-streaming and streaming)**
 5. **Responses API (non-streaming and streaming)**
 6. **Embeddings**, **Audio Transcription**, **TTS**, **Models List**, **Vision**
-7. **Realtime WebSocket and File Conversion**: deferred to `tinfoil_endpoints.md`.
+7. **Realtime WebSocket and File Conversion**: deferred to [docs/plans/tinfoil_endpoints.md](../../plans/tinfoil_endpoints.md).
 
 8. **Negative Tests**:
-   - (endpoint-specific negative tests deferred to `tinfoil_endpoints.md`)
+   - (endpoint-specific negative tests deferred to [docs/plans/tinfoil_endpoints.md](../../plans/tinfoil_endpoints.md))
 
 **Tests for `tinfoil_v3_direct`** (require `TINFOIL_API_KEY`):
 
@@ -2566,7 +2560,7 @@ Full API-key-based integration tests cover both `tinfoil_v3_cloud` and
    - Test with a model whose inference enclave is directly accessible.
 
 8. **Embeddings** (model `nomic-embed-text`, resolved through proxy discovery)
-9. **Realtime WebSocket and File Conversion**: deferred to `tinfoil_endpoints.md`.
+9. **Realtime WebSocket and File Conversion**: deferred to [docs/plans/tinfoil_endpoints.md](../../plans/tinfoil_endpoints.md).
 
 10. **Negative Tests**:
    - Verify that supplying a model with no known direct enclave domain fails
@@ -2575,7 +2569,7 @@ Full API-key-based integration tests cover both `tinfoil_v3_cloud` and
      triggers re-attestation and fails closed on continued mismatch.
    - Verify `/v1/audio/speech` fails closed when the target inference enclave
      does not expose that path.
-   - (endpoint-specific negative tests deferred to `tinfoil_endpoints.md`)
+   - (endpoint-specific negative tests deferred to [docs/plans/tinfoil_endpoints.md](../../plans/tinfoil_endpoints.md))
 
 **Fixture Tests** (offline, no API key, shared):
 - Capture V3 attestation responses from both router and inference enclave
@@ -2793,7 +2787,7 @@ Go module dependencies used by the Tinfoil implementation:
    any response without a `report_data` structured field.
 
 10. **WebSocket `/v1/realtime` reduced defense-in-depth**: Deferred to
-   `tinfoil_endpoints.md`. WebSocket has no EHBP body-layer encryption;
+   [docs/plans/tinfoil_endpoints.md](../../plans/tinfoil_endpoints.md). WebSocket has no EHBP body-layer encryption;
    relies solely on attested TLS.
 
 11. **Independent V3 verification coverage**: Public client libraries may have
