@@ -4,17 +4,21 @@ NEAR AI's direct per-instance endpoints announce that direct access for Cloud AP
 
 ## The Problem
 
-Moving Cloud API key clients behind `cloud-api.near.ai` changes both where TLS ends and who picks the inference machine. Direct endpoints terminate TLS directly at one client-chosen host with per-instance TLS keys; through the gateway, TLS terminates at `cloud-api.near.ai` (whose `cvm-ingress` sidecar backs up its TLS private key to S3 under a KMS-derived key; see [TLS Private Key Backup via `cvm-ingress`](dstack_kms_key_custody.md#tls-private-key-backup-via-cvm-ingress)) and the gateway picks which replica handles each request. Even on Direct endpoints, every replica of a model shares the same static E2EE and signing keys derived from the key management service (see [dstack_kms_key_custody.md](dstack_kms_key_custody.md)).
+Moving Cloud API key clients behind `cloud-api.near.ai` changes both where TLS ends and who picks the inference machine. Direct endpoints terminate TLS directly at one client-chosen host with per-instance TLS keys; through the gateway, TLS terminates at `cloud-api.near.ai` (whose TLS sidecar backs up its private key to S3 under a KMS-derived key; see [TLS Private Key Backup](dstack_kms_key_custody.md#tls-private-key-backup-via-cvm-ingress)) and the gateway picks which replica handles each request. Even on Direct endpoints, every replica of a model shares the same static E2EE and signing keys derived from the key management service (see [dstack_kms_key_custody.md](dstack_kms_key_custody.md)).
 
-| Gap | Timeline | Risk | Primary Remediation |
-| --- | --- | --- | --- |
-| Loss of per-instance selection and of TLS to the inference machine | Announced for after 18 Dec 2026 | A client cannot exclude one failing replica; a recorder inside the gateway holds E2EE request ciphertext (and v4 response ciphertext) that a later KMS compromise decrypts | Ephemeral per-instance E2EE keys with instance-addressed gateway routing and E2EE v4 |
-| Gateway-terminated encryption and default v1/v2 acceptance | Active today | Gateway sees plaintext on non-E2EE requests, gateway-OHTTP, `/v1/completions`, `/v1/messages`, and native `/v1/responses`; typed `/v1/responses` refuses E2EE v3/v4 (leaving only streaming v1/v2 or plaintext), privacy and multipart routes refuse v4, v1/v2 allows reply-key substitution, and `auto_redact` sends plaintext to a separate classifier | Raise minimum E2EE version to v3/v4, extend v4 passthrough to remaining JSON routes, and relay model-terminated OHTTP for supported proxy routes |
-| Partial NEAR-fleet backend admission | Active today | Gateway skips per-backend attestation once any replica key is pinned, keeps frozen pin snapshots in bucket clients, falls back to a pinned-key client after failed verification, never evicts stale pins on any failure or when replicas share a TLS key, and omits container-hash, OS-image, deployment-log, GPU, and hardware firmware freshness (TCB) enforcement | Require per-backend attestation, read live pin state, remove the failed-verification fallback, evict pins per backend, and enforce container, OS-image, deployment-log, GPU, and TCB checks |
+This shift compounds two active gateway gaps: the gateway still sees plaintext on non-E2EE, OHTTP, and unsupported routes (and allows E2EE v1/v2 reply-key substitution by default), and its backend admission checks skip per-machine attestation and several measurement checks for NEAR's own fleet.
 
 When a client runs every check available today, model-encrypted v4 requests on the five supported JSON endpoints hide the full request and response JSON from the gateway itself, and the client can block a model if any reported replica fails verification — though the key management service and every replica still hold the same static decryption key, and E2EE v1/v2 leaves reply keys unbound.
 
 ## Impact
+
+The table below summarizes the gaps in this report and links each one to its impact breakdown and remediation:
+
+| Gap | Timeline | Risk | Primary Remediation |
+| --- | --- | --- | --- |
+| [Gap 1: Loss of per-instance selection & direct TLS](#gap-1-loss-of-per-instance-selection-and-of-tls-to-the-inference-machine-announced-after-18-december-2026) | After 18 Dec 2026 | Cannot exclude failing replica; gateway records static-key ciphertext | [Ephemeral per-instance E2EE keys with instance-addressed routing](#4-adopt-ephemeral-per-instance-e2ee-keys-with-instance-addressed-routing-gap-1) |
+| [Gap 2: Gateway plaintext & default v1/v2 acceptance](#gap-2-gateway-terminated-encryption-and-default-e2ee-v1v2-acceptance-expose-plaintext-to-the-gateway-active-today) | Active today | Gateway sees plaintext on unsupported routes; v1/v2 allows key substitution | [Require E2EE v3/v4 and expand v4 routes](#1-raise-minimum-e2ee-version-to-v3v4-and-extend-v4-passthrough-to-remaining-routes-gap-2); [relay model-terminated OHTTP](#2-relay-model-terminated-ohttp-through-cloud-api-gap-2--supported-proxy-routes) |
+| [Gap 3: Partial NEAR-fleet backend admission](#gap-3-partial-gateway-side-backend-admission-checks-for-nears-own-fleet-active-today) | Active today | Gateway skips per-backend attestation, measurement checks, and pin eviction | [Enforce per-backend attestation, full measurements, and pin eviction](#3-enforce-per-backend-attestation-and-measurement-policy-in-cloud-api-gap-3) |
 
 Each gap below identifies what is exposed, who can exploit it, how the attack works, what limits the attack today, and where current controls fall short.
 
@@ -23,7 +27,7 @@ Each gap below identifies what is exposed, who can exploit it, how the attack wo
 - **Exposure:** Traffic processed or disrupted on a failing machine for clients that cannot route around it, or retroactive decryption of gateway-recorded E2EE v1–v3 prompts and E2EE v4 prompts and responses if static keys remain.
 - **Attacker:** An operator running a non-compliant inference machine behind the gateway, or an attacker who records E2EE ciphertext inside the gateway and later compromises the key management service.
 - **Attack:** Serve traffic from a specific machine that fails a client's per-machine policy, or capture model-encrypted ciphertext inside the gateway (where TLS terminates) and decrypt it after recovering the shared static model key.
-- **Current controls:** Clients can inspect all reported instances and refuse the entire model if any instance fails, and `cvm-ingress` enforces ephemeral (ECDHE) TLS on `cloud-api.near.ai`.
+- **Current controls:** Clients can inspect all reported instances and refuse the entire model if any instance fails, and the gateway's TLS ingress enforces ephemeral (ECDHE) TLS on `cloud-api.near.ai`.
 - **Control gap:** Clients cannot exclude a single failing replica or terminate TLS directly at the inference machine, and model-addressed E2EE relies on static KMS-derived keys rather than ephemeral per-instance keys. While direct endpoints already shared the same static model E2EE keys, retiring them removes per-machine exclusion and shifts TLS termination from per-instance model CVMs to `cloud-api.near.ai` (so a passive recorder inside the gateway can capture E2EE ciphertext).
 
 ### Gap 2: Gateway-Terminated Encryption and Default E2EE v1/v2 Acceptance Expose Plaintext to the Gateway (Active Today)
@@ -198,7 +202,7 @@ Citations in this report pin `nearai/cloud-api@ce159d28`, `nearai/inference-prox
   - [nginx/tls.conf.template](https://github.com/nearai/cvm-ingress/blob/5654d298a2d1f8a9e7f42325ac7dfbe8c8824bc9/nginx/tls.conf.template#L64-L65) — ECDHE TLS 1.2 and 1.3 configuration
 - **NEAR AI `inference-sdk` (`nearai/inference-sdk` @ `6ab41c9`, `v0.4.0`):**
   - [py/src/nearai_inference_sdk/core/e2ee_request.py](https://github.com/nearai/inference-sdk/blob/6ab41c91517b6bf595b55c55a09edca877f72cfb/py/src/nearai_inference_sdk/core/e2ee_request.py#L49-L53) — defaults Chat E2EE to protocol v4 (`version: E2eeVersion = 4`, line 52)
-- **Related teep documents and issues:**
+- **Related documents and issues:**
   - [Dstack KMS Key Custody: Unverified Key-Release Authority and Shared Secrets](dstack_kms_key_custody.md)
   - [Dstack Integrity Chain: In-Band Discovery Gap](dstack_integrity.md)
   - [NEAR Compose-Manager Deployments Run Code That No Digest Names](near_compose_manager.md)
