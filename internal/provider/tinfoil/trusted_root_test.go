@@ -30,7 +30,7 @@ func TestEmbeddedTrustedRoot(t *testing.T) {
 // A live verifier loads the root through TUF, so a canceled context stops it;
 // a replay verifier reads the embedded root.
 func TestTrustedRootSource(t *testing.T) {
-	t.Setenv("HOME", t.TempDir()) // The TUF client writes its cache there.
+	t.Setenv("HOME", t.TempDir())
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
 	if _, err := NewSigstoreVerifier(http.DefaultClient).trustedRoot(ctx); err == nil {
@@ -61,7 +61,7 @@ func verifyFixtureBundle(t *testing.T, editBundle, editRoot func(map[string]any)
 		changed := editJSON(t, sigstoreTrustedRoot, editRoot)
 		sv.trustedRoot = func(context.Context) (*root.TrustedRoot, error) { return root.NewTrustedRootFromJSON(changed) }
 	}
-	_, _, _, err = sv.FetchAndVerify(t.Context(), "tinfoilsh/confidential-model-router")
+	_, _, _, err = sv.fetchAndVerifyAttestation(t.Context(), "tinfoilsh/confidential-model-router", "63ccf36e517f064725749c9feaf5c0521f4a4e8603398db9d7877f357757dfbc")
 	return err
 }
 

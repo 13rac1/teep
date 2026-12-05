@@ -35,7 +35,7 @@ func offlineAuditor(s *aci.Session) SessionAuditor {
 // replay.
 func TestSessionAuditPhalaModelCVM(t *testing.T) {
 	s := loadSession(t, "session_phala_direct.json", phalaDirectSessionID)
-	if err := offlineAuditor(s).Audit(context.Background(), s); err != nil {
+	if _, err := offlineAuditor(s).Audit(context.Background(), s); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -45,7 +45,7 @@ func TestSessionAuditPhalaModelCVM(t *testing.T) {
 // version 3.
 func TestSessionAuditPhalaModelCVMDstack063(t *testing.T) {
 	s := loadSession(t, "session_phala_direct_0_6_3.json", phalaDirect063SessionID)
-	if err := offlineAuditor(s).Audit(context.Background(), s); err != nil {
+	if _, err := offlineAuditor(s).Audit(context.Background(), s); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -53,7 +53,7 @@ func TestSessionAuditPhalaModelCVMDstack063(t *testing.T) {
 // The session of a Phala model CVM on dstack-0.6.4 passes every check.
 func TestSessionAuditPhalaModelCVMDstack064(t *testing.T) {
 	s := loadSession(t, "session_phala_direct_0_6_4.json", phalaDirect064SessionID)
-	if err := offlineAuditor(s).Audit(context.Background(), s); err != nil {
+	if _, err := offlineAuditor(s).Audit(context.Background(), s); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -133,8 +133,8 @@ func TestDstack06ImageRefuses(t *testing.T) {
 		t.Fatal(err)
 	}
 	tdx := offlineAuditor(s).TDX(context.Background(), ev.raw.IntelQuote)
-	if err := checkModelCVMIntegrity(ev.raw, tdx); err != nil {
-		t.Fatal(err)
+	if imageChecked, err := checkModelCVMIntegrity(ev.raw, tdx); err != nil || !imageChecked {
+		t.Fatalf("imageChecked = %v, err = %v, want a checked image", imageChecked, err)
 	}
 	setRTMR := func(i int, value string) *attestation.TDXVerifyResult {
 		b, err := hex.DecodeString(value)
@@ -153,7 +153,7 @@ func TestDstack06ImageRefuses(t *testing.T) {
 		"RTMR1 of 0.6.4":    setRTMR(1, dstack06Images()[1].rtmr1),
 		"RTMR2 of no image": setRTMR(2, strings.Repeat("00", 48)),
 	} {
-		err := checkModelCVMIntegrity(ev.raw, r)
+		_, err := checkModelCVMIntegrity(ev.raw, r)
 		if err == nil || !strings.Contains(err.Error(), "not those of a dstack 0.6 release image") {
 			t.Errorf("%s: err = %v, want image refusal", name, err)
 		}
@@ -165,7 +165,7 @@ func TestDstack06ImageRefuses(t *testing.T) {
 	if len(raw.EventLog) != len(ev.raw.EventLog)-1 {
 		t.Fatalf("removed %d events, want 1", len(ev.raw.EventLog)-len(raw.EventLog))
 	}
-	if err := checkModelCVMIntegrity(&raw, tdx); err == nil || !strings.Contains(err.Error(), "RTMR2") {
+	if _, err := checkModelCVMIntegrity(&raw, tdx); err == nil || !strings.Contains(err.Error(), "RTMR2") {
 		t.Errorf("no initrd event: err = %v, want RTMR2 refusal", err)
 	}
 }
@@ -340,7 +340,7 @@ func TestModelCVMComposeBindingRefusesVersion(t *testing.T) {
 // 1.4.x on TDX module 1.5.34), REPORTDATA, binding and GPU evidence.
 func TestSessionAuditChutes(t *testing.T) {
 	s := loadSession(t, "session_chutes.json", chutesSessionID)
-	if err := offlineAuditor(s).Audit(context.Background(), s); err != nil {
+	if _, err := offlineAuditor(s).Audit(context.Background(), s); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -382,7 +382,7 @@ func TestSessionAuditRefuses(t *testing.T) {
 			if tc.change != nil {
 				tc.change(ev)
 			}
-			err = tc.auditor.auditEvidence(context.Background(), s, ev)
+			_, err = tc.auditor.auditEvidence(context.Background(), s, ev)
 			if err == nil || !strings.Contains(err.Error(), tc.want) {
 				t.Fatalf("err = %v, want %q", err, tc.want)
 			}

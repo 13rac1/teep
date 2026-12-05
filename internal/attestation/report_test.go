@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
+	"crypto/sha256"
 	"crypto/sha512"
 	"encoding/base64"
 	"encoding/hex"
@@ -610,6 +611,23 @@ func TestEvalResponseSchema_TinfoilEnforced(t *testing.T) {
 	}
 	if slices.Contains(TinfoilDirectDefaultAllowFail, FactorResponseSchema) {
 		t.Error("FactorResponseSchema is allowed to fail in TinfoilDirectDefaultAllowFail")
+	}
+}
+
+func TestTinfoilDirectNewNvidiaFactorsAllowed(t *testing.T) {
+	for _, f := range []string{FactorNvidiaClientNonce, FactorNvidiaNRAS} {
+		if !slices.Contains(TinfoilDirectDefaultAllowFail, f) {
+			t.Errorf("%s is enforced in TinfoilDirectDefaultAllowFail", f)
+		}
+	}
+	nonce := NewNonce()
+	raw := buildMinimalRaw(nonce, validSigningKey(t))
+	raw.NvidiaPayload = `{"arch":"BLACKWELL"}`
+	report := BuildReport(&ReportInput{Provider: "tinfoil", Model: "m", Raw: raw, Nonce: nonce, AllowFail: TinfoilDirectDefaultAllowFail})
+	for _, f := range report.Factors {
+		if (f.Name == FactorNvidiaClientNonce || f.Name == FactorNvidiaNRAS) && (f.Status == Pass || f.Enforced) {
+			t.Errorf("%s is enforced in the tinfoil_v3_direct report", f.Name)
+		}
 	}
 }
 
@@ -3349,6 +3367,54 @@ func TestEvalGatewayComposeBinding_Pass(t *testing.T) {
 	}
 }
 
+func TestEvalGatewayComposeBinding_ComposeHashAllow(t *testing.T) {
+	compose := `{"manifest_version":"2"}`
+	sum := sha256.Sum256([]byte(compose))
+	match := hex.EncodeToString(sum[:])
+	other := strings.Repeat("ab", sha256.Size)
+	bound := &ComposeBindingResult{Checked: true}
+	tests := []struct {
+		name    string
+		allow   []string
+		binding *ComposeBindingResult
+		sev     *SEVVerifyResult
+		tdx     *TDXVerifyResult
+		want    Status
+		detail  string
+	}{
+		{"unset", nil, bound, nil, nil, Pass, ""},
+		{"match", []string{other, match}, bound, nil, nil, Pass, "gateway_compose_hash_allow"},
+		{"mismatch", []string{other}, bound, nil, nil, Fail, ""},
+		{"no compose", []string{match}, nil, nil, nil, Fail, "no gateway app_compose"},
+		{"quote not parseable", []string{match}, nil, nil, &TDXVerifyResult{ParseErr: errors.New("bad")}, Fail, "gateway TDX quote not parseable"},
+		{"binding failed", []string{match}, &ComposeBindingResult{Checked: true, Err: errors.New("bad")}, nil, nil, Fail, ""},
+		{"SEV-SNP gateway, unset", nil, nil, &SEVVerifyResult{}, nil, NotApplicable, ""},
+		{"SEV-SNP gateway, set", []string{match}, nil, &SEVVerifyResult{}, nil, Fail, "the SEV-SNP gateway has no app_compose"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var policy MeasurementPolicy
+			if tt.allow != nil {
+				policy.ComposeHashAllow = map[string]struct{}{}
+				for _, h := range tt.allow {
+					policy.ComposeHashAllow[h] = struct{}{}
+				}
+			}
+			in := &ReportInput{
+				Raw:            &RawAttestation{GatewayAppCompose: compose},
+				GatewayCompose: tt.binding,
+				GatewayPolicy:  policy,
+				GatewaySEV:     tt.sev,
+				GatewayTDX:     tt.tdx,
+			}
+			got := evalGatewayComposeBinding(in)[0]
+			if got.Status != tt.want || !strings.Contains(got.Detail, tt.detail) {
+				t.Errorf("got %v (%s), want %v with %q", got.Status, got.Detail, tt.want, tt.detail)
+			}
+		})
+	}
+}
+
 // ---------------------------------------------------------------------------
 // classifyRekorEntry — missing branches
 // ---------------------------------------------------------------------------
@@ -4755,9 +4821,9 @@ func TestEvalNVSwitchBinding(t *testing.T) {
 			GPUHashBound:      true,
 			NVSwitchHashBound: false,
 		})
-		f := assertSingleFactor(t, evalNVSwitchBinding(in), Pass)
-		if !strings.Contains(f.Detail, "not required") {
-			t.Errorf("detail %q should mention not required", f.Detail)
+		f := assertSingleFactor(t, evalNVSwitchBinding(in), Fail)
+		if !strings.Contains(f.Detail, "serves no NVSwitch evidence") {
+			t.Errorf("detail %q should say the enclave serves no NVSwitch evidence", f.Detail)
 		}
 	})
 }

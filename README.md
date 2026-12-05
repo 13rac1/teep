@@ -132,7 +132,7 @@ Yes. Teep is open source under AGPL-3.0. Dual licensing is available for commerc
 | [Chutes](https://chutes.ai) | End-to-end encryption (ML-KEM-768 + ChaCha20-Poly1305) with multi-instance failover |
 | [Phala Cloud](https://phala.network) | End-to-end encryption (ECDH + AES-256-GCM) to the attested private-ai-gateway |
 | [Tinfoil](https://tinfoil.sh) (Cloud) | End-to-end encryption (HPKE X25519 + AES-256-GCM) via Tinfoil's model router |
-| [Tinfoil](https://tinfoil.sh) (Direct) | Disabled: Tinfoil's enclave hosts do not answer attestation requests (observed 2026-11-12). Use Tinfoil (Cloud). |
+| [Tinfoil](https://tinfoil.sh) (Direct) | End-to-end encryption (HPKE X25519 + AES-256-GCM) directly to per-model enclaves |
 
 See [README_ADVANCED.md](README_ADVANCED.md) for cryptographic details.
 
@@ -240,7 +240,7 @@ serving inference exposes none, and the core tee_* factors state that. See
 | 47 | `gateway_tee_hardware_config` | Gateway RTMR[0] matches hardware config allowlist; for an SEV-SNP gateway, the guest policy forbids debug, the migration agent and single-socket mode, allows SMT, and the firmware build and version meet the minimums |
 | 48 | `gateway_tee_boot_config` | Gateway RTMR[1] and RTMR[2] match boot config allowlists; not applicable to an SEV-SNP gateway, whose launch measurement (`gateway_tee_measurement`) covers the boot |
 | 49 | `gateway_tee_reportdata_binding` | Gateway REPORTDATA binding verified |
-| 50 | `gateway_compose_binding` | Gateway sha256(app_compose) matches TDX MRConfigID; not applicable to an SEV-SNP gateway |
+| 50 | `gateway_compose_binding` | Gateway sha256(app_compose) matches TDX MRConfigID, and is in `gateway_compose_hash_allow` when that list is set; not applicable to an SEV-SNP gateway, unless the list is set, which fails |
 | 51 | `gateway_cpu_id_registry` | Gateway CPU PPID verified in Proof of Cloud registry; not applicable to an SEV-SNP gateway |
 | 52 | `gateway_event_log_integrity` | Gateway event log replayed; all 4 RTMRs match quote; not applicable to an SEV-SNP gateway, which exposes no event log |
 | 53 | `gateway_tee_tcb_current` | Gateway TCB SVNs (bootloader, TEE, SNP, microcode) meet the minimum thresholds (SEV-SNP) |

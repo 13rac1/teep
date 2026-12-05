@@ -20,8 +20,8 @@ import (
 // through verify.Run with the production policy. The gateway evidence, the
 // ACI/1 §3.2 statement binding of the client nonce, the key custody, the TLS
 // key binding and the session audit pass and are enforced; the nonce
-// factors (no echoed nonce) and the GPU factors of the report (no GPU
-// evidence) fail and are allowed.
+// factors (no echoed nonce) and the factors of the inference host (no quote
+// or GPU evidence in the report) fail and are allowed.
 func TestVerifyRun_PhalaCloudCanonical_Fixture(t *testing.T) {
 	env := loadFixture(t, "phalacloud_aci")
 	if !strings.HasPrefix(env.entries[0].URL, "https://tee.redpill.ai"+aci.CanonicalPath+"?nonce=") {
@@ -68,7 +68,15 @@ func TestVerifyRun_PhalaCloudCanonical_Fixture(t *testing.T) {
 	if f := findFactor(t, report, "gateway_tee_reportdata_binding"); !strings.Contains(f.Detail, "binds the keyset digest") || !f.Enforced {
 		t.Errorf("gateway_tee_reportdata_binding = %q enforced=%v, want the §3.2 statement binding", f.Detail, f.Enforced)
 	}
-	for _, name := range []string{"nvidia_signature", "nvidia_nonce_client_bound", "tee_quote_present", "aci_backend_named", "nonce_match", "gateway_nonce_match"} {
+	// The session audit checks appear only in the detail of
+	// aci_session_verified. The capture pins Chutes sessions too, so the
+	// event-log replay and the compose binding of the Phala model CVM are
+	// not listed. The factors of the inference host keep their own results.
+	if f := findFactor(t, report, "aci_session_verified"); !strings.Contains(f.Detail, "The audit of each checked: channel binding of the session key; TDX quote structure") ||
+		strings.Contains(f.Detail, "compose binding") {
+		t.Errorf("aci_session_verified = %q, want the checks made for every pinned session", f.Detail)
+	}
+	for _, name := range []string{"nvidia_signature", "nvidia_nonce_client_bound", "tee_quote_present", "tee_cert_chain", "tee_measurement", "compose_binding", "aci_backend_named", "nonce_match", "gateway_nonce_match"} {
 		if f := findFactor(t, report, name); f.Status == attestation.Pass || f.Enforced {
 			t.Errorf("%s: status=%s enforced=%v, want an allowed failure", name, f.Status, f.Enforced)
 		}

@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -21,6 +22,7 @@ import (
 	"github.com/13rac1/teep/internal/provider/aci"
 	"github.com/13rac1/teep/internal/tlsct"
 	"github.com/13rac1/teep/internal/tlsct/testtls"
+	"github.com/google/go-tdx-guest/pcs"
 )
 
 // The attester lists the sessions of the model, fetches the bundle of the
@@ -244,4 +246,58 @@ func TestFetchSessionsBoundsModelCVMBundles(t *testing.T) {
 			t.Errorf("refused %d, %d by the limit; want %d and 2", len(set.refused), limited, maxModelCVMBundles+2)
 		}
 	})
+}
+
+// Checked holds the checks that the audit made for every pinned session:
+// the Phala model CVM adds the event-log replay and the compose binding, and
+// with the dstack 0.6 MRTD the release image; a Chutes session does not, and
+// only an online audit checks the TCB.
+func TestAuditSessionsChecked(t *testing.T) {
+	phala := loadSession(t, "session_phala_direct.json", phalaDirectSessionID)
+	chutesSession := loadSession(t, "session_chutes.json", chutesSessionID)
+	audit := func(auditor SessionAuditor, sessions ...*aci.Session) *attestation.ACISessionResult {
+		r := AuditSessions(context.Background(), auditor, &attestation.RawAttestation{ACISessions: &sessionSet{sessions: sessions}})
+		if len(r.Pinned) != len(sessions) {
+			t.Fatalf("pinned %d of %d sessions: %+v", len(r.Pinned), len(sessions), r.Refused)
+		}
+		return r
+	}
+	offline := offlineAuditor(phala)
+	only := audit(offline, phala)
+	for _, c := range []string{auditCheckBinding, auditCheckQuote, auditCheckMeasurements, auditCheckReportData, auditCheckGPU, auditCheckEventLog, auditCheckCompose} {
+		if !slices.Contains(only.Checked, c) {
+			t.Errorf("Phala model CVM: %q not in %q", c, only.Checked)
+		}
+	}
+	if slices.Contains(only.Checked, auditCheckTCB) {
+		t.Errorf("offline audit lists the TCB check: %q", only.Checked)
+	}
+	if slices.Contains(only.Checked, auditCheckImage) {
+		t.Errorf("release image check listed for an MRTD other than dstack 0.6: %q", only.Checked)
+	}
+	phala063 := loadSession(t, "session_phala_direct_0_6_3.json", phalaDirect063SessionID)
+	if r := audit(offlineAuditor(phala063), phala063); !slices.Contains(r.Checked, auditCheckImage) {
+		t.Errorf("dstack 0.6.3 model CVM: %q not in %q", auditCheckImage, r.Checked)
+	}
+	if r := audit(offlineAuditor(phala063), phala, phala063); slices.Contains(r.Checked, auditCheckImage) || !slices.Contains(r.Checked, auditCheckCompose) {
+		t.Errorf("dstack 0.6.3 and another MRTD pinned: %q, want the compose binding and no release image", r.Checked)
+	}
+	mixed := audit(offline, phala, chutesSession)
+	for _, c := range []string{auditCheckEventLog, auditCheckCompose, auditCheckImage} {
+		if slices.Contains(mixed.Checked, c) {
+			t.Errorf("%q listed with a Chutes session pinned: %q", c, mixed.Checked)
+		}
+	}
+	if !slices.Contains(mixed.Checked, auditCheckQuote) {
+		t.Errorf("quote check not listed: %q", mixed.Checked)
+	}
+
+	upToDate := SessionAuditor{TDX: func(ctx context.Context, hexQuote string) *attestation.TDXVerifyResult {
+		r := offline.TDX(ctx, hexQuote)
+		r.CollateralErr, r.TcbStatus = nil, pcs.TcbComponentStatusUpToDate
+		return r
+	}}
+	if online := audit(upToDate, phala); !slices.Contains(online.Checked, auditCheckTCB) {
+		t.Errorf("online audit does not list the TCB check: %q", online.Checked)
+	}
 }
