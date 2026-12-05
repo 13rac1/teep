@@ -21,7 +21,6 @@ New reports should follow [TEMPLATE.md](TEMPLATE.md).
 - [Model Weight Authentication: Runtime Weights Not Covered by TEE Measurements](model_weights.md)
 - [Sek8s Integrity Chain — Chutes Provider](sek8s_integrity.md)
 - [Tinfoil Cloud Integrity: Router Plaintext and Unbound Downstream Evidence](tinfoil_cloud_integrity.md)
-- [Tinfoil Model Endpoints: Verify Probe Covers Chat Only](tinfoil_model_endpoints.md)
 - [Tinfoil NVSwitch Evidence: JSON Re-encoding Hash Mismatch](tinfoil_nvswitch_json.md)
 - [Phala Cloud Model Endpoints: No Endpoint Field in the Model List](phalacloud_model_endpoints.md)
 - [ACI/1 Gateway: Attested Gateway, Unattested Inference Host](aci_gateway.md)

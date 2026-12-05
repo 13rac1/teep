@@ -77,7 +77,7 @@ gets no probe. Neither run made a report for
 ## References
 
 - [Phala Cloud provider support: known limitations](../providers/phalacloud/phalacloud_support.md#known-limitations)
-- [Tinfoil Model Endpoints: Verify Probe Covers Chat Only](tinfoil_model_endpoints.md)
+- [Tinfoil provider support: models the probe does not cover](../providers/tinfoil/tinfoil_support.md#models-the-probe-does-not-cover)
 - [NEAR Model Endpoints: No Endpoint in the Model List](near_model_endpoints.md)
 - [The table of unprobed Phala Cloud models in teep](../../internal/provider/phalacloud/kinds.go)
 
