@@ -123,6 +123,15 @@ structured field (i.e., any non-V3 response).
 | Trust boundary | Inference enclave directly; no router intermediary; smaller TCB |
 | Model discovery | `GET https://inference.tinfoil.sh/.well-known/tinfoil-proxy` maps model names to actual backend enclave domains and per-model Sigstore repos. The resolver validates Tinfoil-owned domain suffixes, caches mappings for 5 minutes, and uses `prompt_cache_key` for sticky backend selection. |
 
+### Router Boundary Selection and Request-Policy Guardrails
+
+Because `tinfoil_v3_cloud` attests only the confidential model router and `tinfoil_v3_direct` has been disabled since 2026-11-12 (see [Tinfoil Cloud Integrity](../../attestation_gaps/tinfoil_cloud_integrity.md)), operators and maintainers follow these guardrails:
+
+- **Backend-reporting guardrail:** Never report `tinfoil_v3_cloud`'s passing router factors as Teep having independently verified the identity, freshness, GPU state, release, or model weights of the backend selected for a request.
+- **Router tools and helper enclaves:** Teep applies EHBP to the entire request body without inspecting or blocking router-specific tool fields, so `tinfoil_v3_cloud` callers can activate `websearch`, `code-execution`, or `doc-upload` without Teep attesting those helpers or receiving execution receipts.
+- **Request policy and isolation:** A Teep deployment that intends to prohibit server-side actions must enforce that as request policy, because attestation alone does not disable them. A `tinfoil_v3_cloud` deployment can reject router-specific tool controls before EHBP encapsulation and isolate authenticated request construction from model-controlled configuration; this is defense in depth only and does not remove the router from the plaintext path.
+- **Boundary selection and deployment guidance:** Direct mode (`tinfoil_v3_direct`) — or future opaque routed EHBP — removes the router from the plaintext path, though direct mode still does not produce a durable backend-signed request/response receipt. Users requiring end-to-inference body encryption, fresh backend hardware evidence, or verified model-weight releases must reject `tinfoil_v3_cloud` (no active Tinfoil route in Teep meets that requirement today). Users requiring backend-authenticated request attribution for later audit must wait for Tinfoil protocol support or use NEAR AI.
+
 ## Supported Endpoints
 
 Teep handles the Tinfoil inference API surface exposed through the router and
@@ -208,7 +217,7 @@ not in the table gets the probe, so a new model without chat completions fails
 copied from the `endpoints` field of Tinfoil's model list of 2026-11-14. In
 `teep serve`, EHBP still encrypts the request body to the attested key for
 supported endpoints (`nomic-embed-text`, `qwen3-tts`, `voxtral-tts`) and refuses
-unsupported endpoints. To close this verifier limitation, `teep verify` should
+unsupported endpoints. To close this verifier limitation ([#269](https://github.com/13rac1/teep/issues/269)), `teep verify` should
 read `endpoints` from Tinfoil's model list and probe each model on an endpoint
 it serves.
 
