@@ -132,6 +132,15 @@ structured field (i.e., any non-V3 response).
 | Trust boundary | Inference enclave directly; no router intermediary; smaller TCB |
 | Model discovery | `GET https://inference.tinfoil.sh/.well-known/tinfoil-proxy` maps model names to actual backend enclave domains and per-model Sigstore repos. The resolver validates Tinfoil-owned domain suffixes, caches mappings for 5 minutes, and uses `prompt_cache_key` for sticky backend selection. |
 
+### Router Boundary Selection and Request-Policy Guardrails
+
+Because `tinfoil_v3_cloud` attests only the confidential model router and `tinfoil_v3_direct` has been disabled since 2026-11-12 (see [Tinfoil Cloud Integrity](../../attestation_gaps/tinfoil_cloud_integrity.md)), operators and maintainers follow these guardrails:
+
+- **Backend-reporting guardrail:** Never report `tinfoil_v3_cloud`'s passing router factors as Teep having independently verified the identity, freshness, GPU state, release, or model weights of the backend selected for a request.
+- **Router tools and helper enclaves:** Teep applies EHBP to the entire request body without inspecting or blocking router-specific tool fields, so `tinfoil_v3_cloud` callers can activate `websearch`, `code-execution`, or `doc-upload` without Teep attesting those helpers or receiving execution receipts.
+- **Request policy and isolation:** A Teep deployment that intends to prohibit server-side actions must enforce that as request policy, because attestation alone does not disable them. A `tinfoil_v3_cloud` deployment can reject router-specific tool controls before EHBP encapsulation and isolate authenticated request construction from model-controlled configuration; this is defense in depth only and does not remove the router from the plaintext path.
+- **Boundary selection and deployment guidance:** Direct mode (`tinfoil_v3_direct`) — or future opaque routed EHBP — removes the router from the plaintext path, though direct mode still does not produce a durable backend-signed request/response receipt. Users requiring end-to-inference body encryption, fresh backend hardware evidence, or verified model-weight releases must reject `tinfoil_v3_cloud` (no active Tinfoil route in Teep meets that requirement today). Users requiring backend-authenticated request attribution for later audit must wait for Tinfoil protocol support or use NEAR AI.
+
 ## Supported Endpoints
 
 Teep handles the Tinfoil inference API surface exposed through the router and
@@ -180,21 +189,46 @@ the HTTP-body layer by design.
 
 ### Models the probe does not cover
 
-`teep verify` tests E2EE with one streaming chat completion, the probe. Ten
-models in Tinfoil's model list of 2026-11-14 serve no `/v1/chat/completions`:
-`nomic-embed-text`, `pii-filter`, `doc-upload`, `whisper-large-v3-turbo`,
-`qwen3-tts`, `voxtral-tts`, `voxtral-mini-4b-realtime`, and
-`decision-large`, `-medium` and `-small`. On 2026-11-14, the six of them that
-got the probe answered it with HTTP 404. `teep verify` sends these ten models
-no probe and logs a warning. `e2ee_usable` stays enforced with the status
-Skip and the detail "not probed: the model serves <endpoint>; the verify
-probe sends a chat completion", and does not block. A model that is not in
-the table gets the probe, so a new model without chat completions fails
+`teep verify` tests E2EE with one streaming chat completion, the probe. Tinfoil's
+model list (`inference.tinfoil.sh/v1/models`) already states each model's `type`
+and `endpoints`, so this is a `teep` verifier limitation rather than a Tinfoil
+attestation gap: `teep verify` does not yet read `endpoints` to select a
+model-appropriate probe.
+
+Ten models in Tinfoil's model list of 2026-11-14 serve no
+`/v1/chat/completions`:
+
+| Model | `type` | `endpoints` |
+| --- | --- | --- |
+| `nomic-embed-text` | embedding | `/v1/embeddings` |
+| `pii-filter` | safety | `/redact` |
+| `doc-upload` | document | `/v1/convert/file` |
+| `whisper-large-v3-turbo` | audio | `/v1/audio/transcriptions` |
+| `qwen3-tts` | tts | `/v1/audio/speech` |
+| `voxtral-tts` | tts | `/v1/audio/speech` |
+| `voxtral-mini-4b-realtime` | audio | `/v1/realtime` |
+| `decision-large` | decision | `/v1/decisions` |
+| `decision-medium` | decision | `/v1/decisions` |
+| `decision-small` | decision | `/v1/decisions` |
+
+(`voxtral-small-24b` serves both audio transcription and `/v1/chat/completions`,
+so it gets the chat probe.)
+
+On 2026-11-14, the six of these ten models that received the chat probe
+(`nomic-embed-text`, `pii-filter`, `qwen3-tts`, `voxtral-mini-4b-realtime`,
+`voxtral-tts`, and `whisper-large-v3-turbo`) answered with HTTP 404. `teep
+verify` sends these ten models no probe and logs a warning. `e2ee_usable` stays
+enforced with status `Skip` and detail `"not probed: the model serves <endpoint>;
+the verify probe sends a chat completion"`, and does not block. A model that is
+not in the table gets the probe, so a new model without chat completions fails
 `e2ee_usable` and is reported. The table is `unprobedKinds` in
 [`internal/provider/tinfoil/kinds.go`](../../../internal/provider/tinfoil/kinds.go),
-copied from the `endpoints` field of Tinfoil's model list of 2026-11-14. The
-gap is recorded in
-[Tinfoil Model Endpoints: Verify Probe Covers Chat Only](../../attestation_gaps/tinfoil_model_endpoints.md).
+copied from the `endpoints` field of Tinfoil's model list of 2026-11-14. In
+`teep serve`, EHBP still encrypts the request body to the attested key for
+supported endpoints (`nomic-embed-text`, `qwen3-tts`, `voxtral-tts`) and refuses
+unsupported endpoints. To close this verifier limitation ([#269](https://github.com/13rac1/teep/issues/269)), `teep verify` should
+read `endpoints` from Tinfoil's model list and probe each model on an endpoint
+it serves.
 
 ### Endpoint Routing and Request-Shape Mechanics
 
@@ -319,7 +353,7 @@ Both Tinfoil providers share these differences from all existing teep providers:
    The `cpu.platform` field in the attestation response determines which
    hardware verification path to take.
 9. **GPU attestation binding**: GPU evidence is included in the attestation
-   response and hash-bound into REPORTDATA (Option 2 from gpu_cpu_binding.md).
+   response and hash-bound into REPORTDATA (Layer 2 in gpu_cpu_binding.md).
    GPU SPDM evidence and NVSwitch evidence are hash-bound into the CPU quote.
    Boot-time GPU attestation is fail-closed.
 10. **No TEE.fail mitigations**: Like all current providers, Tinfoil has no
@@ -406,7 +440,7 @@ model.
 | Configuration authenticity | Compose hash in MRCONFIGID | config.yml hash in kernel cmdline + Sigstore |
 | Measurement baseline maintenance | Manual operator burden | Automated via Sigstore transparency log |
 | GPU attestation (boot-time) | Not enforced at boot | nvattest + SPDM verified at boot; fail-closed |
-| GPU-CPU binding | Not implemented (`cpu_gpu_chain` = Fail) | GPU evidence hash in REPORTDATA (Option 2, Pass) |
+| GPU-CPU binding | Not implemented (`cpu_gpu_chain` = Fail) | GPU evidence hash in REPORTDATA (Layer 2, Pass) |
 | GPU topology validation | Not validated | 8-GPU + 4-NVSwitch PCIe mesh validated at boot |
 | TEE.fail defense | Proof of Cloud (conditional) | None (same vulnerability) |
 | vTPM / DCEA | Not implemented | Not implemented |
@@ -438,7 +472,7 @@ outputs, rather than narrative interpretation.
    (`measured_model_weights=Pass` with transitive detail). If the Sigstore
    chain fails/skip, this gap is `Open`.
 
-3. **GPU-to-CPU binding gap (Option 2):**
+3. **GPU-to-CPU binding gap (Layer 2):**
    `Closed` only when `cpu_gpu_chain` and the NVIDIA evidence factors
    (`nvidia_payload_present`, `nvidia_signature`, and `nvidia_claims`) pass in
    the same verification event. A failed factor that is allowed by policy may
@@ -878,7 +912,7 @@ provider-specific.
 ### Authentication Chain 5: GPU Attestation and CPU-GPU Binding
 
 Tinfoil uses NVIDIA GPUs (Hopper H100/H200, Blackwell) with NVIDIA
-Confidential Computing. GPU attestation uses Option 2 from
+Confidential Computing. GPU attestation uses Layer 2 in
 `docs/attestation_gaps/gpu_cpu_binding.md`: GPU evidence hash in TDX/SEV-SNP
 REPORTDATA.
 
@@ -917,7 +951,7 @@ REPORTDATA.
   The CPU hardware signs REPORTDATA, so the GPU evidence hash is
   hardware-authenticated.
 
-**This implements Option 2 from gpu_cpu_binding.md** (GPU evidence hash in
+**This implements Layer 2 in gpu_cpu_binding.md** (GPU evidence hash in
 TDX REPORTDATA). Tinfoil also extends it to include NVSwitch evidence.
 
 #### Router vs. Model Enclaves
@@ -939,9 +973,9 @@ absent GPU evidence must fail closed.
 | **Gap 2: CPU-to-GPU binding** | `Closed` only for router enclave evidence path; model enclave GPU proof is router-mediated | `Closed` when inference-enclave GPU hash binding verifies |
 | **GPU nonce freshness** | `Closed` for router attestation nonce path | `Closed` for inference-enclave nonce path |
 | **GPU topology validation** | `Closed` when topology-conditional NVSwitch rules pass for attested target | `Closed` when topology-conditional NVSwitch rules pass for attested target |
-| **vTPM / DCEA (Option 3)** | `Open` (not implemented) | `Open` (not implemented) |
-| **TDX Connect / TDISP (Option 5)** | `Open` (not implemented) | `Open` (not implemented) |
-| **Proof of Cloud (Option 1)** | `Open` (not implemented) | `Open` (not implemented) |
+| **vTPM / DCEA (Layer 3, Approach A)** | `Open` (not implemented) | `Open` (not implemented) |
+| **TDX Connect / TDISP (Layer 4)** | `Open` (not implemented) | `Open` (not implemented) |
+| **Proof of Cloud (Layer 1)** | `Open` (not implemented) | `Open` (not implemented) |
 
 Status rules:
 - `cpu_gpu_chain` is `Closed` only when `cpu_gpu_chain=Pass` and
@@ -1014,14 +1048,14 @@ Status rule:
    evidence = `Fail`).
 6. NVSwitch evidence is topology-conditional: if GPU evidence indicates an
    NVSwitch-backed topology (for example 8-GPU HGX Hopper / mesh fabric),
-   `nvswitch` evidence and `report_data.nvswitch_evidence_hash` are required;
-   8-GPU Blackwell (B200/B300) may legitimately omit NVSwitch evidence under
-   MPT; if required evidence is missing, malformed, or cryptographically
-   invalid, GPU/NVSwitch-related factors must fail closed. If the evidence is
-   present but only the raw JSON hash mismatches because of the known
-   server-side re-encoding bug, `nvswitch_binding` fails while
-   `tee_reportdata_binding` and `cpu_gpu_chain` may still pass through the
-   reported-hash workaround described below.
+   `nvswitch` evidence is required; 8-GPU Blackwell (B200/B300) may
+   legitimately omit NVSwitch evidence under MPT; if required evidence is
+   missing, malformed, or cryptographically invalid, GPU/NVSwitch-related
+   factors must fail closed. (The earlier NVSwitch JSON re-encoding hash
+   mismatch only affected the superseded V3 format and was resolved when
+   Tinfoil moved to base64-encoded `device_evidence` sections in
+   `https://tinfoil.sh/report-data/v1`; `teep` refuses the superseded format
+   and no longer carries the reported-hash workaround.)
 
 #### REPORTDATA Verification
 
@@ -1036,13 +1070,11 @@ Status rule:
    (i.e., `sha256.Sum256([]byte(rawGPUMessage))`) without re-encoding.
 3. Recompute `nvswitch_evidence_hash = SHA-256(raw_nvswitch_json)` from the
    `nvswitch` field (if present; omitted from hash input when absent). Same raw-byte
-   requirement as the GPU evidence hash above. For the known Tinfoil
-   NVSwitch JSON re-encoding issue, teep records the raw-byte mismatch and
-   then verifies REPORTDATA with the reported `nvswitch_evidence_hash` so the
-   TLS SPKI, HPKE key, nonce, and GPU evidence hash remain hardware-bound.
-   See
-   [tinfoil_nvswitch_json.md](../../attestation_gaps/tinfoil_nvswitch_json.md)
-   for the detailed server-side cause.
+   requirement as the GPU evidence hash above. (In the current V3 envelope
+   format `https://tinfoil.sh/report-data/v1`, `device_evidence` is serialized
+   once, hashed into `REPORT_DATA`, and transmitted base64-encoded, so the
+   earlier JSON re-encoding mismatch cannot occur and `teep`'s superseded-format
+   workaround has been removed.)
 4. Enforce field/hash consistency:
     - `gpu` evidence is REQUIRED. If `gpu` is absent or empty, fail closed
        and set `cpu_gpu_chain` and NVIDIA evidence factors to `Fail`.
@@ -2750,7 +2782,7 @@ Go module dependencies used by the Tinfoil implementation:
 
    Applies to: both providers equally.
 
-8. **GPU-CPU binding**: GPU evidence is bound into REPORTDATA (Option 2 from
+8. **GPU-CPU binding**: GPU evidence is bound into REPORTDATA (Layer 2 in
    gpu_cpu_binding.md), preventing GPU splicing attacks in the absence of
    TEE.fail. The nonce in REPORTDATA also provides freshness for GPU evidence.
 
