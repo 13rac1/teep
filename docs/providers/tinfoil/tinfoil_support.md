@@ -57,7 +57,10 @@ that the certificate getter refuses without a request, is a rejection: it
 fails the same factors with the verification error. The proxy's HTTP status
 is classified the same way as an AMD KDS status. The Tinfoil getter refuses,
 without a request, an unsupported signing chain, a host that is not AMD KDS,
-and a VCEK URL that `go-sev-guest` cannot parse. These are rejections.
+and a VCEK URL that `go-sev-guest` cannot parse. These are rejections. The
+class is diagnostic only: the operator of the certificate proxy can cause
+either class, for example with a 503 answer for any report, so the class
+does not change which factors fail.
 
 The proxy supplies collateral, not a trust decision. Teep still verifies the
 AMD certificate chain, report signature, report binding, and applicable factor
