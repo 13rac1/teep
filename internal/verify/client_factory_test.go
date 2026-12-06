@@ -19,7 +19,7 @@ func TestStandaloneExplicitAttestationFactory(t *testing.T) {
 			}))
 			defer server.Close()
 			opts := &Options{Config: &config.Config{}, ProviderName: "neardirect", ModelName: "model", Offline: true,
-				Provider:                 &config.Provider{BaseURL: server.URL},
+				Provider:                 &config.Provider{Name: "neardirect", BaseURL: server.URL},
 				AttestationClientFactory: func() *http.Client { factories.Add(1); return server.Client() },
 			}
 			if suppliedCollateral {
@@ -38,7 +38,7 @@ func TestStandaloneExplicitAttestationFactory(t *testing.T) {
 func TestStandaloneClientOwnership(t *testing.T) {
 	for _, name := range []string{"neardirect", "nearcloud", "tinfoil_v3_cloud"} {
 		t.Run(name, func(t *testing.T) {
-			opts := &Options{ProviderName: name, Offline: true}
+			opts := withProvider(t, &Options{ProviderName: name, Offline: true})
 			closeClients := opts.initializeClients()
 			defer closeClients()
 			if opts.Client == nil || (opts.MetadataClient != nil) != (name == "neardirect") {
@@ -49,7 +49,7 @@ func TestStandaloneClientOwnership(t *testing.T) {
 			}
 			tracker := &clientCleanupTracker{}
 			injected := &http.Client{Transport: tracker}
-			opts = &Options{ProviderName: name, Client: injected, MetadataClient: injected}
+			opts = withProvider(t, &Options{ProviderName: name, Client: injected, MetadataClient: injected})
 			opts.initializeClients()()
 			if tracker.closed.Load() != 0 || opts.Client != injected || opts.MetadataClient != injected {
 				t.Fatal("injected client ownership changed")

@@ -50,13 +50,9 @@ import (
 	"github.com/13rac1/teep/internal/provider"
 	"github.com/13rac1/teep/internal/provider/aci"
 	chutesProvider "github.com/13rac1/teep/internal/provider/chutes"
-	"github.com/13rac1/teep/internal/provider/nanogpt"
-	"github.com/13rac1/teep/internal/provider/nearcloud"
-	"github.com/13rac1/teep/internal/provider/neardirect"
-	"github.com/13rac1/teep/internal/provider/nearroute"
 	"github.com/13rac1/teep/internal/provider/phalacloud"
+	"github.com/13rac1/teep/internal/provider/registry"
 	"github.com/13rac1/teep/internal/provider/tinfoil"
-	"github.com/13rac1/teep/internal/provider/venice"
 	"github.com/13rac1/teep/internal/reqid"
 	"github.com/13rac1/teep/internal/tlsct"
 	"github.com/google/go-tdx-guest/verify/trust"
@@ -556,7 +552,7 @@ func New(cfg *config.Config) (*Server, error) {
 		mDefaults, gwDefaults := defaults.MeasurementDefaults(name)
 		mergedPolicy := config.MergedMeasurementPolicy(name, cfg, mDefaults)
 		mergedGWPolicy := config.MergedGatewayMeasurementPolicy(name, cfg, gwDefaults)
-		p, err := fromConfig(cp, cfg.Offline, mergedPolicy, mergedGWPolicy)
+		p, err := registry.New(cp, cfg.Offline, mergedPolicy, mergedGWPolicy)
 		if err != nil {
 			return nil, fmt.Errorf("provider %q: %w", name, err)
 		}
@@ -736,255 +732,6 @@ func (r *statusRecorder) FlushError() error {
 
 func (r *statusRecorder) Flush() {
 	_ = r.FlushError()
-}
-
-// fromConfig constructs a provider.Provider from a config.Provider, attaching
-// the correct Attester, Preparer, and Encryptor for the known provider names.
-func fromConfig(
-	cp *config.Provider,
-	offline bool,
-	policy attestation.MeasurementPolicy,
-	gatewayPolicy attestation.MeasurementPolicy,
-) (*provider.Provider, error) {
-	if cp.Name == "tinfoil_v3_direct" {
-		return nil, errors.New(tinfoil.DirectDisabledMessage)
-	}
-	p := &provider.Provider{
-		Name:                     cp.Name,
-		BaseURL:                  cp.BaseURL,
-		APIKey:                   cp.APIKey,
-		E2EE:                     cp.E2EE,
-		MeasurementPolicy:        policy,
-		GatewayMeasurementPolicy: gatewayPolicy,
-	}
-	switch cp.Name {
-	case "venice":
-		p.Inapplicable = attestation.DefaultInapplicableFactors()
-		p.ChatPath = "/api/v1/chat/completions"
-		p.Attester = venice.NewAttester(cp.BaseURL, cp.APIKey, offline)
-		p.Preparer = venice.NewPreparer(cp.APIKey)
-		p.Encryptor = venice.NewE2EE()
-		p.ReportDataVerifier = venice.ReportDataVerifier{}
-		// The ACI/1 gateway quote binds the same keccak256(signing key)+nonce
-		// REPORTDATA as the dstack model quote, so the verifier is shared.
-		p.GatewayReportDataVerifier = venice.ReportDataVerifier{}
-		p.SupplyChainPolicy = venice.SupplyChainPolicy()
-		p.ModelLister = venice.NewModelLister(cp.BaseURL, cp.APIKey, config.NewAttestationClient(offline))
-	case "neardirect":
-		p.Inapplicable = attestation.DefaultInapplicableFactors()
-		p.AuthorizationKey = provider.AuthorizationKeyNearModel
-		p.ValidateModel = nearroute.ValidateModel
-		p.ReportRoute = provider.ReportRouteEstablished
-		if _, err := nearroute.ParseOrigin(cp.BaseURL); err != nil {
-			return nil, err
-		}
-		p.ChatPath = "/v1/chat/completions"
-		p.EmbeddingsPath = "/v1/embeddings"
-		p.AudioPath = "/v1/audio/transcriptions"
-		p.ImagesPath = "/v1/images/generations"
-		p.RerankPath = "/v1/rerank"
-		p.ScorePath = "/v1/score"
-		// NEAR model hosts encrypt completions; NEAR's gateway does not, so
-		// nearcloud has no completions route.
-		p.CompletionsPath = "/v1/completions"
-		p.PrivacyClassifyPath = "/v1/privacy/classify"
-		p.PrivacyRedactPath = "/v1/privacy/redact"
-		p.ImagesEditsPath = "/v1/images/edits"
-		p.ResponsesPath = "/v1/responses"
-		rdVerifier := neardirect.ReportDataVerifier{}
-		attester := neardirect.NewAttester(cp.BaseURL, cp.APIKey, offline)
-		p.Attester = attester
-		p.ResolveRoute = attester.ResolveRoute
-		p.UsesTLSBinding = true
-		p.Encryptor = neardirect.NewE2EE()
-		p.Preparer = neardirect.NewPreparer(cp.APIKey)
-		p.ReportDataVerifier = rdVerifier
-		p.SupplyChainPolicy = neardirect.SupplyChainPolicy()
-		p.ModelLister = provider.NewOwnedByModelLister(
-			"https://"+nearcloud.GatewayHost(), cp.APIKey,
-			config.NewAttestationClient(offline), "nearai",
-		)
-	case "nearcloud":
-		p.Inapplicable = attestation.DefaultInapplicableFactors()
-		p.AuthorizationKey = provider.AuthorizationKeyNearModel
-		p.RoutesByModelKey = true
-		p.ValidateModel = nearroute.ValidateModel
-		p.ReportRoute = provider.ReportRouteStatic
-		p.ChatPath = "/v1/chat/completions"
-		p.ImagesPath = "/v1/images/generations"
-		p.EmbeddingsPath = "/v1/embeddings"
-		p.RerankPath = "/v1/rerank"
-		p.ScorePath = "/v1/score"
-		p.AudioPath = "/v1/audio/transcriptions"
-		p.PrivacyClassifyPath = "/v1/privacy/classify"
-		p.PrivacyRedactPath = "/v1/privacy/redact"
-		p.ImagesEditsPath = "/v1/images/edits"
-		p.ResponsesPath = "/v1/responses"
-		p.Encryptor = neardirect.NewE2EE()
-		rdVerifier := neardirect.ReportDataVerifier{}
-		p.Attester = nearcloud.NewAttester(cp.APIKey, offline)
-		p.Preparer = nearcloud.NewPreparer(cp.APIKey)
-		p.ReportDataVerifier = rdVerifier
-		p.GatewayReportDataVerifier = nearcloud.GatewayReportDataVerifier{}
-		p.SupplyChainPolicy = nearcloud.SupplyChainPolicy()
-		p.UsesTLSBinding = true
-		p.BaseURL = "https://" + nearcloud.GatewayHost()
-		route, err := provider.NewResolvedRoute(p.BaseURL, "")
-		if err != nil {
-			return nil, err
-		}
-		p.StaticRoute = route
-		p.ModelLister = provider.NewOwnedByModelLister(
-			"https://"+nearcloud.GatewayHost(), cp.APIKey,
-			config.NewAttestationClient(offline), "nearai",
-		)
-	case "nanogpt":
-		p.Inapplicable = attestation.DefaultInapplicableFactors()
-		p.ChatPath = "/v1/chat/completions"
-		p.Attester = nanogpt.NewAttester(cp.BaseURL, cp.APIKey, offline)
-		p.ModelLister = nanogpt.NewModelLister(cp.BaseURL, cp.APIKey, config.NewAttestationClient(offline))
-		p.Preparer = nanogpt.NewPreparer(cp.APIKey)
-		// E2EE v2 to the ACI/1 gateway key; it refuses other formats.
-		p.Encryptor = aci.NewE2EE()
-		p.ReportDataVerifier = multi.Verifier{
-			Verifiers: map[attestation.BackendFormat]provider.ReportDataVerifier{
-				attestation.FormatDstack: venice.ReportDataVerifier{},
-				attestation.FormatChutes: chutesProvider.ReportDataVerifier{},
-			},
-		}
-		p.GatewayReportDataVerifier = venice.ReportDataVerifier{}
-		p.SupplyChainPolicy = nanogpt.SupplyChainPolicy()
-	case "phalacloud":
-		p.Inapplicable = attestation.DefaultInapplicableFactors()
-		p.AuthorizationKey = provider.AuthorizationKeyACIv2
-		p.ACISessions = true
-		u, err := url.Parse(cp.BaseURL)
-		if err != nil || u.Scheme == "" || u.Host == "" {
-			return nil, fmt.Errorf("phalacloud base_url %q is invalid: must be an absolute URL", cp.BaseURL)
-		}
-		if path := strings.TrimSuffix(u.EscapedPath(), "/"); path != "" {
-			base := *u
-			base.Path = ""
-			base.RawPath = ""
-			base.RawQuery = ""
-			base.Fragment = ""
-			return nil, fmt.Errorf("phalacloud base_url %q must not include a path suffix; use %q", cp.BaseURL, base.String())
-		}
-		p.ChatPath = "/v1/chat/completions"
-		p.EmbeddingsPath = "/v1/embeddings"
-		p.Attester = phalacloud.NewAttester(cp.BaseURL, cp.APIKey, offline)
-		p.Preparer = phalacloud.NewPreparer(cp.APIKey)
-		// E2EE v2 to the ACI/1 gateway key; it refuses other formats.
-		p.Encryptor = aci.NewE2EE()
-		p.ModelLister = provider.NewValidatingModelLister(
-			provider.NewModelLister(cp.BaseURL, cp.APIKey, config.NewAttestationClient(offline)),
-			provider.ValidatePhalaEntry,
-		)
-		p.ReportDataVerifier = multi.Verifier{
-			Verifiers: map[attestation.BackendFormat]provider.ReportDataVerifier{
-				attestation.FormatDstack: venice.ReportDataVerifier{},
-			},
-		}
-		// The report of /v1/aci/attestation binds the keyset digest and the
-		// client nonce through the ACI/1 §3.2 statement.
-		// SYNC: verify.newGatewayReportDataVerifier.
-		p.GatewayReportDataVerifier = aci.StatementReportDataVerifier{}
-		p.SupplyChainPolicy = phalacloud.SupplyChainPolicy()
-		// The keyset lists the TLS key of the base URL host, and the quote
-		// binds the keyset: requests use the SPKI-pinned pool of that key.
-		p.UsesTLSBinding = true
-		p.BaseURL = u.Scheme + "://" + u.Host
-		route, err := provider.NewResolvedRoute(p.BaseURL, "")
-		if err != nil {
-			return nil, err
-		}
-		p.StaticRoute = route
-	case "chutes":
-		p.Inapplicable = chutesProvider.InapplicableFactors()
-		p.BaseURL = chutesProvider.DefaultLLMBaseURL
-		p.ChatPath = "/v1/chat/completions"
-		p.EmbeddingsPath = "/v1/embeddings"
-		p.SkipSigningKeyCache = true
-		attester := chutesProvider.NewAttester(cp.BaseURL, cp.APIKey, offline)
-		p.Attester = attester
-		p.Encryptor = chutesProvider.NewE2EE()
-		p.Preparer = chutesProvider.NewPreparer(cp.APIKey, cp.BaseURL)
-		p.ReportDataVerifier = chutesProvider.ReportDataVerifier{}
-		// Chutes runs sek8s with cosign image admission + IMA; it has no
-		// compose/component supply chain surface.
-		p.SupplyChainPolicy = attestation.NoSupplyChainPolicy()
-		p.ModelLister = chutesProvider.NewModelLister(chutesProvider.DefaultModelsBaseURL, cp.APIKey, config.NewAttestationClient(offline))
-		p.E2EEMaterialFetcher = chutesProvider.NewNoncePool(
-			cp.BaseURL, cp.APIKey, attester.Resolver(), config.NewAttestationClient(offline),
-		)
-	case "tinfoil_v3_cloud":
-		p.Inapplicable = tinfoil.InapplicableFactors()
-		p.AuthorizationKey = provider.AuthorizationKeyEHBP
-		p.SEVCertsFromProvider = true
-		p.ChatPath = "/v1/chat/completions"
-		p.EmbeddingsPath = "/v1/embeddings"
-		p.AudioPath = "/v1/audio/transcriptions"
-		p.ResponsesPath = "/v1/responses"
-		p.SpeechPath = "/v1/audio/speech"
-		p.UsesTLSBinding = true
-		p.Attester = tinfoil.NewAttester(cp.BaseURL, cp.APIKey, offline)
-		p.Preparer = tinfoil.NewPreparer(cp.APIKey)
-		p.Encryptor = tinfoil.NewE2EE()
-		p.ReportDataVerifier = tinfoil.ReportDataVerifier{}
-		// The Tinfoil-specific evaluators (attested Fulcio identity vs
-		// policy) use this, not the generic compose dispatcher — a non-nil
-		// TinfoilSC skips that path. SEE:
-		// evalTinfoilProviderSignerRecognition.
-		p.SupplyChainPolicy = tinfoil.CloudSupplyChainPolicy()
-		route, err := provider.NewResolvedRoute(cp.BaseURL, tinfoil.RouterRepo)
-		p.StaticRoute = route
-		if err != nil {
-			return nil, err
-		}
-		p.ModelLister = provider.NewValidatingModelLister(
-			provider.NewModelLister(cp.BaseURL, cp.APIKey, config.NewAttestationClient(offline)),
-			provider.ValidateTinfoilEntry,
-		)
-
-	case "tinfoil_v3_direct":
-		p.Inapplicable = tinfoil.InapplicableFactors()
-		p.AuthorizationKey = provider.AuthorizationKeyEHBP
-		p.SEVCertsFromProvider = true
-		resolver := tinfoil.NewDirectResolver(cp.APIKey, offline)
-		p.BaseURL = tinfoil.DefaultBaseURL // fallback for model discovery
-		p.ChatPath = "/v1/chat/completions"
-		p.EmbeddingsPath = "/v1/embeddings"
-		p.AudioPath = "/v1/audio/transcriptions"
-		p.ResponsesPath = "/v1/responses"
-		p.SpeechPath = "/v1/audio/speech"
-		p.UsesTLSBinding = true
-		p.Attester = tinfoil.NewDirectAttester(resolver, cp.APIKey, offline)
-		p.Preparer = tinfoil.NewPreparer(cp.APIKey)
-		p.Encryptor = tinfoil.NewE2EE()
-		p.ReportDataVerifier = tinfoil.ReportDataVerifier{}
-		// The Tinfoil-specific evaluators (attested Fulcio identity vs
-		// policy) use this, not the generic compose dispatcher. An unlisted
-		// model repo signed by the Tinfoil org WARNs; a foreign signer
-		// fails. SEE: attestation.OrgSignerPolicy.
-		p.SupplyChainPolicy = tinfoil.DirectSupplyChainPolicy()
-		p.ResolveRoute = resolver.ResolveRoute
-		p.ModelLister = provider.NewValidatingModelLister(
-			provider.NewModelLister(tinfoil.DefaultBaseURL, cp.APIKey, config.NewAttestationClient(offline)),
-			provider.ValidateTinfoilEntry,
-		)
-
-	default:
-		return nil, fmt.Errorf("unknown provider %q (supported: venice, neardirect, nearcloud, nanogpt, phalacloud, chutes, tinfoil_v3_cloud, tinfoil_v3_direct (disabled))", cp.Name)
-	}
-
-	// Every provider sets a real SupplyChainPolicy or the
-	// NoSupplyChainPolicy sentinel, never nil; a malformed policy is a
-	// startup error, not a request-time skip (SEE: NoSupplyChainSurface).
-	if err := p.SupplyChainPolicy.Validate(); err != nil {
-		return nil, fmt.Errorf("provider %q: %w", cp.Name, err)
-	}
-
-	return p, nil
 }
 
 // resolveModel parses a client model string of the form "provider:model" and
@@ -1169,7 +916,7 @@ func (s *Server) verifyAttestation(ctx context.Context, prov *provider.Provider,
 		E2EEConfigured:         prov.E2EE,
 		Inapplicable:           prov.Inapplicable,
 		ProviderUsesTLSBinding: prov.UsesTLSBinding,
-		E2EEKeyBoundByGateway:  provider.GatewayBindsE2EEKey(prov.Name, raw.BackendFormat),
+		E2EEKeyBoundByGateway:  prov.GatewayBindsE2EEKey(raw.BackendFormat),
 	}
 	report := attestation.BuildReport(input)
 	if report.Blocked() && !s.cfg.Force && errors.Is(input.VerificationErrors(), tlsct.ErrConnectionCapacity) {
@@ -1409,7 +1156,7 @@ type supplyChainResult struct {
 
 // verifySupplyChain runs compose binding, sigstore digest, and rekor provenance checks.
 //
-// scPolicy must be non-nil (set at config load, SEE: fromConfig). A nil
+// scPolicy must be non-nil (set at config load, SEE: registry.New). A nil
 // here is a configuration error; the panic stops the request (net/http
 // recovers it) instead of serving unvalidated compose data (GH #118,
 // commit 766cb3f).
@@ -3442,7 +3189,7 @@ func (s *Server) handleReport(w http.ResponseWriter, r *http.Request) {
 		var key provider.AuthorizationKey
 		switch {
 		case selected.Authority() != "":
-			key, err = selected.AuthorizationKey(provName, model)
+			key, err = selected.AuthorizationKey(prov, model)
 		case prov.ReportRoute == provider.ReportRouteEstablished:
 			lookup, exists := prov.Attester.(interface {
 				LookupRoute(string) (provider.ResolvedRoute, bool)
@@ -3456,9 +3203,9 @@ func (s *Server) handleReport(w http.ResponseWriter, r *http.Request) {
 				http.Error(w, "no established report route", http.StatusNotFound)
 				return
 			}
-			key, err = route.AuthorizationKey(provName, model)
+			key, err = route.AuthorizationKey(prov, model)
 		case prov.ReportRoute == provider.ReportRouteStatic:
-			key, err = prov.StaticRoute.AuthorizationKey(provName, model)
+			key, err = prov.StaticRoute.AuthorizationKey(prov, model)
 		default:
 			_, key, err = resolveRequestRoute(r.Context(), prov, model)
 		}

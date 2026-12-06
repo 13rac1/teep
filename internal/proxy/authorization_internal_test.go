@@ -21,7 +21,7 @@ func testAuthorizationCandidate(t *testing.T, model string) (provider.Authorizat
 	if err != nil {
 		t.Fatal(err)
 	}
-	key, err := route.AuthorizationKey("neardirect", model)
+	key, err := route.AuthorizationKey(testCapabilityProvider("neardirect"), model)
 	if err != nil {
 		t.Fatal(err)
 	}

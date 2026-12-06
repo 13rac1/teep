@@ -66,7 +66,7 @@ func TestNearCloudPreparationBothModes(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, encrypted := range []bool{false, true} {
-		prov := &provider.Provider{Name: "nearcloud", E2EE: encrypted, Encryptor: neardirect.NewE2EE(), Preparer: nearcloud.NewPreparer("test")}
+		prov := &provider.Provider{Name: "nearcloud", AuthorizationKey: provider.AuthorizationKeyNearModel, RoutesByModelKey: true, E2EE: encrypted, Encryptor: neardirect.NewE2EE(), Preparer: nearcloud.NewPreparer("test")}
 		for _, endpoint := range []struct {
 			path string
 			kind e2ee.EndpointType
@@ -90,7 +90,7 @@ func TestNearCloudPreparationBothModes(t *testing.T) {
 	}
 	for _, encrypted := range []bool{false, true} {
 		for _, key := range []string{"", "invalid", strings.Repeat("zz", 32), key} {
-			prov := &provider.Provider{Name: "nearcloud", E2EE: encrypted, Encryptor: neardirect.NewE2EE(), Preparer: nearcloud.NewPreparer("test")}
+			prov := &provider.Provider{Name: "nearcloud", AuthorizationKey: provider.AuthorizationKeyNearModel, RoutesByModelKey: true, E2EE: encrypted, Encryptor: neardirect.NewE2EE(), Preparer: nearcloud.NewPreparer("test")}
 			_, result, err := provider.PrepareInference(t.Context(), prov, route, &provider.InferenceInput{Body: []byte(`{"model":"model","messages":[{"role":"user","content":"test"}]}`), SigningKey: key, Path: "/v1/chat/completions", Endpoint: e2ee.EndpointChat})
 			e2ee.ZeroSessions(result.Session, result.Chutes, result.EHBP)
 			if err == nil {

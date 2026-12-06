@@ -9,17 +9,14 @@ import (
 	"github.com/13rac1/teep/internal/capture"
 	"github.com/13rac1/teep/internal/config"
 	"github.com/13rac1/teep/internal/provider"
-	"github.com/13rac1/teep/internal/provider/nearcloud"
 	"github.com/13rac1/teep/internal/provider/neardirect"
 	"github.com/13rac1/teep/internal/tlsct"
 )
 
-func nearCaptureConfig(name string, cp *config.Provider) (*capture.NearConfig, error) {
-	origin := cp.BaseURL
-	if name == "nearcloud" {
-		origin = "https://" + nearcloud.GatewayHost()
-	}
-	authority, err := tlsct.HTTPSOriginAuthority(origin)
+// nearCaptureConfig is the effective origin and E2EE mode of a NEAR
+// provider: construction sets the base URL of the gateway or the model host.
+func nearCaptureConfig(prov *provider.Provider, cp *config.Provider) (*capture.NearConfig, error) {
+	authority, err := tlsct.HTTPSOriginAuthority(prov.BaseURL)
 	if err != nil {
 		return nil, err
 	}
@@ -27,7 +24,7 @@ func nearCaptureConfig(name string, cp *config.Provider) (*capture.NearConfig, e
 }
 
 func recordNearSelection(opts *Options, attester provider.Attester) error {
-	if opts.ProviderName != "neardirect" {
+	if opts.prov.AuthorizationKey != provider.AuthorizationKeyNearModel || opts.prov.ReportRoute != provider.ReportRouteEstablished {
 		return nil
 	}
 	selected, ok := attester.(interface {
@@ -48,11 +45,11 @@ func recordNearSelection(opts *Options, attester provider.Attester) error {
 	return nil
 }
 
-func validateNearReplay(manifest *capture.Manifest, cp *config.Provider, entries []capture.RecordedEntry) (provider.ResolvedRoute, error) {
-	if manifest.Provider != "neardirect" && manifest.Provider != "nearcloud" {
+func validateNearReplay(manifest *capture.Manifest, prov *provider.Provider, cp *config.Provider, entries []capture.RecordedEntry) (provider.ResolvedRoute, error) {
+	if prov.AuthorizationKey != provider.AuthorizationKeyNearModel {
 		return provider.ResolvedRoute{}, nil
 	}
-	expected, err := nearCaptureConfig(manifest.Provider, cp)
+	expected, err := nearCaptureConfig(prov, cp)
 	if err != nil {
 		return provider.ResolvedRoute{}, err
 	}
@@ -63,7 +60,7 @@ func validateNearReplay(manifest *capture.Manifest, cp *config.Provider, entries
 		return provider.ResolvedRoute{}, errors.New("NEAR capture probe outcome contradicts configured inference mode")
 	}
 
-	if manifest.Provider != "neardirect" {
+	if prov.ReportRoute != provider.ReportRouteEstablished {
 		if manifest.NearRoute != nil {
 			return provider.ResolvedRoute{}, errors.New("NearCloud capture contains a direct route")
 		}

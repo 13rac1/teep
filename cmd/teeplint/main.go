@@ -19,6 +19,7 @@ import (
 	"go/ast"
 	"go/parser"
 	"go/token"
+	"maps"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -118,9 +119,10 @@ func main() {
 	envVars := readProviderEnvVars()
 
 	checkMakefile(&r, provNames)
-	checkProxyWiring(&r, provNames)
-	checkCLIMain(&r, provNames)
+	checkProviderConstruction(&r, provNames)
+	checkProviderEnvVars(&r, provNames)
 	checkHelpText(&r, provNames, envVars)
+	checkProviderNameComparisons(&r, []string{"internal", "cmd"})
 
 	// Summary.
 	total := r.passed + r.failed + r.skipped
@@ -1040,9 +1042,9 @@ func checkMakefile(r *result, providers []string) {
 	fmt.Println()
 }
 
-func checkProxyWiring(r *result, providers []string) {
-	fmt.Println("  internal/proxy/proxy.go")
-	path := "internal/proxy/proxy.go"
+func checkProviderConstruction(r *result, providers []string) {
+	fmt.Println("  internal/provider/registry/registry.go")
+	path := "internal/provider/registry/registry.go"
 	fset := token.NewFileSet()
 	f, err := parser.ParseFile(fset, path, nil, 0)
 	if err != nil {
@@ -1050,31 +1052,35 @@ func checkProxyWiring(r *result, providers []string) {
 		return
 	}
 
-	fd := findFunc(f, "fromConfig")
+	fd := findFunc(f, "New")
 	if fd == nil {
-		r.failf("fromConfig function not found in %s", path)
+		r.failf("New function not found in %s", path)
 		return
 	}
 
-	checkFromConfigDefaultError(r, fd, providers)
-	checkFromConfigFieldAssignment(r, fd, providers, "ChatPath")
-	checkFromConfigFieldAssignment(r, fd, providers, "Attester")
-	checkFromConfigFieldAssignment(r, fd, providers, "ReportDataVerifier")
-	checkFromConfigFieldAssignment(r, fd, providers, "SupplyChainPolicy")
+	checkRegistryDefaultError(r, fd, providers)
+	checkRegistryFieldAssignment(r, fd, providers, "ChatPath")
+	checkRegistryFieldAssignment(r, fd, providers, "Attester")
+	checkRegistryFieldAssignment(r, fd, providers, "ReportDataVerifier")
+	checkRegistryFieldAssignment(r, fd, providers, "SupplyChainPolicy")
 
-	checkFromConfigFieldAssignment(r, fd, providers, "Inapplicable")
+	checkRegistryFieldAssignment(r, fd, providers, "Inapplicable")
+	checkRegistryFieldAssignment(r, fd, providers, "E2EETest")
+	checkRegistryFieldAssignment(r, fd, providers, "E2EEKeyBinding")
+	checkRegistryFieldAssignment(r, fd, providers, "RouterEvidence")
+	checkRegistryFieldAssignment(r, fd, providers, "UnprobedModels")
+	checkRegistryFieldAssignment(r, fd, providers, "AuthorizationKey")
+	checkRegistryFieldAssignment(r, fd, providers, "RoutesByModelKey")
+	checkRegistryFieldAssignment(r, fd, providers, "ACISessions")
+	checkRegistryFieldAssignment(r, fd, providers, "ReportRoute")
+	checkRegistryFieldAssignment(r, fd, providers, "UsesTLSBinding")
 	fmt.Println()
 }
 
-func checkCLIMain(r *result, providers []string) {
+// checkProviderEnvVars checks that verify.ProviderEnvVar names an API key
+// variable for each provider.
+func checkProviderEnvVars(r *result, providers []string) {
 	fmt.Println("  internal/verify/factory.go")
-	path := "internal/verify/factory.go"
-	fset := token.NewFileSet()
-	f, err := parser.ParseFile(fset, path, nil, 0)
-	if err != nil {
-		r.failf("parse %s: %v", path, err)
-		return
-	}
 
 	// ProviderEnvVars map has key for each provider (checked via direct import).
 	// Supports multi-name providers where one directory maps to multiple config names.
@@ -1086,65 +1092,6 @@ func checkCLIMain(r *result, providers []string) {
 		}
 	}
 
-	// newAttester() switch has case for each provider.
-	newAttesterFunc := findFunc(f, "newAttester")
-	if newAttesterFunc == nil {
-		r.failf("newAttester function not found")
-	} else {
-		cases := collectSwitchCases(newAttesterFunc.Body)
-		for _, prov := range providers {
-			if hasPrefixMatch(cases, prov) {
-				r.passf("newAttester switch includes %q", prov)
-			} else {
-				r.failf("newAttester switch missing %q", prov)
-			}
-		}
-	}
-
-	// newReportDataVerifier() switch has case for each provider.
-	rdvFunc := findFunc(f, "newReportDataVerifier")
-	if rdvFunc == nil {
-		r.failf("newReportDataVerifier function not found")
-	} else {
-		cases := collectSwitchCases(rdvFunc.Body)
-		for _, prov := range providers {
-			if hasPrefixMatch(cases, prov) {
-				r.passf("newReportDataVerifier switch includes %q", prov)
-			} else {
-				r.failf("newReportDataVerifier switch missing %q", prov)
-			}
-		}
-	}
-
-	// supplyChainPolicy() switch has case for each provider.
-	scpFunc := findFunc(f, "supplyChainPolicy")
-	if scpFunc == nil {
-		r.failf("supplyChainPolicy function not found")
-	} else {
-		cases := collectSwitchCases(scpFunc.Body)
-		for _, prov := range providers {
-			if hasPrefixMatch(cases, prov) {
-				r.passf("supplyChainPolicy switch includes %q", prov)
-			} else {
-				r.failf("supplyChainPolicy switch missing %q", prov)
-			}
-		}
-	}
-
-	// inapplicableFactors() switch has case for each provider.
-	inapFunc := findFunc(f, "inapplicableFactors")
-	if inapFunc == nil {
-		r.failf("inapplicableFactors function not found")
-	} else {
-		cases := collectSwitchCases(inapFunc.Body)
-		for _, prov := range providers {
-			if hasPrefixMatch(cases, prov) {
-				r.passf("inapplicableFactors switch includes %q", prov)
-			} else {
-				r.failf("inapplicableFactors switch missing %q", prov)
-			}
-		}
-	}
 	fmt.Println()
 }
 
@@ -1191,21 +1138,6 @@ func checkHelpText(r *result, providers []string, envVars map[string]string) {
 		}
 	}
 	fmt.Println()
-}
-
-// hasPrefixMatch reports whether any key in the cases map has prov as a prefix.
-// This supports multi-name providers where one directory (e.g. "tinfoil") maps
-// to multiple config names (e.g. "tinfoil_v3_cloud", "tinfoil_v3_direct").
-func hasPrefixMatch(cases map[string]bool, prov string) bool {
-	if cases[prov] {
-		return true
-	}
-	for k := range cases {
-		if strings.HasPrefix(k, prov) {
-			return true
-		}
-	}
-	return false
 }
 
 // hasProviderEnvVar reports whether the provider env var map contains an
@@ -1371,34 +1303,9 @@ func findFunc(f *ast.File, name string) *ast.FuncDecl {
 	return nil
 }
 
-// collectSwitchCases collects all string literal case clause values from
-// switch statements in a function body.
-func collectSwitchCases(body *ast.BlockStmt) map[string]bool {
-	cases := make(map[string]bool)
-	if body == nil {
-		return cases
-	}
-	ast.Inspect(body, func(n ast.Node) bool {
-		cc, ok := n.(*ast.CaseClause)
-		if !ok {
-			return true
-		}
-		for _, expr := range cc.List {
-			lit, ok := expr.(*ast.BasicLit)
-			if !ok || lit.Kind != token.STRING {
-				continue
-			}
-			val := strings.Trim(lit.Value, `"`)
-			cases[val] = true
-		}
-		return true
-	})
-	return cases
-}
-
-// checkFromConfigDefaultError finds the default case in fromConfig's switch and
+// checkRegistryDefaultError finds the default case in registry.New's switch and
 // verifies its fmt.Errorf format string mentions every provider name.
-func checkFromConfigDefaultError(r *result, fd *ast.FuncDecl, providers []string) {
+func checkRegistryDefaultError(r *result, fd *ast.FuncDecl, providers []string) {
 	var defaultClause *ast.CaseClause
 	ast.Inspect(fd.Body, func(n ast.Node) bool {
 		cc, ok := n.(*ast.CaseClause)
@@ -1411,7 +1318,7 @@ func checkFromConfigDefaultError(r *result, fd *ast.FuncDecl, providers []string
 		return true
 	})
 	if defaultClause == nil {
-		r.failf("fromConfig switch has no default case")
+		r.failf("registry.New switch has no default case")
 		return
 	}
 
@@ -1438,7 +1345,7 @@ func checkFromConfigDefaultError(r *result, fd *ast.FuncDecl, providers []string
 		return true
 	})
 	if fmtStr == "" {
-		r.failf("fromConfig default case has no fmt.Errorf with string literal")
+		r.failf("registry.New default case has no fmt.Errorf with string literal")
 		return
 	}
 
@@ -1455,17 +1362,18 @@ func checkFromConfigDefaultError(r *result, fd *ast.FuncDecl, providers []string
 			}
 		}
 		if found {
-			r.passf("fromConfig default error mentions %q", prov)
+			r.passf("registry.New default error mentions %q", prov)
 		} else {
-			r.failf("fromConfig default error missing %q (update the error message)", prov)
+			r.failf("registry.New default error missing %q (update the error message)", prov)
 		}
 	}
 }
 
-// checkFromConfigFieldAssignment verifies that each provider's case clause in
-// fromConfig assigns p.{field}.
-func checkFromConfigFieldAssignment(r *result, fd *ast.FuncDecl, providers []string, field string) {
-	// Build a map of provider name → whether p.{field} is assigned.
+// checkRegistryFieldAssignment verifies that each provider's case clause in
+// registry.New assigns p.{field}.
+func checkRegistryFieldAssignment(r *result, fd *ast.FuncDecl, providers []string, field string) {
+	// Build a map of case name → whether p.{field} is assigned.
+	cases := make(map[string]bool)
 	assigned := make(map[string]bool)
 	ast.Inspect(fd.Body, func(n ast.Node) bool {
 		sw, ok := n.(*ast.SwitchStmt)
@@ -1489,6 +1397,7 @@ func checkFromConfigFieldAssignment(r *result, fd *ast.FuncDecl, providers []str
 			if provName == "" {
 				continue
 			}
+			cases[provName] = true
 			// Walk the case body for p.{field} assignment.
 			for _, s := range cc.Body {
 				ast.Inspect(s, func(n ast.Node) bool {
@@ -1516,21 +1425,26 @@ func checkFromConfigFieldAssignment(r *result, fd *ast.FuncDecl, providers []str
 		return false // don't recurse into nested switches
 	})
 
+	// Each case must assign the field: a case of another name in the same
+	// provider package does not count for it.
+	for _, name := range slices.Sorted(maps.Keys(cases)) {
+		if assigned[name] {
+			r.passf("registry.New %q sets p.%s", name, field)
+		} else {
+			r.failf("registry.New %q missing p.%s assignment", name, field)
+		}
+	}
+	// Each provider package must have a case.
 	for _, prov := range providers {
-		found := assigned[prov]
-		if !found {
-			// Check prefix matches for multi-name providers.
-			for k := range assigned {
-				if strings.HasPrefix(k, prov) {
-					found = true
-					break
-				}
+		found := false
+		for name := range cases {
+			if strings.HasPrefix(name, prov) {
+				found = true
+				break
 			}
 		}
-		if found {
-			r.passf("fromConfig %q sets p.%s", prov, field)
-		} else {
-			r.failf("fromConfig %q missing p.%s assignment", prov, field)
+		if !found {
+			r.failf("registry.New has no case for provider package %q", prov)
 		}
 	}
 }

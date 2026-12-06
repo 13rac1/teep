@@ -43,6 +43,8 @@ func TestFetchAndVerify_VerifiesGatewayEvidence(t *testing.T) {
 	prov := &provider.Provider{
 		Name:                 "tinfoil_v3_cloud",
 		SEVCertsFromProvider: true,
+		E2EEKeyBinding:       provider.E2EEKeyBoundByGateway,
+		RouterEvidence:       true,
 		Inapplicable:         tinfoil.InapplicableFactors(),
 		Attester:             &mockAttesterWithRaw{raw: raw},
 		SupplyChainPolicy:    attestation.NoSupplyChainPolicy(),
@@ -100,6 +102,8 @@ func TestFetchAndVerify_GatewaySuppliesSupplyChainResult(t *testing.T) {
 	prov := &provider.Provider{
 		Name:                 "tinfoil_v3_cloud",
 		SEVCertsFromProvider: true,
+		E2EEKeyBinding:       provider.E2EEKeyBoundByGateway,
+		RouterEvidence:       true,
 		Inapplicable:         tinfoil.InapplicableFactors(),
 		Attester:             &mockAttesterWithRaw{raw: raw},
 		SupplyChainPolicy:    attestation.NoSupplyChainPolicy(),
@@ -149,6 +153,8 @@ func TestFetchAndVerify_GatewayProviderActivatesE2EE(t *testing.T) {
 	prov := &provider.Provider{
 		Name:                 "tinfoil_v3_cloud",
 		SEVCertsFromProvider: true,
+		E2EEKeyBinding:       provider.E2EEKeyBoundByGateway,
+		RouterEvidence:       true,
 		Inapplicable:         tinfoil.InapplicableFactors(),
 		E2EE:                 true,
 		Attester:             &mockAttesterWithRaw{raw: raw},
@@ -191,7 +197,7 @@ func TestGatewayBindsE2EEKey(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			if got := provider.GatewayBindsE2EEKey(tt.prov, tt.format); got != tt.want {
+			if got := testCapabilityProvider(tt.prov).GatewayBindsE2EEKey(tt.format); got != tt.want {
 				t.Errorf("GatewayBindsE2EEKey(%q, %q) = %v, want %v", tt.prov, tt.format, got, tt.want)
 			}
 		})

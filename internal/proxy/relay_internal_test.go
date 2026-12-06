@@ -28,6 +28,7 @@ import (
 	"github.com/13rac1/teep/internal/e2ee"
 	"github.com/13rac1/teep/internal/multi"
 	"github.com/13rac1/teep/internal/provider"
+	"github.com/13rac1/teep/internal/provider/registry"
 	"github.com/13rac1/teep/internal/provider/tinfoil"
 )
 
@@ -1058,155 +1059,20 @@ func TestVerifySupplyChain_WithAppCompose(t *testing.T) {
 }
 
 // ---------------------------------------------------------------------------
-// fromConfig — all provider cases and error cases
+// registry.New — the disabled provider
 // ---------------------------------------------------------------------------
 
 // The disabled tinfoil_v3_direct provider is refused with its message before
 // anything is constructed.
 func TestFromConfig_TinfoilDirectDisabled(t *testing.T) {
 	cp := &config.Provider{Name: "tinfoil_v3_direct", APIKey: "test-key", BaseURL: "https://inference.tinfoil.sh"}
-	p, err := fromConfig(cp, false, attestation.MeasurementPolicy{}, attestation.MeasurementPolicy{})
+	p, err := registry.New(cp, false, attestation.MeasurementPolicy{}, attestation.MeasurementPolicy{})
 	if p != nil || err == nil || err.Error() != tinfoil.DirectDisabledMessage {
-		t.Fatalf("fromConfig(tinfoil_v3_direct) = %v, %v; want the disabled message", p, err)
+		t.Fatalf("registry.New(tinfoil_v3_direct) = %v, %v; want the disabled message", p, err)
 	}
 	if _, err := New(&config.Config{Providers: map[string]*config.Provider{cp.Name: cp}}); err == nil ||
 		!strings.Contains(err.Error(), tinfoil.DirectDisabledMessage) {
 		t.Fatalf("New with tinfoil_v3_direct err = %v; want startup refused with the disabled message", err)
-	}
-}
-
-func TestFromConfig_UnknownProvider(t *testing.T) {
-	cp := &config.Provider{Name: "unknown-xyz-provider"}
-	_, err := fromConfig(cp, false, attestation.MeasurementPolicy{}, attestation.MeasurementPolicy{})
-	t.Logf("fromConfig(unknown): err=%v", err)
-	if err == nil {
-		t.Error("expected error for unknown provider")
-	}
-	if !strings.Contains(err.Error(), "unknown provider") {
-		t.Errorf("error %q should mention 'unknown provider'", err)
-	}
-}
-
-func TestFromConfig_Nanogpt(t *testing.T) {
-	cp := &config.Provider{Name: "nanogpt", BaseURL: "https://nano-gpt.com", APIKey: "test-key"}
-	p, err := fromConfig(cp, false, attestation.MeasurementPolicy{}, attestation.MeasurementPolicy{})
-	t.Logf("fromConfig(nanogpt): err=%v ChatPath=%s", err, p.ChatPath)
-	if err != nil {
-		t.Fatalf("unexpected error for nanogpt: %v", err)
-	}
-	if p.ChatPath != "/v1/chat/completions" {
-		t.Errorf("ChatPath = %q, want /v1/chat/completions", p.ChatPath)
-	}
-}
-
-// NanoGPT relays Chutes evidence: teep serve checks its quote with the
-// Chutes REPORTDATA binding, SHA256(nonce_hex + e2e_pubkey), as teep verify
-// does.
-func TestFromConfig_NanogptChutesReportData(t *testing.T) {
-	cp := &config.Provider{Name: "nanogpt", BaseURL: "https://nano-gpt.com", APIKey: "test-key"}
-	p, err := fromConfig(cp, false, attestation.MeasurementPolicy{}, attestation.MeasurementPolicy{})
-	if err != nil {
-		t.Fatalf("fromConfig(nanogpt): %v", err)
-	}
-	nonce := attestation.NewNonce()
-	const pubKey = "bWwta2VtLXB1YmxpYy1rZXk="
-	raw := &attestation.RawAttestation{BackendFormat: attestation.FormatChutes, Nonce: nonce.Hex(), SigningKey: pubKey}
-	var reportData [64]byte
-	sum := sha256.Sum256([]byte(nonce.Hex() + pubKey))
-	copy(reportData[:32], sum[:])
-	detail, err := p.ReportDataVerifier.VerifyReportData(reportData, raw, nonce)
-	if err != nil {
-		t.Fatalf("VerifyReportData: %v", err)
-	}
-	t.Logf("detail: %s", detail)
-	reportData[0] ^= 1
-	if _, err := p.ReportDataVerifier.VerifyReportData(reportData, raw, nonce); err == nil || errors.Is(err, multi.ErrNoVerifier) {
-		t.Errorf("VerifyReportData(changed REPORTDATA) err = %v, want a binding failure", err)
-	}
-}
-
-func TestFromConfig_Phalacloud(t *testing.T) {
-	cp := &config.Provider{Name: "phalacloud", BaseURL: "https://api.redpill.ai", APIKey: "test-key"}
-	p, err := fromConfig(cp, false, attestation.MeasurementPolicy{}, attestation.MeasurementPolicy{})
-	t.Logf("fromConfig(phalacloud): err=%v ChatPath=%s", err, p.ChatPath)
-	if err != nil {
-		t.Fatalf("unexpected error for phalacloud: %v", err)
-	}
-	if p.ChatPath != "/v1/chat/completions" {
-		t.Errorf("ChatPath = %q, want /v1/chat/completions", p.ChatPath)
-	}
-}
-
-func TestFromConfig_Phalacloud_PathSuffix(t *testing.T) {
-	for _, badURL := range []string{
-		"https://api.redpill.ai/v1",
-		"https://api.redpill.ai/v1/",
-		"https://api.redpill.ai/api",
-		"https://api.redpill.ai/api/",
-	} {
-		cp := &config.Provider{Name: "phalacloud", BaseURL: badURL, APIKey: "test-key"}
-		_, err := fromConfig(cp, false, attestation.MeasurementPolicy{}, attestation.MeasurementPolicy{})
-		t.Logf("fromConfig(phalacloud, base_url=%q): err=%v", badURL, err)
-		if err == nil {
-			t.Errorf("expected error when phalacloud base_url includes /v1 path suffix: %q", badURL)
-		}
-	}
-}
-
-func TestFromConfig_Phalacloud_RootPathAllowed(t *testing.T) {
-	cp := &config.Provider{Name: "phalacloud", BaseURL: "https://api.redpill.ai/", APIKey: "test-key"}
-	p, err := fromConfig(cp, false, attestation.MeasurementPolicy{}, attestation.MeasurementPolicy{})
-	t.Logf("fromConfig(phalacloud, root slash): err=%v ChatPath=%s", err, p.ChatPath)
-	if err != nil {
-		t.Fatalf("unexpected error for phalacloud with root slash: %v", err)
-	}
-	if p.ChatPath != "/v1/chat/completions" {
-		t.Errorf("ChatPath = %q, want /v1/chat/completions", p.ChatPath)
-	}
-}
-
-func TestFromConfig_Venice(t *testing.T) {
-	cp := &config.Provider{Name: "venice", BaseURL: "https://api.venice.ai", APIKey: "test-key"}
-	p, err := fromConfig(cp, false, attestation.MeasurementPolicy{}, attestation.MeasurementPolicy{})
-	t.Logf("fromConfig(venice): err=%v ChatPath=%s", err, p.ChatPath)
-	if err != nil {
-		t.Fatalf("unexpected error for venice: %v", err)
-	}
-	if p.ChatPath != "/api/v1/chat/completions" {
-		t.Errorf("ChatPath = %q, want /api/v1/chat/completions", p.ChatPath)
-	}
-}
-
-func TestFromConfig_Nearcloud(t *testing.T) {
-	cp := &config.Provider{Name: "nearcloud", APIKey: "test-key"}
-	p, err := fromConfig(cp, false, attestation.MeasurementPolicy{}, attestation.MeasurementPolicy{})
-	t.Logf("fromConfig(nearcloud): err=%v ChatPath=%s", err, p.ChatPath)
-	if err != nil {
-		t.Fatalf("unexpected error for nearcloud: %v", err)
-	}
-	if p.ChatPath != "/v1/chat/completions" {
-		t.Errorf("ChatPath = %q, want /v1/chat/completions", p.ChatPath)
-	}
-	if p.EmbeddingsPath != "/v1/embeddings" {
-		t.Errorf("EmbeddingsPath = %q, want /v1/embeddings", p.EmbeddingsPath)
-	}
-	if p.RerankPath != "/v1/rerank" {
-		t.Errorf("RerankPath = %q, want /v1/rerank", p.RerankPath)
-	}
-	if p.ScorePath != "/v1/score" {
-		t.Errorf("ScorePath = %q, want /v1/score", p.ScorePath)
-	}
-}
-
-func TestFromConfig_Chutes(t *testing.T) {
-	cp := &config.Provider{Name: "chutes", APIKey: "test-key"}
-	p, err := fromConfig(cp, false, attestation.MeasurementPolicy{}, attestation.MeasurementPolicy{})
-	t.Logf("fromConfig(chutes): err=%v ChatPath=%s", err, p.ChatPath)
-	if err != nil {
-		t.Fatalf("unexpected error for chutes: %v", err)
-	}
-	if p.ChatPath != "/v1/chat/completions" {
-		t.Errorf("ChatPath = %q, want /v1/chat/completions", p.ChatPath)
 	}
 }
 

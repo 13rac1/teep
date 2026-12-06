@@ -35,7 +35,7 @@ func TestAuthorizedExploreWithoutE2EE(t *testing.T) {
 		}
 		prov := &provider.Provider{Name: "neardirect", AuthorizationKey: provider.AuthorizationKeyNearModel, ReportRoute: provider.ReportRouteEstablished, UsesTLSBinding: true, StaticRoute: route, ChatPath: "/v1/chat/completions", E2EE: false}
 		server.providers = map[string]*provider.Provider{prov.Name: prov}
-		key, err := route.AuthorizationKey(prov.Name, "model")
+		key, err := route.AuthorizationKey(prov, "model")
 		if err != nil {
 			t.Fatal(err)
 		}
