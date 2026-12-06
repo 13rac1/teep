@@ -476,10 +476,11 @@ var NearcloudDefaultAllowFail = []string{
 	// the platform manifest of nearaidev/compose-manager-launcher; the
 	// older captured GLM-5.3-Flash composes pin its index. The attestation
 	// that its build workflow logs in Rekor names the image index digest.
-	// Searching Rekor for this manifest digest finds no entry. This
+	// Searching Rekor for this manifest digest finds no entry, so teep
+	// looks for the signed index through Docker Hub's tags. This
 	// provider-wide exception also permits missing entries for other
-	// model and gateway images. The failure is reported until teep resolves
-	// a manifest to its signed index or NEAR pins the index digest.
+	// model and gateway images. Enforcing the factor is a separate change
+	// that needs live fleet data.
 	// SEE: docs/providers/near/near_attestation.md#supply-chain-image-index-and-platform-manifest
 	FactorSigstoreVerify,
 	// compose_manager_actions fails for 9 of 14 recorded NEAR action logs:
@@ -507,11 +508,11 @@ var VeniceDefaultAllowFail = append(slices.Clone(DefaultAllowFail),
 	// The Venice dstack composes pin the platform manifest of
 	// nearaidev/compose-manager-launcher (079a14b4…). The attestation that
 	// its build workflow logs in Rekor names the image index digest.
-	// Searching Rekor for this manifest digest finds no entry. This
+	// Searching Rekor for this manifest digest finds no entry, so teep
+	// looks for the signed index through Docker Hub's tags. This
 	// provider-wide exception also permits missing entries for other
-	// model images. The failure is reported and does not block requests
-	// until teep resolves a manifest to its signed index or the provider
-	// pins the index digest.
+	// model images. Enforcing the factor is a separate change that needs
+	// live fleet data.
 	// SEE: docs/providers/near/near_attestation.md#supply-chain-image-index-and-platform-manifest
 	FactorSigstoreVerify,
 )
@@ -537,10 +538,11 @@ var NeardirectDefaultAllowFail = []string{
 	// the platform manifest of nearaidev/compose-manager-launcher; the
 	// older captured GLM-5.3-Flash composes pin its index. The attestation
 	// that its build workflow logs in Rekor names the image index digest.
-	// Searching Rekor for this manifest digest finds no entry. This
+	// Searching Rekor for this manifest digest finds no entry, so teep
+	// looks for the signed index through Docker Hub's tags. This
 	// provider-wide exception also permits missing entries for other
-	// model images. The failure is reported until teep resolves
-	// a manifest to its signed index or NEAR pins the index digest.
+	// model images. Enforcing the factor is a separate change that needs
+	// live fleet data.
 	// SEE: docs/providers/near/near_attestation.md#supply-chain-image-index-and-platform-manifest
 	FactorSigstoreVerify,
 	// compose_manager_actions fails for 9 of 14 recorded NEAR action logs:
@@ -3303,13 +3305,18 @@ func evalSigstoreVerification(in *ReportInput) []FactorResult {
 	}
 
 	inSigstore := len(in.Sigstore) - composeOnly
+	parts := []string{fmt.Sprintf("%d component digest(s) found in Sigstore transparency log", inSigstore)}
 	if composeOnly > 0 {
-		return factor(TierSupplyChain, FactorSigstoreVerify, Pass,
-			fmt.Sprintf("%d component digest(s) found in Sigstore transparency log; %d not Sigstore-signed (compose-pinned)", inSigstore, composeOnly))
+		parts = append(parts, fmt.Sprintf("%d not Sigstore-signed (compose-pinned)", composeOnly))
 	}
-	return factor(TierSupplyChain, FactorSigstoreVerify, Pass,
-		fmt.Sprintf("%d component digest(s) found in Sigstore transparency log", len(in.Sigstore)))
+	for _, r := range in.Sigstore {
+		if r.OK && r.Index != "" {
+			parts = append(parts, fmt.Sprintf("sha256:%s through signed image index sha256:%s, which lists it for linux/amd64", r.Digest[:16], r.Index[:16]))
+		}
+	}
+	return factor(TierSupplyChain, FactorSigstoreVerify, Pass, strings.Join(parts, "; "))
 }
+
 func evalSigstoreCodeVerified(in *ReportInput) []FactorResult {
 	if in.TinfoilSC == nil {
 		return factor(TierSupplyChain, FactorSigstoreCode, Skip,

@@ -125,6 +125,56 @@ func (m *SupplyChainMemo) CheckSigstoreDigests(ctx context.Context, rc *RekorCli
 	return out
 }
 
+// ResolveSignedIndexes replaces each result that found no Rekor entry, for a
+// repository whose policy names a signer, with the outcome of looking for a
+// signed image index that lists the digest (SEE: RekorClient.resolveSignedIndex).
+func (m *SupplyChainMemo) ResolveSignedIndexes(ctx context.Context, rc *RekorClient, reg *RegistryClient,
+	results []SigstoreResult, digestToRepo map[string]string, policy *SupplyChainPolicy,
+) []SigstoreResult {
+	out := slices.Clone(results)
+	for i, r := range out {
+		repo := digestToRepo[r.Digest]
+		img := policy.Lookup(repo)
+		if r.OK || r.Err != nil || !hasComponentSignaturePolicy(img) {
+			continue
+		}
+		out[i] = rc.resolveSignedIndex(ctx, reg, r, repo, img)
+		if m != nil {
+			m.sigstore[r.Digest] = out[i]
+		}
+	}
+	return out
+}
+
+// FetchRekorForResults returns the Rekor provenance of each passing result in
+// order. A result that passed through a signed image index takes the index's
+// provenance, recorded under the pinned digest.
+func (m *SupplyChainMemo) FetchRekorForResults(ctx context.Context, rc *RekorClient,
+	results []SigstoreResult, digestToRepo map[string]string, policy *SupplyChainPolicy,
+) []RekorProvenance {
+	var direct []string
+	for _, r := range results {
+		if r.OK && r.IndexProvenance == nil {
+			direct = append(direct, r.Digest)
+		}
+	}
+	fetched := m.FetchRekorProvenancesForPolicy(ctx, rc, direct, digestToRepo, policy)
+	var out []RekorProvenance
+	for _, r := range results {
+		switch {
+		case !r.OK:
+		case r.IndexProvenance != nil:
+			p := *r.IndexProvenance
+			p.Digest = r.Digest
+			out = append(out, p)
+		default:
+			out = append(out, fetched[0])
+			fetched = fetched[1:]
+		}
+	}
+	return out
+}
+
 // FetchRekorProvenancesForPolicy returns
 // rc.FetchRekorProvenancesForPolicy(digests, digestToRepo, policy), and sends
 // requests only for digest and repository pairs that the memo has no result
