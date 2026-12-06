@@ -600,10 +600,10 @@ func TestComposeManagerRecordedFileNames(t *testing.T) {
 func TestComposeSourcesDeadline(t *testing.T) {
 	release := make(chan struct{})
 	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		select {
-		case <-r.Context().Done():
-		case <-release:
-		}
+		// Wait for the end of the test, not for the client to cancel. A
+		// handler that returns when the client cancels sends an empty 200,
+		// and the client can still receive it after the deadline.
+		<-release
 	}))
 	t.Cleanup(srv.Close)
 	t.Cleanup(func() { close(release) })
