@@ -51,11 +51,16 @@ On AMD SEV-SNP, a failed retrieval of the VCEK certificate or its AMD signing
 chain (a network or TLS error, a 5xx, 408 or 429 response, or a capacity
 limit) fails `tee_cert_chain` and `tee_quote_signature` (and their `gateway_`
 pair) with a detail that starts "SEV-SNP certificate retrieval failed". A
-retrieved certificate or report that does not verify, or a 4xx response to a
-certificate URL that the verifier builds from report fields, is a rejection:
-it fails the same factors with the verification error. The proxy's HTTP
-status is classified the same way as an AMD KDS status. An unsupported
-signing chain is a getter error and reports as a retrieval failure.
+retrieved certificate or report that does not verify, a 4xx response to a
+certificate URL that the verifier builds from report fields, or such a URL
+that the certificate getter refuses without a request, is a rejection: it
+fails the same factors with the verification error. The proxy's HTTP status
+is classified the same way as an AMD KDS status. The Tinfoil getter refuses,
+without a request, an unsupported signing chain, a host that is not AMD KDS,
+and a VCEK URL that `go-sev-guest` cannot parse. These are rejections. The
+class is diagnostic only: the operator of the certificate proxy can cause
+either class, for example with a 503 answer for any report, so the class
+does not change which factors fail.
 
 The proxy supplies collateral, not a trust decision. Teep still verifies the
 AMD certificate chain, report signature, report binding, and applicable factor
