@@ -305,8 +305,12 @@ func validateSEVTCB(tcb SEVTCBVersion) error {
 // then uses the AMD Key Distribution Service to fetch the VCEK certificate and
 // verify the report signature and certificate chain.
 //
-// This function never panics. All errors are captured in the returned result.
+// getter is required. A nil getter is a teep configuration error, not a
+// provider failure, so this function panics instead of recording it in the
+// provider's result. All evidence and retrieval errors are captured in the
+// returned result.
 func VerifySEVReportOnline(ctx context.Context, report []byte, getter trust.HTTPSGetter) *SEVVerifyResult {
+	requireSEVCertGetter(getter)
 	result := VerifySEVReportOffline(ctx, report)
 	if result.ParseErr != nil {
 		return result
@@ -333,13 +337,25 @@ func VerifySEVReportOnline(ctx context.Context, report []byte, getter trust.HTTP
 type SEVVerifier func(ctx context.Context, report []byte) *SEVVerifyResult
 
 // NewSEVVerifier returns a SEVVerifier for the given mode. If offline is true,
-// AMD KDS certs are not fetched and signature/cert chain verification is skipped.
+// AMD KDS certs are not fetched and signature/cert chain verification is skipped,
+// and getter can be nil. If offline is false, getter is required, and a nil
+// getter causes a panic at construction.
 func NewSEVVerifier(offline bool, getter trust.HTTPSGetter) SEVVerifier {
 	if offline {
 		return VerifySEVReportOffline
 	}
+	requireSEVCertGetter(getter)
 	return func(ctx context.Context, report []byte) *SEVVerifyResult {
 		return VerifySEVReportOnline(ctx, report, getter)
+	}
+}
+
+// requireSEVCertGetter panics if getter is nil. Online verification cannot
+// start without a getter, and the provider did not cause the fault, so the
+// fault must not appear as a failed provider factor.
+func requireSEVCertGetter(getter trust.HTTPSGetter) {
+	if getter == nil {
+		panic("attestation: teep configuration error: online SEV-SNP verification requires a SEV certificate getter, got nil; this is not a provider failure")
 	}
 }
 
@@ -377,9 +393,6 @@ func verifySEVEvidence(ctx context.Context, raw []byte, getter trust.HTTPSGetter
 	report, err := sevabi.ReportToProto(raw)
 	if err != nil {
 		return sevEvidenceOutcome{verifyErr: err}
-	}
-	if getter == nil {
-		return sevEvidenceOutcome{verifyErr: errors.New("SEV certificate getter is required")}
 	}
 	// go-sev-guest converts certificate fetch errors to text and uses the same
 	// error type for fetch and parse failures. The getter errors recorded here
