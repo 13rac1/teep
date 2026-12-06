@@ -6,22 +6,28 @@ The ACI/1 protocol attests an aggregator gateway and signs per-request receipts,
 
 ## The Problem
 
-An ACI/1 aggregator sits between a client and one or more upstream inference machines. The client attests the aggregator directly, while the aggregator attests upstream machines on its own schedule and forwards requests to them. Because the specification standardizes the aggregator's attestation and receipt format rather than its routing policy, key-release authority, intermediary handling, or rollback order — and leaves `service_capabilities` outside the hardware quote — several security properties remain outside the protocol.
+An ACI/1 aggregator sits between a client and one or more upstream inference machines. The client attests the aggregator directly, while the aggregator attests upstream machines on its own schedule and forwards requests to them. This design lets an aggregator route requests across multiple inference backends and handle failover without per-request upstream attestation latency or gateway rebuilds. However, because the specification standardizes the aggregator's attestation and receipt format rather than its full deployment boundary, three groups of assurance limits remain outside the protocol — even though protocol extensions can support dynamic routing without giving up client-challenged proofs or measured routing bounds:
 
-| Gap | Category | Risk | Protocol / Deployment Fix |
-| --- | --- | --- | --- |
-| Gap 1: Snapshot upstream evidence | Data & Routing | Upstream machine can change after the aggregator's last check; client cannot challenge it directly | Carry client nonce to upstream or create one session per authorizing verification round |
-| Gap 2: No reseller role & unquoted capability tampering | Data & Routing | Unquoted capabilities let a relay flip `serving` to `direct` (or downgrade clients reading `supported_e2ee_versions` instead of the keyset); reseller still controls receipts and sees unkeyed prompt hashes | Bind `service_capabilities` in the quote; require E2EE v2.1; define an attested intermediary role with receipt access |
-| Gap 3: Unmeasured routing config | Data & Routing | Operator or control-plane compromise redirects prompts to arbitrary or non-TEE upstreams | Measure or content-address routing config and policy; optionally encrypt to upstream keys |
-| Gap 4: No rollback order or deny-list | Trust & Lifecycle | Operator re-deploys an older vulnerable release; leaked keys remain valid until expiry | Add monotonic provenance ordering, a maximum key lifetime, and a deny-list channel |
-| Gap 5: No standard custody profile | Trust & Lifecycle | Verifier without a pinned key-service root accepts an attacker's copy of the service | Define per-mechanism custody profiles with authenticated root publication |
-| Gap 7: Stream precedes receipt | Integrity & Limits | Altered or forged streamed content reaches the user before the post-stream receipt exists | Authenticate stream chunks incrementally or publish receipts for cancelled streams |
-| Gap 6: Stated ecosystem limits | Integrity & Limits | No CPU-GPU hardware binding, no model-weights proof, no independent receipt timestamp | Bind future GPU-CPU, model-signing, and transparency-log extensions |
-| Gap 8: Unbounded session records | Integrity & Limits | Large or numerous session records force clients to pay high fetch costs or verify only a subset | Bound record size and session count (or add paging) and codify shared evidence bundles |
+- **Data and routing exposure:** Upstream evidence is a gateway-recorded snapshot rather than an answer to the client's challenge, routing configuration is unmeasured, capability advertisements sit outside the hardware quote, and the protocol defines no role for a reseller intermediary.
+- **Trust and lifecycle governance:** The specification defines no release ordering or withdrawal channel to prevent rollback to older vulnerable releases or revoke leaked keys, and no standard way to discover and authenticate the key-release service.
+- **Integrity, stated limits, and sizing:** Streamed content reaches the user before any signed receipt exists, upstream session lists have no size or count bound, and hardware CPU-GPU binding, model-weights proofs, and independent receipt timestamps remain out of scope.
 
 When a client follows the protocol and pins the service's TLS key, encryption terminates inside the attested aggregator and the client can restrict forwarding to upstream sessions it verified itself. Each gap below identifies a property that the protocol alone does not guarantee.
 
 ## Impact
+
+The table below summarizes the gaps in this report and links each one to its impact breakdown and remediation:
+
+| Gap | Category | Risk | Protocol / Deployment Fix |
+| --- | --- | --- | --- |
+| [Gap 1: Snapshot upstream evidence](#gap-1-upstream-machine-is-checked-only-periodically) | Data & Routing | Upstream can change after snapshot; client cannot challenge it | [Relay client nonce to upstream or create per-round sessions](#protocol-changes-aci1-specification) |
+| [Gap 2: No reseller role & unquoted capabilities](#gap-2-no-role-for-a-reseller-and-unquoted-capability-tampering) | Data & Routing | Relay alters mode, downgrades E2EE v2, and controls receipts | [Quote capabilities, require E2EE v2.1, and define intermediary role](#protocol-changes-aci1-specification) |
+| [Gap 3: Unmeasured routing config](#gap-3-routing-configuration-is-not-part-of-the-measurement) | Data & Routing | Operator redirects prompts to arbitrary or non-TEE upstreams | [Measure routing config; optionally encrypt directly to upstreams](#protocol-changes-aci1-specification) |
+| [Gap 4: No rollback order or deny-list](#gap-4-operator-can-re-deploy-a-superseded-release) | Trust & Lifecycle | Operator re-deploys vulnerable release; leaked keys stay valid | [Add monotonic release order, key lifetime cap, and deny-list](#protocol-changes-aci1-specification) |
+| [Gap 5: No standard custody profile](#gap-5-no-standard-way-to-authenticate-the-key-service) | Trust & Lifecycle | Unpinned verifier accepts attacker-run service and key authority | [Define custody profiles with authenticated key-service root publication](#protocol-changes-aci1-specification) |
+| [Gap 6: Stated ecosystem limits](#gap-6-no-cpu-gpu-binding-model-weights-proof-or-independent-receipt-time) | Integrity & Limits | No CPU-GPU binding, model-weights proof, or independent timestamp | [Bind GPU-CPU, model-signing, and transparency-log extensions](#ecosystem-and-external-extensions) |
+| [Gap 7: Stream precedes receipt](#gap-7-streamed-content-reaches-the-user-before-its-signed-receipt) | Integrity & Limits | Altered or forged streamed content arrives before any receipt | [Authenticate stream chunks incrementally or receipt cancelled streams](#protocol-changes-aci1-specification) |
+| [Gap 8: Unbounded session records](#gap-8-upstream-session-records-have-no-size-limit) | Integrity & Limits | Unbounded session lists force high fetch cost or partial checks | [Bound record size and count; codify shared evidence bundles](#protocol-changes-aci1-specification) |
 
 Each gap below identifies what is exposed, who can exploit it, how the attack works, what limits the attack today, and where current controls fall short.
 
@@ -264,6 +270,8 @@ The changes below are independent and complementary — grouped by whether they 
 ## Teep Status
 
 `teep` verifies ACI/1 responses from Phala Cloud (canonical `/v1/aci/attestation` bound to the §3.2 statement), Venice, and NanoGPT (compatibility route binding only the signing key and client nonce) in `internal/provider/aci`.
+
+> **Known verifier defect:** `checkComponentRepoPolicy` returns before gateway repositories when there is no model compose (always true for ACI/1), so `aci.GatewayImages()` is never compared against repository policy (see Gap 4 below and [aci_gateway.md](aci_gateway.md#verifier-policy-and-enforcement-gaps)).
 
 | Gap | Current `teep` Enforcement | Limitation / Next Step |
 | --- | --- | --- |
