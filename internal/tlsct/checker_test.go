@@ -438,9 +438,10 @@ func TestCheckTLSState_TiledLogSCT(t *testing.T) {
 }
 
 // Only an SCT of a log in a trusted state counts, for RFC 6962 logs and
-// tiled logs alike: usable or qualified, read-only or retired only for an
-// SCT issued before that state began, and a certificate expiry inside the
-// log's temporal interval. Pending, rejected and stateless logs fail.
+// tiled logs alike: usable or qualified, read-only only for an SCT issued
+// before that state began, and a certificate expiry inside the log's
+// temporal interval. Retired, pending and rejected logs, and logs with no
+// state, fail.
 func TestCheckTLSState_LogState(t *testing.T) {
 	now := time.Now()
 	past, future := now.Add(-time.Hour), now.Add(time.Hour)
@@ -456,7 +457,7 @@ func TestCheckTLSState_LogState(t *testing.T) {
 		{"qualified", &loglist3.LogStates{Qualified: at(past)}, nil, ""},
 		{"read-only after the SCT", &loglist3.LogStates{ReadOnly: &loglist3.ReadOnlyLogState{LogState: *at(future)}}, nil, ""},
 		{"read-only before the SCT", &loglist3.LogStates{ReadOnly: &loglist3.ReadOnlyLogState{LogState: *at(past)}}, nil, "read-only"},
-		{"retired after the SCT", &loglist3.LogStates{Retired: at(future)}, nil, ""},
+		{"retired after the SCT", &loglist3.LogStates{Retired: at(future)}, nil, "retired"},
 		{"retired before the SCT", &loglist3.LogStates{Retired: at(past)}, nil, "retired"},
 		{"pending", &loglist3.LogStates{Pending: at(past)}, nil, "pending"},
 		{"rejected", &loglist3.LogStates{Rejected: at(past)}, nil, "rejected"},
@@ -469,7 +470,6 @@ func TestCheckTLSState_LogState(t *testing.T) {
 			&loglist3.TemporalInterval{StartInclusive: now.Add(2 * time.Hour), EndExclusive: now.Add(3 * time.Hour)}, "temporal interval"},
 		// Boundaries: the SCT carries now in milliseconds.
 		{"read-only at the SCT time", &loglist3.LogStates{ReadOnly: &loglist3.ReadOnlyLogState{LogState: *at(time.UnixMilli(now.UnixMilli()))}}, nil, "read-only"},
-		{"retired at the SCT time", &loglist3.LogStates{Retired: at(time.UnixMilli(now.UnixMilli()))}, nil, "retired"},
 		{"expiry at the interval start", &loglist3.LogStates{Usable: at(past)},
 			&loglist3.TemporalInterval{StartInclusive: cert.NotAfter, EndExclusive: cert.NotAfter.Add(time.Hour)}, ""},
 		{"expiry at the interval end", &loglist3.LogStates{Usable: at(past)},
@@ -858,7 +858,7 @@ func TestCheckTLSState_SCTTime(t *testing.T) {
 	ll := &loglist3.LogList{Operators: []*loglist3.Operator{{
 		Name: "test operator",
 		Logs: []*loglist3.Log{{LogID: log.id[:], Key: log.pubDER, State: &loglist3.LogStates{
-			Retired: &loglist3.LogState{Timestamp: time.Now().Add(24 * time.Hour)},
+			ReadOnly: &loglist3.ReadOnlyLogState{LogState: loglist3.LogState{Timestamp: time.Now().Add(24 * time.Hour)}},
 		}}},
 	}}}
 	cert := selfSignedCert(t) // NotBefore one hour ago
@@ -868,7 +868,7 @@ func TestCheckTLSState_SCTTime(t *testing.T) {
 		wantErr string
 	}{
 		{"shortly before NotBefore", cert.NotBefore.Add(-time.Hour), ""},
-		{"backdated before a retirement", cert.NotBefore.Add(-48 * time.Hour), "before the certificate's NotBefore"},
+		{"backdated before a read-only state", cert.NotBefore.Add(-48 * time.Hour), "before the certificate's NotBefore"},
 		{"in the future", time.Now().Add(2 * time.Hour), "in the future"},
 	}
 	for _, tc := range tests {
