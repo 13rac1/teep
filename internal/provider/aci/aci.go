@@ -222,16 +222,18 @@ type aciKey struct {
 }
 
 // aciSourceProvenance holds the source_provenance object in ACI/1 responses.
-// ACI/1's supply-chain provenance is a git repo + commit; image_digest and
-// image_provenance are declared nullable because the gateway does not currently
-// publish them. These fields are not bound into the quote; the quote-bound
-// provenance is the gateway app_compose (evidence.app_compose), whose hash
-// the quote's MRConfigID and RTMR3 compose-hash event measure.
+// ACI/1's supply-chain provenance is a git repo + commit. image_provenance is
+// any JSON value: ACI/1 §4 says it "MAY carry policy-interpreted
+// build-attestation material" (SEE:
+// https://github.com/Dstack-TEE/private-ai-gateway/blob/21adafebd199b746051d3964681e0ece0e071e55/spec/aci.md).
+// teep reads neither image field. These fields are not bound into the quote;
+// the quote-bound provenance is the gateway app_compose (evidence.app_compose),
+// whose hash the quote's MRConfigID and RTMR3 compose-hash event measure.
 type aciSourceProvenance struct {
-	RepoURL         string  `json:"repo_url"`
-	RepoCommit      string  `json:"repo_commit"`
-	ImageDigest     *string `json:"image_digest"`     // nullable
-	ImageProvenance *string `json:"image_provenance"` // nullable
+	RepoURL         string          `json:"repo_url"`
+	RepoCommit      string          `json:"repo_commit"`
+	ImageDigest     *string         `json:"image_digest"` // nullable
+	ImageProvenance json.RawMessage `json:"image_provenance"`
 }
 
 // aciKeyCustody holds the key_custody object in ACI/1 responses: the
