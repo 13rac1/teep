@@ -463,6 +463,7 @@ func TestCheckTLSState_LogState(t *testing.T) {
 		{"pending", &loglist3.LogStates{Pending: at(past)}, nil, "pending"},
 		{"rejected", &loglist3.LogStates{Rejected: at(past)}, nil, "rejected"},
 		{"no state", nil, nil, "no state"},
+		{"empty state", &loglist3.LogStates{}, nil, "no state"},
 		{"expiry inside the interval", &loglist3.LogStates{Usable: at(past)},
 			&loglist3.TemporalInterval{StartInclusive: past, EndExclusive: now.Add(2 * time.Hour)}, ""},
 		{"expiry after the interval", &loglist3.LogStates{Usable: at(past)},
@@ -949,14 +950,21 @@ func TestCheckTLSState_MalformedLogEntry(t *testing.T) {
 		{"ID of another key", &loglist3.Log{LogID: log.id[:], Key: other.pubDER, State: &loglist3.LogStates{Usable: usable}}, "does not match the hash of its key"},
 		{"usable and rejected", &loglist3.Log{LogID: log.id[:], Key: log.pubDER, State: &loglist3.LogStates{Usable: usable, Rejected: usable}}, "more than one state"},
 	}
-	for _, tc := range tests {
-		t.Run(tc.name, func(t *testing.T) {
-			ll := &loglist3.LogList{Operators: []*loglist3.Operator{{Name: "test operator", Logs: []*loglist3.Log{tc.entry}}}}
-			err := checkSCT(t, ll, cert, signedTestSCT(t, log.key, log.id, cert, time.Now()))
-			if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
-				t.Errorf("err = %v, want one that names %q", err, tc.wantErr)
-			}
-		})
+	for _, kind := range []string{"rfc6962", "tiled"} {
+		for _, tc := range tests {
+			t.Run(kind+"/"+tc.name, func(t *testing.T) {
+				op := &loglist3.Operator{Name: "test operator"}
+				if kind == "tiled" {
+					op.TiledLogs = []*loglist3.TiledLog{{LogID: tc.entry.LogID, Key: tc.entry.Key, State: tc.entry.State}}
+				} else {
+					op.Logs = []*loglist3.Log{tc.entry}
+				}
+				err := checkSCT(t, &loglist3.LogList{Operators: []*loglist3.Operator{op}}, cert, signedTestSCT(t, log.key, log.id, cert, time.Now()))
+				if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+					t.Errorf("err = %v, want one that names %q", err, tc.wantErr)
+				}
+			})
+		}
 	}
 }
 
