@@ -952,3 +952,36 @@ func TestCheckTLSState_NullLogListEntry(t *testing.T) {
 		})
 	}
 }
+
+// Only a production log counts. The list leaves log_type out for production
+// logs and marks test and monitoring-only logs with it; a usable state does
+// not make such a log count.
+func TestCheckTLSState_LogType(t *testing.T) {
+	usable := &loglist3.LogStates{Usable: &loglist3.LogState{Timestamp: time.Now().Add(-time.Hour)}}
+	cert := selfSignedCert(t)
+	for _, kind := range []string{"rfc6962", "tiled"} {
+		for _, tc := range []struct{ logType, wantErr string }{
+			{"", ""},
+			{"prod", ""},
+			{"test", `log_type "test"`},
+			{"monitoring_only", `log_type "monitoring_only"`},
+		} {
+			t.Run(kind+"/"+tc.logType, func(t *testing.T) {
+				log := newTestLog(t)
+				op := &loglist3.Operator{Name: "test operator"}
+				if kind == "tiled" {
+					op.TiledLogs = []*loglist3.TiledLog{{LogID: log.id[:], Key: log.pubDER, Type: tc.logType, State: usable}}
+				} else {
+					op.Logs = []*loglist3.Log{{LogID: log.id[:], Key: log.pubDER, Type: tc.logType, State: usable}}
+				}
+				err := checkSCT(t, &loglist3.LogList{Operators: []*loglist3.Operator{op}}, cert, signedTestSCT(t, log.key, log.id, cert, time.Now()))
+				switch {
+				case tc.wantErr == "" && err != nil:
+					t.Errorf("SCT refused: %v", err)
+				case tc.wantErr != "" && (err == nil || !strings.Contains(err.Error(), tc.wantErr)):
+					t.Errorf("err = %v, want one that names %q", err, tc.wantErr)
+				}
+			})
+		}
+	}
+}

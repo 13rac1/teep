@@ -46,8 +46,10 @@ CT verification obtains log public keys from Google's
 cached in memory for 24 hours. SCT log IDs can identify either RFC 6962 logs
 or Static CT API logs (`tiled_logs`). Both use SCT signature verification;
 an unknown log ID or invalid signature does not authenticate an SCT. The list
-holds every known log, so an SCT counts only when its log is `usable` or
-`qualified`, or `readonly` with the SCT issued before the log became read-only.
+holds every known log, so an SCT counts only when its log is a production log
+(no `log_type`, or `prod`) and is `usable` or `qualified`, or `readonly` with
+the SCT issued before the log became read-only. A `test` or `monitoring_only`
+log does not count.
 A log that is `retired`, pending or rejected, or that has no state, does not
 count. When the log has a `temporal_interval`, the certificate must expire
 inside it. An SCT dated more than a day before the certificate's `NotBefore`,

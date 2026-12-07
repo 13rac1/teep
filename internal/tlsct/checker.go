@@ -302,6 +302,7 @@ var errNullLogListEntry = errors.New("CT log list has a null operator or log ent
 // listedLog holds what the SCT check needs of a log in the CT log list.
 type listedLog struct {
 	key      []byte
+	logType  string
 	state    *loglist3.LogStates
 	interval *loglist3.TemporalInterval
 }
@@ -320,7 +321,7 @@ func findLog(list *loglist3.LogList, id [sha256.Size]byte) (listedLog, error) {
 				return listedLog{}, errNullLogListEntry
 			}
 			if subtle.ConstantTimeCompare(log.LogID, id[:]) == 1 {
-				found = append(found, listedLog{key: log.Key, state: log.State, interval: log.TemporalInterval})
+				found = append(found, listedLog{key: log.Key, logType: log.Type, state: log.State, interval: log.TemporalInterval})
 			}
 		}
 		for _, log := range op.TiledLogs {
@@ -328,7 +329,7 @@ func findLog(list *loglist3.LogList, id [sha256.Size]byte) (listedLog, error) {
 				return listedLog{}, errNullLogListEntry
 			}
 			if subtle.ConstantTimeCompare(log.LogID, id[:]) == 1 {
-				found = append(found, listedLog{key: log.Key, state: log.State, interval: log.TemporalInterval})
+				found = append(found, listedLog{key: log.Key, logType: log.Type, state: log.State, interval: log.TemporalInterval})
 			}
 		}
 	}
@@ -387,13 +388,18 @@ func checkSCTTime(sctTime, notBefore, now time.Time) error {
 
 // acceptsSCT reports, as an error, why an SCT that the log issued at sctTime
 // for a certificate that expires at notAfter cannot count. The list holds
-// every known log, including test, pending and rejected logs, so only a log
-// in a trusted state counts: usable or qualified, or read-only for an SCT
+// every known log, including test, pending and rejected logs, so only a
+// production log in a trusted state counts: usable or qualified, or read-only for an SCT
 // issued before that state began. A retired log does not count: Chrome and
 // Apple count its SCT only next to an SCT of a log that is not retired, and
 // teep requires one SCT. When the log has a temporal interval, notAfter must
 // fall inside it.
 func (l listedLog) acceptsSCT(sctTime, notAfter time.Time) error {
+	// Production logs leave log_type out; the list marks test and
+	// monitoring-only logs with it.
+	if l.logType != "" && l.logType != "prod" {
+		return fmt.Errorf("SCT log has log_type %q in the CT log list, not prod", l.logType)
+	}
 	if l.state != nil && stateCount(l.state) > 1 {
 		return errors.New("SCT log has more than one state in the CT log list")
 	}
