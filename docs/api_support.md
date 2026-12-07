@@ -252,7 +252,7 @@ Version 3 leaves two limits, which version 4 of the NEAR protocol closes. Teep d
 | `data[].revised_prompt` | Yes | Images |
 | `data[].embedding` | Yes | Embeddings |
 | `results[].document.text` | Yes | Reranking; other object metadata remains plaintext |
-| `results[].relevance_score` | Yes | Reranking. E2EE version 3 encrypts the score as a JSON number, and the backend sorts the results by score; a plaintext score fails |
+| `results[].relevance_score` | Yes | Reranking. E2EE version 3 encrypts the score as a JSON number, and the backend sorts the results by score; a plaintext, null or missing score fails |
 | `data[].score` | No | Score response is currently plaintext from upstream (known upstream NearAI limitation) |
 | `choices[].text` | Yes | Completions (NearDirect), JSON and streaming. Each choice must carry `text`; besides it only `index`, `finish_reason`, `stop_reason` and `matched_stop`, and `logprobs`, `prompt_logprobs`, `token_ids` and `prompt_token_ids` only as `null`. A NEAR completions stream must end with `[DONE]` |
 

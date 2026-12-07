@@ -1127,16 +1127,9 @@ func decryptResponseRerankResults(resultsRaw json.RawMessage, session Decryptor,
 		if err != nil {
 			return false, err
 		}
-		// NEAR E2EE version 3 encrypts the score as a JSON number.
-		scoreChanged, err := decryptJSONValueField(item, "relevance_score", session, fmt.Sprintf("results[%d].relevance_score", i), EncFieldRerankRelevanceScore, endpoint)
+		scoreChanged, err := decryptRerankScore(item, i, session, endpoint)
 		if err != nil {
 			return false, err
-		}
-		if scoreChanged {
-			var score float64
-			if err := json.Unmarshal(item["relevance_score"], &score); err != nil {
-				return false, fmt.Errorf("results[%d].relevance_score: decrypted value is not a number", i)
-			}
 		}
 		return docChanged || scoreChanged, nil
 	})
@@ -1150,6 +1143,28 @@ func decryptResponseRerankResults(resultsRaw json.RawMessage, session Decryptor,
 }
 
 // decryptRerankDocument decrypts item["document"].text of results[i] in place.
+// decryptRerankScore decrypts results[i].relevance_score. NEAR E2EE version 3
+// encrypts the score as a JSON number. When the session requires the score
+// encrypted, a missing or null score fails, and so does a decrypted value
+// that is not a number: json.Unmarshal accepts null into a float64 without
+// an error, so null is refused before the number check.
+func decryptRerankScore(item map[string]json.RawMessage, i int, session Decryptor, endpoint EndpointType) (bool, error) {
+	fieldCtx := fmt.Sprintf("results[%d].relevance_score", i)
+	raw, ok := item["relevance_score"]
+	if session.IsResponseFieldEncrypted(EncFieldRerankRelevanceScore, endpoint) && (!ok || IsJSONNull(raw)) {
+		return false, fmt.Errorf("%s: missing", fieldCtx)
+	}
+	changed, err := decryptJSONValueField(item, "relevance_score", session, fieldCtx, EncFieldRerankRelevanceScore, endpoint)
+	if err != nil || !changed {
+		return changed, err
+	}
+	var score float64
+	if IsJSONNull(item["relevance_score"]) || json.Unmarshal(item["relevance_score"], &score) != nil {
+		return false, fmt.Errorf("%s: decrypted value is not a number", fieldCtx)
+	}
+	return true, nil
+}
+
 func decryptRerankDocument(item map[string]json.RawMessage, i int, requiresEncrypted bool, session Decryptor, endpoint EndpointType) (bool, error) {
 	docRaw, ok := item["document"]
 	if !ok {
