@@ -291,7 +291,7 @@ func TestVerifyTDXQuoteOnlineNoRace(t *testing.T) {
 // ---------------------------------------------------------------------------
 
 // requireTDXNilGetterPanic runs fn and fails the test unless fn panics with a
-// message that names a nil getter as a teep configuration error.
+// message that names a nil getter as a teep internal error.
 func requireTDXNilGetterPanic(t *testing.T, fn func()) {
 	t.Helper()
 	defer func() {
@@ -300,8 +300,8 @@ func requireTDXNilGetterPanic(t *testing.T, fn func()) {
 			t.Fatal("no panic; a nil TDX collateral getter must not reach the provider report")
 		}
 		msg := fmt.Sprint(r)
-		if !strings.Contains(msg, "teep configuration error") || !strings.Contains(msg, "TDX collateral getter") {
-			t.Fatalf("panic %q does not name a teep configuration error for the TDX collateral getter", msg)
+		if !strings.Contains(msg, "teep internal error") || !strings.Contains(msg, "TDX collateral getter") {
+			t.Fatalf("panic %q does not name a teep internal error for the TDX collateral getter", msg)
 		}
 	}()
 	fn()

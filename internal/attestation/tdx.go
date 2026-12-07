@@ -372,7 +372,7 @@ func VerifyTDXQuoteOffline(ctx context.Context, hexQuote string, verifyTime time
 // instant (see tdxTimeSet); the zero value means "use the live wall clock",
 // which is required for live serving.
 //
-// getter is required. A nil getter is a teep configuration error, not a
+// getter is required. A nil getter is a teep internal error, not a
 // provider failure, so this function panics instead of recording it in the
 // provider's result. All evidence and collateral errors are captured in the
 // returned result.
@@ -439,7 +439,7 @@ func NewTDXVerifier(offline bool, getter trust.HTTPSGetter, verifyTime time.Time
 // cause the fault, so the fault must not appear as a failed provider factor.
 func requireTDXCollateralGetter(getter trust.HTTPSGetter) {
 	if getter == nil {
-		panic("attestation: teep configuration error: online TDX verification requires a TDX collateral getter, got nil; this is not a provider failure")
+		panic("attestation: teep internal error: online TDX verification requires a TDX collateral getter, got nil; this is not a provider failure")
 	}
 }
 

@@ -457,7 +457,7 @@ func TestNewSEVVerifierOffline(t *testing.T) {
 }
 
 // requireSEVNilGetterPanic runs fn and fails the test unless fn panics with a
-// message that names a nil getter as a teep configuration error.
+// message that names a nil getter as a teep internal error.
 func requireSEVNilGetterPanic(t *testing.T, fn func()) {
 	t.Helper()
 	defer func() {
@@ -467,8 +467,8 @@ func requireSEVNilGetterPanic(t *testing.T, fn func()) {
 			t.Fatal("no panic; a nil SEV certificate getter must not reach the provider report")
 		}
 		msg := fmt.Sprint(r)
-		if !strings.Contains(msg, "teep configuration error") || !strings.Contains(msg, "SEV certificate getter") {
-			t.Fatalf("panic %q does not name a teep configuration error for the SEV certificate getter", msg)
+		if !strings.Contains(msg, "teep internal error") || !strings.Contains(msg, "SEV certificate getter") {
+			t.Fatalf("panic %q does not name a teep internal error for the SEV certificate getter", msg)
 		}
 	}()
 	fn()
