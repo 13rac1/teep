@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net"
 	"net/http"
 	"strings"
@@ -265,7 +266,11 @@ func (c *Checker) checkTLSState(
 			verifyErrs = append(verifyErrs, err.Error())
 			continue
 		}
-		sctTime := time.UnixMilli(int64(candidate.sct.Timestamp)) //nolint:gosec // SCT timestamps are milliseconds since 1970 and fit in int64
+		if candidate.sct.Timestamp > math.MaxInt64 {
+			verifyErrs = append(verifyErrs, "SCT timestamp is out of range")
+			continue
+		}
+		sctTime := time.UnixMilli(int64(candidate.sct.Timestamp))
 		if err := checkSCTTime(sctTime, leaf.NotBefore, time.Now()); err != nil {
 			verifyErrs = append(verifyErrs, err.Error())
 			continue

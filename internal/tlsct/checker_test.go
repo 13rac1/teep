@@ -11,6 +11,7 @@ import (
 	"crypto/x509/pkix"
 	"encoding/hex"
 	"errors"
+	"math"
 	"math/big"
 	"net"
 	"net/http"
@@ -502,10 +503,17 @@ func TestCheckTLSState_LogState(t *testing.T) {
 // adds.
 func signedTestSCT(t *testing.T, key *ecdsa.PrivateKey, logID [32]byte, cert *x509.Certificate, ts time.Time) []byte {
 	t.Helper()
+	return signedTestSCTMillis(t, key, logID, cert, uint64(ts.UnixMilli()))
+}
+
+// signedTestSCTMillis is signedTestSCT with the raw SCT timestamp, in
+// milliseconds since 1970.
+func signedTestSCTMillis(t *testing.T, key *ecdsa.PrivateKey, logID [32]byte, cert *x509.Certificate, millis uint64) []byte {
+	t.Helper()
 	sct := ct.SignedCertificateTimestamp{
 		SCTVersion: ct.V1,
 		LogID:      ct.LogID{KeyID: logID},
-		Timestamp:  uint64(ts.UnixMilli()),
+		Timestamp:  millis,
 		Extensions: ct.CTExtensions{0x00, 0x00, 0x05, 0x00, 0x00, 0x00, 0x00, 0x2a},
 	}
 	leaf := ct.MerkleTreeLeaf{
@@ -881,6 +889,25 @@ func TestCheckTLSState_SCTTime(t *testing.T) {
 				t.Errorf("err = %v, want one that names %q", err, tc.wantErr)
 			}
 		})
+	}
+}
+
+// An SCT timestamp above the int64 range is refused as out of range. Without
+// the bound it converted to a date before 1970 and failed with the NotBefore
+// error.
+func TestCheckTLSState_SCTTimestampRange(t *testing.T) {
+	log := newTestLog(t)
+	usable := &loglist3.LogStates{Usable: &loglist3.LogState{Timestamp: time.Now().Add(-time.Hour)}}
+	ll := &loglist3.LogList{Operators: []*loglist3.Operator{{
+		Name: "test operator",
+		Logs: []*loglist3.Log{{LogID: log.id[:], Key: log.pubDER, State: usable}},
+	}}}
+	cert := selfSignedCert(t)
+	for _, millis := range []uint64{math.MaxInt64 + 1, math.MaxUint64} {
+		err := checkSCT(t, ll, cert, signedTestSCTMillis(t, log.key, log.id, cert, millis))
+		if err == nil || !strings.Contains(err.Error(), "SCT timestamp is out of range") {
+			t.Errorf("timestamp %d: err = %v, want out of range", millis, err)
+		}
 	}
 }
 
