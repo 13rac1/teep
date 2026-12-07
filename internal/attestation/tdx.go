@@ -372,8 +372,12 @@ func VerifyTDXQuoteOffline(ctx context.Context, hexQuote string, verifyTime time
 // instant (see tdxTimeSet); the zero value means "use the live wall clock",
 // which is required for live serving.
 //
-// This function never panics. All errors are captured in the returned result.
+// getter is required. A nil getter is a teep configuration error, not a
+// provider failure, so this function panics instead of recording it in the
+// provider's result. All evidence and collateral errors are captured in the
+// returned result.
 func VerifyTDXQuoteOnline(ctx context.Context, hexQuote string, getter trust.HTTPSGetter, verifyTime time.Time) *TDXVerifyResult {
+	requireTDXCollateralGetter(getter)
 	result := VerifyTDXQuoteOffline(ctx, hexQuote, verifyTime)
 	if result.ParseErr != nil {
 		return result
@@ -382,10 +386,6 @@ func VerifyTDXQuoteOnline(ctx context.Context, hexQuote string, getter trust.HTT
 	// Fetch Intel PCS collateral for TCB currency checks. This is a separate
 	// pass so a collateral network error doesn't mask the cert chain / signature
 	// result from the offline pass.
-	if getter == nil {
-		result.CollateralErr = errors.New("collateral getter is required for Intel verification")
-		return result
-	}
 	observed := &tdxEvidenceGetter{base: getter}
 	collateralOpts := &tdxverify.Options{
 		GetCollateral:    true,
@@ -415,7 +415,9 @@ func VerifyTDXQuoteOnline(ctx context.Context, hexQuote string, getter trust.HTT
 type TDXVerifier func(ctx context.Context, hexQuote string) *TDXVerifyResult
 
 // NewTDXVerifier returns a TDXVerifier for the given mode. If offline is true,
-// Intel PCS collateral is not fetched and TcbStatus/AdvisoryIDs remain empty.
+// Intel PCS collateral is not fetched, TcbStatus/AdvisoryIDs remain empty, and
+// getter can be nil. If offline is false, getter is required, and a nil getter
+// causes a panic at construction.
 //
 // verifyTime pins collateral/cert-chain currency checks to that instant (see
 // tdxTimeSet); pass the zero value for live serving so the live wall clock is
@@ -426,8 +428,18 @@ func NewTDXVerifier(offline bool, getter trust.HTTPSGetter, verifyTime time.Time
 			return VerifyTDXQuoteOffline(ctx, hexQuote, verifyTime)
 		}
 	}
+	requireTDXCollateralGetter(getter)
 	return func(ctx context.Context, hexQuote string) *TDXVerifyResult {
 		return VerifyTDXQuoteOnline(ctx, hexQuote, getter, verifyTime)
+	}
+}
+
+// requireTDXCollateralGetter panics if getter is nil. Online verification
+// cannot fetch Intel PCS collateral without a getter, and the provider did not
+// cause the fault, so the fault must not appear as a failed provider factor.
+func requireTDXCollateralGetter(getter trust.HTTPSGetter) {
+	if getter == nil {
+		panic("attestation: teep configuration error: online TDX verification requires a TDX collateral getter, got nil; this is not a provider failure")
 	}
 }
 
