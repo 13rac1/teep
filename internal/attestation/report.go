@@ -841,6 +841,58 @@ var NanoGPTACIDefaultAllowFail = append(slices.Clone(ACIDefaultAllowFail),
 	FactorGWNonceMatch,
 )
 
+// TrustedRouterDefaultAllowFail is the trustedrouter-specific default
+// allow_fail list.
+//
+// DANGER: this list accepts a provider that proves nothing about the
+// downstream model host that runs inference. TrustedRouter attests only its
+// own Google Cloud Confidential Space gateway (verified in Tier 4, plus
+// live TLS leaf certificate binding in tls_key_binding). Prompts terminate TLS
+// inside the Confidential Space gateway and are forwarded over HTTPS to
+// downstream model providers without client-to-model E2EE. Every core factor
+// describing the downstream inference host fails and is listed here so the
+// provider stays usable while every gap stays visible in its report.
+// SEE: docs/attestation_gaps/trustedrouter_gateway.md
+//
+// Every applicable gateway factor (gateway_nonce_match,
+// gateway_tee_quote_present, gateway_tee_quote_structure,
+// gateway_tee_cert_chain, gateway_tee_quote_signature,
+// gateway_tee_debug_disabled, gateway_tee_measurement,
+// gateway_tee_hardware_config, gateway_tee_reportdata_binding,
+// gateway_tee_tcb_current, gateway_tee_tcb_not_revoked) plus nonce_match and
+// tls_key_binding are enforced by default.
+var TrustedRouterDefaultAllowFail = []string{
+	// No downstream model-host evidence. The gateway is the only attested
+	// principal, so every core factor describing the machine running the
+	// model fails.
+	FactorTEEQuotePresent,
+	FactorTEEQuoteStructure,
+	FactorTEECertChain,
+	FactorTEEQuoteSignature,
+	FactorTEEDebugDisabled,
+	FactorTEEMeasurement,
+	FactorTEEHardwareConfig,
+	FactorTEEBootConfig,
+	FactorSigningKeyPresent,
+	FactorTEEReportData,
+	FactorIntelPCSCollateral,
+	FactorTEETCBCurrent,
+	FactorTEETCBNotRevoked,
+	FactorNvidiaPayloadPresent,
+	FactorNvidiaSignature,
+	FactorNvidiaClaims,
+	FactorNvidiaClientNonce,
+	FactorNvidiaNRAS,
+	FactorE2EECapable,
+	FactorE2EEUsable,
+	FactorCPUGPUChain,
+	FactorMeasuredWeights,
+	FactorCPUIDRegistry,
+	// Google Confidential Space may introduce new optional JWT claims outside
+	// TrustedRouter's release cycle; report unknown claims without blocking.
+	FactorResponseSchema,
+}
+
 // KnownFactors is the complete set of factor names produced by BuildReport.
 // Used by config validation to reject typos in the allow_fail list.
 var KnownFactors = []string{
@@ -1151,6 +1203,7 @@ type ReportInput struct {
 	// evidence proves what the intermediary is, never what ran the model.
 	GatewayTDX      *TDXVerifyResult
 	GatewaySEV      *SEVVerifyResult
+	GatewayGCPCS    *GCPCSVerifyResult
 	GatewayPoC      *PoCResult
 	GatewayNonceHex string // echoed request_nonce from gateway response
 	GatewayNonce    Nonce  // nonce we sent to the gateway
@@ -1227,7 +1280,7 @@ func BuildReport(in *ReportInput) *VerificationReport {
 		inapplicable = DefaultInapplicableFactors()
 	}
 
-	evaluators := buildEvaluators(in.GatewayTDX != nil || in.GatewaySEV != nil)
+	evaluators := buildEvaluators(in.GatewayTDX != nil || in.GatewaySEV != nil || in.GatewayGCPCS != nil)
 	var factors []FactorResult
 	for _, eval := range evaluators {
 		for _, f := range eval(in) {
@@ -1385,6 +1438,12 @@ func unverifiedEvidence(in *ReportInput) []string {
 	// ACI/1 — independent of the parser's own empty-quote rejection.
 	if in.Raw.BackendFormat == FormatACI1 && in.GatewayTDX == nil {
 		missing = append(missing, "aci_gateway_quote")
+	}
+	if in.Raw.GatewayCSJWT != "" && in.GatewayGCPCS == nil {
+		missing = append(missing, "gateway_gcp_cs_jwt")
+	}
+	if in.Raw.BackendFormat == FormatGCPCS && in.GatewayGCPCS == nil {
+		missing = append(missing, "gcp_cs_gateway_jwt")
 	}
 	return missing
 }
@@ -2379,6 +2438,10 @@ func validateSecp256k1Hex(s string) error {
 
 func evalTLSKeyBinding(in *ReportInput) []FactorResult {
 	if in.ProviderUsesTLSBinding {
+		if in.GatewayGCPCS != nil && in.GatewayGCPCS.ReportDataBindingErr != nil {
+			return factor(TierSupplyChain, FactorTLSKeyBinding, Fail,
+				fmt.Sprintf("gateway Confidential Space TLS leaf binding failed: %v", in.GatewayGCPCS.ReportDataBindingErr))
+		}
 		if _, err := tlsct.NewTransportIdentity(in.Raw.TransportTLSAuthority, in.Raw.TransportTLSFingerprint); err != nil {
 			return factor(TierSupplyChain, FactorTLSKeyBinding, Fail,
 				"provider declares TLS binding but derived transport identity is invalid: "+err.Error())
@@ -2541,7 +2604,7 @@ func checkComponentRepoPolicy(in *ReportInput, scPolicy *SupplyChainPolicy) (Fac
 	// images must not fail the formats that have no gateway. A gateway
 	// quote supplied without verification is blocked by unverifiedEvidence
 	// before this factor matters.
-	if scPolicy.HasGatewayImages() && (in.GatewayTDX != nil || in.GatewaySEV != nil) {
+	if scPolicy.HasGatewayImages() && (in.GatewayTDX != nil || in.GatewaySEV != nil || in.GatewayGCPCS != nil) {
 		if len(in.GatewayImageRepos) == 0 {
 			fail.Detail = "no attested gateway component repositories extracted from compose"
 			return fail, true
@@ -3388,6 +3451,13 @@ func evalGatewayQuotePresent(in *ReportInput) []FactorResult {
 		return factor(TierGateway, FactorGWQuotePresent, Pass,
 			fmt.Sprintf("gateway SEV-SNP report present (%d bytes)", len(in.Raw.GatewaySEVReportBytes)))
 	}
+	if in.GatewayGCPCS != nil {
+		if in.Raw == nil || in.Raw.GatewayCSJWT == "" {
+			return factor(TierGateway, FactorGWQuotePresent, Fail, "gateway Confidential Space JWT not available")
+		}
+		return factor(TierGateway, FactorGWQuotePresent, Pass,
+			fmt.Sprintf("gateway Confidential Space JWT present (%d bytes)", len(in.Raw.GatewayCSJWT)))
+	}
 	if in.GatewayTDX == nil {
 		return factor(TierGateway, FactorGWQuotePresent, Fail, "gateway TDX quote not available")
 	}
@@ -3395,10 +3465,13 @@ func evalGatewayQuotePresent(in *ReportInput) []FactorResult {
 		fmt.Sprintf("gateway TDX quote present (%d hex chars)", len(in.Raw.GatewayIntelQuote)))
 }
 
-// Precondition: in.GatewayTDX != nil (guaranteed by buildEvaluators).
+// Precondition: one of GatewayTDX, GatewaySEV, or GatewayGCPCS is non-nil (guaranteed by buildEvaluators).
 func evalGatewayParseDependent(in *ReportInput) []FactorResult {
 	if in.GatewaySEV != nil {
 		return evalGatewaySEVParseDependent(in)
+	}
+	if in.GatewayGCPCS != nil {
+		return evalGatewayGCPCSParseDependent(in)
 	}
 	if in.GatewayTDX.ParseErr != nil {
 		return []FactorResult{
@@ -3457,6 +3530,9 @@ func evalGatewayMeasurement(in *ReportInput) []FactorResult {
 	if in.GatewaySEV != nil {
 		return evalGatewaySEVMeasurement(in)
 	}
+	if in.GatewayGCPCS != nil {
+		return evalGatewayGCPCSMeasurement(in)
+	}
 	if in.GatewayTDX == nil || in.GatewayTDX.ParseErr != nil {
 		return factor(TierGateway, FactorGWMeasurement, Skip, "no parseable gateway TDX quote; cannot check MRSEAM/MRTD")
 	}
@@ -3495,6 +3571,9 @@ func evalGatewayHardwareConfig(in *ReportInput) []FactorResult {
 	if in.GatewaySEV != nil {
 		return evalGatewaySEVHardwareConfig(in)
 	}
+	if in.GatewayGCPCS != nil {
+		return evalGatewayGCPCSHardwareConfig(in)
+	}
 	if in.GatewayTDX == nil || in.GatewayTDX.ParseErr != nil {
 		return factor(TierGateway, FactorGWHardwareConfig, Skip, "no parseable gateway TDX quote; cannot check RTMR0")
 	}
@@ -3513,6 +3592,14 @@ func evalGatewayHardwareConfig(in *ReportInput) []FactorResult {
 // evalGatewayBootConfig checks gateway RTMR1 and RTMR2 against the
 // gateway measurement policy allowlists. Skips when neither is configured.
 func evalGatewayBootConfig(in *ReportInput) []FactorResult {
+	if in.GatewayGCPCS != nil {
+		if in.GatewayGCPCS.ParseErr != nil {
+			return factor(TierGateway, FactorGWBootConfig, Fail,
+				"no parseable gateway Confidential Space JWT; boot config not checked")
+		}
+		return factor(TierGateway, FactorGWBootConfig, NotApplicable,
+			"Google Confidential Space verifies Secure Boot and OS boot internally; no raw RTMR1/RTMR2 registers are exposed")
+	}
 	if in.GatewaySEV != nil {
 		// The launch measurement covers boot config only once the report
 		// parses. Passing ahead of that check asserts coverage by a field that
@@ -3549,6 +3636,9 @@ func evalGatewayReportDataBinding(in *ReportInput) []FactorResult {
 	if in.GatewaySEV != nil {
 		return evalGatewaySEVReportDataBinding(in)
 	}
+	if in.GatewayGCPCS != nil {
+		return evalGatewayGCPCSReportDataBinding(in)
+	}
 	switch {
 	case in.GatewayTDX.ParseErr != nil:
 		return factor(TierGateway, FactorGWReportData, Fail,
@@ -3565,6 +3655,10 @@ func evalGatewayReportDataBinding(in *ReportInput) []FactorResult {
 	}
 }
 func evalGatewayComposeBinding(in *ReportInput) []FactorResult {
+	if in.GatewayGCPCS != nil {
+		return factor(TierGateway, FactorGWComposeBinding, NotApplicable,
+			"Google Confidential Space measures a single OCI container digest (gateway_tee_measurement), not a dstack app_compose manifest")
+	}
 	if in.GatewaySEV != nil {
 		return factor(TierGateway, FactorGWComposeBinding, NotApplicable,
 			"compose binding is a dstack TDX concept; the gateway is SEV-SNP")
@@ -3579,6 +3673,10 @@ func evalGatewayComposeBinding(in *ReportInput) []FactorResult {
 	}
 }
 func evalGatewayCPUIDRegistry(in *ReportInput) []FactorResult {
+	if in.GatewayGCPCS != nil {
+		return factor(TierGateway, FactorGWCPUIDRegistry, NotApplicable,
+			"Proof of Cloud requires a raw Intel TDX quote; Google Confidential Space exposes an OIDC JWT")
+	}
 	if in.GatewaySEV != nil {
 		return factor(TierGateway, FactorGWCPUIDRegistry, NotApplicable,
 			"Proof of Cloud queries an Intel TDX quote; the gateway is SEV-SNP")
@@ -3605,6 +3703,10 @@ func evalGatewayCPUIDRegistry(in *ReportInput) []FactorResult {
 		"gateway CPU ID registry check not available")
 }
 func evalGatewayEventLogIntegrity(in *ReportInput) []FactorResult {
+	if in.GatewayGCPCS != nil {
+		return factor(TierGateway, FactorGWEventLogIntegrity, NotApplicable,
+			"Google Confidential Space exposes no TDX event log")
+	}
 	if in.GatewaySEV != nil {
 		return factor(TierGateway, FactorGWEventLogIntegrity, NotApplicable,
 			"SEV-SNP exposes no TDX event log")
@@ -4123,6 +4225,9 @@ func buildMetadata(in *ReportInput) map[string]string {
 		}
 	}
 
+	// Include gateway Confidential Space metadata when present (trustedrouter).
+	addGatewayGCPCSMetadata(m, in.GatewayGCPCS)
+
 	// ACI/1 gateways attest the TLS pin of their own downstream hop. teep
 	// never dials that domain, so the pin is reported as metadata rather
 	// than verified; its integrity is covered by aci_key_custody.
@@ -4137,6 +4242,27 @@ func buildMetadata(in *ReportInput) map[string]string {
 	return m
 }
 
+func addGatewayGCPCSMetadata(m map[string]string, cs *GCPCSVerifyResult) {
+	if cs == nil || cs.ParseErr != nil {
+		return
+	}
+	if cs.HWModel != "" {
+		m["gateway_hardware"] = cs.HWModel
+	}
+	if cs.ImageDigest != "" {
+		m["gateway_image_digest"] = cs.ImageDigest
+	}
+	if cs.ImageReference != "" {
+		m["gateway_image_ref"] = cs.ImageReference
+	}
+	if cs.InstanceName != "" {
+		m["gateway_instance"] = cs.InstanceName
+	}
+	if cs.Zone != "" {
+		m["gateway_zone"] = cs.Zone
+	}
+}
+
 // evalGatewayTCBCurrent and evalGatewayTCBNotRevoked check the gateway's
 // firmware and microcode patch levels.
 //
@@ -4145,6 +4271,9 @@ func buildMetadata(in *ReportInput) map[string]string {
 // computed and never read, and a gateway running below the minimum patch level
 // would produce an all-pass tier. The gateway holds request plaintext.
 func evalGatewayTCBCurrent(in *ReportInput) []FactorResult {
+	if in.GatewayGCPCS != nil {
+		return evalGatewayGCPCSTCBCurrent(in.GatewayGCPCS)
+	}
 	if in.GatewaySEV == nil || in.GatewaySEV.ParseErr != nil {
 		if in.GatewayTDX != nil {
 			return factor(TierGateway, FactorGWTCBCurrent, NotApplicable,
@@ -4163,6 +4292,9 @@ func evalGatewayTCBCurrent(in *ReportInput) []FactorResult {
 }
 
 func evalGatewayTCBNotRevoked(in *ReportInput) []FactorResult {
+	if in.GatewayGCPCS != nil {
+		return evalGatewayGCPCSTCBNotRevoked(in.GatewayGCPCS)
+	}
 	if in.GatewaySEV == nil || in.GatewaySEV.ParseErr != nil {
 		if in.GatewayTDX != nil {
 			return factor(TierGateway, FactorGWTCBNotRevoked, NotApplicable,
@@ -4302,6 +4434,168 @@ func evalGatewaySEVReportDataBinding(in *ReportInput) []FactorResult {
 		return factor(TierGateway, FactorGWReportData, Pass, in.GatewaySEV.ReportDataBindingDetail)
 	}
 	return factor(TierGateway, FactorGWReportData, Fail, "no REPORTDATA verifier configured for the gateway")
+}
+
+// ---------------------------------------------------------------------------
+// Tier 4: Gateway Attestation evaluators for a Google Confidential Space gateway
+//
+// A Confidential Space JWT proves what container image runs on the gateway
+// CVM under Google's OIDC attestation service. It proves nothing about the
+// downstream model provider that runs inference, so the core tier remains
+// unpopulated and fails closed.
+// ---------------------------------------------------------------------------
+
+func evalGatewayGCPCSParseDependent(in *ReportInput) []FactorResult {
+	cs := in.GatewayGCPCS
+	if cs.ParseErr != nil {
+		return []FactorResult{
+			{Tier: TierGateway, Name: FactorGWQuoteStructure, Status: Fail, Detail: fmt.Sprintf("gateway Confidential Space JWT parse failed: %v", cs.ParseErr)},
+			{Tier: TierGateway, Name: FactorGWCertChain, Status: Skip, Detail: "gateway JWT parse failed; JWKS not checked"},
+			{Tier: TierGateway, Name: FactorGWQuoteSignature, Status: Skip, Detail: "gateway JWT parse failed; signature not verified"},
+			{Tier: TierGateway, Name: FactorGWDebugDisabled, Status: Skip, Detail: "gateway JWT parse failed; debug status not checked"},
+		}
+	}
+
+	var results []FactorResult
+	if cs.ClaimsErr != nil {
+		results = append(results, FactorResult{
+			Tier: TierGateway, Name: FactorGWQuoteStructure, Status: Fail,
+			Detail: fmt.Sprintf("gateway Confidential Space JWT claims invalid: %v", cs.ClaimsErr),
+		})
+	} else {
+		results = append(results, FactorResult{
+			Tier: TierGateway, Name: FactorGWQuoteStructure, Status: Pass,
+			Detail: fmt.Sprintf("valid gateway Confidential Space JWT (iss=%s, hwmodel=%s, image=%s)",
+				cs.Issuer, cs.HWModel, truncDigest(cs.ImageDigest)),
+		})
+	}
+
+	switch {
+	case cs.CertChainErr != nil:
+		results = append(results, FactorResult{Tier: TierGateway, Name: FactorGWCertChain, Status: Fail,
+			Detail: fmt.Sprintf("gateway Google Confidential Space JWKS check failed: %v", cs.CertChainErr)})
+	case cs.OnlineVerified:
+		results = append(results, FactorResult{Tier: TierGateway, Name: FactorGWCertChain, Status: Pass,
+			Detail: fmt.Sprintf("Google Confidential Space OIDC JWKS key matched (kid=%s; Google OIDC trust root, not direct silicon CA)", cs.KeyID)})
+	case cs.Offline:
+		results = append(results, FactorResult{Tier: TierGateway, Name: FactorGWCertChain, Status: Skip,
+			Detail: "offline mode; Google Confidential Space OIDC JWKS not fetched"})
+	default:
+		results = append(results, FactorResult{Tier: TierGateway, Name: FactorGWCertChain, Status: Pass,
+			Detail: fmt.Sprintf("Google Confidential Space OIDC JWKS fetched (kid=%s; Google OIDC trust root, not direct silicon CA)", cs.KeyID)})
+	}
+
+	switch {
+	case cs.SignatureErr != nil:
+		results = append(results, FactorResult{Tier: TierGateway, Name: FactorGWQuoteSignature, Status: Fail,
+			Detail: fmt.Sprintf("gateway Confidential Space JWT signature invalid: %v", cs.SignatureErr)})
+	case cs.OnlineVerified:
+		results = append(results, FactorResult{Tier: TierGateway, Name: FactorGWQuoteSignature, Status: Pass,
+			Detail: "gateway Confidential Space RS256 JWT signature verified (Google JWKS; not direct silicon CA)"})
+	default:
+		results = append(results, FactorResult{Tier: TierGateway, Name: FactorGWQuoteSignature, Status: Skip,
+			Detail: "offline mode; gateway Confidential Space JWT signature not verified (requires Google JWKS)"})
+	}
+
+	if cs.DebugEnabled {
+		results = append(results, FactorResult{Tier: TierGateway, Name: FactorGWDebugDisabled, Status: Fail,
+			Detail: cs.DebugDetail})
+	} else {
+		results = append(results, FactorResult{Tier: TierGateway, Name: FactorGWDebugDisabled, Status: Pass,
+			Detail: cs.DebugDetail})
+	}
+	return results
+}
+
+func evalGatewayGCPCSMeasurement(in *ReportInput) []FactorResult {
+	cs := in.GatewayGCPCS
+	if cs == nil || cs.ParseErr != nil {
+		return factor(TierGateway, FactorGWMeasurement, Fail, "no parseable gateway JWT; container image digest not checked")
+	}
+	if in.GatewayPolicy.HasImageDigestPolicy() {
+		digest := strings.ToLower(strings.TrimSpace(cs.ImageDigest))
+		if !containsAllowlist(in.GatewayPolicy.ImageDigestAllow, digest) {
+			return factor(TierGateway, FactorGWMeasurement, Fail,
+				fmt.Sprintf("gateway image digest %s not in configured policy allowlist", truncDigest(digest)))
+		}
+	}
+	if cs.MeasurementErr != nil {
+		return factor(TierGateway, FactorGWMeasurement, Fail,
+			fmt.Sprintf("gateway container image policy failed: %v", cs.MeasurementErr))
+	}
+	if cs.MeasurementChecked {
+		return factor(TierGateway, FactorGWMeasurement, Pass, cs.MeasurementDetail)
+	}
+	if in.GatewayPolicy.HasImageDigestPolicy() {
+		return factor(TierGateway, FactorGWMeasurement, Pass,
+			fmt.Sprintf("gateway image digest %s matches configured policy allowlist", truncDigest(cs.ImageDigest)))
+	}
+	if cs.Offline {
+		return factor(TierGateway, FactorGWMeasurement, Skip,
+			"offline mode; gateway release manifest not fetched (configure gateway_image_digest_allow to verify offline)")
+	}
+	return factor(TierGateway, FactorGWMeasurement, Fail, "no gateway image digest policy configured")
+}
+
+func evalGatewayGCPCSHardwareConfig(in *ReportInput) []FactorResult {
+	cs := in.GatewayGCPCS
+	if cs == nil || cs.ParseErr != nil {
+		return factor(TierGateway, FactorGWHardwareConfig, Fail, "no parseable gateway JWT; Confidential Space platform claims not checked")
+	}
+	if cs.HWModelErr != nil {
+		return factor(TierGateway, FactorGWHardwareConfig, Fail,
+			fmt.Sprintf("gateway Confidential Space platform config invalid: %v", cs.HWModelErr))
+	}
+	return factor(TierGateway, FactorGWHardwareConfig, Pass,
+		fmt.Sprintf("gateway Confidential Space %s (swname=%s, secboot=true)", cs.HWModel, cs.SWName))
+}
+
+func evalGatewayGCPCSReportDataBinding(in *ReportInput) []FactorResult {
+	cs := in.GatewayGCPCS
+	if cs == nil || cs.ParseErr != nil {
+		return factor(TierGateway, FactorGWReportData, Fail, "no parseable gateway JWT; eat_nonce binding not verified")
+	}
+	if cs.ReportDataBindingErr != nil {
+		return factor(TierGateway, FactorGWReportData, Fail,
+			fmt.Sprintf("gateway Confidential Space eat_nonce binding failed: %v", cs.ReportDataBindingErr))
+	}
+	if cs.ReportDataBindingDetail != "" {
+		return factor(TierGateway, FactorGWReportData, Pass, cs.ReportDataBindingDetail)
+	}
+	return factor(TierGateway, FactorGWReportData, Fail, "gateway Confidential Space eat_nonce binding not verified")
+}
+
+func evalGatewayGCPCSTCBCurrent(cs *GCPCSVerifyResult) []FactorResult {
+	if cs == nil || cs.ParseErr != nil {
+		return factor(TierGateway, FactorGWTCBCurrent, Fail, "no parseable gateway JWT; TCB status not extracted")
+	}
+	if cs.TCBErr != nil {
+		return factor(TierGateway, FactorGWTCBCurrent, Fail,
+			fmt.Sprintf("gateway Confidential Space TCB check failed: %v", cs.TCBErr))
+	}
+	if cs.TCBStatus == "" {
+		return factor(TierGateway, FactorGWTCBCurrent, NotApplicable,
+			"Google Confidential Space JWT does not report TCB status claims for "+cs.HWModel)
+	}
+	return factor(TierGateway, FactorGWTCBCurrent, Pass,
+		fmt.Sprintf("Google Confidential Space reports TDX TCB status %s (eval_data=%d, date=%s; attested by Google OIDC token, not direct Intel PCS)",
+			cs.TCBStatus, cs.TCBEvalDataNum, cs.TCBDate))
+}
+
+func evalGatewayGCPCSTCBNotRevoked(cs *GCPCSVerifyResult) []FactorResult {
+	if cs == nil || cs.ParseErr != nil {
+		return factor(TierGateway, FactorGWTCBNotRevoked, Fail, "no parseable gateway JWT; TCB revocation status not extracted")
+	}
+	if cs.TCBErr != nil {
+		return factor(TierGateway, FactorGWTCBNotRevoked, Fail,
+			fmt.Sprintf("gateway Confidential Space TCB revocation check failed: %v", cs.TCBErr))
+	}
+	if cs.TCBStatus == "" {
+		return factor(TierGateway, FactorGWTCBNotRevoked, NotApplicable,
+			"Google Confidential Space JWT does not report TCB revocation claims for "+cs.HWModel)
+	}
+	return factor(TierGateway, FactorGWTCBNotRevoked, Pass,
+		fmt.Sprintf("Google Confidential Space reports TDX TCB status %s (not revoked; attested by Google OIDC token, not direct Intel PCS)", cs.TCBStatus))
 }
 
 // composeManagerPending returns the failure of the compose-manager evidence

@@ -17,6 +17,9 @@ func (in *ReportInput) VerificationErrors() error {
 			errs = append(errs, result.ParseErr, result.FetchErr, result.CertChainErr, result.SignatureErr, result.PolicyErr, result.TCBErr, result.ReportDataBindingErr)
 		}
 	}
+	if result := in.GatewayGCPCS; result != nil {
+		errs = append(errs, result.ParseErr, result.CertChainErr, result.SignatureErr, result.ClaimsErr, result.HWModelErr, result.MeasurementErr, result.ReportDataBindingErr, result.TCBErr)
+	}
 	for _, result := range []*NvidiaVerifyResult{in.Nvidia, in.NvidiaNRAS} {
 		if result != nil {
 			errs = append(errs, result.SignatureErr, result.ClaimsErr)

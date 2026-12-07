@@ -2,8 +2,10 @@ package tlsct_test
 
 import (
 	"context"
+	"crypto/sha256"
 	"crypto/tls"
 	"crypto/x509"
+	"encoding/hex"
 	"errors"
 	"io"
 	"net"
@@ -327,6 +329,25 @@ func TestConn_ReadWrite(t *testing.T) {
 	// Read should return data, EOF, or a closed-connection error — all acceptable.
 	if readErr != nil && !errors.Is(readErr, io.EOF) && !errors.Is(readErr, net.ErrClosed) {
 		t.Fatalf("Read unexpected error: %v", readErr)
+	}
+}
+
+func TestPeerCertSHA256(t *testing.T) {
+	if got := tlsct.PeerCertSHA256(nil); got != "" {
+		t.Errorf("PeerCertSHA256(nil) = %q, want empty", got)
+	}
+	if got := tlsct.PeerCertSHA256(&tls.ConnectionState{}); got != "" {
+		t.Errorf("PeerCertSHA256(empty) = %q, want empty", got)
+	}
+	if got := tlsct.PeerCertSHA256(&tls.ConnectionState{PeerCertificates: []*x509.Certificate{{}}}); got != "" {
+		t.Errorf("PeerCertSHA256(empty Raw) = %q, want empty", got)
+	}
+	raw := []byte("example-leaf-cert-der")
+	wantSum := sha256.Sum256(raw)
+	want := hex.EncodeToString(wantSum[:])
+	got := tlsct.PeerCertSHA256(&tls.ConnectionState{PeerCertificates: []*x509.Certificate{{Raw: raw}}})
+	if got != want {
+		t.Errorf("PeerCertSHA256() = %q, want %q", got, want)
 	}
 }
 

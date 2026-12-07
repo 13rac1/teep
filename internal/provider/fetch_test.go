@@ -3,6 +3,8 @@ package provider_test
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -111,6 +113,36 @@ func TestFetchAttestationWithTLS_TLSServer(t *testing.T) {
 	}
 	if len(spki) != 64 {
 		t.Errorf("peerSPKIHex length = %d, want 64 (SHA-256 hex)", len(spki))
+	}
+}
+
+func TestFetchAttestationWithTLS_PeerCertSHA256(t *testing.T) {
+	want := []byte(`{"attestation":"data"}`)
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "" {
+			http.Error(w, "unexpected authorization header for empty key", http.StatusBadRequest)
+			return
+		}
+		_, _ = w.Write(want)
+	}))
+	defer srv.Close()
+
+	var certSHA256 string
+	ctx := provider.WithPeerCertSHA256(t.Context(), &certSHA256)
+	body, spki, err := provider.FetchAttestationWithTLS(ctx, srv.Client(), srv.URL+"/attest", "", 1<<20)
+	if err != nil {
+		t.Fatalf("FetchAttestationWithTLS: %v", err)
+	}
+	if !bytes.Equal(body, want) {
+		t.Errorf("body = %q, want %q", body, want)
+	}
+	if len(spki) != 64 {
+		t.Errorf("peerSPKIHex length = %d, want 64", len(spki))
+	}
+	wantSum := sha256.Sum256(srv.Certificate().Raw)
+	wantCertHex := hex.EncodeToString(wantSum[:])
+	if certSHA256 != wantCertHex {
+		t.Errorf("peerCertSHA256 = %q, want %q", certSHA256, wantCertHex)
 	}
 }
 

@@ -13,6 +13,7 @@ type GatewayResults struct {
 	TDX     *TDXVerifyResult
 	Compose *ComposeBindingResult
 	PoC     *PoCResult
+	GCPCS   *GCPCSVerifyResult
 }
 
 // GatewayMemo holds the gateway results of one verification of several
@@ -59,6 +60,7 @@ type gatewayMemoKey struct {
 	signingKey, signingAddress                        string
 	aciCanonical                                      bool
 	aciKeysetDigest, aciKeyset, eventLog              string
+	csJWT, csCertSHA256                               string
 }
 
 func newGatewayMemoKey(raw *RawAttestation) gatewayMemoKey {
@@ -68,6 +70,7 @@ func newGatewayMemoKey(raw *RawAttestation) gatewayMemoKey {
 		signingKey: raw.SigningKey, signingAddress: raw.SigningAddress,
 		aciCanonical: raw.ACICanonicalReport, aciKeysetDigest: raw.ACIWorkloadKeysetDigest,
 		aciKeyset: memoJSON(raw.ACIWorkloadKeyset), eventLog: memoJSON(raw.GatewayEventLog),
+		csJWT: raw.GatewayCSJWT, csCertSHA256: raw.GatewayCSCertSHA256,
 	}
 }
 

@@ -19,7 +19,9 @@ import (
 	"github.com/13rac1/teep/internal/provider/nearroute"
 	"github.com/13rac1/teep/internal/provider/phalacloud"
 	"github.com/13rac1/teep/internal/provider/tinfoil"
+	"github.com/13rac1/teep/internal/provider/trustedrouter"
 	"github.com/13rac1/teep/internal/provider/venice"
+	"github.com/13rac1/teep/internal/tlsct"
 )
 
 // providerEnvVars maps provider names to their API key environment variables.
@@ -35,6 +37,7 @@ var providerEnvVars = map[string]string{
 	"chutes":            "CHUTES_API_KEY",
 	"tinfoil_v3_cloud":  "TINFOIL_API_KEY",
 	"tinfoil_v3_direct": "TINFOIL_API_KEY",
+	"trustedrouter":     "TRUSTEDROUTER_API_KEY",
 }
 
 // ProviderEnvVar returns the API key environment variable name for the given
@@ -85,8 +88,13 @@ func newAttester(name string, cp *config.Provider, offline bool) (provider.Attes
 	case "tinfoil_v3_direct":
 		resolver := tinfoil.NewDirectResolver(cp.APIKey, offline)
 		return tinfoil.NewDirectAttester(resolver, cp.APIKey, offline), nil
+	case "trustedrouter":
+		if _, err := tlsct.HTTPSOriginAuthority(cp.BaseURL); err != nil {
+			return nil, fmt.Errorf("trustedrouter base_url: %w", err)
+		}
+		return trustedrouter.NewAttester(cp.BaseURL, cp.APIKey, offline), nil
 	default:
-		return nil, fmt.Errorf("unknown provider %q (supported: venice, neardirect, nearcloud, nanogpt, phalacloud, chutes, tinfoil_v3_cloud, tinfoil_v3_direct (disabled))", name)
+		return nil, fmt.Errorf("unknown provider %q (supported: venice, neardirect, nearcloud, nanogpt, phalacloud, chutes, tinfoil_v3_cloud, tinfoil_v3_direct (disabled), trustedrouter)", name)
 	}
 }
 
@@ -115,6 +123,8 @@ func newReportDataVerifier(name string) provider.ReportDataVerifier {
 		return chutes.ReportDataVerifier{}
 	case "tinfoil_v3_cloud", "tinfoil_v3_direct":
 		return tinfoil.ReportDataVerifier{}
+	case "trustedrouter":
+		return trustedrouter.NewReportDataVerifier()
 	default:
 		return nil
 	}
@@ -166,6 +176,8 @@ func supplyChainPolicy(name string) (*attestation.SupplyChainPolicy, error) {
 		return tinfoil.CloudSupplyChainPolicy(), nil
 	case "tinfoil_v3_direct":
 		return tinfoil.DirectSupplyChainPolicy(), nil
+	case "trustedrouter":
+		return trustedrouter.SupplyChainPolicy(), nil
 	default:
 		return nil, fmt.Errorf("unknown provider %q: no supply chain policy mapping", name)
 	}
@@ -195,6 +207,8 @@ func inapplicableFactors(providerName string) attestation.InapplicableFactors {
 		return tinfoil.InapplicableFactors()
 	case "chutes":
 		return chutes.InapplicableFactors()
+	case "trustedrouter":
+		return trustedrouter.InapplicableFactors()
 	default:
 		return attestation.DefaultInapplicableFactors()
 	}
@@ -206,7 +220,7 @@ func inapplicableFactors(providerName string) attestation.InapplicableFactors {
 // peer SPKI; other providers use E2EE signing-key binding or pinned TLS.
 func providerUsesTLSBinding(providerName string) bool {
 	switch providerName {
-	case "tinfoil_v3_cloud", "tinfoil_v3_direct", "nearcloud", "neardirect", "phalacloud":
+	case "tinfoil_v3_cloud", "tinfoil_v3_direct", "nearcloud", "neardirect", "phalacloud", "trustedrouter":
 		return true
 	default:
 		return false
@@ -229,7 +243,7 @@ func chatPathForProvider(name string) string {
 	switch name {
 	case "venice":
 		return "/api/v1/chat/completions"
-	case "nearcloud", "neardirect", "nanogpt", "phalacloud":
+	case "nearcloud", "neardirect", "nanogpt", "phalacloud", "trustedrouter":
 		return "/v1/chat/completions"
 	case "chutes":
 		return "/v1/chat/completions"

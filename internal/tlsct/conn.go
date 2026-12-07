@@ -176,6 +176,21 @@ func PeerSPKI(state *tls.ConnectionState) string {
 	return hex.EncodeToString(h[:])
 }
 
+// PeerCertSHA256 returns the hex-encoded SHA-256(leaf certificate DER) from a
+// tls.ConnectionState, or empty string if TLS state is unavailable or the leaf
+// certificate has no raw DER bytes.
+//
+// Exported so that providers whose attestation commits the full leaf
+// certificate digest (such as Google Confidential Space gateways) can extract
+// it from resp.TLS without importing crypto/tls directly.
+func PeerCertSHA256(state *tls.ConnectionState) string {
+	if state == nil || len(state.PeerCertificates) == 0 || len(state.PeerCertificates[0].Raw) == 0 {
+		return ""
+	}
+	h := sha256.Sum256(state.PeerCertificates[0].Raw)
+	return hex.EncodeToString(h[:])
+}
+
 // TLSState returns the TLS connection state captured at creation time.
 // Callers use this with Checker.CheckTLSState for CT verification.
 // Returns a shallow copy so callers cannot reassign top-level fields;

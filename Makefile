@@ -1,4 +1,4 @@
-.PHONY: help build build-debug self-check test test-live test-fuzz integration integration-venice integration-neardirect integration-nearcloud integration-nanogpt integration-phalacloud integration-chutes integration-tinfoil integration-tinfoil-direct integration-neardirect-fixture integration-venice-fixture integration-nearcloud-fixture integration-chutes-fixture integration-tinfoil-fixture integration-tinfoil-direct-fixture vet teeplint lint check clean reports report-venice report-neardirect report-nearcloud report-nanogpt report-phalacloud report-chutes report-tinfoil report-tinfoil-direct e2e-venice
+.PHONY: help build build-debug self-check test test-live test-fuzz integration integration-venice integration-neardirect integration-nearcloud integration-nanogpt integration-phalacloud integration-chutes integration-tinfoil integration-tinfoil-direct integration-trustedrouter integration-neardirect-fixture integration-venice-fixture integration-nearcloud-fixture integration-chutes-fixture integration-tinfoil-fixture integration-tinfoil-direct-fixture integration-trustedrouter-fixture vet teeplint lint check clean reports report-venice report-neardirect report-nearcloud report-nanogpt report-phalacloud report-chutes report-tinfoil report-tinfoil-direct report-trustedrouter e2e-venice
 
 VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
 COMMIT  ?= $(shell git rev-parse HEAD 2>/dev/null || echo unknown)
@@ -41,7 +41,7 @@ test-live: ## Run live network tests (dials external hosts, requires internet)
 	TEEP_LIVE_TESTS=1 go test -count=1 -race -v ./internal/tlsct/ -run TestLive
 
 # integration-tinfoil-direct and report-tinfoil-direct are not in the aggregate targets: tinfoil_v3_direct is disabled.
-integration: integration-concurrent-providers integration-tinfoil integration-neardirect integration-nearcloud integration-venice integration-chutes integration-phalacloud integration-nanogpt integration-tinfoil-fixture integration-tinfoil-direct-fixture integration-neardirect-fixture integration-nearcloud-fixture integration-venice-fixture integration-chutes-fixture ## Run all integration tests
+integration: integration-concurrent-providers integration-tinfoil integration-neardirect integration-nearcloud integration-venice integration-chutes integration-phalacloud integration-nanogpt integration-trustedrouter integration-tinfoil-fixture integration-tinfoil-direct-fixture integration-neardirect-fixture integration-nearcloud-fixture integration-venice-fixture integration-chutes-fixture integration-trustedrouter-fixture ## Run all integration tests
 
 integration-venice: ## Run Venice integration tests (requires VENICE_API_KEY)
 	TEEP_TESTS_LOAD_DOTENV=1 go test -count=1 -v -race -timeout 300s -run TestIntegration_Venice ./internal/proxy/
@@ -85,6 +85,12 @@ integration-tinfoil-fixture: ## Run Tinfoil cloud fixture integration test (no A
 integration-tinfoil-direct-fixture: ## Run Tinfoil direct fixture integration test (no API key needed)
 	go test -v -race -timeout 60s -run TestIntegration_TinfoilDirect_Fixture ./internal/integration/
 
+integration-trustedrouter: ## Run TrustedRouter integration tests (requires TRUSTEDROUTER_API_KEY)
+	TEEP_TESTS_LOAD_DOTENV=1 go test -count=1 -v -race -timeout 120s -run TestIntegration_TrustedRouter ./internal/proxy/
+
+integration-trustedrouter-fixture: ## Run TrustedRouter fixture integration test (no API key needed)
+	go test -v -race -timeout 60s -run TestIntegration_TrustedRouter_Fixture ./internal/integration/
+
 vet: ## Run go vet
 	go vet ./cmd/... ./internal/...
 
@@ -104,14 +110,15 @@ test-fuzz: ## Fuzz all attestation parsers (FUZZTIME=30s by default)
 	@for pkg in internal/formatdetect internal/jsonstrict internal/provider \
 	             internal/provider/neardirect internal/provider/nearcloud \
 	             internal/provider/venice internal/provider/nanogpt \
-	             internal/provider/chutes internal/provider/phalacloud; do \
+	             internal/provider/chutes internal/provider/phalacloud \
+	             internal/provider/trustedrouter; do \
 		echo "=== fuzzing $$pkg ($(FUZZTIME)) ==="; \
 		go test -fuzz=. -fuzztime=$(FUZZTIME) ./$$pkg/ || exit 1; \
 	done
 
 check: lint test ## Run lint + test
 
-reports: report-tinfoil report-neardirect report-nearcloud report-venice report-venice-aci report-chutes report-phalacloud report-nanogpt ## Run all attestation reports
+reports: report-tinfoil report-neardirect report-nearcloud report-venice report-venice-aci report-chutes report-phalacloud report-nanogpt report-trustedrouter ## Run all attestation reports
 
 report-venice: build ## Verify Venice dstack attestation (requires VENICE_API_KEY)
 	./teep verify venice --model e2ee-qwen3-5-122b-a10b --log-level debug --capture /tmp/teep-attestation-venice
@@ -139,6 +146,9 @@ report-tinfoil: build ## Verify Tinfoil cloud attestation (requires TINFOIL_API_
 
 report-tinfoil-direct: build ## Verify Tinfoil direct attestation (requires TINFOIL_API_KEY)
 	./teep verify tinfoil_v3_direct --model gemma4-31b --log-level debug --capture /tmp/teep-attestation-tinfoil-direct
+
+report-trustedrouter: build ## Verify TrustedRouter gateway attestation (requires TRUSTEDROUTER_API_KEY)
+	./teep verify trustedrouter --model openai/gpt-4o-mini --log-level debug --capture /tmp/teep-attestation-trustedrouter
 
 e2e-venice: ## Run Venice E2E test (requires VENICE_API_KEY)
 	./test/e2e-venice.sh
