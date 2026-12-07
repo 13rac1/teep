@@ -193,8 +193,10 @@ func wantKDSRequests(mode string, refused bool) int32 {
 }
 
 // refusedKDSURL returns, for a refusal mode, a URL that the Tinfoil getter
-// refuses without a request. go-sev-guest builds the VCEK URL from report
-// fields, so each URL stands for a report that names such a URL.
+// refuses without a request. Report fields select the path and query of the
+// VCEK URL, so unknown_chain and invalid_vcek_url stand for a report that
+// selects such a URL. go-sev-guest always uses the AMD KDS host, so
+// foreign_host stands for a change in go-sev-guest or teep.
 func refusedKDSURL(mode, vcekURL string) string {
 	switch mode {
 	case "unknown_chain":
@@ -266,6 +268,10 @@ func checkProxyStatus(t *testing.T, mode string, result *attestation.SEVVerifyRe
 	case "unavailable_retry":
 		// RetryTransport consumes each 5xx and returns a transport error, so
 		// no status error reaches verification. The class stays FetchErr.
+		if result.FetchErr == nil {
+			t.Error("no retrieval error; want the RetryTransport error for HTTP 503")
+			return
+		}
 		if _, ok := errors.AsType[*attestation.SEVCertStatusError](result.FetchErr); ok || !strings.Contains(result.FetchErr.Error(), "HTTP 503 from kds-proxy.tinfoil.sh") {
 			t.Errorf("retrieval error %v; want the RetryTransport error for HTTP 503", result.FetchErr)
 		}

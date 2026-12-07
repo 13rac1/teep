@@ -32,8 +32,10 @@ func (g *sevCertGetter) Get(target string) ([]byte, error) {
 
 // GetContext refuses every URL that it does not serve with an
 // *attestation.SEVCertURLError, and sends no request for it. go-sev-guest
-// builds the URL from report fields, so verification classifies a refused URL
-// as a rejection of the evidence, not as a retrieval failure.
+// builds the URL on the AMD KDS host, and report fields select its path and
+// query, so verification classifies a refused URL as a rejection of the
+// evidence, not as a retrieval failure. A host other than AMD KDS can come
+// only from a change in go-sev-guest or teep, and GetContext refuses it too.
 func (g *sevCertGetter) GetContext(ctx context.Context, target string) ([]byte, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err

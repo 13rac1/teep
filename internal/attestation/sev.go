@@ -85,9 +85,12 @@ func (e *SEVCertStatusError) rejectsRequest() bool {
 }
 
 // SEVCertURLError reports a certificate URL that a getter refuses without
-// sending a request. go-sev-guest builds certificate URLs from report fields,
-// which the provider controls, so a refused URL is a rejection of the
-// evidence, the same as a 4xx answer. It is not a retrieval failure.
+// sending a request. go-sev-guest builds each certificate URL on the AMD KDS
+// host, and report fields, which the provider controls, select its path and
+// query (product line, signing key, chip ID and TCB). A refused URL is
+// therefore a rejection of the evidence, the same as a 4xx answer. It is not
+// a retrieval failure. A host other than AMD KDS can come only from a change
+// in go-sev-guest or teep; a getter refuses that URL too.
 type SEVCertURLError struct {
 	URL string
 	Err error
