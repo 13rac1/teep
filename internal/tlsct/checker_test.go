@@ -798,6 +798,22 @@ func TestLoadLogList(t *testing.T) {
 		t.Logf("invalid JSON error: %v", err)
 	})
 
+	// A list with a null entry is refused when it is fetched and is not
+	// cached: the next call fetches the list again.
+	t.Run("null entry", func(t *testing.T) {
+		mock := &mockRoundTripper{handler: handlerResponse(http.StatusOK, `{"operators":[{"logs":[null]}]}`)} //nolint:bodyclose // closed by loadLogList
+		c := tlsct.NewChecker()
+		c.SetLogListHTTP(&http.Client{Transport: mock})
+		for i := range 2 {
+			if _, err := tlsct.LoadLogList(context.Background(), c); err == nil || !strings.Contains(err.Error(), "null operator or log entry") {
+				t.Fatalf("call %d: err = %v, want a refusal of the null entry", i, err)
+			}
+		}
+		if mock.calls != 2 {
+			t.Fatalf("expected 2 HTTP calls (no caching), got %d", mock.calls)
+		}
+	})
+
 	t.Run("pre-populated cache returns without HTTP", func(t *testing.T) {
 		mock := &mockRoundTripper{handler: handlerResponse(http.StatusOK, validJSON)} //nolint:bodyclose // closed by loadLogList
 		c := tlsct.NewChecker()

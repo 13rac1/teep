@@ -304,6 +304,28 @@ func (c *Checker) checkTLSState(
 // inside the TLS handshake.
 var errNullLogListEntry = errors.New("CT log list has a null operator or log entry")
 
+// checkLogListEntries refuses a fetched list with a null entry, so that the
+// list is not cached and the next handshake fetches it again. findLog keeps
+// its own check for a list set by other means.
+func checkLogListEntries(list *loglist3.LogList) error {
+	for _, op := range list.Operators {
+		if op == nil {
+			return errNullLogListEntry
+		}
+		for _, log := range op.Logs {
+			if log == nil {
+				return errNullLogListEntry
+			}
+		}
+		for _, log := range op.TiledLogs {
+			if log == nil {
+				return errNullLogListEntry
+			}
+		}
+	}
+	return nil
+}
+
 // listedLog holds what the SCT check needs of a log in the CT log list.
 type listedLog struct {
 	key      []byte
@@ -525,6 +547,9 @@ func (c *Checker) loadLogListWithRequest(
 	}
 	ll, err := loglist3.NewFromJSON(body)
 	if err != nil {
+		return nil, err
+	}
+	if err := checkLogListEntries(ll); err != nil {
 		return nil, err
 	}
 
