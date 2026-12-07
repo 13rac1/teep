@@ -461,7 +461,6 @@ func TestNewSEVVerifierOffline(t *testing.T) {
 func requireSEVNilGetterPanic(t *testing.T, fn func()) {
 	t.Helper()
 	defer func() {
-		t.Helper()
 		r := recover()
 		if r == nil {
 			t.Fatal("no panic; a nil SEV certificate getter must not reach the provider report")
