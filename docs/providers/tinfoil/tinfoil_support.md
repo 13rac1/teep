@@ -47,15 +47,27 @@ Genoa, and Turin). They obtain per-chip VCEK certificates from
 `https://kds-proxy.tinfoil.sh`, preserving the chip ID and TCB query.
 Unsupported signing chains and failed retrievals return errors; retrieval does
 not switch to AMD KDS after a proxy failure. No filesystem cache is added.
-On AMD SEV-SNP, a failed retrieval of the VCEK certificate or its AMD signing
-chain (a network or TLS error, a 5xx, 408 or 429 response, or a capacity
-limit) fails `tee_cert_chain` and `tee_quote_signature` (and their `gateway_`
-pair) with a detail that starts "SEV-SNP certificate retrieval failed". A
-retrieved certificate or report that does not verify, or a 4xx response to a
-certificate URL that the verifier builds from report fields, is a rejection:
-it fails the same factors with the verification error. The proxy's HTTP
-status is classified the same way as an AMD KDS status. An unsupported
-signing chain is a getter error and reports as a retrieval failure.
+On AMD SEV-SNP, a retrieval failure is any case where the certificate getter
+gets no usable answer for the VCEK certificate or its AMD signing chain, for
+example a network or TLS error, a 3xx response (redirects are refused), a
+5xx, 408 or 429 response, a response larger than 256 KiB, or a capacity
+limit. A retrieval failure fails `tee_cert_chain` and `tee_quote_signature`
+(and their `gateway_` pair) with a detail that starts "SEV-SNP certificate
+retrieval failed". A
+retrieved certificate or report that does not verify, a 4xx response to a
+certificate URL, or a certificate URL that the certificate getter refuses
+without a request, is a rejection: it fails the same factors with the
+verification error. `go-sev-guest` builds each certificate URL on the AMD KDS
+host, and report fields select its path and query (product line, signing
+key, chip ID and TCB). The proxy's HTTP status is classified the same way as
+an AMD KDS status. The Tinfoil getter refuses, without a request, any URL that
+it does not serve, for example a signing chain other than Milan, Genoa or
+Turin, or a VCEK URL that `go-sev-guest` cannot parse. A host other than AMD
+KDS can come only from a change in `go-sev-guest` or teep, and the getter
+refuses it too. These refusals are rejections. The
+class is diagnostic only: the operator of the certificate proxy can cause
+either class, for example with a 503 answer for any report, so the class
+does not change which factors fail.
 
 The proxy supplies collateral, not a trust decision. Teep still verifies the
 AMD certificate chain, report signature, report binding, and applicable factor
@@ -68,7 +80,12 @@ TLS 1.2 exception does not apply to Tinfoil's proxy. See the
 [transport reference](../../transport/README.md). `TestTinfoilKDS` exercises
 concurrent TLS 1.3/HTTP/2 retrieval and rejects corrupt certificates, invalid
 report signatures, redirects, failed retrievals, and oversized responses.
+It also checks that a URL that the getter refuses is a rejection with no
+request, and that a 503 answer through `RetryTransport` (`unavailable_retry`)
+is a retrieval failure.
 `TestTinfoilKDSEmbeddedChains` checks chain isolation and unsupported URLs.
+It also checks that each unsupported URL is a refused-URL error, and that a
+canceled context is a retrieval error, not a refused-URL error.
 
 ### V3 Attestation Format
 

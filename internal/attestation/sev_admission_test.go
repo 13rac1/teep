@@ -151,6 +151,9 @@ func TestSEVOnlineRequiresAuthenticatedEvidence(t *testing.T) {
 		{"vcek_http_500", sevRetrievalFailed, http.StatusInternalServerError},
 		{"vcek_http_503", sevRetrievalFailed, http.StatusServiceUnavailable},
 		{"chain_fetch_error", sevRetrievalFailed, 0},
+		// A getter that refuses the URL without a request refuses report
+		// fields, the same as a 4xx answer.
+		{"vcek_url_refused", sevRejected, 0},
 		{"malformed_vcek", sevRejected, 0},
 		{"certificate_signature", sevRejected, 0},
 		{"report_signature", sevRejected, 0},
@@ -182,6 +185,8 @@ func TestSEVOnlineRequiresAuthenticatedEvidence(t *testing.T) {
 				failing = &failingSEVGetter{base: getter, url: vcekURL, err: fetchFailed}
 			case "chain_fetch_error":
 				failing = &failingSEVGetter{base: getter, url: "https://kdsintf.amd.com/vcek/v1/Genoa/cert_chain", err: fetchFailed}
+			case "vcek_url_refused":
+				failing = &failingSEVGetter{base: getter, url: vcekURL, err: &SEVCertURLError{URL: vcekURL, Err: errors.New("unexpected URL")}}
 			}
 			if failing != nil {
 				getter = failing
@@ -200,8 +205,14 @@ func TestSEVOnlineRequiresAuthenticatedEvidence(t *testing.T) {
 						return
 					}
 					checkSEVOutcome(t, result, tc.want)
-					if failing != nil {
+					if failing != nil && tc.want == sevRetrievalFailed {
 						checkSEVFetchCause(t, result.FetchErr, fetchFailed)
+					}
+					if tc.mode == "vcek_url_refused" {
+						var refused *SEVCertURLError
+						if !errors.As(result.CertChainErr, &refused) || !errors.As(result.SignatureErr, &refused) {
+							t.Errorf("chain=%v signature=%v; want the refused URL error as the cause", result.CertChainErr, result.SignatureErr)
+						}
 					}
 					if tc.status != 0 {
 						checkSEVStatusCause(t, result, tc.status)

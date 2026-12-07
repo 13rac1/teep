@@ -30,20 +30,26 @@ func (g *sevCertGetter) Get(target string) ([]byte, error) {
 	return g.GetContext(context.Background(), target)
 }
 
+// GetContext refuses every URL that it does not serve with an
+// *attestation.SEVCertURLError, and sends no request for it. go-sev-guest
+// builds the URL on the AMD KDS host, and report fields select its path and
+// query, so verification classifies a refused URL as a rejection of the
+// evidence, not as a retrieval failure. A host other than AMD KDS can come
+// only from a change in go-sev-guest or teep, and GetContext refuses it too.
 func (g *sevCertGetter) GetContext(ctx context.Context, target string) ([]byte, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
 	u, err := url.Parse(target)
 	if err != nil {
-		return nil, err
+		return nil, refuseURL(target, err)
 	}
 	if u.Scheme != "https" || u.Host != attestation.AMDKDSHost || u.User != nil || u.Fragment != "" || u.RawPath != "" {
-		return nil, errors.New("unexpected Tinfoil KDS certificate URL")
+		return nil, refuseURL(target, errors.New("unexpected Tinfoil KDS certificate URL"))
 	}
 	if strings.HasSuffix(u.Path, "/cert_chain") {
 		if u.RawQuery != "" {
-			return nil, errors.New("unexpected Tinfoil KDS chain query")
+			return nil, refuseURL(target, errors.New("unexpected Tinfoil KDS chain query"))
 		}
 		switch u.Path {
 		case "/vcek/v1/Milan/cert_chain":
@@ -53,15 +59,21 @@ func (g *sevCertGetter) GetContext(ctx context.Context, target string) ([]byte, 
 		case "/vcek/v1/Turin/cert_chain":
 			return bytes.Clone(trust.AskArkTurinVcekBytes), nil
 		default:
-			return nil, fmt.Errorf("unsupported Tinfoil KDS signing chain %q", u.Path)
+			return nil, refuseURL(target, fmt.Errorf("unsupported Tinfoil KDS signing chain %q", u.Path))
 		}
 	}
 	if _, err := kds.ParseVCEKCertURL(target); err != nil {
-		return nil, err
+		return nil, refuseURL(target, err)
 	}
 	u.Host = kdsProxyHost
-	// Return the error unchanged. A proxy answer that is not 2xx is an
-	// *attestation.SEVCertStatusError, which verification uses to classify a
-	// 4xx as a rejection and other failures as retrieval failures.
+	// Return the error unchanged. A non-2xx status that reaches the getter is
+	// an *attestation.SEVCertStatusError, which verification uses to classify
+	// a 4xx (except 408 and 429) as a rejection. With the shared attestation
+	// client, RetryTransport replaces a 5xx with a transport error before it
+	// reaches the getter, so a 5xx is a retrieval failure.
 	return trust.GetWith(ctx, g.remote, u.String())
+}
+
+func refuseURL(target string, err error) error {
+	return &attestation.SEVCertURLError{URL: target, Err: err}
 }
