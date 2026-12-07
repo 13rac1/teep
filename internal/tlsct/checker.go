@@ -294,6 +294,11 @@ func (c *Checker) checkTLSState(
 	return fmt.Errorf("no valid SCTs: %s", strings.Join(verifyErrs, "; "))
 }
 
+// errNullLogListEntry refuses a CT log list with a null operator or log:
+// the JSON decoder accepts null array elements, and reading them would panic
+// inside the TLS handshake.
+var errNullLogListEntry = errors.New("CT log list has a null operator or log entry")
+
 // listedLog holds what the SCT check needs of a log in the CT log list.
 type listedLog struct {
 	key      []byte
@@ -307,12 +312,21 @@ type listedLog struct {
 func findLog(list *loglist3.LogList, id [sha256.Size]byte) (listedLog, error) {
 	var found []listedLog
 	for _, op := range list.Operators {
+		if op == nil {
+			return listedLog{}, errNullLogListEntry
+		}
 		for _, log := range op.Logs {
+			if log == nil {
+				return listedLog{}, errNullLogListEntry
+			}
 			if subtle.ConstantTimeCompare(log.LogID, id[:]) == 1 {
 				found = append(found, listedLog{key: log.Key, state: log.State, interval: log.TemporalInterval})
 			}
 		}
 		for _, log := range op.TiledLogs {
+			if log == nil {
+				return listedLog{}, errNullLogListEntry
+			}
 			if subtle.ConstantTimeCompare(log.LogID, id[:]) == 1 {
 				found = append(found, listedLog{key: log.Key, state: log.State, interval: log.TemporalInterval})
 			}

@@ -927,3 +927,28 @@ func TestCheckTLSState_MalformedLogEntry(t *testing.T) {
 		})
 	}
 }
+
+// A CT log list with a null operator, log or tiled log is refused with an
+// error. The JSON decoder accepts null array elements, and reading one
+// panicked inside the TLS handshake.
+func TestCheckTLSState_NullLogListEntry(t *testing.T) {
+	log := newTestLog(t)
+	cert := selfSignedCert(t)
+	sct := signedTestSCT(t, log.key, log.id, cert, time.Now())
+	for _, body := range []string{
+		`{"operators":[null]}`,
+		`{"operators":[{"logs":[null]}]}`,
+		`{"operators":[{"tiled_logs":[null]}]}`,
+	} {
+		t.Run(body, func(t *testing.T) {
+			ll, err := loglist3.NewFromJSON([]byte(body))
+			if err != nil {
+				t.Fatalf("NewFromJSON: %v", err)
+			}
+			err = checkSCT(t, ll, cert, sct)
+			if err == nil || !strings.Contains(err.Error(), "null operator or log entry") {
+				t.Errorf("err = %v, want a refusal of the null entry", err)
+			}
+		})
+	}
+}
