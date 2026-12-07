@@ -475,6 +475,11 @@ func TestCheckTLSState_LogState(t *testing.T) {
 			&loglist3.TemporalInterval{StartInclusive: cert.NotAfter, EndExclusive: cert.NotAfter.Add(time.Hour)}, ""},
 		{"expiry at the interval end", &loglist3.LogStates{Usable: at(past)},
 			&loglist3.TemporalInterval{StartInclusive: past, EndExclusive: cert.NotAfter}, "temporal interval"},
+		// A bound that the list leaves out decodes to the zero time.
+		{"interval without a start", &loglist3.LogStates{Usable: at(past)},
+			&loglist3.TemporalInterval{EndExclusive: now.Add(2 * time.Hour)}, "without a start or an end"},
+		{"interval without an end", &loglist3.LogStates{Usable: at(past)},
+			&loglist3.TemporalInterval{StartInclusive: past}, "without a start or an end"},
 	}
 	for _, kind := range []string{"rfc6962", "tiled"} {
 		for _, tc := range tests {

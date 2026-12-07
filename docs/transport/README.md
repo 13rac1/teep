@@ -51,8 +51,8 @@ holds every known log, so an SCT counts only when its log is a production log
 the SCT issued before the log became read-only. A `test` or `monitoring_only`
 log does not count.
 A log that is `retired`, pending or rejected, or that has no state, does not
-count. When the log has a `temporal_interval`, the certificate must expire
-inside it. An SCT dated more than a day before the certificate's `NotBefore`,
+count. When the log has a `temporal_interval`, the interval must have a start
+and an end, and the certificate must expire inside it. An SCT dated more than a day before the certificate's `NotBefore`,
 or more than an hour in the future, does not count. A log ID that the list
 holds more than once, that is not the hash of its key, or whose entry sets more
 than one state does not count. The list holds each log's current state only,

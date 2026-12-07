@@ -423,6 +423,9 @@ func (l listedLog) acceptsSCT(sctTime, notAfter time.Time) error {
 	default:
 		return errors.New("SCT log has no state in the CT log list")
 	}
+	if l.interval != nil && (l.interval.StartInclusive.IsZero() || l.interval.EndExclusive.IsZero()) {
+		return errors.New("SCT log has a temporal interval without a start or an end in the CT log list")
+	}
 	if l.interval != nil && (notAfter.Before(l.interval.StartInclusive) || !notAfter.Before(l.interval.EndExclusive)) {
 		return errors.New("certificate expiry is outside the temporal interval of the SCT log")
 	}
