@@ -1,7 +1,28 @@
 <!-- REVIEW: before approval, the reviewer checks each statement about teep
 in the code, with file and function, and each statement about a provider at
 the commit or dated capture that the document cites. A statement without a
-source that a reviewer can check does not go in. -->
+source that a reviewer can check does not go in.
+
+META-RULE: Readability, technical accuracy, and completeness take precedence
+over strict template structure. If any rule in this template overly constrains
+a gap document — causing loss of technical detail, reader confusion, or poor
+readability — do NOT force the document to fit. Flag the friction to a human
+with a suggested update to TEMPLATE.md.
+
+SCOPE: This directory documents provider, protocol, and hardware attestation
+shortcomings that prevent an independent verifier from verifying a security
+property even if it tried.
+- Do NOT add a gap document for verifier-only limitations (things teep merely
+  does not verify or probe yet). File those as teep issues or record them in
+  the provider's doc under `docs/providers/`.
+- Caution: before adding a document whose impact is purely operational (no
+  direct confidentiality or integrity exposure), confirm the shortcoming is in
+  the provider's API or protocol rather than a missing client option or
+  verifier design choice.
+- When a provider fixes a documented gap and teep no longer accepts the
+  affected format, record the resolution (citing the fixing commit or capture)
+  in one commit, then delete the document and remove its `README.md` entry in
+  a follow-up commit so git history records why it was removed. -->
 
 # [Gap Title]: [Concise Description]
 
@@ -45,19 +66,17 @@ and no teep internals. -->
 
 <!-- Plain language. Explain the architectural reason the gap exists, why it
 matters for confidentiality or integrity, and what a user still keeps when the
-client runs every check available today. Use 1-2 short paragraphs, or a short
-lead paragraph followed by one concise bullet per gap when a document covers
-multiple gaps. For multi-gap or long reports, an optional summary table (for
-example, `Gap | Risk | Remediation`, with an optional `Category` or `Timeline`
-column for 5+ gaps, or a provider-comparison table for multi-provider
-shared-architecture assessments) lets a product manager or engineer scan the
-whole report before reading the technical sections. When remediation has
-mutually exclusive paths, reflect both paths concisely in the remediation
-column rather than forcing a single remediation per row. When a summary table
-is present, keep the closing "what a user still keeps" note optional or to 1-2
-short high-level sentences; leave per-gap controls to Current controls and Control gap in
-Impact below. Do not open with a merged list of attackers; per-gap attacker
-scenarios belong in Impact below.
+client runs every check available today. Keep this section purely conceptual
+so a reader absorbs the high-level thesis uninterrupted: use 1-2 short
+paragraphs (up to 3 short paragraphs when addressing a deliberate architectural
+trade-off), or a short lead paragraph followed by 2-3 high-level theme bullets
+for multi-gap reports, plus a 1-2 sentence closing "what a user still keeps"
+note (leave per-gap controls to Current controls and Control gap in Impact
+below). Reserve tables in The Problem strictly for multi-provider
+architecture/topology comparisons (where rows are providers, not gaps); place
+per-gap summary tables at the top of Impact instead so they do not interrupt
+the conceptual framing. Do not open with a merged list of attackers; per-gap
+attacker scenarios belong in Impact below.
 
 Write for someone who knows what TEE attestation is and why it matters, but
 does not know the specifics of TDX registers, SPDM sessions, or dstack event
@@ -77,16 +96,47 @@ For industry-wide gaps (hardware limitations, protocol-level omissions) that
 affect the entire ecosystem rather than a single provider, write for the
 broader infrastructure audience. Frame the problem in terms of what the
 technology stack does not provide, not what any particular provider failed
-to do. -->
+to do.
+
+When the current design provides a concrete operational property that follows
+directly from its architecture (such as centralized routing and billing,
+smaller unbundled container images, or avoiding per-request quote generation
+when serving cached attestations), state that property directly without
+requiring a provider statement or benchmark. Do not attribute unstated motives
+to the provider unless cited, and do not assert non-obvious or
+deployment-dependent performance gains without evidence. Explain the concrete
+risk or cost the current trust boundary creates (such as a larger trusted code
+base, multi-tenant attack surface, or unexpected capability exposure), and state
+directly how the remediation preserves that operational property without
+expanding the plaintext or verification boundary. Leave the specific
+architectural alternatives to Remediation. Do not invent an operational
+property for clear implementation oversights, CI/CD omissions, or hardware
+limitations. -->
 
 ## Impact
 
 <!-- Concrete risks. Distinguish security impact from operational impact.
 
-Open with a 1-sentence lead-in under `## Impact` so the five fields read
-clearly without guesswork (for example: "Each gap below identifies what is
-exposed, who can exploit it, how the attack works, what limits the attack
-today, and where current controls fall short.").
+For multi-gap reports, place an optional compact summary table first under
+`## Impact` (for example, `Gap | Risk | Remediation`, with an optional
+`Category` or `Timeline` column when helpful), introduced by a 1-sentence
+cue so the table does not appear unannounced (for example: "The table below
+summarizes the gaps in this report and links each one to its impact breakdown
+and remediation:"). Keep cells concise (~5–10 words per cell rather than full
+sentences). Hyperlink each gap name to its `###` / `####` heading in
+`## Impact` below, and hyperlink the remediation text (or named path/layer
+labels such as `Path A`, `Baseline 1`, `Layer 2`) to its matching `###` /
+`####` subsection in `## Remediation` (linking to the grouping `###` subsection
+when fixes are bullets). When remediation has mutually exclusive paths, reflect
+both paths concisely in the remediation column rather than forcing a single
+remediation per row.
+
+For reports with security impact blocks, place a 1-sentence lead-in immediately
+above the first five-field block so the five fields read clearly without
+guesswork (for example: "Each gap below identifies what is exposed, who can
+exploit it, how the attack works, what limits the attack today, and where
+current controls fall short."). Operational-only reports omit this five-field
+lead-in and instead open with a brief non-exposure statement per below.
 
 For each security impact item (one per gap), write these five labelled lines
 in this order (optionally note an active-vs-upcoming timeline in the gap
@@ -117,15 +167,29 @@ Keep **Current controls** and **Control gap** strictly separated:
 
 When a gap has multiple independent bypasses or missing checks, use short
 sub-bullets under **Control gap** rather than packing every clause into one
-sentence. When multiple gaps share the same downstream compromise,
-cross-reference the shared outcome concisely in **Exposure** instead of
-repeating identical lines verbatim. Avoid trailing summary paragraphs below the
-five bullets when **Control gap** already states the missing property.
-Secondary security exposures that do not merit a full top-level gap may be
-noted as a short bullet in this section rather than under Operational Impact.
+sentence. When a single technical gap produces multiple distinct harms (for
+example, model substitution and safety-alignment bypass from unattested
+weights), use one five-line block with short sub-bullets under **Exposure**
+rather than repeating identical attacker blocks. When multiple gaps share the
+same downstream compromise, cross-reference the shared outcome concisely in
+**Exposure** instead of repeating identical lines verbatim. Avoid trailing summary paragraphs below the five bullets when **Control gap**
+already states the missing property. Secondary or compound security exposures
+that do not merit a full top-level gap may be noted as a standalone bold
+paragraph (or a `###` / `####` subsection) in this section rather than under
+Operational Impact — do not write them as a trailing `-` bullet immediately
+after the previous gap's `**Control gap:**`, which merges them into that gap's
+five-field list.
 
 Operational impact items do not need an attacker block; write them as concise
-bullets under an Operational Impact subsection.
+bullets under an `### Operational Impact` subsection. When a gap has no direct
+confidentiality or integrity exposure (for example, an API-discovery gap that
+prevents pre-use probing while live requests remain encrypted), do not invent a
+contrived five-line attacker block — state clearly that live requests are not
+exposed and document the consequence under `### Operational Impact`. When an
+attacker can deliberately trigger the same availability failure that also
+occurs from routine outages or upgrades, put the deliberate attack in a
+five-line Security Impact block and put non-adversarial outages or upgrades in
+`### Operational Impact` without duplicating the shared outcome.
 
 The same language rule as The Problem applies: avoid specification section
 numbers, hardware register names, exact field/message names, and teep factor
@@ -187,11 +251,14 @@ to explain them, and the Remediation section's proposed solutions make sense.
 
 Examples of what belongs here:
 - A primer on TDX measurement registers and what each one covers
-  (dstack_integrity.md: "TDX in One Page", "Full Dstack TDX Authentication")
-- The provider's TEE architecture and request flow
-  (gpu_cpu_binding.md: "Architecture" with a CPU ↔ GPU trust/binding diagram)
+  (dstack_integrity.md: "TDX Measurement Registers", "Full Dstack TDX Authentication")
+- The provider's TEE architecture and request flow (for example, a CPU ↔ GPU
+  or client ↔ gateway ↔ inference trust-boundary diagram)
 - Protocol mechanics relevant to the gap (key exchange, attestation evidence
   format, event log structure)
+- A concise deployed-precedent comparison table showing how another provider
+  handles the same architectural constraint, when that clarifies why the gap
+  is avoidable in a focused gap report.
 
 Mermaid diagrams, ASCII architecture diagrams, and register tables are
 welcome. The goal is a self-contained reference that makes the rest of the
@@ -249,8 +316,10 @@ Status below.
 For provider assessments where server-side-only security mechanisms
 (admission controllers, boot enforcement, runtime re-attestation) form part
 of the provider's security story but are not client-verifiable, summarize
-them here to establish context, then analyze the trust implications in
-Detailed Gap Analysis. -->
+them here to establish context. In Detailed Gap Analysis, present the evidence
+that those mechanisms are unverified or unexposed; put what happens if they
+fail in Impact (under **Attack** and **Control gap**) rather than repeating
+Impact bullets as a separate "Residual Trust Assumptions" list. -->
 
 ---
 
@@ -286,9 +355,14 @@ defaults, integration test names, and TODOs in Teep Status.
 
 Keep Detailed Gap Analysis scannable:
 - Use `###` subsections (not flat numbered list items) for multi-paragraph gaps,
-  and keep paragraphs concise (~4-6 lines).
-- For reports with 5 or more gaps of uneven severity, group gaps by theme or
-  severity tier rather than listing them in one flat sequence.
+  and keep paragraphs concise (~4-6 lines). Achieve concise paragraphs by
+  splitting or bulleting, not by dropping concrete numbers, attack paths, or
+  compensating nuances; keep a brief transition sentence when moving between
+  distinct attack surfaces.
+- For reports with 5 or more gaps of uneven severity — or a large report where
+  one gap spans multiple attack surfaces (such as tools, file handling, and
+  routing) — group subsections by theme or severity tier rather than listing
+  them in one flat sequence.
 - In specification audits, place relevant section numbers in a 1-line
   `**Spec basis:** §...` line per gap rather than packing many `§` citations
   into prose paragraphs.
@@ -297,9 +371,10 @@ Keep Detailed Gap Analysis scannable:
   into a flat provider-gap list.
 
 Subsection as needed. Examples from existing reports:
-- "Server Source Code Analysis" with per-component breakdowns
-- "Gateway: Partial Header Forwarding" — pinpointing which handlers omit
-  required logic
+- `dstack_integrity.md`: "Publicly Available Reference Values" with
+  per-register breakdowns
+- `near_gateway_integrity.md`: "Partial Gateway-Side Backend Verification
+  for NEAR's Fleet" — pinpointing which admission checks the gateway omits
 
 -->
 
@@ -307,8 +382,18 @@ Subsection as needed. Examples from existing reports:
 
 ## Remediation
 
-<!-- What the provider should change to close the gap. This is where solution
-approaches, fix designs, and alternative implementation strategies belong.
+<!-- What the provider (or protocol/hardware ecosystem) should change to close
+the gap. This is where solution approaches, fix designs, and alternative
+implementation strategies belong. When a fix also requires generic
+verifier-side behavior (for example, bounded discovery or protocol checks that
+apply to any verifier), describe those generic requirements briefly without
+naming `teep`, Go symbols, or teep factor names. Highlight critical validation
+hazards explicitly (what breaks if a verifier omits a check); when there is a
+temptation to mention `teep` earlier (such as a known verifier defect or
+implementation detail), keep the prose verifier-neutral and hyperlink the
+hazard phrase to the relevant `## Teep Status` subsection, provider doc, or
+teep issue instead. Keep teep-specific status, workarounds, and TODOs in
+`## Teep Status`.
 
 Match the structure of this section to how the changes relate to each other:
 
@@ -317,12 +402,25 @@ Match the structure of this section to how the changes relate to each other:
 - **Independent or complementary fixes:** When a report covers multiple gaps or
   a baseline change that combines with other fixes, give each change its own
   named subsection (for example, grouped by gap, or a Baseline subsection plus
-  targeted fixes). Do not call non-exclusive fixes "Options".
+  targeted fixes). Do not call non-exclusive fixes "Options". For short focused
+  reports (under ~200 lines) with 2–3 brief complementary fixes, concise bolded
+  bullets are acceptable instead of separate `###` subsections.
+- **General design plus reference implementation:** When presenting a general
+  remediation design alongside an existing third-party reference implementation,
+  present the reference implementation as an example of the design rather than
+  as a separate competing "Option".
 - **Mutually exclusive architectural paths:** When multiple competing designs
   solve the same gap with different trade-offs, present only those competing
   designs as alternatives (for example, "Path A" and "Path B", or "Alternative
   Approaches") with their trade-offs, provider-side and verifier-side
   requirements, and residual risks.
+- **Layered defense-in-depth plus alternatives (industry-wide surveys):** When
+  a survey combines additive layers/stages with competing alternatives inside
+  one layer, organize by layer or stage first and present competing designs
+  inside that layer, keeping heading depth to `####` or shallower.
+- **Evaluated approaches that do not close the gap:** When a survey evaluates
+  non-viable approaches to explain why they are insufficient, place them in a
+  clearly labeled subsection separate from recommended paths.
 
 Approach-specific prerequisite knowledge (protocol primers, register mappings,
 architecture diagrams) that is not shared across the whole report belongs with
@@ -346,10 +444,15 @@ a single priority order. -->
 
 Use markdown links directly to URL sources throughout the document, pinning
 external GitHub source links to full commit hashes so line numbers stay valid
-as upstream repositories change. This section should list all such links used
-in the document. Related gap documents and provider docs listed here should
-also be linked inline in the body where relevant rather than buried only in
-References.
+as upstream repositories change. For non-GitHub living documentation (vendor
+docs, web specifications), include the specification version or access date.
+This section should list all such links used in the document. Related gap
+documents and provider docs listed here should also be linked inline in the
+body where relevant rather than buried only in References. Linking empirical
+capture files or reproduction records from the verifier repository as evidence
+is fine, while keeping subsection labels verifier-neutral (for example,
+`Related documents:` rather than `Related teep documents:`) and keeping
+teep-internal Go source and test links in `## Teep Status`.
 
 Group by topic when there are many. Examples:
 
@@ -368,8 +471,23 @@ whether teep has a workaround, and what teep will enforce once the provider
 fixes the gap. This section is for teep maintainers and reviewers, not for
 the provider.
 
-For reports with 4 or more gaps (or multi-provider assessments), prefer a
+Keep `Teep Status` focused by linking to the right owning artifacts instead of
+dumping everything inline:
+- **Teep verifier defects and missing checks:** File them as issues in the
+  teep issue tracker and link the issue from `Teep Status` (and from any
+  verifier-neutral hazard phrase in `Remediation`). Put known verification
+  defects prominently at the top of `Teep Status`, never buried inside
+  fleet-result bullets.
+- **Durable provider-specific implementation details:** Keep measurement pin
+  lists, Go symbols, TOML overrides, and provider boundary policies in the
+  owning provider doc under `docs/providers/` (or `docs/measurement_allowlists.md`)
+  and link them from `Teep Status` rather than duplicating them verbatim.
+
+For reports with 4 or more gaps (or multi-provider assessments), lead with a
 compact summary table (for example, `Gap | Current Teep Behavior | Limitation /
-Next Step`) over long prose bullets, and link to other gap documents by heading
-anchor rather than numeric item indices.
+Next Step`) and link to other gap documents by heading anchor rather than
+numeric item indices. When relocated details (such as dated fleet results or
+operational guardrails) exceed ~5 lines, use cleanly labeled bullets or a `###`
+subsection rather than compressing them into a dense paragraph or dropping
+guardrails.
 -->

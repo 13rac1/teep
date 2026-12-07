@@ -96,8 +96,13 @@ type instanceEvidence struct {
 	Certificate string                    `json:"certificate"` // base64 DER TLS cert
 	TEEType     string                    `json:"tee_type,omitempty"`
 	// AttestedBody is base64 JSON of the evidence that Chutes signed;
-	// Signature is that signature. Chutes publishes no key for it, so teep
-	// does not verify Signature (SEE: checkAttestedBody).
+	// Signature is the RSA-PKCS1v15-SHA256 signature under the entry's TLS
+	// certificate private key (per chutes-api api/server/schemas.py; the
+	// certificate hash is bound in REPORTDATA[32:64] per api/instance/util.py
+	// get_public_key_hash and api/server/util.py extract_cert_hash). teep does
+	// not check REPORTDATA[32:64] (ReportDataVerifier.VerifyReportData checks
+	// only reportData[:32]) and does not yet verify Signature (SEE:
+	// checkAttestedBody).
 	AttestedBody string `json:"attested_body,omitempty"`
 	Signature    string `json:"signature,omitempty"`
 }
@@ -489,9 +494,12 @@ func listLen(ids *[]string) int {
 // checkAttestedBody checks the newer members of an evidence entry: tee_type
 // is tdx, and attested_body is base64 JSON with exactly the members of
 // attestedBody whose quote is the entry's quote and whose nonce is the nonce
-// of the evidence request. teep does not verify Signature, which Chutes
-// signs under a key that it does not publish, and does not use
-// nvtrust_evidence; the quote and the GPU evidence are verified on their own.
+// of the evidence request. teep does not yet verify Signature (signed with
+// the entry's TLS certificate private key per chutes-api api/server/schemas.py;
+// bound in REPORTDATA[32:64] per api/instance/util.py and api/server/util.py,
+// which teep does not check in ReportDataVerifier.VerifyReportData) and does
+// not use nvtrust_evidence; the quote and the GPU evidence are verified on
+// their own.
 func checkAttestedBody(e *instanceEvidence, nonce attestation.Nonce) error {
 	if e.TEEType != "tdx" {
 		return fmt.Errorf("tee_type is %q, want tdx", e.TEEType)

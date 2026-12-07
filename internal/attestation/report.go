@@ -1487,9 +1487,11 @@ const NonceSourceNotEchoed = "not_echoed"
 // noEchoDetail is the detail of nonce_match for NonceSourceNotEchoed.
 const noEchoDetail = "no echoed nonce; freshness rests on tee_reportdata_binding"
 
-// NonceSourceAttestedBody is the NonceSource of a nonce that only a body
-// signed under an unpublished key states, and that no quote binds (the
-// Chutes evidence that NanoGPT relays). nonce_match fails for it.
+// NonceSourceAttestedBody is the NonceSource of a nonce stated only in
+// attested_body (whose RSA-PKCS1v15-SHA256 signature under the entry's
+// quote-bound certificate key teep does not yet verify) and not bound by
+// REPORTDATA[0:32] (the Chutes evidence that NanoGPT relays). nonce_match
+// fails for it.
 const NonceSourceAttestedBody = "attested_body"
 
 func evalNonceMatch(in *ReportInput) []FactorResult {
