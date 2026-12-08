@@ -98,7 +98,7 @@ type GatewaySourceResult struct {
 }
 
 // gatewaySourceKey names one question to GitHub.
-type gatewaySourceKey struct{ repo, commit string }
+type gatewaySourceKey struct{ repo, minCommit, commit string }
 
 type gatewaySourceFailure struct {
 	err   error
@@ -156,7 +156,7 @@ func (g *GatewaySources) Check(ctx context.Context, appCompose string, tdx *TDXV
 	t, err := checkGatewayRule(appCompose, tdx, compose, p)
 	r := &GatewaySourceResult{Template: t, Err: err}
 	if err == nil {
-		r.Err = g.checkPublished(ctx, gatewaySourceKey{repo: t.Repo, commit: t.Commit})
+		r.Err = g.checkPublished(ctx, gatewaySourceKey{repo: t.Repo, minCommit: p.Compose.MinCommit, commit: t.Commit})
 	}
 	return r
 }
@@ -205,7 +205,9 @@ func checkGatewayOS(tdx *TDXVerifyResult, p MeasurementPolicy) error {
 }
 
 // checkPublished asks GitHub whether the commit is on the default branch of
-// the repository, unless a cached answer or a rate limit decides. Offline,
+// the repository and descends from the minimum commit, unless a cached
+// answer or a rate limit decides. This proves that the commit is published,
+// not that anyone reviewed it and not that it is recent. Offline,
 // or with GitHub unreachable, a commit not confirmed fails. A transport or
 // context error is not kept.
 func (g *GatewaySources) checkPublished(ctx context.Context, key gatewaySourceKey) error {
@@ -218,6 +220,9 @@ func (g *GatewaySources) checkPublished(ctx context.Context, key gatewaySourceKe
 	ctx, cancel := context.WithTimeout(ctx, g.timeout)
 	defer cancel()
 	err := g.compare(ctx, key.repo, "HEAD", key.commit, "behind")
+	if err == nil {
+		err = g.compare(ctx, key.repo, key.minCommit, key.commit, "ahead")
+	}
 	g.record(key, err)
 	return err
 }

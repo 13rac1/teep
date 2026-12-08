@@ -19,6 +19,7 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -141,6 +142,9 @@ type PolicyConfig struct {
 	// attestation.ParseGatewayComposeTemplate).
 	GatewayComposeTemplateAllow []string `toml:"gateway_compose_template_allow"`
 	GatewayLauncherDigestAllow  []string `toml:"gateway_launcher_digest_allow"`
+	// GatewayMinCommit is the oldest gateway commit that the rule accepts:
+	// the commit must descend from it. Required with the rule.
+	GatewayMinCommit string `toml:"gateway_min_commit"`
 }
 
 // tomlFile mirrors the top-level structure of the optional TOML config file.
@@ -476,8 +480,13 @@ func buildGatewayMeasurementPolicy(p *PolicyConfig) (attestation.MeasurementPoli
 	if err != nil {
 		return out, err
 	}
-	if (len(compose.TemplateAllow) > 0) != (len(compose.LauncherDigestAllow) > 0) {
-		return out, errors.New("policy.gateway_compose_template_allow and policy.gateway_launcher_digest_allow must be set together")
+	compose.MinCommit = p.GatewayMinCommit
+	if (len(compose.TemplateAllow) > 0) != (len(compose.LauncherDigestAllow) > 0) ||
+		(len(compose.TemplateAllow) > 0) != (compose.MinCommit != "") {
+		return out, errors.New("policy.gateway_compose_template_allow, policy.gateway_launcher_digest_allow and policy.gateway_min_commit must be set together")
+	}
+	if compose.MinCommit != "" && !gitCommitRE.MatchString(compose.MinCommit) {
+		return out, fmt.Errorf("policy.gateway_min_commit %q is not 40 lowercase hex", compose.MinCommit)
 	}
 	if len(compose.HashAllow) > 0 || len(compose.TemplateAllow) > 0 {
 		out.Compose = &compose
@@ -485,6 +494,9 @@ func buildGatewayMeasurementPolicy(p *PolicyConfig) (attestation.MeasurementPoli
 
 	return out, nil
 }
+
+// gitCommitRE matches a full git commit id.
+var gitCommitRE = regexp.MustCompile(`^[0-9a-f]{40}$`)
 
 // validateAllowFail checks that every name in the allow_fail list is a known factor.
 func validateAllowFail(names []string) error {

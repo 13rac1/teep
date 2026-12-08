@@ -95,9 +95,11 @@ func loadGatewayReleases(t *testing.T) []gatewayRelease {
 	return rels
 }
 
-// fakeGitHub answers compare HEAD...<commit> for the gateway repository:
+// fakeGitHub answers compare for the gateway repository. HEAD...<commit> is
 // "behind" for published commits, "diverged" for branchOnlyCommit, 404
-// otherwise. It counts the requests it receives.
+// otherwise. <base>...<commit> of two published commits is "ahead" when the
+// commit comes later in published, "behind" when it comes earlier. It counts
+// the requests it receives.
 type fakeGitHub struct {
 	*httptest.Server
 	requests atomic.Int64
@@ -108,14 +110,24 @@ func newFakeGitHub(t *testing.T, published []string) *fakeGitHub {
 	f := &fakeGitHub{}
 	f.Server = httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		f.requests.Add(1)
-		commit, ok := strings.CutPrefix(r.URL.Path, "/repos/Dstack-TEE/private-ai-gateway/compare/HEAD...")
+		spec, ok := strings.CutPrefix(r.URL.Path, "/repos/Dstack-TEE/private-ai-gateway/compare/")
+		base, commit, _ := strings.Cut(spec, "...")
+		bi, ci := slices.Index(published, base), slices.Index(published, commit)
 		var status string
 		switch {
-		case ok && commit == branchOnlyCommit:
+		case !ok:
+		case base == "HEAD" && commit == branchOnlyCommit:
 			status = "diverged"
-		case ok && slices.Contains(published, commit):
+		case base == "HEAD" && ci >= 0:
 			status = "behind"
-		default:
+		case bi >= 0 && ci > bi:
+			status = "ahead"
+		case bi >= 0 && ci == bi:
+			status = "identical"
+		case bi >= 0 && ci >= 0:
+			status = "behind"
+		}
+		if status == "" {
 			http.NotFound(w, r)
 			return
 		}
@@ -171,6 +183,7 @@ func gatewayRulePolicy(t *testing.T, templates []string, rels []gatewayRelease) 
 		Compose: &GatewayComposePolicy{
 			TemplateAllow:       hexSet(t, templates...),
 			LauncherDigestAllow: hexSet(t, gatewayLauncher),
+			MinCommit:           rels[0].Commit,
 		},
 		MRTDAllow:   map[string]struct{}{},
 		MRSeamAllow: map[string]struct{}{},
@@ -245,6 +258,10 @@ func TestGatewayComposeTemplateRefusals(t *testing.T) {
 	rels := loadGatewayReleases(t)
 	now := rels[len(rels)-1]
 	otherDigest := strings.Repeat("ab", 32)
+	commits := make([]string, 0, len(rels))
+	for i := range rels {
+		commits = append(commits, rels[i].Commit)
+	}
 
 	edit := func(old, repl string) func(string) string {
 		return func(s string) string {
@@ -262,10 +279,11 @@ func TestGatewayComposeTemplateRefusals(t *testing.T) {
 		want     string
 		requests int64
 	}{
-		{"current", same, nil, "", 1},
+		{"current", same, nil, "", 2},
 		{"other launcher", edit(gatewayLauncher, otherDigest), nil, "gateway_launcher_digest_allow", 0},
 		{"commit on a branch only", edit(now.Commit, branchOnlyCommit), nil, `is "diverged"`, 1},
 		{"unknown commit", edit(now.Commit, strings.Repeat("0", 40)), nil, "HTTP 404", 1},
+		{"older than the minimum", edit(now.Commit, rels[len(rels)-2].Commit), nil, `is "behind", want "ahead"`, 2},
 		{"extra service", edit(`\n  dstack-verifier:\n`, `\n  extra:\n    image: alpine@sha256:`+otherDigest+`\n\n  dstack-verifier:\n`), nil, "gateway_compose_template_allow", 0},
 		{"root key allowed", edit(`"allowed_envs":[`, `"allowed_envs":["DSTACK_ROOT_PUBLIC_KEY",`), nil, "gateway_compose_template_allow", 0},
 		{"other ingress", edit(`dstack-ingress:2.8@sha256:60e6`, `dstack-ingress:2.8@sha256:60e7`), nil, "gateway_compose_template_allow", 0},
@@ -283,14 +301,14 @@ func TestGatewayComposeTemplateRefusals(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			gh := newFakeGitHub(t, []string{now.Commit})
+			gh := newFakeGitHub(t, commits)
 			rel := now
 			rel.compose = tt.compose(now.compose)
 			in := gatewayInput(t, gh.sources(time.Now), &rel, gatewayRulePolicy(t, []string{gatewayTemplateNow}, rels[len(rels)-1:]))
 			if tt.change != nil {
 				tt.change(in)
+				gh.requests.Store(0) // the requests of gatewayInput, before the change
 				in.GatewaySource = gh.sources(time.Now).Check(context.Background(), rel.compose, in.GatewayTDX, in.GatewayCompose, in.GatewayPolicy)
-				gh.requests.Store(gh.requests.Load() - 1) // the request of gatewayInput, before the change
 			}
 			got := evalGatewayComposeBinding(in)[0]
 			switch {
@@ -305,7 +323,7 @@ func TestGatewayComposeTemplateRefusals(t *testing.T) {
 		})
 	}
 
-	// The 21 Oct compose allowed DSTACK_ROOT_PUBLIC_KEY; today's table refuses it.
+	// The 22 Oct compose allowed DSTACK_ROOT_PUBLIC_KEY; today's table refuses it.
 	g := newFakeGitHub(t, []string{now.Commit}).sources(time.Now)
 	got := evalGatewayComposeBinding(gatewayInput(t, g, &rels[5], gatewayRulePolicy(t, []string{gatewayTemplateNow}, rels)))[0]
 	if got.Status != Fail || !strings.Contains(got.Detail, "gateway_compose_template_allow") {
@@ -362,11 +380,11 @@ func TestGatewaySourcesCache(t *testing.T) {
 		t.Fatalf("published: %v", err)
 	}
 	clock = clock.Add(gatewaySourceConfirmedTTL - time.Second)
-	if err := check(g, now.Commit); err != nil || gh.requests.Load() != 1 {
+	if err := check(g, now.Commit); err != nil || gh.requests.Load() != 2 {
 		t.Fatalf("within the TTL: err %v, %d requests, want the cached answer", err, gh.requests.Load())
 	}
 	clock = clock.Add(2 * time.Second)
-	if err := check(g, now.Commit); err != nil || gh.requests.Load() != 2 {
+	if err := check(g, now.Commit); err != nil || gh.requests.Load() != 4 {
 		t.Fatalf("after the TTL: err %v, %d requests, want a new request", err, gh.requests.Load())
 	}
 
@@ -376,27 +394,27 @@ func TestGatewaySourcesCache(t *testing.T) {
 			t.Fatalf("unknown commit: %v", err)
 		}
 	}
-	if gh.requests.Load() != 3 {
-		t.Errorf("a refused commit was asked %d times within the failure TTL, want once", gh.requests.Load()-2)
+	if gh.requests.Load() != 5 {
+		t.Errorf("a refused commit was asked %d times within the failure TTL, want once", gh.requests.Load()-4)
 	}
 	clock = clock.Add(gatewaySourceFailureTTL)
 	_ = check(g, unknown)
-	if gh.requests.Load() != 4 {
-		t.Errorf("after the failure TTL: %d requests, want 4", gh.requests.Load())
+	if gh.requests.Load() != 6 {
+		t.Errorf("after the failure TTL: %d requests, want 6", gh.requests.Load())
 	}
 
 	gh.Close()
 	if err := check(g, other.Commit); err == nil {
 		t.Fatal("GitHub down: want an error")
 	}
-	gh2 := newFakeGitHub(t, []string{other.Commit})
+	gh2 := newFakeGitHub(t, []string{now.Commit, other.Commit})
 	g.baseURL, g.client = gh2.URL, gh2.Client()
 	if err := check(g, other.Commit); err != nil {
 		t.Errorf("a transport error was kept: %v", err)
 	}
 
 	off := newGatewaySources(gh2.URL, gh2.Client(), true, tick)
-	if err := check(off, now.Commit); err == nil || !strings.Contains(err.Error(), "offline") || gh2.requests.Load() != 1 {
+	if err := check(off, now.Commit); err == nil || !strings.Contains(err.Error(), "offline") || gh2.requests.Load() != 2 {
 		t.Errorf("offline: err %v, %d requests", err, gh2.requests.Load())
 	}
 }
@@ -479,7 +497,7 @@ func TestGatewaySourcesCacheBound(t *testing.T) {
 	gh := newFakeGitHub(t, commits)
 	g := gh.sources(time.Now)
 	for i, c := range commits[1:] {
-		key := gatewaySourceKey{repo: "Dstack-TEE/private-ai-gateway", commit: c}
+		key := gatewaySourceKey{repo: "Dstack-TEE/private-ai-gateway", minCommit: commits[0], commit: c}
 		if err := g.checkPublished(context.Background(), key); err != nil {
 			t.Fatalf("published %s: %v", c, err)
 		}
@@ -525,7 +543,7 @@ func TestGatewaySourcesCompareAnswer(t *testing.T) {
 		body string
 		want string
 	}{
-		"extra members": {`{"status":"behind","ahead_by":0,"commits":[]}`, ""},
+		"extra members": {`{"status":"identical","ahead_by":0,"commits":[]}`, ""},
 		"no status":     {`{"ahead_by":0}`, "no status"},
 		"malformed":     {`{"status":`, "no status"},
 		"too large":     {`{"status":"behind","x":"` + strings.Repeat("a", maxGitHubCompareBytes) + `"}`, "more than"},

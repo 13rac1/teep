@@ -165,7 +165,9 @@ app_compose, fails):
   pre-launch script, `allowed_envs`, the set of services and the
   dstack-ingress image, is fixed by the template.
 - the launcher digest is in `gateway_launcher_digest_allow` (32 bytes of hex).
-  The two keys must be set together.
+  The three keys `gateway_compose_template_allow`,
+  `gateway_launcher_digest_allow` and `gateway_min_commit` must be set
+  together.
 - the gateway quote parses, its certificate chain and signature verify, debug
   is off, and its MRConfigID binds the app_compose.
 - the gateway MRTD, RTMR1 and RTMR2 are in `gateway_mrtd_allow`,
@@ -180,8 +182,15 @@ app_compose, fails):
   default `allow_fail`. RTMR0 depends on the VM's CPU count and memory, so it
   is not checked.
 - the commit is on the default branch of the GitHub repository the compose
-  names, by GitHub's compare API (`HEAD...<commit>` is `behind` or
-  `identical`). teep sends this request only when every check above passed.
+  names and descends from `gateway_min_commit`, by GitHub's compare API
+  (`HEAD...<commit>` is `behind` or `identical`, and
+  `<gateway_min_commit>...<commit>` is `ahead` or `identical`).
+  `gateway_min_commit` is a full commit id, required with the rule. This
+  proves that the commit is published on the default branch. It does not
+  prove that anyone reviewed the commit, or that it is the newest: every
+  commit on the default branch after the minimum passes, including each
+  intermediate commit of a pull request merged with a merge commit.
+  teep sends these requests only when every check above passed.
   A confirmed commit is kept for one hour; a refusal that GitHub answered is
   kept for one minute; after a rate limit answer (HTTP 403 or 429), teep sends
   no request until `Retry-After` or `x-ratelimit-reset`, at most one hour.
@@ -189,8 +198,10 @@ app_compose, fails):
   request is unauthenticated, so the quota is 60 requests an hour for each
   address.
 
-The three gateway compose keys merge as one: a layer that sets any of them
-replaces all three from the layers below. When `gateway_compose_hash_allow` and
+The gateway compose keys (`gateway_compose_hash_allow`,
+`gateway_compose_template_allow`, `gateway_launcher_digest_allow` and
+`gateway_min_commit`) merge as one: a layer that sets any of them replaces all
+of them from the layers below. When `gateway_compose_hash_allow` and
 `gateway_compose_template_allow` are both set, both apply: the compose hash
 must be in the list and the compose must pass the rule.
 
