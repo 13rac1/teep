@@ -93,25 +93,30 @@ func IsOriginTrustFailure(err error) bool {
 	return IsTrustFailure(err)
 }
 
-// TransportReason names the class of a failed request for a client. A
-// forward proxy failure and a certificate transparency failure are named
+// TransportReason names the class of a failed request for a client. Local
+// connection capacity is named first, because it is a failure of teep, not of
+// a connection. A forward proxy failure and a certificate transparency failure are named
 // before the others: their chains can hold the error of another connection
 // (the proxy, or the CT log list download), which must not be reported as a
 // failure of the origin.
 func TransportReason(err error) string {
-	var netErr net.Error
+	netErr, isNetErr := errors.AsType[net.Error](err)
+	_, isCT := errors.AsType[*ctVerificationError](err)
+	_, isDNS := errors.AsType[*net.DNSError](err)
 	switch {
+	case errors.Is(err, ErrConnectionCapacity):
+		return "outbound connection capacity exhausted"
 	case isProxyFailure(err):
 		return "proxy connection failed"
-	case errors.As(err, new(*ctVerificationError)):
+	case isCT:
 		return "certificate transparency check failed"
 	case errors.Is(err, context.Canceled):
 		return "request canceled"
-	case errors.Is(err, context.DeadlineExceeded), errors.As(err, &netErr) && netErr.Timeout():
+	case errors.Is(err, context.DeadlineExceeded), isNetErr && netErr.Timeout():
 		return "timeout"
 	case errors.Is(err, syscall.ECONNREFUSED):
 		return "connection refused"
-	case errors.As(err, new(*net.DNSError)):
+	case isDNS:
 		return "DNS lookup failed"
 	case IsTrustFailure(err):
 		return "TLS certificate not trusted"

@@ -376,6 +376,10 @@ func writeReportLoadError(ctx context.Context, w http.ResponseWriter, prov *prov
 			"provider", prov.Name, "model", upstreamModel, "limit", maxAuthorizationVerifications, "err", err)
 		http.Error(w, "attestation verification capacity is exhausted; try again later", http.StatusServiceUnavailable)
 		return "attest_overloaded"
+	case errors.Is(err, tlsct.ErrConnectionCapacity):
+		w.Header().Set("Retry-After", "1")
+		http.Error(w, "attestation fetch failed: "+tlsct.ErrConnectionCapacity.Error(), http.StatusServiceUnavailable)
+		return "attest_overloaded"
 	case ctx.Err() != nil && errors.Is(err, ctx.Err()):
 		// Only this caller stopped waiting. The shared verification continues.
 		slog.WarnContext(ctx, "request ended before shared attestation verification completed",

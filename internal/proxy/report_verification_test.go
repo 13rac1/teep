@@ -991,10 +991,13 @@ func (a errReportAttester) FetchAttestation(context.Context, string, attestation
 func TestReportLoadErrorNamesCause(t *testing.T) {
 	refused := &url.Error{Op: "Get", URL: "https://enclave.example/.well-known/attest?nonce=abcdef0123", Err: &net.OpError{Op: "dial", Net: "tcp", Err: syscall.ECONNREFUSED}}
 	timeout := &url.Error{Op: "Get", URL: "https://enclave.example/a b?nonce=abcdef0123", Err: context.DeadlineExceeded}
+	capacity := "attestation fetch failed: outbound connection capacity exhausted"
 	for name, tc := range map[string]struct {
 		err  error
 		want string
 	}{
+		"capacity":              {&url.Error{Op: "Get", URL: "https://enclave.example/attest", Err: tlsct.ErrConnectionCapacity}, capacity},
+		"capacity collateral":   {fmt.Errorf("verify: %w", tlsct.ErrConnectionCapacity), capacity},
 		"connection refused":    {fmt.Errorf("fetch attestation: %w", refused), "attestation fetch failed: connection refused (https://enclave.example/.well-known/attest)"},
 		"joined":                {errors.Join(errors.New("SECRET provider text"), timeout), "attestation fetch failed: timeout (https://enclave.example/a%20b)"},
 		"provider body":         {errors.New("attestation endpoint returned HTTP 500: SECRET provider text"), "attestation fetch failed: see server logs"},
@@ -1007,8 +1010,12 @@ func TestReportLoadErrorNamesCause(t *testing.T) {
 			rec := httptest.NewRecorder()
 			_, status := s.attestAndCache(t.Context(), rec, prov, "model", &modelStats{})
 			body := strings.TrimSpace(rec.Body.String())
-			if status != "attest_failed" || rec.Code != http.StatusBadGateway || body != tc.want {
-				t.Fatalf("status %q, response %d %q, want %q", status, rec.Code, body, tc.want)
+			wantStatus, wantCode, wantRetry := "attest_failed", http.StatusBadGateway, ""
+			if tc.want == capacity {
+				wantStatus, wantCode, wantRetry = "attest_overloaded", http.StatusServiceUnavailable, "1"
+			}
+			if status != wantStatus || rec.Code != wantCode || rec.Header().Get("Retry-After") != wantRetry || body != tc.want {
+				t.Fatalf("status %q, response %d Retry-After %q %q, want %q", status, rec.Code, rec.Header().Get("Retry-After"), body, tc.want)
 			}
 		})
 	}

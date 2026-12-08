@@ -100,6 +100,7 @@ func TestTransportReason(t *testing.T) {
 		{"timeout", context.DeadlineExceeded, "timeout"},
 		{"refused", &net.OpError{Op: "dial", Err: syscall.ECONNREFUSED}, "connection refused"},
 		{"dns", &net.DNSError{Err: "no such host", Name: "api.example.com"}, "DNS lookup failed"},
+		{"capacity", fmt.Errorf("dial: %w", ErrConnectionCapacity), "outbound connection capacity exhausted"},
 		{"other", io.EOF, "connection failed"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
