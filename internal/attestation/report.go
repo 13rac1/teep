@@ -1,6 +1,7 @@
 package attestation
 
 import (
+	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/base64"
 	"encoding/hex"
@@ -1026,6 +1027,10 @@ type ACIKeysetResult struct {
 type ACISessionResult struct {
 	Pinned  []ACIPinnedSession
 	Refused []ACISessionRefusal
+	// Checked names the checks that the audit made for every pinned
+	// session. aci_session_verified lists them. They do not pass the
+	// factors of the inference host, which keep their own results.
+	Checked []string
 	// Err is set when the sessions could not be fetched or selected.
 	Err error
 	// UnknownFields holds the paths of the members of the session list,
@@ -2247,8 +2252,12 @@ func evalACIKeyCustody(in *ReportInput) []FactorResult {
 // evalACISessionVerified states whether at least one attested session of the
 // requested model passed every check of the session audit. The gateway
 // forwards a pinned request only through a pinned session, so the sessions
-// are the verified upstreams of the request. NotApplicable for every format
-// other than the canonical ACI/1 report; enforced for it.
+// are the verified upstreams of the request. The detail lists the checks
+// that the audit made for every pinned session. The factors of the inference
+// host do not take their result from these checks: the audit uses built-in
+// measurement lists and the session nonce, not the configured allowlists and
+// the client nonce. NotApplicable for every format other than the canonical
+// ACI/1 report; enforced for it.
 func evalACISessionVerified(in *ReportInput) []FactorResult {
 	if in.Raw == nil || !in.Raw.ACICanonicalReport {
 		return factor(TierBinding, FactorACISessionVerified, NotApplicable,
@@ -2267,7 +2276,8 @@ func evalACISessionVerified(in *ReportInput) []FactorResult {
 			fmt.Sprintf("no attested session passed the audit (%d refused%s)", len(s.Refused), refusalSummary(s.Refused)))
 	}
 	return factor(TierBinding, FactorACISessionVerified, Pass,
-		fmt.Sprintf("%d attested sessions pinned: genuine TDX and GPU with allowed MRTD/MRSEAM, workload policy not checked (%d refused%s)", len(s.Pinned), len(s.Refused), refusalSummary(s.Refused)))
+		fmt.Sprintf("%d attested sessions pinned (%d refused%s). The audit of each checked: %s. It does not check the workload policy",
+			len(s.Pinned), len(s.Refused), refusalSummary(s.Refused), strings.Join(s.Checked, "; ")))
 }
 
 // evalACIReceiptVerified states whether the receipt of the teep verify
@@ -3565,18 +3575,36 @@ func evalGatewayReportDataBinding(in *ReportInput) []FactorResult {
 	}
 }
 func evalGatewayComposeBinding(in *ReportInput) []FactorResult {
-	if in.GatewaySEV != nil {
+	pinned := in.GatewayPolicy.HasComposeHashPolicy()
+	switch {
+	case in.GatewaySEV != nil && pinned:
+		return factor(TierGateway, FactorGWComposeBinding, Fail, "gateway_compose_hash_allow is set; the SEV-SNP gateway has no app_compose")
+	case in.GatewaySEV != nil:
 		return factor(TierGateway, FactorGWComposeBinding, NotApplicable,
 			"compose binding is a dstack TDX concept; the gateway is SEV-SNP")
 	}
+	missing := "no gateway app_compose in attestation response"
+	if in.GatewayTDX != nil && in.GatewayTDX.ParseErr != nil {
+		missing = "gateway TDX quote not parseable"
+	}
 	switch {
+	case (in.GatewayCompose == nil || !in.GatewayCompose.Checked) && pinned:
+		return factor(TierGateway, FactorGWComposeBinding, Fail, missing+"; gateway_compose_hash_allow is set")
 	case in.GatewayCompose == nil || !in.GatewayCompose.Checked:
-		return factor(TierGateway, FactorGWComposeBinding, Skip, "no gateway app_compose in attestation response")
+		return factor(TierGateway, FactorGWComposeBinding, Skip, missing)
 	case in.GatewayCompose.Err != nil:
 		return factor(TierGateway, FactorGWComposeBinding, Fail, fmt.Sprintf("gateway compose binding failed: %v", in.GatewayCompose.Err))
-	default:
+	case !pinned:
 		return factor(TierGateway, FactorGWComposeBinding, Pass, "gateway sha256(app_compose) matches MRConfigID")
 	}
+	sum := sha256.Sum256([]byte(in.Raw.GatewayAppCompose))
+	composeHash := hex.EncodeToString(sum[:])
+	if !containsAllowlist(in.GatewayPolicy.ComposeHashAllow, composeHash) {
+		return factor(TierGateway, FactorGWComposeBinding, Fail,
+			fmt.Sprintf("gateway compose hash %s not in gateway_compose_hash_allow", composeHash))
+	}
+	return factor(TierGateway, FactorGWComposeBinding, Pass,
+		fmt.Sprintf("gateway sha256(app_compose) matches MRConfigID; compose hash %s in gateway_compose_hash_allow", composeHash))
 }
 func evalGatewayCPUIDRegistry(in *ReportInput) []FactorResult {
 	if in.GatewaySEV != nil {
