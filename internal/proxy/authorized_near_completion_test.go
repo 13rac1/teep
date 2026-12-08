@@ -112,7 +112,7 @@ func nearCompletionAuthorization(t *testing.T, name, origin, fp string) (*Server
 	if err != nil {
 		t.Fatal(err)
 	}
-	key, err := route.AuthorizationKey(name, "model")
+	key, err := route.AuthorizationKey(testCapabilityProvider(name), "model")
 	if err != nil {
 		t.Fatal(err)
 	}

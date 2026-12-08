@@ -1464,7 +1464,7 @@ needed if the enclave image has been updated. Consult:
 
 **Modified files:**
 
-`internal/proxy/proxy.go:fromConfig()` — Add `"mapleai"` case:
+`internal/provider/registry/registry.go:New()` — Add `"mapleai"` case:
 ```
 case "mapleai":
     p.ChatPath = "/v1/chat/completions"
@@ -1502,15 +1502,11 @@ This is analogous to the existing `if chutesE2EE != nil` check for Chutes.
 "mapleai": { model: mapleai.DefaultMeasurementPolicy() }
 ```
 
-`internal/verify/factory.go` — Add `"mapleai"` case to all switch functions:
-- `newAttester` → `mapleai.NewAttester`
-- `newReportDataVerifier` → `mapleai.ReportDataVerifier{}`
-- `supplyChainPolicy` → `nil`
-- `e2eeEnabledByDefault` → `true`
-- `chatPathForProvider` → `"/v1/chat/completions"`
+teep verify reads the fields that `registry.New` sets; it has no switch on the
+provider name.
 
-`internal/verify/e2ee.go` — Add `"mapleai"` case to the `testE2EE` switch
-(alongside venice/nearcloud/neardirect/chutes). The MapleAI E2EE test path must:
+`internal/verify/e2ee.go` — Add an `E2EETest` kind for MapleAI and its case
+to the `testE2EE` switch. The MapleAI E2EE test path must:
 - Perform attestation fetch + Nitro verification (reusing the verify report's attestation)
 - Execute the `/key_exchange` endpoint to establish a session
 - Send a test chat request with the `x-session-id` header
@@ -1528,7 +1524,7 @@ This is analogous to the existing `if chutesE2EE != nil` check for Chutes.
 **Test plan:**
 - Config parsing: TOML with `[providers.mapleai]` section parses correctly
 - Config env override: `MAPLEAI_API_KEY` env var creates provider
-- Unknown provider rejection: verify `fromConfig` still errors on unknown names
+- Unknown provider rejection: verify `registry.New` still errors on unknown names
 - Verify command: `teep verify mapleai` with mock transport
 
 ### Phase 6: Integration Tests
@@ -1595,10 +1591,11 @@ This is analogous to the existing `if chutesE2EE != nil` check for Chutes.
 - `internal/attestation/report.go` — `NitroVerifyResult`, evaluators, `MapleAIDefaultAllowFail`, `KnownFactors`
 - `internal/attestation/report_test.go` — Nitro factor tests
 - `internal/attestation/measurement_policy.go` — `PCR0Allow` etc. fields
-- `internal/proxy/proxy.go` — `fromConfig()` mapleai case, relay dispatch
+- `internal/provider/registry/registry.go` — `New()` mapleai case
+- `internal/proxy/proxy.go` — relay dispatch
 - `internal/config/config.go` — `applyEnvOverrides()` for MAPLEAI_API_KEY
 - `internal/defaults/defaults.go` — Registry entry
-- `internal/verify/factory.go` — All switch blocks
+- `internal/verify/factory.go` — `ProviderEnvVar` entry
 
 **Reference (read, do not modify):**
 - `internal/provider/chutes/` — Non-pinned provider pattern

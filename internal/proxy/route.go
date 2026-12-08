@@ -18,6 +18,6 @@ func resolveRequestRoute(ctx context.Context, prov *provider.Provider, model str
 			return provider.ResolvedRoute{}, provider.AuthorizationKey{}, fmt.Errorf("resolve request route: %w", err)
 		}
 	}
-	key, err := route.AuthorizationKey(prov.Name, model)
+	key, err := route.AuthorizationKey(prov, model)
 	return route, key, err
 }
