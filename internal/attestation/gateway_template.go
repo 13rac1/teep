@@ -1,0 +1,334 @@
+package attestation
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"regexp"
+	"strconv"
+	"sync"
+	"time"
+
+	"github.com/13rac1/teep/internal/jsonstrict"
+)
+
+// gatewayTemplateSlots are the values of the private-ai-gateway app_compose
+// that a gateway release may change without changing its template: the
+// gateway source commit, the config revision label and the launcher image
+// digest. Each must occur exactly once. Everything else in the app_compose,
+// including the dstack-verifier and Privatemode proxy images, the pre-launch
+// script, allowed_envs, the service set and the dstack-ingress image, is
+// fixed by the template hash.
+var gatewayTemplateSlots = []struct {
+	name string
+	re   *regexp.Regexp
+}{
+	{"commit", regexp.MustCompile(`PRIVATE_AI_GATEWAY_REPO_COMMIT=([0-9a-f]{40})`)},
+	{"config_rev", regexp.MustCompile(`private-ai-gateway\.config-rev: \\"(\d+)\\"`)},
+	{"launcher", regexp.MustCompile(`image: ghcr\.io/redpill-ai/private-ai-launcher@sha256:([0-9a-f]{64})`)},
+}
+
+var gatewayRepoRe = regexp.MustCompile(`PRIVATE_AI_GATEWAY_REPO_URL=https://github\.com/([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)\.git\\n`)
+
+// GatewayComposeTemplate is an ACI gateway app_compose split into its
+// template and its slot values.
+type GatewayComposeTemplate struct {
+	// Hash is the hex sha256 of the raw app_compose with each slot value
+	// replaced by "{" + slot name + "}".
+	Hash           string
+	Repo           string // owner/name on github.com
+	Commit         string
+	LauncherDigest string
+}
+
+// ParseGatewayComposeTemplate splits a raw private-ai-gateway app_compose
+// into its template hash and slot values.
+func ParseGatewayComposeTemplate(appCompose string) (GatewayComposeTemplate, error) {
+	var t GatewayComposeTemplate
+	repos := gatewayRepoRe.FindAllStringSubmatch(appCompose, -1)
+	if len(repos) != 1 {
+		return t, fmt.Errorf("gateway app_compose names %d GitHub source repositories, want 1", len(repos))
+	}
+	t.Repo = repos[0][1]
+	vals := map[string]string{}
+	s := appCompose
+	for _, slot := range gatewayTemplateSlots {
+		loc := slot.re.FindAllStringSubmatchIndex(s, -1)
+		if len(loc) != 1 {
+			return t, fmt.Errorf("gateway app_compose has %d %s slots, want 1", len(loc), slot.name)
+		}
+		vals[slot.name] = s[loc[0][2]:loc[0][3]]
+		s = s[:loc[0][2]] + "{" + slot.name + "}" + s[loc[0][3]:]
+	}
+	sum := sha256.Sum256([]byte(s))
+	t.Hash = hex.EncodeToString(sum[:])
+	t.Commit = vals["commit"]
+	t.LauncherDigest = vals["launcher"]
+	return t, nil
+}
+
+// gitHubAPIURL is the GitHub REST API that GatewaySources asks.
+const gitHubAPIURL = "https://api.github.com"
+
+const (
+	// gatewaySourceTimeout bounds one GatewaySources.Check, inside the
+	// longer deadline of the verification that calls it.
+	gatewaySourceTimeout = 30 * time.Second
+	// gatewaySourceConfirmedTTL is how long a confirmed commit is not asked
+	// about again. A force-push can remove a commit from the default branch.
+	gatewaySourceConfirmedTTL = time.Hour
+	// gatewaySourceFailureTTL is how long an answer of GitHub that refused a
+	// commit is kept, so that one response cannot use up the request quota.
+	gatewaySourceFailureTTL = time.Minute
+	// gatewaySourceMaxBackoff bounds the wait that a rate limit answer sets.
+	gatewaySourceMaxBackoff = time.Hour
+	// maxGatewaySourceEntries bounds each cache of one GatewaySources.
+	maxGatewaySourceEntries = 1024
+	maxGitHubCompareBytes   = 1 << 20
+)
+
+// GatewaySourceResult is the result of the gateway compose rule.
+type GatewaySourceResult struct {
+	Template GatewayComposeTemplate
+	Err      error
+}
+
+// gatewaySourceKey names one question to GitHub.
+type gatewaySourceKey struct{ repo, commit string }
+
+type gatewaySourceFailure struct {
+	err   error
+	until time.Time
+}
+
+// githubAnswerError is a refusal that GitHub answered, which GatewaySources
+// keeps for gatewaySourceFailureTTL. retryAt is set by a rate limit answer.
+type githubAnswerError struct {
+	err     error
+	retryAt time.Time
+}
+
+func (e *githubAnswerError) Error() string { return e.err.Error() }
+
+// GatewaySources applies the gateway compose rule (gateway_compose_template_allow)
+// and asks GitHub whether the gateway's source commit is published. It keeps
+// confirmed commits for gatewaySourceConfirmedTTL and refusals that GitHub
+// answered for gatewaySourceFailureTTL, and sends no request while a rate
+// limit answer is in effect. It is safe for concurrent use.
+type GatewaySources struct {
+	baseURL    string
+	client     *http.Client
+	offline    bool
+	timeout    time.Duration
+	now        func() time.Time
+	maxEntries int
+
+	mu           sync.Mutex
+	confirmed    map[gatewaySourceKey]time.Time
+	failed       map[gatewaySourceKey]gatewaySourceFailure
+	blockedUntil time.Time
+}
+
+// NewGatewaySources returns a GatewaySources that asks api.github.com with
+// client. Offline, it sends no request.
+func NewGatewaySources(client *http.Client, offline bool) *GatewaySources {
+	return newGatewaySources(gitHubAPIURL, client, offline, time.Now)
+}
+
+func newGatewaySources(baseURL string, client *http.Client, offline bool, now func() time.Time) *GatewaySources {
+	return &GatewaySources{baseURL: baseURL, client: client, offline: offline, timeout: gatewaySourceTimeout, now: now,
+		maxEntries: maxGatewaySourceEntries, confirmed: map[gatewaySourceKey]time.Time{}, failed: map[gatewaySourceKey]gatewaySourceFailure{}}
+}
+
+// Check applies the gateway compose rule of p to the gateway's app_compose.
+// It returns nil when p sets no compose template. It checks, in this order,
+// that the template and the launcher are listed, that the gateway quote is
+// valid and binds the app_compose, and that the gateway OS is listed, before
+// it asks GitHub. A compose that fails any of these sends no request.
+func (g *GatewaySources) Check(ctx context.Context, appCompose string, tdx *TDXVerifyResult, compose *ComposeBindingResult, p MeasurementPolicy) *GatewaySourceResult {
+	if !p.HasComposeTemplatePolicy() {
+		return nil
+	}
+	t, err := checkGatewayRule(appCompose, tdx, compose, p)
+	r := &GatewaySourceResult{Template: t, Err: err}
+	if err == nil {
+		r.Err = g.checkPublished(ctx, gatewaySourceKey{repo: t.Repo, commit: t.Commit})
+	}
+	return r
+}
+
+// checkGatewayRule makes the checks of the rule that need no network.
+func checkGatewayRule(appCompose string, tdx *TDXVerifyResult, compose *ComposeBindingResult, p MeasurementPolicy) (GatewayComposeTemplate, error) {
+	t, err := ParseGatewayComposeTemplate(appCompose)
+	switch {
+	case err != nil:
+		return t, err
+	case !containsAllowlist(p.Compose.TemplateAllow, t.Hash):
+		return t, fmt.Errorf("gateway compose template %s not in gateway_compose_template_allow", t.Hash)
+	case !containsAllowlist(p.Compose.LauncherDigestAllow, t.LauncherDigest):
+		return t, fmt.Errorf("gateway launcher sha256:%s not in gateway_launcher_digest_allow", t.LauncherDigest)
+	case tdx == nil || tdx.ParseErr != nil || tdx.CertChainErr != nil || tdx.SignatureErr != nil || tdx.DebugEnabled:
+		return t, errors.New("gateway compose rule: no valid gateway TDX quote (parse, certificate chain, signature, debug off)")
+	case compose == nil || !compose.Checked || compose.Err != nil:
+		return t, errors.New("gateway compose rule: the gateway quote does not bind the app_compose")
+	}
+	return t, checkGatewayOS(tdx, p)
+}
+
+// checkGatewayOS requires the gateway MRTD, RTMR1 and RTMR2 policies and
+// their match: the host sets MRConfigID, so the compose runs as stated only
+// on a known guest OS. gateway_tee_measurement and gateway_tee_boot_config
+// report the same values and are allowed to fail by default; the rule does
+// not depend on them.
+func checkGatewayOS(tdx *TDXVerifyResult, p MeasurementPolicy) error {
+	if !p.HasMRTDPolicy() || !p.HasRTMRPolicy(1) || !p.HasRTMRPolicy(2) {
+		return errors.New("gateway_compose_template_allow needs gateway_mrtd_allow, gateway_rtmr1_allow and gateway_rtmr2_allow")
+	}
+	for _, m := range []struct {
+		name  string
+		allow map[string]struct{}
+		value []byte
+	}{
+		{"MRTD", p.MRTDAllow, tdx.MRTD},
+		{"RTMR1", p.RTMRAllow[1], tdx.RTMRs[1][:]},
+		{"RTMR2", p.RTMRAllow[2], tdx.RTMRs[2][:]},
+	} {
+		if v := hex.EncodeToString(m.value); !containsAllowlist(m.allow, v) {
+			return fmt.Errorf("gateway compose rule: gateway %s %s... not in its allowlist", m.name, prefixHex(v))
+		}
+	}
+	return nil
+}
+
+// checkPublished asks GitHub whether the commit is on the default branch of
+// the repository, unless a cached answer or a rate limit decides. Offline,
+// or with GitHub unreachable, a commit not confirmed fails. A transport or
+// context error is not kept.
+func (g *GatewaySources) checkPublished(ctx context.Context, key gatewaySourceKey) error {
+	if done, err := g.cached(key); done {
+		return err
+	}
+	if g.offline {
+		return errors.New("offline: publication of the gateway commit not checked")
+	}
+	ctx, cancel := context.WithTimeout(ctx, g.timeout)
+	defer cancel()
+	err := g.compare(ctx, key.repo, "HEAD", key.commit, "behind")
+	g.record(key, err)
+	return err
+}
+
+func (g *GatewaySources) cached(key gatewaySourceKey) (bool, error) {
+	now := g.now()
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if exp, ok := g.confirmed[key]; ok && now.Before(exp) {
+		return true, nil
+	}
+	if f, ok := g.failed[key]; ok && now.Before(f.until) {
+		return true, f.err
+	}
+	if now.Before(g.blockedUntil) {
+		return true, fmt.Errorf("GitHub rate limit: no request until %s", g.blockedUntil.UTC().Format(time.RFC3339))
+	}
+	return false, nil
+}
+
+func (g *GatewaySources) record(key gatewaySourceKey, err error) {
+	now := g.now()
+	var answer *githubAnswerError
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	switch {
+	case err == nil:
+		if len(g.confirmed) >= g.maxEntries {
+			clear(g.confirmed)
+		}
+		g.confirmed[key] = now.Add(gatewaySourceConfirmedTTL)
+	case errors.As(err, &answer):
+		if len(g.failed) >= g.maxEntries {
+			clear(g.failed)
+		}
+		g.failed[key] = gatewaySourceFailure{err: err, until: now.Add(gatewaySourceFailureTTL)}
+		if t := minTime(answer.retryAt, now.Add(gatewaySourceMaxBackoff)); t.After(g.blockedUntil) {
+			g.blockedUntil = t
+		}
+	}
+}
+
+func minTime(a, b time.Time) time.Time {
+	if a.Before(b) {
+		return a
+	}
+	return b
+}
+
+// compare asks GitHub's compare API for base...head and requires the status
+// want or identical. "behind" means head is an ancestor of base, "ahead" that
+// base is an ancestor of head.
+func (g *GatewaySources) compare(ctx context.Context, repo, base, head, want string) error {
+	url := fmt.Sprintf("%s/repos/%s/compare/%s...%s?per_page=1", g.baseURL, repo, base, head)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, http.NoBody)
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Accept", "application/vnd.github+json")
+	resp, err := g.client.Do(req)
+	if err != nil {
+		return fmt.Errorf("GitHub compare for github.com/%s: %w", repo, err)
+	}
+	defer resp.Body.Close()
+	body, err := io.ReadAll(io.LimitReader(resp.Body, maxGitHubCompareBytes+1))
+	if err != nil {
+		return fmt.Errorf("GitHub compare for github.com/%s: %w", repo, err)
+	}
+	if resp.StatusCode != http.StatusOK {
+		return &githubAnswerError{err: fmt.Errorf("GitHub compare %s...%s in github.com/%s: HTTP %d", base, head, repo, resp.StatusCode),
+			retryAt: rateLimitRetryAt(resp, g.now())}
+	}
+	if len(body) > maxGitHubCompareBytes {
+		return &githubAnswerError{err: fmt.Errorf("GitHub compare for github.com/%s: more than %d bytes", repo, maxGitHubCompareBytes)}
+	}
+	// The answer has many members that teep does not read; only status
+	// must be present.
+	var cmp struct {
+		Status string `json:"status"`
+	}
+	_, missing, err := jsonstrict.Unmarshal(body, &cmp)
+	if err != nil {
+		return &githubAnswerError{err: fmt.Errorf("GitHub compare for github.com/%s: no status: %w", repo, err)}
+	}
+	if len(missing) > 0 {
+		return &githubAnswerError{err: fmt.Errorf("GitHub compare for github.com/%s: no status (missing %v)", repo, missing)}
+	}
+	if cmp.Status != want && cmp.Status != "identical" {
+		return &githubAnswerError{err: fmt.Errorf("compare %s...%s in github.com/%s is %q, want %q or identical", base, head, repo, cmp.Status, want)}
+	}
+	return nil
+}
+
+// rateLimitRetryAt returns when GitHub allows the next request after a rate
+// limit answer (HTTP 403 or 429), or zero for another answer. A secondary
+// rate limit sends Retry-After in seconds; the primary limit sends
+// x-ratelimit-remaining 0 and x-ratelimit-reset in Unix seconds. Without
+// either, or with a reset time that has passed, teep waits
+// gatewaySourceFailureTTL. Retry-After is capped at gatewaySourceMaxBackoff
+// before it becomes a duration, so a large value cannot overflow.
+func rateLimitRetryAt(resp *http.Response, now time.Time) time.Time {
+	if resp.StatusCode != http.StatusForbidden && resp.StatusCode != http.StatusTooManyRequests {
+		return time.Time{}
+	}
+	if secs, err := strconv.Atoi(resp.Header.Get("Retry-After")); err == nil && secs >= 0 {
+		return now.Add(time.Duration(min(secs, int(gatewaySourceMaxBackoff/time.Second))) * time.Second)
+	}
+	if resp.Header.Get("X-Ratelimit-Remaining") == "0" {
+		if reset, err := strconv.ParseInt(resp.Header.Get("X-Ratelimit-Reset"), 10, 64); err == nil && time.Unix(reset, 0).After(now) {
+			return time.Unix(reset, 0)
+		}
+	}
+	return now.Add(gatewaySourceFailureTTL)
+}
