@@ -328,7 +328,7 @@ func validateSEVTCB(tcb SEVTCBVersion) error {
 // then uses the AMD Key Distribution Service to fetch the VCEK certificate and
 // verify the report signature and certificate chain.
 //
-// getter is required. A nil getter is a teep configuration error, not a
+// getter is required. A nil getter is a teep internal error, not a
 // provider failure, so this function panics instead of recording it in the
 // provider's result. All evidence and retrieval errors are captured in the
 // returned result.
@@ -378,7 +378,7 @@ func NewSEVVerifier(offline bool, getter trust.HTTPSGetter) SEVVerifier {
 // fault must not appear as a failed provider factor.
 func requireSEVCertGetter(getter trust.HTTPSGetter) {
 	if getter == nil {
-		panic("attestation: teep configuration error: online SEV-SNP verification requires a SEV certificate getter, got nil; this is not a provider failure")
+		panic("attestation: teep internal error: online SEV-SNP verification requires a SEV certificate getter, got nil; this is not a provider failure")
 	}
 }
 
