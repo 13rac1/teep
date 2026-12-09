@@ -1,5 +1,65 @@
 # Plan: Attestation Cache (`teep cache`)
 
+- **Status:** Pending pre-implementation design review (not started)
+- **Plan path:** `docs/plans/supply_chain_caching.md`
+- **Working branch:** TBD (record when implementation branch is created)
+- **Starting baseline SHA:** TBD (record `main` SHA when implementation begins; `main` at last workflow update: `daac6ae1`)
+- **Workflow references:** [AGENTS.md](../../AGENTS.md), [docs/workflows/planning.md](../workflows/planning.md), [docs/workflows/review.md](../workflows/review.md)
+- **Scope:** Goal 1 (portable evidence preparation and reuse across NearCloud, NearDirect, Tinfoil, and PhalaCloud) and Goal 2 (operator policy evaluation, allowlist authoring/withdrawal, and `serve --autocache`). Chutes/Venice cache enablement and elevated decision classes remain deferred conditional extensions.
+- **Preserved security invariants:** Fail closed on every enforced validation failure; re-evaluate portable evidence locally under the current verifier and policy on every new admission; require fresh endpoint admission after restart; publish report, key, and transport identity atomically; never rely on ambient developer caches; preserve TLS-1.3, WebPKI, CT, and E2EE guarantees (see [AGENTS.md](../../AGENTS.md) and Sections 1–3).
+- **Owning documentation:** `docs/cache/` (`README.md`, `storage.md`, `operator-decisions.md`, `testing.md`), `docs/transport/`, affected `docs/providers/` and `docs/attestation_gaps/`, `README.md`, `README_ADVANCED.md`, `AGENTS.md`, and `.github/instructions/` (see [Section 9](#9-maintained-documentation-and-agent-discovery)).
+- **Cross-plan conflict check:** Other plans in `docs/plans/` (`aci_shared_verification.md`, `mapleai_support.md`, `phalacloud-tinfoil-support.md`, `tinfoil_endpoints.md`) touch overlapping packages (`internal/verify`, `internal/proxy`, `internal/provider/aci`, `internal/provider/phalacloud`, `internal/provider/tinfoil`). Before editing shared interfaces in `Phase 0`, `Phase 1`, `Precondition`, or adapter phases, reconcile against current `main` and any active changes in those plans so superseded types or behaviors are not reintroduced.
+
+## Agent handoff protocol
+
+An incoming agent must be able to resume this plan from Git and this file alone:
+
+1. **Reconcile checkout with this plan (read-only first):**
+   ```sh
+   git status
+   git branch --show-current
+   git log --oneline <starting-baseline-SHA>..HEAD
+   ```
+2. **Skip completed work:** Skip any row in `### Execution checkpoints` marked `Done` whose recorded commit SHA and validation/review evidence match the checkout. Reopen any row invalidated by later changes.
+3. **Validation commands:**
+   - Before every commit: `make check` (`go mod tidy` check, `fmt`, `vet`, `teeplint`/`golangci-lint`, and unit tests with `-race`).
+   - Focused package tests while iterating: `go test -race ./internal/...` (for example, `./internal/attestation/...`, `./internal/verify/...`, `./internal/proxy/...`, `./internal/provider/...`).
+   - Plan completion and major runtime boundaries: `make integration` and `make reports` (requires API keys or config for live tests; `TEEP_LIVE_TESTS=1` for opt-in live-network tests; note `tinfoil_v3_direct` is disabled on `main` per PR #203, so use deterministic V3 fixtures and `tinfoil_v3_cloud` for live Tinfoil admission).
+   - Documentation and cleanup verification: `git diff --check`.
+4. **In-place progress discipline:** Update rows in `### Execution checkpoints` in place (Status values: `Pending`, `In progress`, `Blocked`, `Done`). Prune resolved items from `#### Open findings and next action`. Never include checkpoint updates in `--fixup` commits; record final squashed phase SHAs and boundary review outcomes after each integration-boundary squash (in the first phase commit of the next group, or in a standalone checkpoint commit when pausing or handing off).
+
+### Execution checkpoints
+
+| Phase or item | Target | Commit or ref | Validation | Review | Status |
+| --- | --- | --- | --- | --- | --- |
+| Pre-implementation design review | Plan Sections 1–9 vs. `main` | — | N/A (design) | Pending | Pending |
+| Phase 0 | Permanent request accounting + `docs/cache/` entry points | — | `make check` | Pending | Pending |
+| Phase 1 | Shared live admission | — | `make check` | Pending | Pending |
+| Precondition | Strict live compose parsing & component coverage (#165) | — | `make check` + compose fuzz | Pending | Pending |
+| Phase 2 | Portable artifact storage (`--cache-file` + `storage.md`) | — | `make check` + storage fuzz | Pending | Pending |
+| Integration Boundary 1 | Phases 0, 1, Precondition, 2 + full fixup set | — | `make check` | Pending | Pending |
+| Phase 3 | NEAR software reuse | — | `make check` | Pending | Pending |
+| Phase 3a | Supported NEAR software preparation & reuse | — | `make check` | Pending | Pending |
+| Phase 4 | CPU collateral reuse | — | `make check` | Pending | Pending |
+| Phase 5a | TUF checkpoint authentication & persistence | — | `make check` | Pending | Pending |
+| Phase 5b | Current TUF evaluation & bounded refresh | — | `make check` | Pending | Pending |
+| Phase 5c | Tinfoil release selection & binding | — | `make check` | Pending | Pending |
+| Phase 6 | NVIDIA key-material reuse | — | `make check` | Pending | Pending |
+| Phase 7 | CT metadata reuse | — | `make check` | Pending | Pending |
+| Integration Boundary 2 | Phases 3–7 + full fixup set | — | `make check` | Pending | Pending |
+| Phase 8 | Complete Goal 1 commands & portable budgets | — | `make check` + replay/integration | Pending | Pending |
+| Integration Boundary 3 | Phase 8 vs. full Goal 1 stack + fixups | — | `make check` + affected integration | Pending | Pending |
+| Phase 9 | Operator policy evaluation (`operator-decisions.md`) | — | `make check` | Pending | Pending |
+| Phase 10 | Allowlist editing & policy transactions | — | `make check` | Pending | Pending |
+| Phase 11 | Automatic portable persistence (`serve --autocache`) | — | `make check` | Pending | Pending |
+| Final Integration Boundary | Phases 9–11 + full fixup set | — | `make check`, `make integration`, `make reports` | Pending | Pending |
+| Whole-changeset review | Net combined diff (`git diff <base>..HEAD`) | — | `make check`, `make integration`, `make reports` | Pending | Pending |
+| Completed-plan cleanup & final plan-free review | Delete plan, verify owning docs & inbound links | — | `git diff --check` | Pending | Pending |
+
+#### Open findings and next action
+
+- Next action: Create the implementation branch from `main`, record the working branch and starting baseline SHA above, reconcile any shared-package changes from active plans in `docs/plans/`, and run the independent pre-implementation design review before starting `Phase 0`.
+
 ## 1. Goals and runtime baseline
 
 `teep cache` has two goals:
@@ -2787,20 +2847,35 @@ Fulcio-chain verification as a separate issue) before Phase 2 and Phase 3 so tha
 portable software records do not persist regex-membership gaps.
 
 Implement Phases 0 through 11 in order (with strict compose parsing completed
-before Phase 2, 3a after 3, and 5a–5c in place of 5).
-Each phase builds on the completed preceding
-phases; it is not independently applicable to an earlier checkout. Each phase must
-produce one reviewable commit with a complete implementation, tests, and maintained
-documentation for the behavior it introduces. If a phase proves too large for one
-reviewable commit, divide its implementation and acceptance boundaries explicitly
-before starting it, and update the dependent phase references.
+before Phase 2, 3a after 3, and 5a–5c in place of 5), following
+[docs/workflows/planning.md](../workflows/planning.md) and
+[docs/workflows/review.md](../workflows/review.md). Complete an independent
+pre-implementation design review before starting Phase 0. Each phase builds on
+the completed preceding phases; it is not independently applicable to an earlier
+checkout. Each phase must produce one reviewable commit (after squashing
+boundary fixups) with a complete implementation, tests, and maintained
+documentation for the behavior it introduces. If a phase proves too large for
+one reviewable commit, divide its implementation and acceptance boundaries
+explicitly before starting it, and update `### Execution checkpoints` and
+dependent phase references.
+
+During phases leading up to an integration boundary, run an independent
+per-commit review on each phase commit SHA, each `--fixup=<introducing-SHA>`
+commit (used for defects introduced by commits in the current series and kept
+unsquashed until the next integration boundary), and each standalone fix commit
+(used for pre-existing bugs discovered during work, with regression tests). Use
+fresh, non-author subagents with full inherited read-only inspection
+capabilities, and maintain reviewer diversity (at least one `AGENTS.md`
+compliance review alongside unconstrained reviews).
 
 Run `make check` before each commit. Major runtime changes also require
 `make integration` and `make reports`; positive coverage uses production factor
 enforcement. Because `tinfoil_v3_direct` is disabled on `main` (PR #203), do not
 block phase acceptance on live direct inference; keep deterministic V3 format
-coverage and use `tinfoil_v3_cloud` for live Tinfoil admission. These phases
-specify work and acceptance requirements, not implementation status or test logs.
+coverage and use `tinfoil_v3_cloud` for live Tinfoil admission. These phase
+sections specify work and acceptance requirements, not raw test logs or
+chronological logs; track execution status in place in
+[Execution checkpoints](#execution-checkpoints).
 
 Every implementation phase owns its scope, upgrade, concurrency, failure, and request
 count tests. There is no later phase that supplies missing correctness coverage.
@@ -2939,48 +3014,6 @@ Test the shared candidate constructor through all consumers: low-order X25519 ke
 invalid NEAR key conversion, missing required binding, and route/identity mismatch
 must fail without an inference probe. Preserve deferred remote usability separately.
 
-### Phase 2: Portable artifact storage
-
-Implement strict decoding, canonical software/material identities, explicit
-dependency resolution, immutable storage snapshots, and bounded reference-aware
-storage. Storage validation cannot promote inputs into runtime material; concrete
-typed admission import/export arrives with the owning adapters. Define the typed-list
-envelope and supported-kind dispatch used by later adapters for `--cache-file`.
-Operator policy storage (`--policy-file`) is enabled in Phases 9–10.
-
-Implement secure file access and the cross-process read/validate/merge/write transaction
-for `--cache-file`: separate stable lock file, restrictive temporary files, fsync,
-atomic replacement, and directory synchronization. Keep encoding and disk I/O outside
-runtime mutexes. `--cache-file` writers never touch `--policy-file`; do not implement
-allowlist editing here. Merge exact raw inputs
-and reject conflicting descriptive associations. Derived result fields are invalid.
-Reserve typed TUF state support for Phase 5a and current TUF evaluation for Phase 5b.
-
-Test malformed/unknown input, aliases/cycles, forged checks, duplicate or ambiguous
-selectors, dangling dependencies, content mismatch, unsupported approval fields, untrusted
-imports, size bounds, reference collection, symlinks, path substitution, permissions,
-concurrent disjoint writers, cancellation, write failure, and crash boundaries.
-Inject failure before rename and after rename at directory sync. Assert the
-reported replacement/durability outcome, visible artifact digest and policy state,
-and normal revision checks by subsequent readers and writers. A post-rename error
-must not trigger restoration of the old file or claim successful durability.
-Cover root-owned read-only deployment, effective-user-owned writable deployment,
-untrusted parent ownership/permissions, parent and lock substitution, hard-link
-aliases, symlink projections, and lock-inode stability across atomic replacement.
-Run transaction/durability tests on each supported local filesystem/platform and
-document the supported deployment assumptions.
-Test software-version churn through capacity, removal of collectible roots with
-shared dependencies, deterministic selection, and recovery without resetting policy
-authority or TUF state. Extend protected-decision/TUF cases when their phases enable
-those kinds. Test protected-data overflow, delayed writers reintroducing evidence,
-and size/peak-memory/write-cost measurements at the maximum supported artifact.
-Use supported production evidence representations for storage tests; new material
-kinds become usable only with their verified adapter. No command is enabled yet.
-Fuzz YAML decoding, embedded strict JSON, base64 sizing, and reference traversal.
-Include deeply nested input, aliases, duplicate fields, cycles, and near-limit
-payloads; reject structural/resource violations before unbounded parser allocation
-or traversal. Exercise bounds on parser structures as well as decoded evidence.
-
 ### Precondition (before Phase 2 and Phase 3): Strict live compose parsing and component coverage
 
 This is a current-code verification precondition (tracked in [#165](https://github.com/13rac1/teep/issues/165)
@@ -3023,6 +3056,71 @@ default-image provenance success does not claim authentication of override conte
 and that no script execution or local environment lookup occurs. Deliver this
 production parser and its coverage tests in a separate reviewable commit before
 introducing portable software reuse.
+
+### Phase 2: Portable artifact storage
+
+Implement strict decoding, canonical software/material identities, explicit
+dependency resolution, immutable storage snapshots, and bounded reference-aware
+storage. Storage validation cannot promote inputs into runtime material; concrete
+typed admission import/export arrives with the owning adapters. Define the typed-list
+envelope and supported-kind dispatch used by later adapters for `--cache-file`.
+Operator policy storage (`--policy-file`) is enabled in Phases 9–10.
+
+Implement secure file access and the cross-process read/validate/merge/write transaction
+for `--cache-file`: separate stable lock file, restrictive temporary files, fsync,
+atomic replacement, and directory synchronization. Keep encoding and disk I/O outside
+runtime mutexes. `--cache-file` writers never touch `--policy-file`; do not implement
+allowlist editing here. Merge exact raw inputs
+and reject conflicting descriptive associations. Derived result fields are invalid.
+Reserve typed TUF state support for Phase 5a and current TUF evaluation for Phase 5b.
+
+Test malformed/unknown input, aliases/cycles, forged checks, duplicate or ambiguous
+selectors, dangling dependencies, content mismatch, unsupported approval fields, untrusted
+imports, size bounds, reference collection, symlinks, path substitution, permissions,
+concurrent disjoint writers, cancellation, write failure, and crash boundaries.
+Inject failure before rename and after rename at directory sync. Assert the
+reported replacement/durability outcome, visible artifact digest and policy state,
+and normal revision checks by subsequent readers and writers. A post-rename error
+must not trigger restoration of the old file or claim successful durability.
+Cover root-owned read-only deployment, effective-user-owned writable deployment,
+untrusted parent ownership/permissions, parent and lock substitution, hard-link
+aliases, symlink projections, and lock-inode stability across atomic replacement.
+Run transaction/durability tests on each supported local filesystem/platform and
+document the supported deployment assumptions.
+Test software-version churn through capacity, removal of collectible roots with
+shared dependencies, deterministic selection, and recovery without resetting policy
+authority or TUF state. Extend protected-decision/TUF cases when their phases enable
+those kinds. Test protected-data overflow, delayed writers reintroducing evidence,
+and size/peak-memory/write-cost measurements at the maximum supported artifact.
+Use supported production evidence representations for storage tests; new material
+kinds become usable only with their verified adapter. No command is enabled yet.
+Fuzz YAML decoding, embedded strict JSON, base64 sizing, and reference traversal.
+Include deeply nested input, aliases, duplicate fields, cycles, and near-limit
+payloads; reject structural/resource violations before unbounded parser allocation
+or traversal. Exercise bounds on parser structures as well as decoded evidence.
+
+### Integration Boundary 1 (after Phase 2 and Precondition): Shared admission, storage, and strict compose foundation
+
+- **Scope:** `Phase 0`, `Phase 1`, `Precondition`, and `Phase 2`, together with
+  all unsquashed `--fixup` commits and prior review findings across these phases.
+- **Required evidence:** Passing `make check`, compose-parser and storage fuzz
+  runs, and completed per-commit reviews for each phase and fixup commit.
+- **Review focus:** Follow [docs/workflows/planning.md](../workflows/planning.md)
+  and [docs/workflows/review.md](../workflows/review.md): examine the full
+  accumulated fixup set across request accounting, shared live admission,
+  strict live compose parsing, and bounded portable storage transactions for
+  recurring causes, complexity, double enforcement, parallel state, or
+  simpler alternate-design opportunities before adapter work begins. Verify
+  that `Phase 0`–`Phase 2` introduce no premature portable abstractions, no
+  legacy-cache parallel state, and no unvalidated fields in `storage.md` or
+  live compose parsing.
+- **Exit criteria:** Integration-boundary review converges with zero unresolved
+  material findings (refactoring instead of adding fixups if a simpler design
+  removes a recurring failure class); if any `--fixup` commits exist, squash
+  them into their introducing phase commits, verify `git diff <pre-squash-HEAD> HEAD`
+  is empty, rerun `make check`, and complete the post-squash boundary review;
+  then update `### Execution checkpoints` with the final phase SHAs before
+  starting `Phase 3`.
 
 ### Phase 3: NEAR software reuse
 
@@ -3230,6 +3328,31 @@ reverification after result expiry and retrieval only for missing/ineligible lis
 material. Assert that portable output contains no certificate-check successes and
 that reports describe SCT signature validation without claiming inclusion proofs.
 
+### Integration Boundary 2 (after Phase 7): Collateral and provider reuse adapters
+
+- **Scope:** `Phase 3`, `Phase 3a`, `Phase 4`, `Phase 5a`, `Phase 5b`,
+  `Phase 5c`, `Phase 6`, and `Phase 7`, together with all unsquashed `--fixup`
+  commits and prior review findings across these adapter phases.
+- **Required evidence:** Passing `make check`, deterministic replay/counting
+  tests for each implemented adapter, and completed per-commit reviews for each
+  phase and fixup commit.
+- **Review focus:** Follow [docs/workflows/planning.md](../workflows/planning.md)
+  and [docs/workflows/review.md](../workflows/review.md): examine the full
+  accumulated fixup set across NEAR software reuse, CPU collateral, TUF
+  checkpoints and bounded refresh, Tinfoil release binding, NVIDIA JWKS reuse,
+  and CT metadata reuse for recurring causes, shared invalid assumptions,
+  duplicated adapter machinery, double enforcement, or simplification and
+  alternate-design opportunities. Verify that all adapters share consistent
+  staging, promotion, freshness, revocation, and envelope-preservation
+  invariants against the `Phase 1`–`2` foundation without introducing ambient
+  caches or independent pin lifetimes.
+- **Exit criteria:** Integration-boundary review converges with zero unresolved
+  material findings; if any `--fixup` commits exist, squash them into their
+  introducing phase commits, verify `git diff <pre-squash-HEAD> HEAD` is empty,
+  rerun `make check`, and complete the post-squash boundary review; then update
+  `### Execution checkpoints` with the final phase SHAs before starting
+  `Phase 8`.
+
 ### Phase 8: Complete command capabilities and portable budgets
 
 Extend Phase 3a's commands to Tinfoil, PhalaCloud, and all implemented portable material adapters.
@@ -3264,6 +3387,28 @@ multi-component failure, and partial success. Include multi-model/cloud-router s
 and concurrent clients. This phase completes Goal 1's initial provider/dependency
 scope beyond Phase 3a; operator decisions and autocaching
 remain disabled until their respective phases.
+
+### Integration Boundary 3 (after Phase 8): Complete Goal 1 commands and portable budgets
+
+- **Scope:** `Phase 8` (including its `--fixup` commits) reviewed against the
+  complete Goal 1 stack (`Phase 0` through `Phase 8`).
+- **Required evidence:** Passing `make check`, executable Goal 1 replay and
+  budget tests across NearCloud, NearDirect, Tinfoil, and PhalaCloud, affected
+  integration tests, and completed per-commit reviews.
+- **Review focus:** Follow [docs/workflows/planning.md](../workflows/planning.md)
+  and [docs/workflows/review.md](../workflows/review.md): examine the full
+  fixup set and the combined Goal 1 command surface (`cache`, `verify`, and
+  `serve`) for complexity, simplification opportunities, provider-specific
+  verification leaking into CLI orchestration, or cross-command enforcement
+  drift. Verify measured portable request budgets, cold-replica replay
+  isolation, and owning documentation under `docs/cache/` before introducing
+  operator policy exceptions.
+- **Exit criteria:** Integration-boundary review converges with zero unresolved
+  material findings; if any `--fixup` commits exist, squash them into `Phase 8`,
+  verify `git diff <pre-squash-HEAD> HEAD` is empty, rerun `make check` and
+  affected integration tests, and complete the post-squash boundary review;
+  then update `### Execution checkpoints` with the final phase SHA before
+  starting `Phase 9`.
 
 ### Phase 9: Operator policy evaluation
 
@@ -3393,6 +3538,38 @@ requeue loops, and subsequent restart using the newly persisted software evidenc
 Prove optional write failure leaves independently completed in-memory authorization
 usable, does not claim persistence, and cannot revive removed decisions or replace another consumer's evidence incorrectly. Restart always requires fresh endpoint admission.
 
+### Final Integration Boundary (after Phase 11): Goal 2 operator policy, autocache persistence, and whole-changeset review
+
+- **Scope:** `Phase 9`, `Phase 10`, and `Phase 11` (with all unsquashed
+  `--fixup` commits), followed by the whole-changeset net-diff review
+  (`git diff <base>..HEAD`) across the complete plan and completed-plan
+  cleanup.
+- **Required evidence:** Passing `make check`, `make integration`, and
+  `make reports` (with any blocked live coverage recorded explicitly),
+  `git diff --check`, and completed per-commit reviews for `Phase 9`–`11`.
+- **Review focus:** Follow [docs/workflows/planning.md](../workflows/planning.md)
+  and [docs/workflows/review.md](../workflows/review.md): examine the full
+  Goal 2 fixup set across operator policy evaluation, allowlist authoring and
+  withdrawal, and `serve --autocache` persistence for concurrency races (such
+  as stale snapshots racing policy withdrawal), double enforcement, complexity,
+  and simplification opportunities.
+- **Exit criteria:**
+  1. Goal 2 integration-boundary review converges with zero unresolved material
+     findings; if any Goal 2 `--fixup` commits exist, squash them into their
+     introducing phase commits, verify `git diff <pre-squash-HEAD> HEAD` is
+     empty, rerun `make check`, `make integration`, and `make reports`, and
+     complete the post-squash boundary review.
+  2. Whole-changeset net-diff review over `git diff <base>..HEAD` passes with
+     zero material defects (with reviewer diversity satisfied across the plan).
+  3. After user review rounds, all enduring contracts live in their owning docs
+     (`docs/cache/`, `docs/transport/`, `AGENTS.md`, `.github/instructions/`,
+     and affected provider docs); any genuinely unfinished conditional
+     extensions are moved into focused active or deferred plans; inbound links
+     are updated; `git diff --check` passes; and this completed plan file is
+     deleted from `docs/plans/`.
+  4. A fresh independent review over the cleanup commit and the final
+     plan-free combined diff (`git diff <base>..HEAD`) passes cleanly.
+
 ### Conditional extensions: provider enablement and elevated decisions
 
 For Chutes and Venice, complete separate transport migrations before cache enablement.
@@ -3512,8 +3689,8 @@ must identify migration blockers rather than suggesting incomplete cache support
 | --- | --- |
 | 0 | Establish `docs/cache/README.md` and `testing.md`, reproducible counting methodology, fixture links, and AGENTS.md discovery links. |
 | 1 | Document shared live collection/evaluation and candidate construction; cross-reference transport ownership, lifetime, publication, and invalidation. Defer portable interfaces to concrete adapters. |
-| 2 | Create/update `storage.md` for strict evidence schema, identities, dependency resolution, rejected approval fields, trusted imports, bounds, and secure transactions. |
 | Precondition | Document supported live compose syntax, complete component coverage, literal-default authentication and its override limitation, and required-versus-diagnostic retrieval. Update affected provider references and regression links. |
+| 2 | Create/update `storage.md` for strict evidence schema, identities, dependency resolution, rejected approval fields, trusted imports, bounds, and secure transactions. |
 | 3 | Document concrete preload/export interfaces, NEAR software sharing, independent consumer evaluations, envelope handling, and parity with the strict compose precondition's live component coverage and binding classifications. |
 | 3a | Publish supported NEAR software-only cache/serve/verify use, common path resolution, `--no-cache`, capture/replay inputs and isolation, mixed-provider behavior, partial failures, and exact software request savings. State remaining live dependency work and unavailable capabilities. |
 | 4 | Document Intel/AMD material applicability, header-delivered dependencies, freshness/revocation rules, sharing, and regression tests. |
@@ -3535,11 +3712,14 @@ authoritative home. Verify that the cache and transport descriptions agree on
 fresh admission after restart, lifetime, and invalidation. Keep measured run output in test artifacts;
 the maintained docs describe contracts, methodology, and supported behavior.
 
-At implementation completion, mark this plan as completed design context and link
-to the maintained cache and transport entry points. Those references must be
-sufficient for subsequent code changes without consulting the plan. Do not retain
-unimplemented designs as statements of current behavior or turn the plan into a
-running implementation/validation log.
+At implementation completion, follow [docs/workflows/planning.md](../workflows/planning.md):
+verify that all enduring contracts, request budgets, operator-decision rules,
+and limitations live in the maintained `docs/cache/`, `docs/transport/`,
+provider, and `AGENTS.md` references (sufficient for subsequent code changes
+without consulting this plan), update inbound links, delete this completed plan
+file from `docs/plans/`, and complete the final plan-free combined review. Do
+not retain unimplemented designs as statements of current behavior or turn the
+plan into a running implementation/validation log.
 
 ## 10. Related work and remaining policy scope
 
