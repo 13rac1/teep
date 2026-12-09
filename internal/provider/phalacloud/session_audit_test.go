@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"os"
 	"slices"
 	"strings"
 	"testing"
@@ -109,6 +110,9 @@ func TestDstack06ImagesFromRelease(t *testing.T) {
 		{"dstack-0.6.4", dstack06Cmdline("4910dee53b84eed040c8179c91390ec41dc71ac8ff755ebe3a860e209e2c5573", "605687808"),
 			"a31999a4ebc98c7c12313205f24efa813ac291fd2078b981af4b968f7bebb5680471bf737aa9fdcd1836dbca28bb1b0c",
 			"92dcd9f2330b49ebf5a4ba40269e6dbe3b2812a8bc51cf777115687ad9e4489f3679ad7d0bb286ed1134ca4d74b58d3f"},
+		{"dstack-0.6.7", dstack06Cmdline("0ab2ac413cf506ef42e65d2630c30cf10921c3399d962474e6e4eef3d2fcbe1a", "643293184"),
+			"370e3aa11bbf9c949b8c63a35883d680c6525f0c5a97cfad38453d2cfae3e2001b587519cd505d3428c14db8711d0584",
+			"04c790c34163f3501ebdeef556ba42cf1ce81b23db74603828a841b2251518f9316aa2deb018de627c85492064c46787"},
 	}
 	images := dstack06Images()
 	if len(images) != len(releases) {
@@ -119,6 +123,28 @@ func TestDstack06ImagesFromRelease(t *testing.T) {
 		if images[i].name != r.name || images[i].rtmr1 != rtmr1 || images[i].rtmr2 != rtmr2 {
 			t.Errorf("%s: pinned %+v, computed rtmr1 %s rtmr2 %s", r.name, images[i], rtmr1, rtmr2)
 		}
+	}
+}
+
+// The quote of a Phala model CVM on dstack-0.6.7, captured on 2026-12-09
+// from session da2e780c... of qwen/qwen-2.5-7b-instruct, has the dstack 0.6
+// MRTD and the RTMR1 and RTMR2 of the dstack-0.6.7 release image. The
+// quote is verified offline at the established_at of that session.
+func TestDstack067Quote(t *testing.T) {
+	quote, err := os.ReadFile("../aci/testdata/quote_phala_direct_0_6_7.hex")
+	if err != nil {
+		t.Fatal(err)
+	}
+	establishedAt := time.Date(2026, 12, 9, 17, 48, 0, 0, time.UTC)
+	tdx := attestation.VerifyTDXQuoteOffline(context.Background(), strings.TrimSpace(string(quote)), establishedAt)
+	if tdx.ParseErr != nil || tdx.SignatureErr != nil || tdx.CertChainErr != nil || tdx.DebugEnabled {
+		t.Fatalf("quote: parse %v, signature %v, cert chain %v, debug %v", tdx.ParseErr, tdx.SignatureErr, tdx.CertChainErr, tdx.DebugEnabled)
+	}
+	if err := checkSessionMeasurements(tdx, modelCVMMeasurementPolicy()); err != nil {
+		t.Fatal(err)
+	}
+	if imageChecked, err := checkDstack06Image(tdx); err != nil || !imageChecked {
+		t.Fatalf("imageChecked = %v, err = %v, want a checked image", imageChecked, err)
 	}
 }
 
@@ -151,6 +177,8 @@ func TestDstack06ImageRefuses(t *testing.T) {
 		"other rootfs hash": setRTMR(2, otherRootfs),
 		"RTMR2 of 0.6.4":    setRTMR(2, dstack06Images()[1].rtmr2),
 		"RTMR1 of 0.6.4":    setRTMR(1, dstack06Images()[1].rtmr1),
+		"RTMR2 of 0.6.7":    setRTMR(2, dstack06Images()[2].rtmr2),
+		"RTMR1 of 0.6.7":    setRTMR(1, dstack06Images()[2].rtmr1),
 		"RTMR2 of no image": setRTMR(2, strings.Repeat("00", 48)),
 	} {
 		_, err := checkModelCVMIntegrity(ev.raw, r)

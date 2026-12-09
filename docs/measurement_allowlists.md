@@ -367,7 +367,7 @@ dstack-mr measure
 | `df4d77c857de652b...` | dstack-nvidia-0.5.11 and 0.5.12 |
 | `7fe60787222bd394...` | dstack-0.5.12 (`Dstack-TEE/meta-dstack` `v0.5.12`, `is_dev: false`, `os_image_hash` `8db40cb23008d621...`) |
 | `e107136c99ae1745...` | dstack-nvidia-0.5.15 (`Dstack-TEE/meta-dstack` `v0.5.15`, `is_dev: false`, `os_image_hash` `3bb7d262416f47db...`) |
-| `83baf004a06c83f6...` | dstack-0.6.3 and 0.6.4 (`Dstack-TEE/dstack` `mkosi-os-v0.6.3` and `mkosi-os-v0.6.4`, `is_dev: false`, `os_image_hash` `38a6f97b60e47eb9...` and `feff3645893ad910...`); Phala Cloud session audit only |
+| `83baf004a06c83f6...` | dstack-0.6.3, 0.6.4 and 0.6.7 (`Dstack-TEE/dstack` `mkosi-os-v0.6.3`, `mkosi-os-v0.6.4` and `mkosi-os-v0.6.7`, `is_dev: false`, `os_image_hash` `38a6f97b60e47eb9...`, `feff3645893ad910...` and `e6cd2f2dad00b908...`); Phala Cloud session audit only |
 
 For dstack-0.5.12, MRTD (`7fe60787222bd394...`), RTMR0 (`d090162bff4b1d1d...`),
 RTMR1 (`4ae609807c765916...`), and RTMR2 (`764489f277a85401...`) were reproduced
@@ -398,8 +398,15 @@ parameters. The value was computed with a port of the MRTD code of
 `mkosi-os-v0.6.3` release (`sha256:1bcec55ac0ff7a40...`, `git_revision`
 `c5df598f`). For dstack-0.6.4 the value is the `tdx_mrtd` of
 `image-hashes.txt` of `mkosi-os-v0.6.4` (`sha256:c7d2768aac9cc556...`,
-`git_revision` `bb800914`); its firmware was not measured. The captured Phala
-model CVM sessions run these two images.
+`git_revision` `bb800914`); its firmware was not measured. For dstack-0.6.7
+the `ovmf.fd` of the published `dstack-0.6.7.tar.gz` asset
+(`sha256:f76487a9fada25d7...`, `metadata.json` `is_dev: false`,
+`ovmf_variant: pre202505`, `git_revision` `cff41d01`) has the same SHA-256
+as that of dstack-0.6.3, so it has the same MRTD. The release notes of
+`mkosi-os-v0.6.7` and the `tdvf.mrtd.single_pass` value of its
+`measurement.tdx.cbor` give the same value. The captured Phala model CVM
+sessions run these three images; for 0.6.7 the repository holds only the
+quote of the session.
 
 The MRTD does not exclude a dstack 0.6 dev image. The releases publish no
 dev image to measure, but at `c5df598f` the OVMF build
@@ -416,22 +423,35 @@ MRTD only with the RTMR1 and RTMR2 of one release image
 |-------|-------------------|-------------------|----------------------------------|
 | dstack-0.6.3 | `549dd5172adaa95c...` | `1fc033f6517d587d...` | `22a7b7dac173d974...` |
 | dstack-0.6.4 | `0d390cdff163d981...` | `df939336955fec7a...` | `4910dee53b84eed0...` |
+| dstack-0.6.7 | `21d36d7a20650574...` | `d234c5ee806a40c0...` | `0ab2ac413cf506ef...` |
 
 The values come from the published `os_image_hash` of each release. The
 `vm_config` of each captured session (0.6.3: session `1b1391ca...`, 0.6.4:
-session `2fe1110a...`) carries `tdx_measurement.checksum_file`, whose
-SHA-256 is the `os_image_hash` of `image-hashes.txt`, and
-`tdx_measurement.measurement`, whose SHA-256 is the
-`measurement.tdx.cbor` line of that checksum file. Its `image` map gives
-the kernel command line, `kernel_authenticode` and `initrd_sha384`. From
-these, `dstack-mr` (`dstack/dstack-mr/src/tdx.rs`, dstack `247c3add`)
-computes RTMR1 as the kernel authenticode and four fixed boot events, and
-RTMR2 as the UTF-16 command line with `" initrd=initrd"` and the initrd
-digest. The results are the RTMR1 and RTMR2 of both captured quotes.
-`image-hashes.txt` does not list the rootfs hash; it reaches RTMR2 through
-this chain. `TestDstack06ImagesFromRelease` repeats the computation from the
-command line, kernel and initrd values. The images do not depend on the
-CPU, memory or GPU parameters; RTMR0 does, and has no allowlist here.
+session `2fe1110a...`, 0.6.7: live session `da2e780c...` of 2026-12-09)
+carries `tdx_measurement.checksum_file`, whose SHA-256 is the
+`os_image_hash` of the release, and `tdx_measurement.measurement`, whose
+SHA-256 is the `measurement.tdx.cbor` line of that checksum file. Its
+`image` map gives the kernel command line, `kernel_authenticode` and
+`initrd_sha384`. From these, `dstack-mr` (`dstack/dstack-mr/src/tdx.rs`, dstack `247c3add`; the
+same at `cff41d01`) computes RTMR1 as the kernel authenticode and four
+fixed boot events, and RTMR2 as the UTF-16 command line with
+`" initrd=initrd"` and the initrd digest. The results are the RTMR1 and
+RTMR2 of the captured quotes. For 0.6.3 and 0.6.4, `image-hashes.txt` does
+not list the rootfs hash; it reaches RTMR2 through this chain.
+
+The `mkosi-os-v0.6.7` release publishes no `image-hashes.txt`. Its
+`dstack-0.6.7.tar.gz` asset holds the checksum file `sha256sum.txt`, whose
+SHA-256 is the `os_image_hash` in the release notes, and the
+`measurement.tdx.cbor` that it lists. dstack-0.6.7 sets
+`kernel_header_normalized`, so `kernel_authenticode` is the Authenticode
+SHA-384 of `bzImage` itself. The Authenticode SHA-384 of `bzImage` and the
+SHA-384 of `initramfs.cpio.gz` of the asset are equal to the values in
+`measurement.tdx.cbor`.
+
+`TestDstack06ImagesFromRelease` repeats the computation from the command
+line, kernel and initrd values, and `TestDstack067Quote` checks the quote
+of the 0.6.7 session. The images do not depend on the CPU, memory or GPU
+parameters; RTMR0 does, and has no allowlist here.
 
 This MRTD is not in the shared `dstackMRTDAllow` list. It is the MRTD of a
 non-GPU `dstack-*` image, and only the Phala Cloud session audit of the Phala

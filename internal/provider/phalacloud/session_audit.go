@@ -51,7 +51,7 @@ const (
 	auditCheckGPU          = "GPU evidence signatures and claims with the session nonce (no NRAS)"
 	auditCheckEventLog     = "event-log replay of RTMR0-3"
 	auditCheckCompose      = "compose binding (MRConfigID version 1 or 3)"
-	auditCheckImage        = "RTMR1 and RTMR2 of a dstack 0.6.3 or 0.6.4 release image"
+	auditCheckImage        = "RTMR1 and RTMR2 of a dstack 0.6.3, 0.6.4 or 0.6.7 release image"
 )
 
 // Audit returns the checks it made when every check passes for s, a full
@@ -138,11 +138,11 @@ func sessionMeasurementPolicy(s *aci.Session) attestation.MeasurementPolicy {
 	return modelCVMMeasurementPolicy()
 }
 
-// dstack06MRTD is the MRTD of the non-GPU dstack-0.6.3 and 0.6.4 images
-// (os_image_hash 38a6f9... and feff36...), which the Phala model CVMs run.
-// A dev image built from the same source has the same MRTD, so the audit
-// accepts it only with the RTMR1 and RTMR2 of a release image
-// (checkDstack06Image).
+// dstack06MRTD is the MRTD of the non-GPU dstack-0.6.3, 0.6.4 and 0.6.7
+// images (os_image_hash 38a6f9..., feff36... and e6cd2f...), which the
+// Phala model CVMs run. A dev image built from the same source has the
+// same MRTD, so the audit accepts it only with the RTMR1 and RTMR2 of a
+// release image (checkDstack06Image).
 const dstack06MRTD = "83baf004a06c83f6371d4d9e19c8bb1ead734ba7696e56d6b52271011394a6f24efecc27af3b5c1da41594dbfa706e97"
 
 // tdxModule2020MRSEAM is the MRSEAM of TDX module 2.0.20 (Granite Rapids /
@@ -181,6 +181,11 @@ func dstack06Images() []dstack06Image {
 			name:  "dstack-0.6.4",
 			rtmr1: "0d390cdff163d981adbe90bb1d3666463be9de93a83de9b09ad0fe233974fdddc475731ba40d0bdc523efe8887cf82b8",
 			rtmr2: "df939336955fec7a8d316b4ee4fe7b7e0810194c6911aa61c559882ad17984bfb4a7fc7c3112d25a4968f23bd6b907be",
+		},
+		{
+			name:  "dstack-0.6.7",
+			rtmr1: "21d36d7a206505748362d8d6621add7d1ffd286f9f0621a9186f78f4cf83d7534453349f8ba88e4855e43c083628c33a",
+			rtmr2: "d234c5ee806a40c0290470f72eba805ef56d002a03b671b663370d9567a4fde7e0e9b16860a12bf4c5bbafa75f5a85a6",
 		},
 	}
 }
