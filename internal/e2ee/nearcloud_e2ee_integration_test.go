@@ -2220,7 +2220,7 @@ func TestIntegration_NearCloud_Direct_Rerank_E2EE(t *testing.T) {
 			t.Logf("  decrypted: %s", truncate(pt, 300))
 		}
 		t.Log("CONCLUSION: E2EE WORKS for rerank when sent DIRECTLY to the model TEE")
-		t.Log("  The SAME protocol FAILS through the gateway because the gateway drops E2EE headers")
+		t.Log("  TestIntegration_NearCloud_Rerank_EncryptedInput sends the same request through the gateway")
 
 	case len(rerankResp.Results) > 0:
 		// Document is {"multi_modal":null,"text":"..."} — extract inner text.
@@ -2252,7 +2252,7 @@ func TestIntegration_NearCloud_Direct_Rerank_E2EE(t *testing.T) {
 			}
 			t.Logf("  relevance_score (decrypted): %s", score)
 			t.Log("CONCLUSION: E2EE WORKS for rerank when sent DIRECTLY to the model TEE")
-			t.Log("  The SAME protocol FAILS through the gateway because the gateway drops E2EE headers")
+			t.Log("  TestIntegration_NearCloud_Rerank_EncryptedInput sends the same request through the gateway")
 		} else {
 			t.Logf("FINDING: Rerank document text appears non-encrypted — text=%s score=%s",
 				truncate([]byte(doc.Text), 100), truncate([]byte(score), 50))
