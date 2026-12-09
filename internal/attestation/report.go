@@ -1160,6 +1160,7 @@ type ReportInput struct {
 	GatewayNonceHex string // echoed request_nonce from gateway response
 	GatewayNonce    Nonce  // nonce we sent to the gateway
 	GatewayCompose  *ComposeBindingResult
+	GatewaySource   *GatewaySourceResult // GatewaySources.Check; nil unless the gateway policy sets a compose template
 	GatewayEventLog []EventLogEntry
 	GatewayPolicy   MeasurementPolicy // separate measurement allowlists for gateway CVM (GW-M-04)
 
@@ -3575,10 +3576,11 @@ func evalGatewayReportDataBinding(in *ReportInput) []FactorResult {
 	}
 }
 func evalGatewayComposeBinding(in *ReportInput) []FactorResult {
-	pinned := in.GatewayPolicy.HasComposeHashPolicy()
+	gp := in.GatewayPolicy
+	pinned := gp.HasComposeHashPolicy() || gp.HasComposeTemplatePolicy()
 	switch {
 	case in.GatewaySEV != nil && pinned:
-		return factor(TierGateway, FactorGWComposeBinding, Fail, "gateway_compose_hash_allow is set; the SEV-SNP gateway has no app_compose")
+		return factor(TierGateway, FactorGWComposeBinding, Fail, "a gateway compose policy is set; the SEV-SNP gateway has no app_compose")
 	case in.GatewaySEV != nil:
 		return factor(TierGateway, FactorGWComposeBinding, NotApplicable,
 			"compose binding is a dstack TDX concept; the gateway is SEV-SNP")
@@ -3589,7 +3591,7 @@ func evalGatewayComposeBinding(in *ReportInput) []FactorResult {
 	}
 	switch {
 	case (in.GatewayCompose == nil || !in.GatewayCompose.Checked) && pinned:
-		return factor(TierGateway, FactorGWComposeBinding, Fail, missing+"; gateway_compose_hash_allow is set")
+		return factor(TierGateway, FactorGWComposeBinding, Fail, missing+"; a gateway compose policy is set")
 	case in.GatewayCompose == nil || !in.GatewayCompose.Checked:
 		return factor(TierGateway, FactorGWComposeBinding, Skip, missing)
 	case in.GatewayCompose.Err != nil:
@@ -3597,15 +3599,40 @@ func evalGatewayComposeBinding(in *ReportInput) []FactorResult {
 	case !pinned:
 		return factor(TierGateway, FactorGWComposeBinding, Pass, "gateway sha256(app_compose) matches MRConfigID")
 	}
-	sum := sha256.Sum256([]byte(in.Raw.GatewayAppCompose))
-	composeHash := hex.EncodeToString(sum[:])
-	if !containsAllowlist(in.GatewayPolicy.ComposeHashAllow, composeHash) {
-		return factor(TierGateway, FactorGWComposeBinding, Fail,
-			fmt.Sprintf("gateway compose hash %s not in gateway_compose_hash_allow", composeHash))
+	detail := "gateway sha256(app_compose) matches MRConfigID"
+	if gp.HasComposeHashPolicy() {
+		sum := sha256.Sum256([]byte(in.Raw.GatewayAppCompose))
+		composeHash := hex.EncodeToString(sum[:])
+		if !containsAllowlist(gp.Compose.HashAllow, composeHash) {
+			return factor(TierGateway, FactorGWComposeBinding, Fail,
+				fmt.Sprintf("gateway compose hash %s not in gateway_compose_hash_allow", composeHash))
+		}
+		detail += fmt.Sprintf("; compose hash %s in gateway_compose_hash_allow", composeHash)
 	}
-	return factor(TierGateway, FactorGWComposeBinding, Pass,
-		fmt.Sprintf("gateway sha256(app_compose) matches MRConfigID; compose hash %s in gateway_compose_hash_allow", composeHash))
+	if gp.HasComposeTemplatePolicy() {
+		d, err := gatewayComposeRuleDetail(in.GatewaySource)
+		if err != nil {
+			return factor(TierGateway, FactorGWComposeBinding, Fail, err.Error())
+		}
+		detail += "; " + d
+	}
+	return factor(TierGateway, FactorGWComposeBinding, Pass, detail)
 }
+
+// gatewayComposeRuleDetail renders the result of GatewaySources.Check, which
+// makes every check of the template rule.
+func gatewayComposeRuleDetail(r *GatewaySourceResult) (string, error) {
+	switch {
+	case r == nil:
+		return "", errors.New("gateway compose rule not checked")
+	case r.Err != nil:
+		return "", r.Err
+	}
+	t := r.Template
+	return fmt.Sprintf("template %s in gateway_compose_template_allow; launcher sha256:%s in gateway_launcher_digest_allow; gateway OS listed; commit %s on the default branch of github.com/%s and not older than gateway_min_commit",
+		t.Hash, t.LauncherDigest, t.Commit, t.Repo), nil
+}
+
 func evalGatewayCPUIDRegistry(in *ReportInput) []FactorResult {
 	if in.GatewaySEV != nil {
 		return factor(TierGateway, FactorGWCPUIDRegistry, NotApplicable,

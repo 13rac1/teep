@@ -3378,9 +3378,9 @@ func TestEvalGatewayComposeBinding_ComposeHashAllow(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			var policy MeasurementPolicy
 			if tt.allow != nil {
-				policy.ComposeHashAllow = map[string]struct{}{}
+				policy.Compose = &GatewayComposePolicy{HashAllow: map[string]struct{}{}}
 				for _, h := range tt.allow {
-					policy.ComposeHashAllow[h] = struct{}{}
+					policy.Compose.HashAllow[h] = struct{}{}
 				}
 			}
 			in := &ReportInput{
@@ -3395,6 +3395,11 @@ func TestEvalGatewayComposeBinding_ComposeHashAllow(t *testing.T) {
 				t.Errorf("got %v (%s), want %v with %q", got.Status, got.Detail, tt.want, tt.detail)
 			}
 		})
+	}
+	in := &ReportInput{Raw: &RawAttestation{}, GatewaySEV: &SEVVerifyResult{},
+		GatewayPolicy: MeasurementPolicy{Compose: &GatewayComposePolicy{TemplateAllow: map[string]struct{}{other: {}}}}}
+	if got := evalGatewayComposeBinding(in)[0]; got.Status != Fail || !strings.Contains(got.Detail, "the SEV-SNP gateway has no app_compose") {
+		t.Errorf("template policy on an SEV-SNP gateway: %v (%s), want Fail", got.Status, got.Detail)
 	}
 }
 

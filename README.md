@@ -240,7 +240,7 @@ serving inference exposes none, and the core tee_* factors state that. See
 | 47 | `gateway_tee_hardware_config` | Gateway RTMR[0] matches hardware config allowlist; for an SEV-SNP gateway, the guest policy forbids debug, the migration agent and single-socket mode, allows SMT, and the firmware build and version meet the minimums |
 | 48 | `gateway_tee_boot_config` | Gateway RTMR[1] and RTMR[2] match boot config allowlists; not applicable to an SEV-SNP gateway, whose launch measurement (`gateway_tee_measurement`) covers the boot |
 | 49 | `gateway_tee_reportdata_binding` | Gateway REPORTDATA binding verified |
-| 50 | `gateway_compose_binding` | Gateway sha256(app_compose) matches TDX MRConfigID, and is in `gateway_compose_hash_allow` when that list is set; not applicable to an SEV-SNP gateway, unless the list is set, which fails |
+| 50 | `gateway_compose_binding` | Gateway sha256(app_compose) matches TDX MRConfigID, and is in `gateway_compose_hash_allow` when that list is set; with `gateway_compose_template_allow`, `gateway_launcher_digest_allow` and `gateway_min_commit` set, the compose also passes the [template rule](docs/measurement_allowlists.md#gateway-policy); not applicable to an SEV-SNP gateway, unless a compose policy is set, which fails |
 | 51 | `gateway_cpu_id_registry` | Gateway CPU PPID verified in Proof of Cloud registry; not applicable to an SEV-SNP gateway |
 | 52 | `gateway_event_log_integrity` | Gateway event log replayed; all 4 RTMRs match quote; not applicable to an SEV-SNP gateway, which exposes no event log |
 | 53 | `gateway_tee_tcb_current` | Gateway TCB SVNs (bootloader, TEE, SNP, microcode) meet the minimum thresholds (SEV-SNP) |

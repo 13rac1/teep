@@ -149,6 +149,62 @@ the list per provider in `[providers.<name>.policy]`: each gateway provider
 runs a different compose, and a list in the global `[policy]` applies to
 every gateway provider.
 
+`gateway_compose_template_allow` and `gateway_launcher_digest_allow` accept a
+private-ai-gateway release by rule instead of by hash, so a redeploy that
+changes only what the rule allows passes with no table change. With
+`gateway_compose_template_allow` set, `gateway_compose_binding` fails unless
+each of these holds, checked in this order (an SEV-SNP gateway, which has no
+app_compose, fails):
+
+- the compose's template is in `gateway_compose_template_allow`. The template
+  hash is the sha256 of the raw app_compose with each of these values replaced
+  by `{name}`: the gateway source commit (`commit`), the
+  `private-ai-gateway.config-rev` label (`config_rev`), and the image digest
+  of the launcher (`launcher`). Each must occur exactly once. Everything
+  else, including the dstack-verifier and privatemode-proxy images, the
+  pre-launch script, `allowed_envs`, the set of services and the
+  dstack-ingress image, is fixed by the template.
+- the launcher digest is in `gateway_launcher_digest_allow` (32 bytes of hex).
+  The three keys `gateway_compose_template_allow`,
+  `gateway_launcher_digest_allow` and `gateway_min_commit` must be set
+  together.
+- the gateway quote parses, its certificate chain and signature verify, debug
+  is off, and its MRConfigID binds the app_compose.
+- the gateway MRTD, RTMR1 and RTMR2 are in `gateway_mrtd_allow`,
+  `gateway_rtmr1_allow` and `gateway_rtmr2_allow`, which must be set. The host
+  sets MRConfigID, so the compose runs as stated only on a known guest OS.
+  The default gateway policy has no RTMR1 or RTMR2 list; `teep verify
+  --update-config` records the observed values, which trusts them on first
+  use: a dev image recorded once passes the rule from then on. Set RTMR1 and
+  RTMR2 only to the values of a reproduced non-dev build of the guest OS
+  image, as `DstackGatewayMeasurementPolicy` does for MRTD. The rule checks these values
+  itself: `gateway_tee_measurement` and `gateway_tee_boot_config` stay in the
+  default `allow_fail`. RTMR0 depends on the VM's CPU count and memory, so it
+  is not checked.
+- the commit is on the default branch of the GitHub repository the compose
+  names and descends from `gateway_min_commit`, by GitHub's compare API
+  (`HEAD...<commit>` is `behind` or `identical`, and
+  `<gateway_min_commit>...<commit>` is `ahead` or `identical`).
+  `gateway_min_commit` is a full commit id, required with the rule. This
+  proves that the commit is published on the default branch. It does not
+  prove that anyone reviewed the commit, or that it is the newest: every
+  commit on the default branch after the minimum passes, including each
+  intermediate commit of a pull request merged with a merge commit.
+  teep sends these requests only when every check above passed.
+  A confirmed commit is kept for one hour; a refusal that GitHub answered is
+  kept for one minute; after a rate limit answer (HTTP 403 or 429), teep sends
+  no request until `Retry-After` or `x-ratelimit-reset`, at most one hour.
+  Offline, or with GitHub unreachable, an unconfirmed commit fails. The
+  request is unauthenticated, so the quota is 60 requests an hour for each
+  address.
+
+The gateway compose keys (`gateway_compose_hash_allow`,
+`gateway_compose_template_allow`, `gateway_launcher_digest_allow` and
+`gateway_min_commit`) merge as one: a layer that sets any of them replaces all
+of them from the layers below. When `gateway_compose_hash_allow` and
+`gateway_compose_template_allow` are both set, both apply: the compose hash
+must be in the list and the compose must pass the rule.
+
 ### Merge order
 
 Each allowlist field is resolved independently using:
