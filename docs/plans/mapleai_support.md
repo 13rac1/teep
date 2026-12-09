@@ -1,5 +1,52 @@
 # Plan: MapleAI Provider Support
 
+- **Status:** Pending pre-implementation design review (not started)
+- **Plan path:** `docs/plans/mapleai_support.md`
+- **Working branch:** TBD (record when implementation branch is created)
+- **Starting baseline SHA:** TBD (record `main` SHA when implementation begins; `main` at last workflow update: `daac6ae1`)
+- **Workflow references:** [AGENTS.md](../../AGENTS.md), [docs/workflows/planning.md](../workflows/planning.md), [docs/workflows/review.md](../workflows/review.md)
+- **Scope:** Add MapleAI as a teep provider using AWS Nitro COSE_Sign1 attestation, X25519 key exchange, and ChaCha20-Poly1305 E2EE across six implementation phases.
+- **Preserved security invariants:** Fail closed on every enforced validation failure; authenticate the X25519 key from the COSE_Sign1-signed Nitro attestation document; zero ephemeral key material on all paths; preserve TLS-1.3, WebPKI, and CT checks; use constant-time cryptographic comparisons and `internal/jsonstrict`; keep all shared caches and sessions safe for concurrent use (see [AGENTS.md](../../AGENTS.md) and Authentication Chain Analysis below).
+- **Owning documentation:** `docs/providers/mapleai/` (new provider support guide), `docs/attestation_gaps/` (backend-attestation and pre-compiled-binary gaps), `docs/measurement_allowlists.md`, `docs/api_support.md`, `README.md`, and `README_ADVANCED.md`.
+- **Cross-plan conflict check:** `docs/plans/supply_chain_caching.md`, `docs/plans/phalacloud-tinfoil-support.md`, and `docs/plans/tinfoil_endpoints.md` touch overlapping packages (`internal/attestation`, `internal/verify`, `internal/proxy`, `internal/config`). Before editing shared packages, reconcile against current `main` (including any `tdx_*` to `tee_*` factor renames or transport/session refactors already merged).
+
+## Agent handoff protocol
+
+An incoming agent must be able to resume this plan from Git and this file alone:
+
+1. **Reconcile checkout with this plan (read-only first):**
+   ```sh
+   git status
+   git branch --show-current
+   git log --oneline <starting-baseline-SHA>..HEAD
+   ```
+2. **Skip completed work:** Skip any row in `### Execution checkpoints` marked `Done` whose recorded commit SHA and validation/review evidence match the checkout. Reopen any row invalidated by later changes.
+3. **Validation commands:**
+   - Before every code commit: `make check` (`go mod tidy` check, `fmt`, `vet`, lint, unit tests with `-race`).
+   - Focused package tests while iterating: `go test -race ./internal/attestation/... ./internal/e2ee/... ./internal/provider/mapleai/... ./internal/proxy/... ./internal/verify/...`.
+   - Plan completion: `make integration` (with `MAPLEAI_API_KEY` and `TEEP_LIVE_TESTS=1` for live tests) and `make reports`.
+   - Documentation and cleanup verification: `git diff --check`.
+4. **In-place progress discipline:** Update rows in `### Execution checkpoints` in place (`Pending`, `In progress`, `Blocked`, `Done`). Prune resolved items from `#### Open findings and next action`. Never include checkpoint updates in `--fixup` commits; record final squashed phase SHAs after the final integration-boundary squash.
+
+### Execution checkpoints
+
+| Phase or item | Target | Commit or ref | Validation | Review | Status |
+| --- | --- | --- | --- | --- | --- |
+| Pre-implementation design review | Plan vs. current `main` (Nitro chain, E2EE, factors) | — | N/A (design) | Pending | Pending |
+| Phase 1 | Nitro attestation core (`internal/attestation/nitro.go`) | — | `make check` | Pending | Pending |
+| Phase 2 | Attestation report integration & `tee_*` factors | — | `make check` | Pending | Pending |
+| Phase 3 | MapleAI E2EE session & SSE relay (`internal/e2ee/`) | — | `make check` | Pending | Pending |
+| Phase 4 | MapleAI provider (`internal/provider/mapleai/`) | — | `make check` | Pending | Pending |
+| Phase 5 | Provider registration, config, proxy & verify integration | — | `make check` | Pending | Pending |
+| Phase 6 | Integration tests, replay fixtures & owning docs | — | `make check`, `make integration`, `make reports` | Pending | Pending |
+| Final Integration Boundary | Phases 1–6 + full fixup set (complexity/simplification, squash, post-squash review) | — | `make check`, `make integration`, `make reports` | Pending | Pending |
+| Whole-changeset review | Net combined diff (`git diff <base>..HEAD`) if not already covered by Final IB | — | `make check`, `make integration`, `make reports` | Pending | Pending |
+| Completed-plan cleanup & final plan-free review | Verify owning docs, delete plan, review `git diff <base>..HEAD` | — | `git diff --check` | Pending | Pending |
+
+#### Open findings and next action
+
+- Next action: Create the implementation branch from `main`, record the working branch and starting baseline SHA above, verify current factor naming and transport patterns on `main`, and run the independent pre-implementation design review before starting `Phase 1`.
+
 ## TL;DR
 
 Add MapleAI as a new teep provider. MapleAI runs LLM inference through an AWS Nitro
@@ -7,7 +54,7 @@ Enclave proxy at `https://enclave.trymaple.ai`, using COSE_Sign1 attestation doc
 with ECDSA P-384 signatures chaining to the AWS Nitro root certificate, X25519 key
 exchange, and ChaCha20-Poly1305 end-to-end encryption. This requires: a new Nitro
 attestation parsing/verification library, generalized `tee_*` attestation factors, an
-E2EE session implementation, provider wiring, and comprehensive test coverage.
+E2EE session implementation, provider registration and configuration, and comprehensive test coverage.
 
 ## Architecture Decision: Non-Pinned with Session Caching
 
@@ -1015,6 +1062,15 @@ The `MeasurementPolicy` struct needs a new field: `PCR0Allow []string` (hex-enco
 
 ## Implementation Phases
 
+Follow [docs/workflows/planning.md](../workflows/planning.md) and
+[docs/workflows/review.md](../workflows/review.md): complete an independent
+pre-implementation design review before `Phase 1`, produce one commit per phase
+(tracking series defects in unsquashed `--fixup=<introducing-SHA>` commits with
+per-commit reviews until the `Final Integration Boundary` after `Phase 6`),
+maintain reviewer diversity (at least one `AGENTS.md`-compliance review
+including the final combined review, alongside unconstrained reviews), and
+transfer all enduring contracts into owning docs before deleting this plan.
+
 ### Phase 1: Nitro Attestation Core (`internal/attestation/nitro.go`)
 
 **New dependency**: `fxamacker/cbor/v2` (add to go.mod)
@@ -1458,7 +1514,7 @@ needed if the enclave image has been updated. Consult:
 - `internal/provider/chutes/policy.go` for measurement policy
 - `internal/provider/neardirect/neardirect.go` for Preparer pattern
 
-### Phase 5: Wiring & Configuration
+### Phase 5: Registration & Configuration
 
 **Depends on**: Phases 1-4
 
@@ -1566,6 +1622,11 @@ This is analogous to the existing `if chutesE2EE != nil` check for Chutes.
 - `internal/integration/neardirect_test.go` for live test requirements
 - `internal/integration/helpers_test.go` for shared test helpers
 
+**Owning documentation updates (paired with Phase 6):**
+- `docs/providers/mapleai/mapleai_support.md` — Provider support guide (mirroring `docs/providers/tinfoil/tinfoil_support.md`)
+- `docs/attestation_gaps/` — Backend-attestation and pre-compiled-binary gaps
+- `docs/measurement_allowlists.md`, `docs/api_support.md`, `README.md`, `README_ADVANCED.md` — Factor policy, endpoint support, and setup examples
+
 ## Verification
 
 1. `make check` passes (fmt, vet, lint, unit tests with `-race`)
@@ -1578,6 +1639,8 @@ This is analogous to the existing `if chutesE2EE != nil` check for Chutes.
 7. Manual: `teep serve` with mapleai provider routes chat requests correctly
 8. Manual: concurrent load test — 10+ parallel requests verify no races
 9. `gocyclo` — all new functions ≤ complexity 32
+10. **Final Integration Boundary (after Phase 6):** Run a fresh integration-boundary review over `Phases 1–6` and all unsquashed `--fixup` commits for recurring causes, complexity, and simpler alternate designs; converge (under the 3-review-round limit), squash any `--fixup` commits into their introducing phase commits, verify tree parity (`git diff <pre-squash-HEAD> HEAD` is empty), rerun `make check`, `make integration`, and `make reports`, and run the post-squash review.
+11. **Completed-plan cleanup:** After user review rounds, confirm all enduring contracts and gap analyses live in `docs/providers/mapleai/`, `docs/attestation_gaps/`, `docs/measurement_allowlists.md`, `docs/api_support.md`, `README.md`, and `README_ADVANCED.md`; update inbound links; delete this plan file from `docs/plans/`; verify `git diff --check`; and run a fresh final plan-free combined diff review.
 
 ## Relevant Files
 
@@ -1588,8 +1651,11 @@ This is analogous to the existing `if chutesE2EE != nil` check for Chutes.
 - `internal/e2ee/relay_mapleai.go`, `relay_mapleai_test.go` — SSE relay
 - `internal/provider/mapleai/*.go` — Provider implementation
 - `internal/integration/mapleai_test.go` — Integration tests
+- `docs/providers/mapleai/mapleai_support.md` — Provider support guide
+- `docs/attestation_gaps/mapleai_backend_attestation.md` (or owning gap doc) — Backend attestation and pre-compiled-binary gaps
 
 **Modified:**
+- `docs/measurement_allowlists.md`, `docs/api_support.md`, `README.md`, `README_ADVANCED.md` — Factor policy, endpoint support, and setup documentation
 - `go.mod` — Add `fxamacker/cbor/v2`
 - `internal/attestation/attestation.go` — `FormatNitro`, `RawAttestation` fields
 - `internal/attestation/report.go` — `NitroVerifyResult`, evaluators, `MapleAIDefaultAllowFail`, `KnownFactors`
