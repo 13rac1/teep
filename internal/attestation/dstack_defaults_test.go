@@ -50,13 +50,19 @@ func TestDstackMRTDAllow(t *testing.T) {
 	}
 }
 
+// The gateway policy has the MRTDs of dstack-0.5.12 and dstack-0.5.15. The
+// shared dstack policy, which GPU model CVMs use, has neither.
 func TestDstackGatewayMeasurementPolicy(t *testing.T) {
-	const gatewayMRTD = "7fe60787222bd394cb516abca2435f22f035ab2cc9c0a4b4b3b148e46297f3d931a237b72f359052c6e657d8c1409173"
-	if _, ok := DstackGatewayMeasurementPolicy().MRTDAllow[gatewayMRTD]; !ok {
-		t.Error("gateway MRTD is absent from the gateway policy")
-	}
-	if _, ok := DstackBaseMeasurementPolicy().MRTDAllow[gatewayMRTD]; ok {
-		t.Error("gateway MRTD is in the shared dstack policy")
+	for _, gatewayMRTD := range []string{
+		"7fe60787222bd394cb516abca2435f22f035ab2cc9c0a4b4b3b148e46297f3d931a237b72f359052c6e657d8c1409173",
+		"20038376b145055508e1a8538a864857e8180f989ea8aac4954d432c494872aa48e6946b381fe6bb28d8b9e703ed65d3",
+	} {
+		if _, ok := DstackGatewayMeasurementPolicy().MRTDAllow[gatewayMRTD]; !ok {
+			t.Errorf("gateway MRTD %s is absent from the gateway policy", gatewayMRTD[:16])
+		}
+		if _, ok := DstackBaseMeasurementPolicy().MRTDAllow[gatewayMRTD]; ok {
+			t.Errorf("gateway MRTD %s is in the shared dstack policy", gatewayMRTD[:16])
+		}
 	}
 }
 
