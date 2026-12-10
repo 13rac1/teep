@@ -46,7 +46,8 @@ func RunWithFallbackRoot(t *testing.T, fn func(t *testing.T, authority *Authorit
 	}
 
 	name := "^" + regexp.QuoteMeta(t.Name()) + "$"
-	cmd := exec.CommandContext(t.Context(), os.Args[0], "-test.run="+name, "-test.v") //nolint:gosec // current signed test binary
+	args := append([]string{"-test.run=" + name, "-test.v"}, childCoverArgs(t)...)
+	cmd := exec.CommandContext(t.Context(), os.Args[0], args...) //nolint:gosec // current signed test binary
 	cmd.Env = childEnvironment()
 	output, err := cmd.CombinedOutput()
 	if err != nil {
@@ -158,6 +159,31 @@ func installFallbackRoot(t *testing.T, root *x509.Certificate) {
 	roots := x509.NewCertPool()
 	roots.AddCert(root)
 	x509.SetFallbackRoots(roots)
+}
+
+// childCoverDirEnv names a directory for the coverage profiles of the test
+// subprocesses. When it is set and the test binary measures coverage, each
+// subprocess writes its own profile there, and the coverage target of the
+// Makefile adds those profiles to the profile of the run. Without it, the
+// statements that only a subprocess runs are not counted.
+const childCoverDirEnv = "TEEP_TEST_CHILD_COVERDIR"
+
+// childCoverArgs returns the coverage flags of one test subprocess, or nil
+// when the run measures no coverage or names no directory for it.
+func childCoverArgs(t *testing.T) []string {
+	t.Helper()
+	dir := os.Getenv(childCoverDirEnv)
+	if dir == "" || testing.CoverMode() == "" {
+		return nil
+	}
+	f, err := os.CreateTemp(dir, "child-*.out")
+	if err != nil {
+		t.Fatalf("create the coverage profile of the test subprocess: %v", err)
+	}
+	if err := f.Close(); err != nil {
+		t.Fatalf("close the coverage profile of the test subprocess: %v", err)
+	}
+	return []string{"-test.coverprofile=" + f.Name()}
 }
 
 func childEnvironment() []string {

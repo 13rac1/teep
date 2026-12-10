@@ -5,3 +5,4 @@
 # make coverage / coverage-full output
 coverage.out
 coverage.html
+coverage-children/

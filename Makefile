@@ -1,4 +1,4 @@
-.PHONY: help build build-debug self-check test test-live test-fuzz integration integration-venice integration-neardirect integration-nearcloud integration-nanogpt integration-phalacloud integration-chutes integration-tinfoil integration-tinfoil-direct integration-neardirect-fixture integration-venice-fixture integration-nearcloud-fixture integration-chutes-fixture integration-tinfoil-fixture integration-tinfoil-direct-fixture vet teeplint lint check clean reports report-venice report-neardirect report-nearcloud report-nanogpt report-phalacloud report-chutes report-tinfoil report-tinfoil-direct e2e-venice
+.PHONY: coverage-merge-children help build build-debug self-check test test-live test-fuzz integration integration-venice integration-neardirect integration-nearcloud integration-nanogpt integration-phalacloud integration-chutes integration-tinfoil integration-tinfoil-direct integration-neardirect-fixture integration-venice-fixture integration-nearcloud-fixture integration-chutes-fixture integration-tinfoil-fixture integration-tinfoil-direct-fixture vet teeplint lint check clean reports report-venice report-neardirect report-nearcloud report-nanogpt report-phalacloud report-chutes report-tinfoil report-tinfoil-direct e2e-venice
 
 VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
 COMMIT  ?= $(shell git rev-parse HEAD 2>/dev/null || echo unknown)
@@ -19,23 +19,38 @@ self-check: build ## Build and run self-check
 test: ## Run unit tests with race detector (-short skips integration)
 	go test -short -race ./cmd/... ./internal/...
 
+# Tests that run in a subprocess (testtls.RunWithFallbackRoot) write their own
+# profiles to COVER_CHILDREN; the coverage targets add them to coverage.out.
+COVER_CHILDREN := $(CURDIR)/coverage-children
+
 coverage: ## Generate coverage report (short mode; outputs coverage.html)
-	go test -short -race -count=1 \
+	rm -rf $(COVER_CHILDREN) && mkdir -p $(COVER_CHILDREN)
+	TEEP_TEST_CHILD_COVERDIR=$(COVER_CHILDREN) go test -short -race -count=1 \
 	    -coverprofile=coverage.out -covermode=atomic \
 	    -coverpkg=./cmd/...,./internal/... \
 	    ./cmd/... ./internal/...
+	$(MAKE) --no-print-directory coverage-merge-children
 	go tool cover -func=coverage.out | tail -5
 	go tool cover -html=coverage.out -o coverage.html
 	@echo "Coverage HTML written to coverage.html"
 
 coverage-full: ## Full coverage without -short (live integration tests still need API keys)
-	go test -race -count=1 \
+	rm -rf $(COVER_CHILDREN) && mkdir -p $(COVER_CHILDREN)
+	TEEP_TEST_CHILD_COVERDIR=$(COVER_CHILDREN) go test -race -count=1 \
 	    -coverprofile=coverage.out -covermode=atomic \
 	    -coverpkg=./cmd/...,./internal/... \
 	    ./cmd/... ./internal/...
+	$(MAKE) --no-print-directory coverage-merge-children
 	go tool cover -func=coverage.out | tail -5
 	go tool cover -html=coverage.out -o coverage.html
 	@echo "Coverage HTML written to coverage.html"
+
+coverage-merge-children: # Add the subprocess profiles to coverage.out (each line after its mode line)
+	@for f in $(COVER_CHILDREN)/*.out; do \
+	    [ -e "$$f" ] || continue; \
+	    if [ ! -s "$$f" ]; then echo "empty subprocess coverage profile: $$f" >&2; exit 1; fi; \
+	    tail -n +2 "$$f" >> coverage.out || exit 1; \
+	 done; rm -rf $(COVER_CHILDREN)
 
 test-live: ## Run live network tests (dials external hosts, requires internet)
 	TEEP_LIVE_TESTS=1 go test -count=1 -race -v ./internal/tlsct/ -run TestLive
