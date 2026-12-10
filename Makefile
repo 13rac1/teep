@@ -1,4 +1,4 @@
-.PHONY: help build build-debug self-check test test-live test-fuzz integration integration-venice integration-neardirect integration-nearcloud integration-nanogpt integration-phalacloud integration-chutes integration-tinfoil integration-tinfoil-direct integration-neardirect-fixture integration-venice-fixture integration-nearcloud-fixture integration-chutes-fixture integration-tinfoil-fixture integration-tinfoil-direct-fixture vet teeplint lint check clean reports report-venice report-neardirect report-nearcloud report-nanogpt report-phalacloud report-chutes report-tinfoil report-tinfoil-direct e2e-venice
+.PHONY: coverage-merge-children help build build-debug self-check test test-live test-fuzz integration integration-venice integration-neardirect integration-nearcloud integration-nanogpt integration-phalacloud integration-chutes integration-tinfoil integration-tinfoil-direct integration-neardirect-fixture integration-venice-fixture integration-nearcloud-fixture integration-chutes-fixture integration-tinfoil-fixture integration-tinfoil-direct-fixture vet teeplint lint check clean reports report-venice report-neardirect report-nearcloud report-nanogpt report-phalacloud report-chutes report-tinfoil report-tinfoil-direct e2e-venice
 
 VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
 COMMIT  ?= $(shell git rev-parse HEAD 2>/dev/null || echo unknown)
@@ -46,7 +46,11 @@ coverage-full: ## Full coverage without -short (live integration tests still nee
 	@echo "Coverage HTML written to coverage.html"
 
 coverage-merge-children: # Add the subprocess profiles to coverage.out (each line after its mode line)
-	@for f in $(COVER_CHILDREN)/*.out; do if [ -s "$$f" ]; then tail -n +2 "$$f" >> coverage.out; fi; done; rm -rf $(COVER_CHILDREN)
+	@for f in $(COVER_CHILDREN)/*.out; do \
+	    [ -e "$$f" ] || continue; \
+	    if [ ! -s "$$f" ]; then echo "empty subprocess coverage profile: $$f" >&2; exit 1; fi; \
+	    tail -n +2 "$$f" >> coverage.out; \
+	 done; rm -rf $(COVER_CHILDREN)
 
 test-live: ## Run live network tests (dials external hosts, requires internet)
 	TEEP_LIVE_TESTS=1 go test -count=1 -race -v ./internal/tlsct/ -run TestLive

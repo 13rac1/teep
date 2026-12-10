@@ -161,18 +161,18 @@ func installFallbackRoot(t *testing.T, root *x509.Certificate) {
 	x509.SetFallbackRoots(roots)
 }
 
-// ChildCoverDirEnv names a directory for the coverage profiles of the test
+// childCoverDirEnv names a directory for the coverage profiles of the test
 // subprocesses. When it is set and the test binary measures coverage, each
 // subprocess writes its own profile there, and the coverage target of the
 // Makefile adds those profiles to the profile of the run. Without it, the
 // statements that only a subprocess runs are not counted.
-const ChildCoverDirEnv = "TEEP_TEST_CHILD_COVERDIR"
+const childCoverDirEnv = "TEEP_TEST_CHILD_COVERDIR"
 
 // childCoverArgs returns the coverage flags of one test subprocess, or nil
 // when the run measures no coverage or names no directory for it.
 func childCoverArgs(t *testing.T) []string {
 	t.Helper()
-	dir := os.Getenv(ChildCoverDirEnv)
+	dir := os.Getenv(childCoverDirEnv)
 	if dir == "" || testing.CoverMode() == "" {
 		return nil
 	}
