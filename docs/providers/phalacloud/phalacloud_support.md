@@ -116,9 +116,9 @@ one is not pinned:
 1. The TDX quote: structure, Intel certificate chain, signature, debug off,
    and online a TCB that is UpToDate.
 2. MRTD and MRSEAM: the Phala model CVM against the dstack base list, the
-   MRTD of dstack-0.6.3 and 0.6.4 and the MRSEAM of TDX module 2.0.20,
-   which no other provider accepts (`modelCVMMeasurementPolicy`), a Chutes
-   instance against the Chutes list.
+   MRTD of dstack-0.6.3, 0.6.4 and 0.6.7 and the MRSEAM of TDX module
+   2.0.20, which no other provider accepts (`modelCVMMeasurementPolicy`),
+   a Chutes instance against the Chutes list.
 3. REPORTDATA with the session's own nonce: for the Phala model CVM
    sha256(signing_address ‖ tls_cert_fingerprint) and the gateway's request
    nonce, with an ecdsa address that binds the signing key; for Chutes
@@ -131,8 +131,9 @@ one is not pinned:
    `nvidia_signature`.
 6. For every Phala model CVM, the event-log replay of RTMR0-3 and the
    compose binding. For one with the dstack 0.6 MRTD, first the RTMR1 and
-   RTMR2 of the dstack-0.6.3 or 0.6.4 release image (`checkDstack06Image`,
-   see [measurement allowlists](../../measurement_allowlists.md)). A dev
+   RTMR2 of the dstack-0.6.3, 0.6.4 or 0.6.7 release image
+   (`checkDstack06Image`, see
+   [measurement allowlists](../../measurement_allowlists.md)). A dev
    image has the same MRTD and a different `dstack.rootfs_hash` in the
    kernel command line that RTMR2 measures. An MRConfigID of version 1 is 0x01 and
    sha256(app_compose). A dstack 0.6 VMM writes version 3 when app_compose
@@ -480,10 +481,10 @@ stream failed.
   authorization ends.
 - teep checks RTMR1 and RTMR2 of a Phala model CVM only with the dstack 0.6
   MRTD, and has no policy for RTMR0, RTMR3, the compose content and the
-  container images. A dstack 0.6 release after 0.6.4 is refused until its
-  values are added. teep checks only MRTD, MRSEAM, RTMR1 and RTMR2 of a
-  Chutes instance. It sends no Sigstore, Proof of Cloud or NRAS request for a
-  session.
+  container images. A dstack 0.6 release other than 0.6.3, 0.6.4 and 0.6.7
+  is refused until its values are added. teep checks only MRTD, MRSEAM,
+  RTMR1 and RTMR2 of a Chutes instance. It sends no Sigstore, Proof of
+  Cloud or NRAS request for a session.
 - The bounded set narrows routing to the pinned upstreams (see the point of
   discussion).
 - E2EE v2 defines field paths only for message content. teep refuses a
@@ -545,7 +546,8 @@ stream failed.
   [pin tests](../../../internal/provider/aci/pin_test.go).
 - `TestSessionAuditPhalaModelCVM`, `TestSessionAuditPhalaModelCVMDstack063`,
   `TestSessionAuditPhalaModelCVMDstack064`, `TestDstack06ImagesFromRelease`,
-  `TestDstack06ImageRefuses`, `TestDstack06MRTDOnlyInModelCVMPolicy`,
+  `TestDstack067Quote`, `TestDstack06ImageRefuses`,
+  `TestDstack06MRTDOnlyInModelCVMPolicy`,
   `TestComposeBindingV3Sessions`, `TestComposeBindingV3Refuses`,
   `TestComposeBindingV3RefusalIsBounded`,
   `TestModelCVMComposeBindingRefusesVersion`, `TestSessionAuditChutes` and
