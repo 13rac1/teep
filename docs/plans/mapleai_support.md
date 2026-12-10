@@ -1067,8 +1067,8 @@ Follow [docs/workflows/planning.md](../workflows/planning.md) and
 pre-implementation design review before `Phase 1`, produce one commit per phase
 (tracking series defects in unsquashed `--fixup=<introducing-SHA>` commits with
 per-commit reviews until the `Final Integration Boundary` after `Phase 6`),
-maintain reviewer diversity (at least one `AGENTS.md`-compliance review
-including the final combined review, alongside unconstrained reviews), and
+ensure every review checks `AGENTS.md` compliance and inspects freely for any
+other defects or simplifications, and
 transfer all enduring contracts into owning docs before deleting this plan.
 
 ### Phase 1: Nitro Attestation Core (`internal/attestation/nitro.go`)

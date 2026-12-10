@@ -2865,8 +2865,9 @@ commit (used for defects introduced by commits in the current series and kept
 unsquashed until the next integration boundary), and each standalone fix commit
 (used for pre-existing bugs discovered during work, with regression tests). Use
 fresh, non-author subagents with full inherited read-only inspection
-capabilities, and maintain reviewer diversity (at least one `AGENTS.md`
-compliance review alongside unconstrained reviews).
+capabilities; every review verifies `AGENTS.md` compliance and inspects freely
+for any other defects or simplifications (with targeted focus areas added to
+briefs without restricting review scope).
 
 Run `make check` before each commit. Major runtime changes also require
 `make integration` and `make reports`; positive coverage uses production factor
@@ -3560,7 +3561,7 @@ usable, does not claim persistence, and cannot revive removed decisions or repla
      empty, rerun `make check`, `make integration`, and `make reports`, and
      complete the post-squash boundary review.
   2. Whole-changeset net-diff review over `git diff <base>..HEAD` passes with
-     zero material defects (with reviewer diversity satisfied across the plan).
+     zero material defects.
   3. After user review rounds, all enduring contracts live in their owning docs
      (`docs/cache/`, `docs/transport/`, `AGENTS.md`, `.github/instructions/`,
      and affected provider docs); any genuinely unfinished conditional

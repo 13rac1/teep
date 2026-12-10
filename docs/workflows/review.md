@@ -33,15 +33,13 @@ these rules.
   without modifying files or repository state. Never reuse the implementation
   agent or a prior review conversation, and never have a reviewer review
   changes they suggested.
-- **Reviewer instruction diversity:** When a change receives a single
-  independent review (such as a clean small single-commit fix), that review
-  checks compliance with `AGENTS.md` rules. When a change receives multiple
-  independent reviews (such as multi-phase plans or multi-round reviews),
-  ensure at least one review — including the final combined review — checks
-  compliance with `AGENTS.md` rules, while running other independent reviews
-  unconstrained (without a compliance checklist) to find a wider range of bugs,
-  concurrency races, and design issues. A small single-commit change does not
-  require two reviewers solely for diversity.
+- **Broad review scope and additive coordinator guidance:** Every independent
+  review verifies compliance with `AGENTS.md` rules and inspects freely for
+  any other bugs, concurrency races, security flaws, edge cases, or simpler
+  alternate designs — never limiting the review to a fixed checklist.
+  Coordinators are encouraged to add targeted review questions, risk areas, or
+  audit angles to the brief as additional focus areas, without restricting what
+  the reviewer may examine or report.
 - **Coordinator responsibilities and self-contained briefs:** The coordinating
   agent integrates findings, parallelizes independent analysis where useful,
   assigns clear file ownership for delegated edits, avoids fixed reviewer

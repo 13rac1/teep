@@ -26,7 +26,7 @@ An incoming agent must be able to resume this plan from Git and this file alone:
    - Focused tests while iterating: `go test -race ./internal/provider/tinfoil/... ./internal/proxy/... ./internal/e2ee/...`.
    - Plan completion: `make integration` and `make reports` (with `TINFOIL_API_KEY` and `TEEP_LIVE_TESTS=1` where live tests apply).
    - Documentation and cleanup verification: `git diff --check`.
-4. **In-place progress discipline:** Update rows in `### Execution checkpoints` in place (`Pending`, `In progress`, `Blocked`, `Done`). Prune resolved items from `#### Open findings and next action`. Follow [docs/workflows/planning.md](../workflows/planning.md) and [docs/workflows/review.md](../workflows/review.md) for per-commit reviews, unsquashed `--fixup` tracking until the final integration boundary, reviewer diversity, and completed-plan cleanup.
+4. **In-place progress discipline:** Update rows in `### Execution checkpoints` in place (`Pending`, `In progress`, `Blocked`, `Done`). Prune resolved items from `#### Open findings and next action`. Follow [docs/workflows/planning.md](../workflows/planning.md) and [docs/workflows/review.md](../workflows/review.md) for per-commit reviews, unsquashed `--fixup` tracking until the final integration boundary, broad review scope, and completed-plan cleanup.
 
 ### Execution checkpoints
 

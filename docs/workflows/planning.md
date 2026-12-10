@@ -171,9 +171,9 @@ boundary, and squashing procedure in [review.md](review.md):
    material findings. Apply the 3-review-round convergence and oscillation
    escalation limit in [review.md](review.md).
 
-Ensure reviewer diversity across the plan per [review.md](review.md): at least
-one independent review — including the final combined review — must check
-compliance with `AGENTS.md` rules, while other reviews run unconstrained.
+Every independent review verifies `AGENTS.md` compliance and inspects freely
+for any other defects or simplifications per [review.md](review.md); add
+targeted risk areas to reviewer briefs without restricting review scope.
 
 ## Whole-changeset review before plan removal
 
@@ -244,8 +244,8 @@ in-progress plans) match the checkout. Report:
 - Working branch, baseline SHA, and reviewed HEAD SHA (or uncommitted snapshot).
 - Plan status and whether completed-plan cleanup is finished.
 - Validation commands run, their results, and any omitted checks or limits.
-- Independent reviews performed (including which reviews checked `AGENTS.md`
-  compliance and which ran unconstrained) and any unavailable reviews.
+- Independent reviews performed (including any targeted focus areas provided)
+  and any unavailable reviews.
 - Outstanding findings, blockers, or next steps.
 
 Distinguish implementation completion, validation completion, independent review
