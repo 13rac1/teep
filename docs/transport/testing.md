@@ -6,8 +6,8 @@ the production encryption and decryption paths. When production clients retain
 system WebPKI roots, use `testtls.RunWithFallbackRoot` and
 `authority.NewTLSServer`; do not weaken production trust configuration for
 tests. `RunWithFallbackRoot` runs the test in a subprocess. The subprocess
-writes a coverage profile only when `TEEP_TEST_CHILD_COVERDIR` names a
-directory; `make coverage` and `make coverage-full` set it and add those
+writes a coverage profile only when the run measures coverage and
+`TEEP_TEST_CHILD_COVERDIR` names a directory; `make coverage` and `make coverage-full` set it and add those
 profiles to `coverage.out`.
 
 ## Required scenarios

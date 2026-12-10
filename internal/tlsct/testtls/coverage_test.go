@@ -48,19 +48,17 @@ func TestChildCoverArgsWithDirectory(t *testing.T) {
 // one file in the directory, and in a run with coverage a profile that
 // starts with its mode line. Without coverage the directory stays empty.
 func TestRunWithFallbackRootWritesChildProfile(t *testing.T) {
-	dir := os.Getenv(childCoverDirEnv)
-	if os.Getenv(childEnv) != "1" {
-		dir = t.TempDir()
-		t.Setenv(childCoverDirEnv, dir)
-	}
-	ran := false
-	RunWithFallbackRoot(t, func(*testing.T, *Authority) { ran = true })
 	if os.Getenv(childEnv) == "1" {
+		ran := false
+		RunWithFallbackRoot(t, func(*testing.T, *Authority) { ran = true })
 		if !ran {
 			t.Fatal("the subprocess did not run the test function")
 		}
 		return
 	}
+	dir := t.TempDir()
+	t.Setenv(childCoverDirEnv, dir)
+	RunWithFallbackRoot(t, func(*testing.T, *Authority) {})
 	entries, err := os.ReadDir(dir)
 	if err != nil {
 		t.Fatal(err)
@@ -81,4 +79,22 @@ func TestRunWithFallbackRootWritesChildProfile(t *testing.T) {
 	if !bytes.HasPrefix(profile, []byte("mode: ")) {
 		t.Fatalf("the subprocess profile starts with %q, want a mode line", profile[:min(len(profile), 20)])
 	}
+	// Only the subprocess runs newAuthority and installFallbackRoot, and the
+	// parent writes its own profile elsewhere, so a counted block
+	// of testtls.go shows that the profile holds the counts of the subprocess.
+	if !profileCountsFile(profile, "/internal/tlsct/testtls/testtls.go:") {
+		t.Fatal("the subprocess profile has no counted block of testtls.go")
+	}
+}
+
+// profileCountsFile reports whether a coverage profile has a block of the
+// named file with a count above zero.
+func profileCountsFile(profile []byte, file string) bool {
+	for line := range strings.SplitSeq(string(profile), "\n") {
+		fields := strings.Fields(line)
+		if len(fields) == 3 && strings.Contains(fields[0], file) && fields[2] != "0" {
+			return true
+		}
+	}
+	return false
 }

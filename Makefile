@@ -49,7 +49,7 @@ coverage-merge-children: # Add the subprocess profiles to coverage.out (each lin
 	@for f in $(COVER_CHILDREN)/*.out; do \
 	    [ -e "$$f" ] || continue; \
 	    if [ ! -s "$$f" ]; then echo "empty subprocess coverage profile: $$f" >&2; exit 1; fi; \
-	    tail -n +2 "$$f" >> coverage.out; \
+	    tail -n +2 "$$f" >> coverage.out || exit 1; \
 	 done; rm -rf $(COVER_CHILDREN)
 
 test-live: ## Run live network tests (dials external hosts, requires internet)
