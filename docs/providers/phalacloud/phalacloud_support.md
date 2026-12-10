@@ -233,6 +233,10 @@ apart. Then `aci.VerifyReceipt` checks:
    `required: true` cites a pinned session whose period, `established_at`
    to `expires_at`, holds `served_at`.
 
+`aci.VerifyReceipt` does not require a `request.forwarded` event and does
+not compare `chat_id` or the `model_id` of `upstream.verified` with the
+request or the pinned session.
+
 A non-stream response reaches the client only after its receipt verifies.
 A stream is relayed to the client before its receipt is checked: teep
 checks the receipt after the stream ends. The property is: every response
