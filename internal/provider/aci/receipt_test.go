@@ -15,7 +15,7 @@ import (
 	"github.com/13rac1/teep/internal/capture"
 )
 
-// The live capture of 2026-11-19 whose pinned E2EE test exchange the
+// The live capture of 2026-12-10 whose pinned E2EE test exchange the
 // receipt of testdata/receipt.json covers.
 const receiptCapture = "../../integration/testdata/current/phalacloud_aci"
 
@@ -101,7 +101,7 @@ func contentOf(t *testing.T, wire map[string]json.RawMessage) json.RawMessage {
 }
 
 // citedSession is the session that the live receipt cites.
-const citedSession = "2fe1110a3a65d1ead7e616b6d151dbfc1f7fa1253492531f9cbaee543d2055d7"
+const citedSession = "0c95acc681f05e81bbae70c7ba8665324fec983ca38135dbbcf26ee813f9a8a5"
 
 func cited(c *ReceiptCheck) *attestation.ACIPinnedSession {
 	for i := range c.Sessions {

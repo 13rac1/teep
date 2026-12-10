@@ -52,12 +52,20 @@ func DstackBaseMeasurementPolicy() MeasurementPolicy {
 	}
 }
 
-// DstackGatewayMeasurementPolicy adds the MRTD reproduced from the non-dev
-// dstack-0.5.12 release used by the NearCloud and private-ai-gateway CVMs.
+// dstackGatewayMRTDAllow contains the MRTDs reproduced from non-dev, non-GPU
+// dstack releases that gateway CVMs run.
+var dstackGatewayMRTDAllow = map[string]struct{}{
+	// dstack-0.5.12 (os_image_hash 8db40cb2...): NearCloud and private-ai-gateway
+	"7fe60787222bd394cb516abca2435f22f035ab2cc9c0a4b4b3b148e46297f3d931a237b72f359052c6e657d8c1409173": {},
+	// dstack-0.5.15 (os_image_hash 4597735f...): private-ai-gateway
+	"20038376b145055508e1a8538a864857e8180f989ea8aac4954d432c494872aa48e6946b381fe6bb28d8b9e703ed65d3": {},
+}
+
+// DstackGatewayMeasurementPolicy adds the gateway MRTDs of
+// dstackGatewayMRTDAllow to the shared dstack policy.
 func DstackGatewayMeasurementPolicy() MeasurementPolicy {
 	p := DstackBaseMeasurementPolicy()
-	const gatewayMRTD = "7fe60787222bd394cb516abca2435f22f035ab2cc9c0a4b4b3b148e46297f3d931a237b72f359052c6e657d8c1409173"
-	p.MRTDAllow[gatewayMRTD] = struct{}{}
+	maps.Copy(p.MRTDAllow, dstackGatewayMRTDAllow)
 	return p
 }
 

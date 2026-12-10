@@ -128,10 +128,10 @@ gateway_rtmr1_allow = ["..."]
 gateway_rtmr2_allow = ["..."]
 ```
 
-The captured ACI/1 gateway evidence for Venice, Phala Cloud and NanoGPT
-matches the non-dev `dstack-0.5.12` release, so its Go defaults
-(`aci.GatewayMeasurementPolicy`) check MRTD/MRSEAM against the shared dstack
-gateway allowlist and omit RTMR0–2. `gateway_tee_measurement`,
+The captured ACI/1 gateway evidence matches non-dev dstack releases:
+`dstack-0.5.12` for Venice and NanoGPT, and `dstack-0.5.15` for Phala Cloud.
+The Go defaults (`aci.GatewayMeasurementPolicy`) check MRTD/MRSEAM against
+the shared dstack gateway allowlist and omit RTMR0–2. `gateway_tee_measurement`,
 `gateway_tee_hardware_config`, and `gateway_tee_boot_config` are allowed to
 fail by default because the compiled allowlist changes only with a teep
 release. An operator who wants RTMR enforcement pins the approved values in
@@ -366,6 +366,7 @@ dstack-mr measure
 | `f06dfda6dce1cf90...` | dstack-nvidia-0.5.5 |
 | `df4d77c857de652b...` | dstack-nvidia-0.5.11 and 0.5.12 |
 | `7fe60787222bd394...` | dstack-0.5.12 (`Dstack-TEE/meta-dstack` `v0.5.12`, `is_dev: false`, `os_image_hash` `8db40cb23008d621...`) |
+| `20038376b1450555...` | dstack-0.5.15 (`Dstack-TEE/meta-dstack` `v0.5.15`, `is_dev: false`, `os_image_hash` `4597735f1a38ad8e...`) |
 | `e107136c99ae1745...` | dstack-nvidia-0.5.15 (`Dstack-TEE/meta-dstack` `v0.5.15`, `is_dev: false`, `os_image_hash` `3bb7d262416f47db...`) |
 | `83baf004a06c83f6...` | dstack-0.6.3, 0.6.4 and 0.6.7 (`Dstack-TEE/dstack` `mkosi-os-v0.6.3`, `mkosi-os-v0.6.4` and `mkosi-os-v0.6.7`, `is_dev: false`, `os_image_hash` `38a6f97b60e47eb9...`, `feff3645893ad910...` and `e6cd2f2dad00b908...`); Phala Cloud session audit only |
 
@@ -379,6 +380,18 @@ deployment parameters (`--cpu 4 --memory 8589934592 --qemu-version 8.2.2
 --hotplug-off true`). NearCloud and ACI/1 gateway policies include the
 reproduced MRTD. The NearCloud gateway policy also includes the reproduced
 RTMR0, RTMR1, and RTMR2.
+
+For dstack-0.5.15, MRTD (`20038376b1450555...`), RTMR1 (`786417fa26b5d90d...`)
+and RTMR2 (`255b32bf5ea23ac7...`) were reproduced with `dstack-mr measure` from
+`Dstack-TEE/dstack` `v0.5.15` on the published `dstack-0.5.15.tar.gz` asset
+(`sha256:6f74f48f6d7aaf6f...`, `metadata.json` `is_dev: false`,
+`ovmf_variant: pre202505`) using the private-ai-gateway deployment parameters
+(`--cpu 16 --memory 34359738368 --qemu-version 8.2.2 --pci-hole64-size 0
+--num-gpus 0 --num-nvswitches 0 --hotplug-off false`). The three values match
+the quote of the Phala Cloud gateway at `tee.redpill.ai` on 2026-12-10 and the
+`measurements.json` of the `gateway-stable-2026-12-07` release of
+`Dstack-TEE/private-ai-gateway`. The NearCloud and ACI/1 gateway policies
+include the MRTD.
 
 For dstack-0.6.3, the MRTD `83baf004a06c83f6...` is reproduced from
 `ovmf.fd` (`sha256:ca9f1ac2ff25096f...`) of the published
@@ -449,8 +462,8 @@ SHA-384 of `initramfs.cpio.gz` of the asset are equal to the values in
 `measurement.tdx.cbor`.
 
 `TestDstack06ImagesFromRelease` repeats the computation from the command
-line, kernel and initrd values, and `TestDstack067Quote` checks the quote
-of the 0.6.7 session. The images do not depend on the CPU, memory or GPU
+line, kernel and initrd values, and `TestDstack06Quotes` checks the quote
+of each session. The images do not depend on the CPU, memory or GPU
 parameters; RTMR0 does, and has no allowlist here.
 
 This MRTD is not in the shared `dstackMRTDAllow` list. It is the MRTD of a

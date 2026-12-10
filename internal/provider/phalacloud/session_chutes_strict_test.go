@@ -33,8 +33,22 @@ func chutesParts(t *testing.T) (evidence []byte, instances [][]byte, nonce attes
 	return evidence, instances, nonce
 }
 
+// quoteMembers returns the quote member of an attested_body evidence,
+// tdx_quote or quote, and the other name.
+func quoteMembers(t *testing.T, ev map[string]any) (name, other string) {
+	t.Helper()
+	if _, ok := ev["tdx_quote"]; ok {
+		return "tdx_quote", "quote"
+	}
+	if _, ok := ev["quote"]; ok {
+		return "quote", "tdx_quote"
+	}
+	t.Fatal("attested_body evidence has no quote member")
+	return "", ""
+}
+
 // chutesBoundInstance is the instance that the Chutes session binds.
-const chutesBoundInstance = "5616c527-26bc-4bd4-9660-16ccae26994c"
+const chutesBoundInstance = "f827f025-a596-4807-b129-4e6c656f7c18"
 
 // The session path requires exactly the members of the Chutes evidence,
 // with the newer members typed: tee_type tdx, an attested_body whose quote
@@ -80,7 +94,11 @@ func TestParseChutesInstanceIsStrict(t *testing.T) {
 		{"other tee_type", func(d map[string]any) { bound(d)["tee_type"] = "sev-snp" }, "tee_type"},
 		{"no signature", func(d map[string]any) { delete(bound(d), "signature") }, "signature"},
 		{"attested_body of another quote", func(d map[string]any) {
-			attested(d, func(b map[string]any) { b["evidence"].(map[string]any)["tdx_quote"] = "AAAA" })
+			attested(d, func(b map[string]any) {
+				ev := b["evidence"].(map[string]any)
+				name, _ := quoteMembers(t, ev)
+				ev[name] = "AAAA"
+			})
 		}, "quote is not the quote of the entry"},
 		{"attested_body of another nonce", func(d map[string]any) {
 			attested(d, func(b map[string]any) { b["nonce"] = strings.Repeat("00", 32) })
@@ -88,7 +106,8 @@ func TestParseChutesInstanceIsStrict(t *testing.T) {
 		{"attested_body with both quote members", func(d map[string]any) {
 			attested(d, func(b map[string]any) {
 				ev := b["evidence"].(map[string]any)
-				ev["quote"] = ev["tdx_quote"]
+				name, other := quoteMembers(t, ev)
+				ev[other] = ev[name]
 			})
 		}, "exactly one of"},
 		{"attested_body with an undefined member", func(d map[string]any) {

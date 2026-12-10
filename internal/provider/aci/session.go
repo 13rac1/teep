@@ -41,7 +41,7 @@ const (
 
 // sessionClaimNames is the typed-claim vocabulary of ACI/1 §8.3.
 var sessionClaimNames = []string{
-	"tee_attested", "gpu_attested", "tcb_up_to_date", "os_known_good",
+	"tee_attested", "no_unattested_accelerators", "tcb_up_to_date", "os_known_good",
 	"serving_software_known_good", "model_weights_provenance",
 }
 
@@ -148,7 +148,7 @@ var allBindingMembers = []string{"type", "origin", "spki_sha256", "provider", "k
 // sessionClaimsJSON holds the six typed claims of §8.3 and extra.
 type sessionClaimsJSON struct {
 	TEEAttested              sessionClaimJSON           `json:"tee_attested"`
-	GPUAttested              sessionClaimJSON           `json:"gpu_attested"`
+	NoUnattestedAccelerators sessionClaimJSON           `json:"no_unattested_accelerators"`
 	TCBUpToDate              sessionClaimJSON           `json:"tcb_up_to_date"`
 	OSKnownGood              sessionClaimJSON           `json:"os_known_good"`
 	ServingSoftwareKnownGood sessionClaimJSON           `json:"serving_software_known_good"`
@@ -159,7 +159,7 @@ type sessionClaimsJSON struct {
 func (c *sessionClaimsJSON) byName() map[string]sessionClaimJSON {
 	return map[string]sessionClaimJSON{
 		"tee_attested":                c.TEEAttested,
-		"gpu_attested":                c.GPUAttested,
+		"no_unattested_accelerators":  c.NoUnattestedAccelerators,
 		"tcb_up_to_date":              c.TCBUpToDate,
 		"os_known_good":               c.OSKnownGood,
 		"serving_software_known_good": c.ServingSoftwareKnownGood,

@@ -535,7 +535,7 @@ stream failed.
 - `TestVerifyRun_PhalaCloudCanonical_Fixture` and
   `TestPhalaCloudCanonical_PinsDecideCustody` in
   [canonical report replay tests](../../../internal/integration/phalacloud_canonical_test.go)
-  replay a live capture of 2026-11-01 from `tee.redpill.ai` (4.8 MB): the
+  replay a live capture of 2026-12-10 from `tee.redpill.ai` (3.4 MB): the
   report, the sessions, and the pinned E2EE v2 test exchange with its
   `X-ACI-Keyset-Digest` and `X-Receipt-Id`.
 - `TestParseSessionFixtures`, `TestRebuildSession`,
@@ -544,9 +544,8 @@ stream failed.
   [session tests](../../../internal/provider/aci/session_test.go), and
   `TestPinSessions` and `TestPinSessionsRefuses` in
   [pin tests](../../../internal/provider/aci/pin_test.go).
-- `TestSessionAuditPhalaModelCVM`, `TestSessionAuditPhalaModelCVMDstack063`,
-  `TestSessionAuditPhalaModelCVMDstack064`, `TestDstack06ImagesFromRelease`,
-  `TestDstack067Quote`, `TestDstack06ImageRefuses`,
+- `TestSessionAuditPhalaModelCVM`, `TestDstack06ImagesFromRelease`,
+  `TestDstack06Quotes`, `TestDstack06ImageRefuses`,
   `TestDstack06MRTDOnlyInModelCVMPolicy`,
   `TestComposeBindingV3Sessions`, `TestComposeBindingV3Refuses`,
   `TestComposeBindingV3RefusalIsBounded`,
