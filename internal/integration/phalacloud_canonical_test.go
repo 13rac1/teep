@@ -15,7 +15,7 @@ import (
 )
 
 // TestVerifyRun_PhalaCloudCanonical_Fixture replays a live Phala Cloud
-// capture of 2026-11-19 of the canonical ACI/1 report (/v1/aci/attestation),
+// capture of 2026-12-10 of the canonical ACI/1 report (/v1/aci/attestation),
 // the attested sessions of the model, and the pinned E2EE test exchange
 // through verify.Run with the production policy. The gateway evidence, the
 // ACI/1 §3.2 statement binding of the client nonce, the key custody, the TLS
@@ -95,15 +95,16 @@ func TestVerifyRun_PhalaCloudCanonical_Fixture(t *testing.T) {
 // The capture's pinned sessions: one Phala model CVM session and the Chutes
 // sessions of the two Chutes bundles that the evidence limit allowed.
 var fixtureSessionIDs = []string{
-	"2fe1110a3a65d1ead7e616b6d151dbfc1f7fa1253492531f9cbaee543d2055d7",
-	"086ad731d8a859de4965ca53f1b42c27ef8d7096fd989e14975f2f6f1b6c8d49",
-	"0b9879c744ca37a40964498f569fefe3f03ca449c4d97fa83c72080ad7040681",
-	"c1384c8d7b821b5ed5e56b0d688f90f0dc06a7a09e727be534054998a03bdd22",
-	"cb8794ee3b8e08841968204de592df3813fe8b3d12f48737e1192070cc2d2663",
-	"f4365c6fa1f03f4b1e7451f86322a7497245c8cb7c0630f0b86318d4a6c56438",
-	"fd56d483c1666606840210a6645d4505c919d212c0a42be028b2ac22de65b0c2",
-	"902014e173e2806715b4e11102ccd5d3fcaec31035d0b6a8198b3d068afe42cc",
-	"c1288e4dbc46d4739b5934d9ee281754747485367b884b85a0951f800cfa672c",
+	"0c95acc681f05e81bbae70c7ba8665324fec983ca38135dbbcf26ee813f9a8a5",
+	"0c9987d33a95d5c4d5787984518c65e20dcc48605417b6227cc5f48c35ac3ff6",
+	"30d3c52a558407bbc59947ffbb2ac593b33c2e573681bdd792cb5a026c4952c1",
+	"39fd14e84b7f9efd97a72c89e81fe767db9f3b413b9d70678dcdd8c1af392da2",
+	"a8492604f9b72ece3803f9b933d7d891e48d193f6d804270fa9cc53df73016f7",
+	"c6e5f4eb27848d5ce160bd8f953b5e3064f2910f5e6e5dc808d4b662b30628c1",
+	"f057266cbee83f257e461f62228d3faf79374c537af947f02a5696de8b06b55c",
+	"61898025cb724632c387e1d5bcef4ddfbabee0e86f4f51c208bef608837d8ac4",
+	"a03c5ebf87c9ec30e9ec8532712076c901a57c7004694fc38645dcb1e7b4fbdf",
+	"fb00dcda03a936e8a4e3150e606b629244b9e5108e72e9391e277f05bdfb5a1c",
 }
 
 // assertPinnedSessions requires the audit to pin exactly the sessions of the

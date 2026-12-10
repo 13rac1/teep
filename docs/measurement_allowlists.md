@@ -462,8 +462,8 @@ SHA-384 of `initramfs.cpio.gz` of the asset are equal to the values in
 `measurement.tdx.cbor`.
 
 `TestDstack06ImagesFromRelease` repeats the computation from the command
-line, kernel and initrd values, and `TestDstack067Quote` checks the quote
-of the 0.6.7 session. The images do not depend on the CPU, memory or GPU
+line, kernel and initrd values, and `TestDstack06Quotes` checks the quote
+of each session. The images do not depend on the CPU, memory or GPU
 parameters; RTMR0 does, and has no allowlist here.
 
 This MRTD is not in the shared `dstackMRTDAllow` list. It is the MRTD of a
