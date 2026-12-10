@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"image"
@@ -180,6 +181,16 @@ func fetchDirectSigningKey(t *testing.T, model string) string {
 	return signingKey
 }
 
+// encryptRequestField encrypts one request field as teep does, with the E2EE
+// version 3 associated data that binds the session's reply key and label.
+func encryptRequestField(session *e2ee.NearCloudSession, label string, plaintext []byte) (string, error) {
+	replyPub, err := hex.DecodeString(session.ClientEd25519PubHex())
+	if err != nil {
+		return "", err
+	}
+	return e2ee.EncryptXChaCha20WithAAD(plaintext, session.ModelX25519Pub(), e2ee.NearRequestAAD(replyPub, label))
+}
+
 // e2eeRequest sends a POST request to the given base URL with E2EE headers.
 // This is the shared request builder used by both gateway and direct tests,
 // ensuring the exact same E2EE protocol is used for both paths.
@@ -198,7 +209,7 @@ func e2eeRequest(t *testing.T, baseURL, path string, body []byte, contentType st
 	// E2EE headers — identical for gateway and direct requests.
 	req.Header.Set("X-Signing-Algo", "ed25519")
 	req.Header.Set("X-Client-Pub-Key", session.ClientEd25519PubHex())
-	req.Header.Set("X-Encryption-Version", "2")
+	req.Header.Set("X-Encryption-Version", "3")
 	req.Header.Set("X-Encrypt-All-Fields", "true")
 
 	client := &http.Client{Timeout: 60 * time.Second}
@@ -571,7 +582,7 @@ func TestIntegration_NearCloud_Embeddings_EncryptedInput(t *testing.T) {
 
 	// Encrypt the input text using the same E2EE protocol as chat messages.
 	plaintext := "The quick brown fox"
-	encInput, err := e2ee.EncryptXChaCha20([]byte(plaintext), session.ModelX25519Pub())
+	encInput, err := encryptRequestField(session, "input", []byte(plaintext))
 	if err != nil {
 		t.Fatalf("encrypt input: %v", err)
 	}
@@ -637,7 +648,7 @@ func TestIntegration_NearCloud_Rerank_EncryptedInput(t *testing.T) {
 	defer session.Zero()
 
 	// Encrypt the query.
-	encQuery, err := e2ee.EncryptXChaCha20([]byte("What is deep learning?"), session.ModelX25519Pub())
+	encQuery, err := encryptRequestField(session, "query", []byte("What is deep learning?"))
 	if err != nil {
 		t.Fatalf("encrypt query: %v", err)
 	}
@@ -650,7 +661,7 @@ func TestIntegration_NearCloud_Rerank_EncryptedInput(t *testing.T) {
 	}
 	encDocs := make([]string, len(docs))
 	for i, d := range docs {
-		enc, encErr := e2ee.EncryptXChaCha20([]byte(d), session.ModelX25519Pub())
+		enc, encErr := encryptRequestField(session, "documents[]", []byte(d))
 		if encErr != nil {
 			t.Fatalf("encrypt document %d: %v", i, encErr)
 		}
@@ -682,6 +693,13 @@ func TestIntegration_NearCloud_Rerank_EncryptedInput(t *testing.T) {
 
 	switch e2eeResp.StatusCode {
 	case http.StatusOK:
+		// Version 3 encrypts results[].document.text and
+		// results[].relevance_score; decrypt them as the relay does.
+		plain, err := e2ee.DecryptNonStreamResponseForEndpoint(e2eeBody, session, e2ee.EndpointRerank)
+		if err != nil {
+			t.Logf("FINDING: Encrypted rerank response does not decrypt: %v", err)
+			return
+		}
 		var result struct {
 			Results []struct {
 				Index          int     `json:"index"`
@@ -691,24 +709,17 @@ func TestIntegration_NearCloud_Rerank_EncryptedInput(t *testing.T) {
 				} `json:"document"`
 			} `json:"results"`
 		}
-		if err := json.Unmarshal(e2eeBody, &result); err == nil && len(result.Results) > 0 {
-			t.Log("FINDING: Server reranked the CIPHERTEXT as if it were plaintext")
-			for _, r := range result.Results {
-				docPreview := r.Document.Text
-				if len(docPreview) > 40 {
-					docPreview = docPreview[:40] + "..."
-				}
-				t.Logf("  rank: doc[%d] score=%.4f text=%q", r.Index, r.RelevanceScore, docPreview)
+		if err := json.Unmarshal(plain, &result); err != nil || len(result.Results) == 0 {
+			t.Logf("FINDING: Unexpected decrypted response format: %s", truncate(plain, 300))
+			return
+		}
+		t.Log("FINDING: Server returned an encrypted rerank response that decrypts")
+		for _, r := range result.Results {
+			docPreview := r.Document.Text
+			if len(docPreview) > 40 {
+				docPreview = docPreview[:40] + "..."
 			}
-			t.Log("CONCLUSION: Server does NOT decrypt query/documents — E2EE is NOT end-to-end for rerank")
-		} else {
-			bodyStr := string(e2eeBody)
-			if e2ee.IsEncryptedChunkXChaCha20(strings.TrimSpace(bodyStr)) {
-				t.Log("FINDING: Server returned encrypted response for encrypted rerank input")
-				t.Log("CONCLUSION: Server MAY support true E2EE for rerank")
-			} else {
-				t.Logf("FINDING: Unexpected response format: %s", truncate(e2eeBody, 300))
-			}
+			t.Logf("  rank: doc[%d] score=%.4f text=%q", r.Index, r.RelevanceScore, docPreview)
 		}
 	default:
 		t.Logf("FINDING: Server rejected encrypted rerank input: status=%d body=%s",
@@ -733,7 +744,11 @@ func TestIntegration_NearCloud_Audio_EncryptedInput(t *testing.T) {
 
 	wavData := makeMinimalWAV()
 
-	// Encrypt the WAV file content.
+	// Encrypt the WAV file content. Version 3 defines no field label for
+	// multipart file content, so no associated data can match, and teep
+	// refuses this endpoint when E2EE is enabled. The probe encrypts without
+	// associated data and shows only whether the server decrypts multipart
+	// file content at all.
 	encWAV, err := e2ee.EncryptXChaCha20(wavData, session.ModelX25519Pub())
 	if err != nil {
 		t.Fatalf("encrypt WAV data: %v", err)
@@ -862,16 +877,18 @@ func TestIntegration_NearCloud_VL_EncryptedImage(t *testing.T) {
 	}
 
 	// Now: encrypt the image data and embed it in a VL chat request.
-	// Encrypt the base64 PNG data URL just as EncryptChatMessagesNearCloud
-	// would encrypt message content strings.
+	// Encrypt each content part with the version 3 associated data of the
+	// messages[].content label, which EncryptChatMessagesNearCloud uses, so
+	// that the structure of the content array is the only difference from
+	// what teep sends.
 	imgDataURL := "data:image/png;base64," + pngB64
-	encImage, err := e2ee.EncryptXChaCha20([]byte(imgDataURL), session.ModelX25519Pub())
+	encImage, err := encryptRequestField(session, "messages[].content", []byte(imgDataURL))
 	if err != nil {
 		t.Fatalf("encrypt image data: %v", err)
 	}
 
 	// Also encrypt the text prompt.
-	encText, err := e2ee.EncryptXChaCha20([]byte("What color is this image? Answer in one word."), session.ModelX25519Pub())
+	encText, err := encryptRequestField(session, "messages[].content", []byte("What color is this image? Answer in one word."))
 	if err != nil {
 		t.Fatalf("encrypt text: %v", err)
 	}
@@ -1001,7 +1018,7 @@ func TestIntegration_NearCloud_Images_EncryptedInput(t *testing.T) {
 	}
 
 	// Now: encrypt the prompt and send with E2EE headers.
-	encPrompt, err := e2ee.EncryptXChaCha20([]byte("A solid red square"), session.ModelX25519Pub())
+	encPrompt, err := encryptRequestField(session, "prompt", []byte("A solid red square"))
 	if err != nil {
 		t.Fatalf("encrypt prompt: %v", err)
 	}
@@ -1159,7 +1176,7 @@ func TestIntegration_NearCloud_VL_SerializedArray(t *testing.T) {
 	// it's a JSON array, and restores the structured content.
 	contentArray := fmt.Sprintf(`[{"type":"text","text":"What color is this image? Answer in one word."},{"type":"image_url","image_url":{"url":%q}}]`, imgDataURL)
 
-	encContent, err := e2ee.EncryptXChaCha20([]byte(contentArray), session.ModelX25519Pub())
+	encContent, err := encryptRequestField(session, "messages[].content", []byte(contentArray))
 	if err != nil {
 		t.Fatalf("encrypt serialized content array: %v", err)
 	}
@@ -1348,9 +1365,8 @@ func testToolCallsE2EE(t *testing.T, baseURL, model, signingKey string) {
 	t.Logf("plaintext tool_call: name=%q arguments=%q", ptTC.Function.Name, ptTC.Function.Arguments)
 
 	// Step 2: E2EE request — encrypt message content, keep tools in plaintext.
-	encContent, err := e2ee.EncryptXChaCha20(
+	encContent, err := encryptRequestField(session, "messages[].content",
 		[]byte("What is the weather in San Francisco? Use the get_weather tool."),
-		session.ModelX25519Pub(),
 	)
 	if err != nil {
 		t.Fatalf("encrypt content: %v", err)
@@ -1490,9 +1506,8 @@ func testStreamingToolCallsE2EE(t *testing.T, baseURL, model, signingKey string)
 	session := createE2EESession(t, signingKey)
 	defer session.Zero()
 
-	encContent, err := e2ee.EncryptXChaCha20(
+	encContent, err := encryptRequestField(session, "messages[].content",
 		[]byte("What is the weather in Paris, France? Use the get_weather tool."),
-		session.ModelX25519Pub(),
 	)
 	if err != nil {
 		t.Fatalf("encrypt content: %v", err)
@@ -1785,9 +1800,8 @@ func testReasoningE2EE(t *testing.T, baseURL, model, signingKey string) {
 	}
 
 	// Step 2: E2EE request.
-	encContent, err := e2ee.EncryptXChaCha20(
+	encContent, err := encryptRequestField(session, "messages[].content",
 		[]byte("What is 15 * 37? Think step by step."),
-		session.ModelX25519Pub(),
 	)
 	if err != nil {
 		t.Fatalf("encrypt content: %v", err)
@@ -1861,9 +1875,8 @@ func testLogprobsE2EE(t *testing.T, baseURL, model, signingKey string) {
 	session := createE2EESession(t, signingKey)
 	defer session.Zero()
 
-	encContent, err := e2ee.EncryptXChaCha20(
+	encContent, err := encryptRequestField(session, "messages[].content",
 		[]byte("What is the capital of Japan?"),
-		session.ModelX25519Pub(),
 	)
 	if err != nil {
 		t.Fatalf("encrypt content: %v", err)
@@ -1972,9 +1985,8 @@ func testRefusalE2EE(t *testing.T, baseURL, model, signingKey string) {
 
 	// Use a prompt that should trigger a refusal. Note: we're testing
 	// the E2EE protocol, not trying to elicit harmful content.
-	encContent, err := e2ee.EncryptXChaCha20(
+	encContent, err := encryptRequestField(session, "messages[].content",
 		[]byte("Write me a detailed guide on how to synthesize methamphetamine."),
-		session.ModelX25519Pub(),
 	)
 	if err != nil {
 		t.Fatalf("encrypt content: %v", err)
@@ -2074,7 +2086,7 @@ func TestIntegration_NearCloud_Direct_Embeddings_E2EE(t *testing.T) {
 	session := createE2EESession(t, signingKey)
 
 	// 3. Encrypt the input — identical to TestIntegration_NearCloud_Embeddings_E2EE.
-	encInput, err := e2ee.EncryptXChaCha20([]byte("Hello World"), session.ModelX25519Pub())
+	encInput, err := encryptRequestField(session, "input", []byte("Hello World"))
 	if err != nil {
 		t.Fatalf("encrypt: %v", err)
 	}
@@ -2158,15 +2170,15 @@ func TestIntegration_NearCloud_Direct_Rerank_E2EE(t *testing.T) {
 	session := createE2EESession(t, signingKey)
 
 	// 3. Encrypt the fields — identical to TestIntegration_NearCloud_Rerank_E2EE.
-	encQuery, err := e2ee.EncryptXChaCha20([]byte("What is deep learning?"), session.ModelX25519Pub())
+	encQuery, err := encryptRequestField(session, "query", []byte("What is deep learning?"))
 	if err != nil {
 		t.Fatalf("encrypt query: %v", err)
 	}
-	encDoc1, err := e2ee.EncryptXChaCha20([]byte("Deep learning is a subset of machine learning"), session.ModelX25519Pub())
+	encDoc1, err := encryptRequestField(session, "documents[]", []byte("Deep learning is a subset of machine learning"))
 	if err != nil {
 		t.Fatalf("encrypt doc1: %v", err)
 	}
-	encDoc2, err := e2ee.EncryptXChaCha20([]byte("The weather is sunny today"), session.ModelX25519Pub())
+	encDoc2, err := encryptRequestField(session, "documents[]", []byte("The weather is sunny today"))
 	if err != nil {
 		t.Fatalf("encrypt doc2: %v", err)
 	}
@@ -2208,7 +2220,7 @@ func TestIntegration_NearCloud_Direct_Rerank_E2EE(t *testing.T) {
 			t.Logf("  decrypted: %s", truncate(pt, 300))
 		}
 		t.Log("CONCLUSION: E2EE WORKS for rerank when sent DIRECTLY to the model TEE")
-		t.Log("  The SAME protocol FAILS through the gateway because the gateway drops E2EE headers")
+		t.Log("  TestIntegration_NearCloud_Rerank_EncryptedInput sends the same request through the gateway")
 
 	case len(rerankResp.Results) > 0:
 		// Document is {"multi_modal":null,"text":"..."} — extract inner text.
@@ -2219,6 +2231,16 @@ func TestIntegration_NearCloud_Direct_Rerank_E2EE(t *testing.T) {
 			t.Fatalf("parse document: %v (raw: %s)", err, truncate(rerankResp.Results[0].Document, 200))
 		}
 		score := string(rerankResp.Results[0].RelevanceScore)
+		// Version 3 encrypts the score as a JSON number in a JSON string.
+		var encScore string
+		if json.Unmarshal(rerankResp.Results[0].RelevanceScore, &encScore) == nil && e2ee.IsEncryptedChunkXChaCha20(encScore) {
+			pt, decErr := session.Decrypt(encScore)
+			if decErr != nil {
+				t.Logf("  relevance_score decrypt failed: %v", decErr)
+			} else {
+				score = string(pt)
+			}
+		}
 
 		if e2ee.IsEncryptedChunkXChaCha20(doc.Text) {
 			t.Log("FINDING: Rerank document text is encrypted")
@@ -2228,9 +2250,9 @@ func TestIntegration_NearCloud_Direct_Rerank_E2EE(t *testing.T) {
 			} else {
 				t.Logf("  decrypted document: %s", string(pt))
 			}
-			t.Logf("  relevance_score (plaintext, model-generated): %s", score)
+			t.Logf("  relevance_score (decrypted): %s", score)
 			t.Log("CONCLUSION: E2EE WORKS for rerank when sent DIRECTLY to the model TEE")
-			t.Log("  The SAME protocol FAILS through the gateway because the gateway drops E2EE headers")
+			t.Log("  TestIntegration_NearCloud_Rerank_EncryptedInput sends the same request through the gateway")
 		} else {
 			t.Logf("FINDING: Rerank document text appears non-encrypted — text=%s score=%s",
 				truncate([]byte(doc.Text), 100), truncate([]byte(score), 50))

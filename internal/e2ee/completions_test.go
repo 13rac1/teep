@@ -44,7 +44,7 @@ func TestEncryptCompletionsNearCloud(t *testing.T) {
 				t.Fatal(err)
 			}
 			for i, want := range tc.want {
-				pt, err := DecryptXChaCha20(got[i], x25519Priv)
+				pt, err := requestOpener(x25519Priv, session)(got[i], "prompt")
 				if err != nil || string(pt) != want {
 					t.Errorf("prompt[%d] = %q, %v; want %q", i, pt, err, want)
 				}
