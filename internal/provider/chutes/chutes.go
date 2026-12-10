@@ -105,6 +105,12 @@ type instanceEvidence struct {
 	// checkAttestedBody).
 	AttestedBody string `json:"attested_body,omitempty"`
 	Signature    string `json:"signature,omitempty"`
+	// Chutes added these members in 2026-12. teep does not use them:
+	// GPUEvidenceRaw is gpu_evidence as a JSON string, and Workload and
+	// NVSwitchEvidenceRaw have been null in every response seen.
+	GPUEvidenceRaw      *string `json:"gpu_evidence_raw,omitempty"`
+	Workload            *string `json:"workload,omitempty"`
+	NVSwitchEvidenceRaw *string `json:"nvswitch_evidence_raw,omitempty"`
 }
 
 // attestedBody is the decoded AttestedBody of an evidence entry. The quote
