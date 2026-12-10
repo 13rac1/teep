@@ -1197,7 +1197,10 @@ func decryptRerankDocument(item map[string]json.RawMessage, i int, requiresEncry
 	if err != nil || !c {
 		return false, err
 	}
-	docOut, _ := json.Marshal(doc) //nolint:errchkjson // re-marshaling previously-unmarshaled JSON
+	docOut, err := json.Marshal(doc)
+	if err != nil {
+		return false, fmt.Errorf("results[%d].document: %w", i, err)
+	}
 	item["document"] = docOut
 	return true, nil
 }
