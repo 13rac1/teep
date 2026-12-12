@@ -1,6 +1,6 @@
 # Plan: Venice Provider Upgrade, ACI/1 Hardening, and Authorization Store Migration
 
-- **Status:** Revised after Pre-Implementation Design Review Round 1 (ready for commit and Round 2 design review before Phase 1)
+- **Status:** Design review complete (ready to start Phase 1)
 - **Plan path:** `docs/plans/venice_upgrade.md`
 - **Working branch:** `venice_upgrade_plan`
 - **Starting baseline SHA:** `4569f3ebc091e9f62ea12622c9883a17d71bed7e` (branched from `subagent-workflows` / PR #288 on top of `main` `daac6ae1dcb2008a8d9bf0451602ae02c6c8e4a0`)
@@ -43,7 +43,7 @@ An incoming agent must be able to resume this plan from Git and this file alone:
 
 | Phase or item | Target | Commit or ref | Validation | Review | Status |
 | --- | --- | --- | --- | --- | --- |
-| Pre-implementation design review | Plan accuracy, scope, PR dependencies, and phase boundaries | — | `git diff --check` | Round 1 resolved; Round 2 pending on committed plan | In progress |
+| Pre-implementation design review | Plan accuracy, scope, PR dependencies, and phase boundaries | `07deb052` | `git diff --check` | Round 1 resolved; Round 2 clean (0 material findings) | Done |
 | Phase 1 | Venice live schema parity, `compose_manager_*` on Venice `near-ai` dstack, and measurement/fixture refresh | — | `make check`, Venice replay tests | Pending | Pending |
 | Phase 2 | ACI/1 gateway hardening and shared fixes (#275, #276, #277, #155 — isolated commits) | — | `make check` | Pending | Pending |
 | Phase 3 | ACI gateway compose rule fixes and `GatewaySources` integration tests (#281, #282, #284, #285, #286, #287) | — | `make check` | Pending | Pending |
@@ -57,7 +57,7 @@ An incoming agent must be able to resume this plan from Git and this file alone:
 
 #### Open findings and next action
 
-- Next action: Commit `docs/plans/venice_upgrade.md` on `venice_upgrade_plan` and run Round 2 of the independent pre-implementation design review on the committed SHA before starting Phase 1.
+- Next action: Begin Phase 1 (Venice live schema parity, `compose_manager_*` on quote-bound `compose-manager-launcher` composes, and measurement/fixture refresh).
 - External dependency (Phase 5): Venice meeting postponed to next week; confirm Venice's timeline for forwarding E2EE v2.1 headers, canonical `/v1/aci/attestation`, `attested_sessions`, and end-user receipts before implementing the Venice-specific relay path in Phase 5 (the generic `internal/e2ee/` v2.1 implementation can proceed independently).
 - Open PR dependencies: Wait for PR #263 before Phase 4 and PR #271 before Phase 5; coordinate with PR #261 in Phase 2.
 
@@ -115,7 +115,7 @@ An incoming agent must be able to resume this plan from Git and this file alone:
    - `VerifyComposeManager` ([internal/attestation/compose_manager.go](../../internal/attestation/compose_manager.go)) and `composeManagerPending` ([internal/attestation/report.go](../../internal/attestation/report.go)) check `raw.BackendFormat != FormatNear`, so `compose_manager_quote`, `compose_manager_tcb`, and `compose_manager_actions` report `NotApplicable` on Venice even though Venice's `near-ai` models now send `compose_manager_attestation`.
 3. **Transport, caching, and rate limiting:**
    - `attestAndCache` calls `loadReport` ([internal/proxy/report_verification.go](../../internal/proxy/report_verification.go)), which already coalesces concurrent cache misses via `s.reportFlight.DoChan` (closing the gap described in #162).
-   - However, Venice still uses the legacy 1-hour `AttestationCacheTTL` report cache instead of `authorizationStore`, because `handleAuthorizedEndpoint` ([internal/proxy/proxy.go](../../internal/proxy/proxy.go)), `authorizedAttempt` ([internal/proxy/authorized_inference.go](../../internal/proxy/authorized_inference.go)), `handleReport` ([internal/proxy/proxy.go](../../internal/proxy/proxy.go)), and `newAuthorization` ([internal/proxy/authorization.go](../../internal/proxy/authorization.go)) require `prov.UsesTLSBinding` and a hardware-bound `TransportIdentity` matching `api.venice.ai`.
+   - However, Venice still uses the legacy 1-hour `AttestationCacheTTL` report cache instead of `authorizationStore`, because `endpointHandler` / `handleReport` ([internal/proxy/proxy.go](../../internal/proxy/proxy.go)), `handleAuthorizedEndpoint` / `authorizedAttempt` ([internal/proxy/authorized_inference.go](../../internal/proxy/authorized_inference.go)), `handleExploreAttest` / `loopbackInfer` ([internal/proxy/explore.go](../../internal/proxy/explore.go)), and `newAuthorization` ([internal/proxy/authorization.go](../../internal/proxy/authorization.go)) require `prov.UsesTLSBinding` and a hardware-bound `TransportIdentity` matching `api.venice.ai`.
    - `s.negCache` records HTTP `429` attestation failures (observed live after 10 calls in ~35 s) without honoring `Retry-After`.
 4. **Shared ACI/1 and supply-chain gaps:**
    - Gateway image repos in `aci.GatewayImages()` are not enforced in `checkComponentRepoPolicy` when `in.ImageRepos` is empty on ACI/1 (`#275`).
@@ -142,7 +142,7 @@ An incoming agent must be able to resume this plan from Git and this file alone:
 - **Commit boundary:** One commit for Venice `dstack` + `aci/1` schema parsing, `compose_manager_*` support on Venice `near-ai` models, and updated measurement allowlists/fixtures.
 - **Changes:**
   1. In `internal/provider/venice/venice.go`:
-     - Reuse `nearparse.ComposeManagerAttestation` and `nearparse.OHTTP` from `internal/provider/nearparse/auxiliary.go` (compliant with `teeplint`'s ban on `json.RawMessage`, preserving action-count bounds and `.UnknownFields("venice")` propagation), and add `GPUEvidenceOmitted *bool` with `,omitempty`.
+     - Reuse `nearparse.ComposeManagerAttestation` and `nearparse.OHTTP` from `internal/provider/nearparse/auxiliary.go` (compliant with `teeplint`'s ban on `json.RawMessage`, preserving action-count bounds and `.UnknownFields("venice")` propagation), and add `OHTTPKeyConfig *string` (`json:"ohttp_key_config,omitempty"`, matching `internal/provider/nearparse/model.go`) and `GPUEvidenceOmitted *bool` (`json:"gpu_evidence_omitted,omitempty"`).
      - Add `,omitempty` to legacy duplicate optional fields (`Quote`, `VMConfig`, `DupSigningKey`, `RequestNonce`) so `jsonstrict` does not report them as missing when absent.
      - Propagate `ComposeManagerAttestation` into `attestation.RawAttestation`.
   2. In `internal/provider/aci/aci.go`:
@@ -198,8 +198,9 @@ An incoming agent must be able to resume this plan from Git and this file alone:
   2. **Commit 4b — Relayed `authorizationStore` + per-format dispatch + `429` handling (`internal/proxy/authorization.go`, `internal/proxy/authorized_route.go`, `internal/proxy/authorized_inference.go`, `internal/proxy/proxy.go`, `internal/provider/`):**
      - Decouple `authorizationStore` from `UsesTLSBinding` **only when `requireE2EE == true`** (an attested E2EE key is required for non-TLS-binding admission; if a TOML `venice` config sets `e2ee = false`, it stays on the bounded TTL report cache and is never admitted into `authorizationStore` without an expiration).
      - Update all callers that currently branch on `prov.UsesTLSBinding` or require `value.identity`:
-       - `internal/proxy/authorized_inference.go` (`authorizedAttempt`): route via `s.upstreamClient` (preserving `HTTP/2.0` pooled transport) when `value.identity` is absent rather than calling `s.pinnedClientForIdentity`.
-       - `internal/proxy/proxy.go` (`handleReport` and `handleEndpoint`): query `s.authorizations` for any provider using `authorizationStore` (not only `prov.UsesTLSBinding`).
+       - `internal/proxy/authorized_inference.go` (`authorizedAttempt` and `authorizationIdentityDiagnostics`): route via `s.upstreamClient` (preserving `HTTP/2.0` pooled transport) when `value.identity` is absent rather than calling `s.pinnedClientForIdentity`, and fall back to `value.key.Authority()` in diagnostics.
+       - `internal/proxy/proxy.go` (`handleReport` and `endpointHandler`): query `s.authorizations` for any provider using `authorizationStore` (not only `prov.UsesTLSBinding`).
+       - `internal/proxy/explore.go` (`handleExploreAttest` and `loopbackInfer`): use the same `authorizationStore` predicate so `teep explore` reads Venice reports from `s.authorizations` instead of an empty `s.cache`.
      - Support per-format key validation and encryptor dispatch for providers that serve multiple attestation formats (`dstack` + `aci/1` under `venice`), reconciling with [docs/plans/phalacloud-tinfoil-support.md](phalacloud-tinfoil-support.md).
      - Honor `Retry-After` (or short bounded backoff) on HTTP `429` attestation responses instead of blocking `negCache` for the full negative-cache TTL, and define Venice's explicit key-rejection / invalidation triggers in provider capability data.
 - **Acceptance checks:** `make check`; concurrent multi-model (`dstack` + `aci/1` simultaneously) `-race` tests covering cache miss coalescing, `not_after` expiry, `e2ee = false` non-admission into `authorizationStore`, `/v1/tee/report` lookup, generation-safe invalidation, `429` handling, and #278.
@@ -209,7 +210,7 @@ An incoming agent must be able to resume this plan from Git and this file alone:
 - **Open PR dependencies:** Wait for PR [#271](https://github.com/13rac1/teep/pull/271) and Venice meeting confirmation for Venice-side relay behavior.
 - **Commit boundary:** Two commits:
   1. **Commit 5a — Generic ACI E2EE v2.1 (`internal/e2ee/`, `internal/provider/aci/`):** Implement E2EE v2.1 (`x25519`/`secp256k1` suite binding client reply key and clear fields per `private-ai-gateway` `spec/e2ee-v2.md`) and negotiate v2.1 when advertised in `service_capabilities.supported_e2ee_versions` (benefiting Phala Cloud, NanoGPT, and Venice).
-  2. **Commit 5b — Canonical ACI/1 Venice support (`internal/provider/venice/`, `internal/provider/aci/`, `internal/verify/`, `internal/proxy/`):** When Venice relays canonical `/v1/aci/attestation`, `attested_sessions`, `provider.aci_session_ids`, and end-user receipts, switch Venice ACI/1 models from the compatibility route + custom `X-Venice-TEE-*` E2EE to canonical ACI/1 + E2EE v2.1 + receipt verification (while retaining Venice `dstack` E2EE for `near-ai` models). Share gateway-scoped authorization across Venice `-p` models when canonical gateway attestation is served.
+  2. **Commit 5b — Canonical ACI/1 Venice support (`internal/provider/venice/`, `internal/provider/aci/`, `internal/verify/`, `internal/proxy/`):** When Venice relays canonical `/v1/aci/attestation`, `attested_sessions`, `provider.aci_session_ids`, and end-user receipts, switch Venice ACI/1 models from the compatibility route + custom `X-Venice-TEE-*` E2EE to canonical ACI/1 + E2EE v2.1 + receipt verification (updating `internal/proxy/receipt.go` to use `s.upstreamClient` when `value.identity` is absent, while retaining Venice `dstack` E2EE for `near-ai` models). Share gateway-scoped authorization across Venice `-p` models when canonical gateway attestation is served.
 - **Acceptance checks:** `make check`; unit and replay integration tests for E2EE v2.1 (including tool calls and reasoning fields, verifying no regression of #240), canonical ACI/1 Venice captures, and response-key substitution negative tests.
 
 ### Phase 6: Owning documentation
