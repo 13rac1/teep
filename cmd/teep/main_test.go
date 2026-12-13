@@ -777,3 +777,43 @@ func TestForceRelease_ForceValue_ReturnsFalse(t *testing.T) {
 		t.Error("expected false from forceValue in release build")
 	}
 }
+
+func TestWarnUnprotectedServe(t *testing.T) {
+	cases := []struct {
+		name     string
+		cfg      config.Config
+		wantWarn bool
+	}{
+		{
+			name:     "neither configured warns",
+			cfg:      config.Config{},
+			wantWarn: true,
+		},
+		{
+			name:     "api_key configured suppresses warning",
+			cfg:      config.Config{APIKey: "secret"},
+			wantWarn: false,
+		},
+		{
+			name:     "allowed_hosts configured suppresses warning",
+			cfg:      config.Config{AllowedHosts: []string{"localhost:8337"}},
+			wantWarn: false,
+		},
+		{
+			name:     "both configured suppresses warning",
+			cfg:      config.Config{APIKey: "secret", AllowedHosts: []string{"localhost:8337"}},
+			wantWarn: false,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var buf strings.Builder
+			logger := slog.New(slog.NewTextHandler(&buf, &slog.HandlerOptions{Level: slog.LevelWarn}))
+			warnUnprotectedServe(logger, &tc.cfg)
+			gotWarn := strings.Contains(buf.String(), "no local access controls configured")
+			if gotWarn != tc.wantWarn {
+				t.Errorf("warn=%v (output=%q), want %v", gotWarn, buf.String(), tc.wantWarn)
+			}
+		})
+	}
+}

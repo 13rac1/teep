@@ -45,8 +45,15 @@ func UpdateConfig(path, providerName string, observed *ObservedMeasurements) err
 			return fmt.Errorf("read config: %w", err)
 		}
 		if len(data) > 0 {
-			if _, err := toml.Decode(string(data), &f); err != nil {
+			meta, err := toml.Decode(string(data), &f)
+			if err != nil {
 				return fmt.Errorf("parse config: %w", err)
+			}
+			if err := validateTOMLKeys(&meta); err != nil {
+				return err
+			}
+			if _, err := f.validateLocalAccess(&meta); err != nil {
+				return err
 			}
 			// Backup original.
 			if err := os.WriteFile(path+".bak", data, 0o600); err != nil {
@@ -77,9 +84,9 @@ func UpdateConfig(path, providerName string, observed *ObservedMeasurements) err
 // updateFile mirrors the TOML config structure for update editing.
 // The encoder omits nil slices. Preserve an explicit empty allow_fail at
 // each scope because it requires enforcement of every factor.
-// Note: toml.Decode into a struct drops unknown keys and all comments;
-// the .bak backup preserves the original file for manual recovery.
+// The .bak backup preserves comments that the TOML encoder omits.
 type updateFile struct {
+	tomlLocalAccess
 	Providers map[string]updateProvider `toml:"providers,omitempty"`
 	MaxConns  *int                      `toml:"max_conns,omitempty"`
 	AllowFail []string                  `toml:"allow_fail"`

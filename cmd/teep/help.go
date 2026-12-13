@@ -798,6 +798,8 @@ Help topics:
 Environment variables:
   TEEP_CONFIG        Path to TOML config file.
   TEEP_LISTEN_ADDR   Override listen address (default: 127.0.0.1:8337).
+  TEEP_API_KEY       Optional local API key required on inference endpoints (Authorization: Bearer <key>).
+  TEEP_ALLOWED_HOSTS Optional comma-separated Host header allowlist enforced on all routes.
   VENICE_API_KEY     Venice AI API key.
   NEARAI_API_KEY     NEAR AI API key (used by neardirect and nearcloud providers).
   NANOGPT_API_KEY    NanoGPT API key.
@@ -841,8 +843,15 @@ The proxy:
 
 Configuration is loaded from the TOML file at $TEEP_CONFIG. Each provider
 section specifies the base URL, API key, and whether E2EE is enabled.
+Optional top-level api_key / api_key_env (or TEEP_API_KEY) protects inference
+endpoints with Authorization: Bearer <key>. Optional top-level allowed_hosts
+(or TEEP_ALLOWED_HOSTS) enforces exact Host header matching on all routes.
+teep serve logs a warning at startup if neither option is configured.
 
 Example TOML:
+  api_key_env = "TEEP_API_KEY"
+  allowed_hosts = ["localhost:8337", "127.0.0.1:8337"]
+
   [providers.venice]
   base_url = "https://api.venice.ai"
   api_key_env = "VENICE_API_KEY"

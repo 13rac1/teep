@@ -350,6 +350,8 @@ func runServe(ctx context.Context, offline, force bool) error {
 		return err
 	}
 
+	warnUnprotectedServe(slog.Default(), cfg)
+
 	srv, err := proxy.New(cfg)
 	if err != nil {
 		return fmt.Errorf("proxy init: %w", err)
@@ -364,6 +366,14 @@ func runServe(ctx context.Context, offline, force bool) error {
 	}
 	slog.Info("server stopped")
 	return nil
+}
+
+// warnUnprotectedServe logs a warning when teep serve starts with neither a
+// local API key nor a Host allowlist configured.
+func warnUnprotectedServe(logger *slog.Logger, cfg *config.Config) {
+	if cfg.APIKey == "" && len(cfg.AllowedHosts) == 0 {
+		logger.Warn("no local access controls configured; set api_key (TEEP_API_KEY) or allowed_hosts (TEEP_ALLOWED_HOSTS) to protect the proxy")
+	}
 }
 
 // pruneInactiveProviders removes providers with empty resolved API keys from providers.

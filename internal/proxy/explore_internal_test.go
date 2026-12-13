@@ -135,7 +135,7 @@ func newExploreTestServer(t *testing.T, chatHandler http.HandlerFunc) *Server {
 		},
 	}
 	if chatHandler != nil {
-		s.mux.HandleFunc("POST /v1/chat/completions", chatHandler)
+		s.loopbackHandler = chatHandler
 	}
 	return s
 }

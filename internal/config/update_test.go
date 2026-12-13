@@ -2,6 +2,7 @@ package config
 
 import (
 	"bytes"
+	"crypto/subtle"
 	"os"
 	"path/filepath"
 	"strings"
@@ -303,6 +304,36 @@ base_url = "https://api.venice.ai"
 
 	if cfg := loadUpdatedConfig(t, path); !cfg.maxConnsDefined || cfg.MaxConns != 4321 {
 		t.Fatalf("updated max_conns = %d, want 4321", cfg.MaxConns)
+	}
+}
+
+func TestUpdateConfigPreservesLocalAccessFields(t *testing.T) {
+	unsetenv(t, "MY_LOCAL_KEY")
+	dir := t.TempDir()
+	path := filepath.Join(dir, "teep.toml")
+	existing := `api_key_env = "MY_LOCAL_KEY"
+allowed_hosts = ["localhost:8337", "teep.internal"]
+
+[providers.venice]
+base_url = "https://api.venice.ai"
+`
+	if err := os.WriteFile(path, []byte(existing), 0o600); err != nil {
+		t.Fatalf("write config: %v", err)
+	}
+
+	obs := ObservedMeasurements{MRSeam: strings.Repeat("ab", 48)}
+	if err := UpdateConfig(path, "venice", &obs); err != nil {
+		t.Fatalf("UpdateConfig: %v", err)
+	}
+
+	// The destination may refer to a variable that only the server sets.
+	t.Setenv("MY_LOCAL_KEY", "test-local")
+	f := loadUpdatedConfig(t, path)
+	if subtle.ConstantTimeCompare([]byte(f.APIKey), []byte("test-local")) != 1 {
+		t.Error("updated configuration did not resolve the local key")
+	}
+	if len(f.AllowedHosts) != 2 || f.AllowedHosts[0] != "localhost:8337" || f.AllowedHosts[1] != "teep.internal" {
+		t.Errorf("allowed_hosts lost/changed: got %v", f.AllowedHosts)
 	}
 }
 

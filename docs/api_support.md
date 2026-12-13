@@ -58,7 +58,7 @@ These are teep runtime/observability endpoints, not OpenAI-compatible inference 
 | `/metrics` | GET | Prometheus API | Prometheus text-format counters |
 | `/v1/tee/report` | GET | Teep status API | Cached attestation report (`provider` and `model` required; optional `authority` selects an exact cached TLS scope; see [report selection](transport/README.md#cached-report-selection)) |
 
-Operational endpoints are intended for local monitoring and process supervision. In the current server implementation, these endpoints are unauthenticated and access control relies on binding to loopback by default.
+Operational endpoints are intended for local monitoring and process supervision. Monitoring and metadata endpoints (`/`, `/health`, `/events`, `/metrics`, `/v1/`, `/v1/models`, `/v1/tee/report`, `/explore`, `/explore/attest`) do not require the optional local API key (`api_key` / `TEEP_API_KEY`), which protects only the `/v1/*` inference `POST` endpoints and `POST /explore/infer` via `Authorization: Bearer <key>`. When `allowed_hosts` / `TEEP_ALLOWED_HOSTS` is configured, `Host` header validation applies to all routes. If neither option is set, `teep serve` logs a warning at startup and access control relies on binding to loopback by default.
 
 Not all providers support all endpoints. If a provider has no path configured for an endpoint, the proxy returns HTTP 400 with an error indicating that the named provider does not support the requested endpoint (for example, `provider "venice" does not support embeddings`).
 

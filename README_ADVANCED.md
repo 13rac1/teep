@@ -314,6 +314,28 @@ persistence and operator decisions are specified in the
 
 Config file path is set via `TEEP_CONFIG`. File should have `0600` permissions — teep warns on startup if it is group- or world-readable.
 
+### Local Access Controls
+
+Use the exact lowercase names shown below for top-level TOML keys.
+Teep rejects other spellings and empty access settings at startup.
+Before updating an existing file, `--update-config` and `--config-out`
+check its access settings. They preserve environment variable references
+without resolving them in the output file.
+
+```toml
+# Optional local API key for inference endpoints (mutually exclusive with api_key).
+# Overridden by TEEP_API_KEY. Clients send: Authorization: Bearer <key>
+api_key_env = "TEEP_API_KEY"
+
+# Optional Host header allowlist enforced on all routes (overridden by TEEP_ALLOWED_HOSTS).
+# Matches host or host:port exactly (case-insensitive hostname, bracketed IPv6).
+allowed_hosts = ["localhost:8337", "127.0.0.1:8337", "teep.example.com"]
+```
+
+- `api_key` / `api_key_env` / `TEEP_API_KEY`: protects all `/v1/*` inference `POST` endpoints and `POST /explore/infer`. Requests without a single valid `Authorization: Bearer <key>` header receive HTTP `401 Unauthorized` with `WWW-Authenticate: Bearer`. Monitoring and metadata routes (`/`, `/health`, `/events`, `/metrics`, `/v1/`, `/v1/models`, `/v1/tee/report`, `/explore`, `/explore/attest`) remain accessible without the key. When `api_key` is set, the `/explore` web page's inference button receives `401` because the page does not embed the key. Note that `teep verify` also loads `$TEEP_CONFIG`, so an `api_key_env` reference must be set in the environment (or overridden by `TEEP_API_KEY`) when sharing a config file.
+- `allowed_hosts` / `TEEP_ALLOWED_HOSTS`: enforced on every route (including monitoring, metadata, and unmatched paths). Go’s HTTP server can reject a missing or malformed `Host` header with HTTP `400 Bad Request` before teep handles the request. If the request reaches teep, a missing, malformed, or unlisted host results in HTTP `403 Forbidden`. Include `:port` when clients send a port (such as `localhost:8337`), or omit the port for default HTTP/HTTPS ports (`teep.example.com`).
+- `teep serve` logs a `WARN` at startup if neither a local API key nor `allowed_hosts` is configured.
+
 ```toml
 [providers.venice]
 base_url = "https://api.venice.ai"

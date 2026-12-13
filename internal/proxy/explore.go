@@ -202,12 +202,14 @@ func (s *Server) loopbackInfer(ctx context.Context, model string, body []byte) e
 	rec := newInferenceRecorder()
 	var usedReport *attestation.VerificationReport
 	var usedE2EE bool
-	if prov, _, ok := s.resolveModel(model); ok && prov.UsesTLSBinding {
+	if s.loopbackHandler != nil {
+		s.loopbackHandler(rec, inner)
+	} else if prov, _, ok := s.resolveModel(model); ok && prov.UsesTLSBinding {
 		s.endpointHandler(&chatEndpoint, func(report *attestation.VerificationReport, encrypted bool) {
 			usedReport, usedE2EE = report, encrypted
 		})(rec, inner)
 	} else {
-		s.ServeHTTP(rec, inner)
+		s.endpointHandler(&chatEndpoint, nil)(rec, inner)
 	}
 
 	result := rec.Result()
