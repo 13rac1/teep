@@ -252,9 +252,16 @@ Version 3 leaves two limits, which version 4 of the NEAR protocol closes. Teep d
 | `data[].revised_prompt` | Yes | Images |
 | `data[].embedding` | Yes | Embeddings |
 | `results[].document.text` | Yes | Reranking; other object metadata remains plaintext |
-| `results[].relevance_score` | Yes | Reranking. E2EE version 3 encrypts the score as a JSON number, and the backend sorts the results by score; a plaintext, null or missing score fails |
+| `results[].relevance_score` | Yes | Reranking. E2EE version 3 encrypts the score as a JSON number, and the backend sorts the results by score; a plaintext, null, empty or missing score fails |
 | `data[].score` | No | Score response is currently plaintext from upstream (known upstream NearAI limitation) |
 | `choices[].text` | Yes | Completions (NearDirect), JSON and streaming. Each choice must carry `text`; besides it only `index`, `finish_reason`, `stop_reason` and `matched_stop`, and `logprobs`, `prompt_logprobs`, `token_ids` and `prompt_token_ids` only as `null`. A NEAR completions stream must end with `[DONE]` |
+
+NEAR serializes `data[].embedding`, `results[].relevance_score`, the logprobs
+`bytes` arrays and a top-level `score` to JSON before it encrypts them, so
+their ciphertext is never an empty string. teep refuses an empty string in
+one of these fields when the session requires it encrypted. NEAR sends an
+empty string field, such as an empty `results[].document.text`, as an
+unencrypted empty string, and teep accepts it.
 
 #### Tool calls under E2EE
 

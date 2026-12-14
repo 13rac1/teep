@@ -394,6 +394,9 @@ func decryptJSONValueField(obj map[string]json.RawMessage, key string, session D
 		return false, nil
 	}
 	requiresEncrypted := session.IsResponseFieldEncrypted(policyPath, endpoint)
+	if err := refuseEmptyEncryptedValue(raw, requiresEncrypted, fieldCtx); err != nil {
+		return false, err
+	}
 	plaintext, err := DecryptFieldOrSkip(raw, session, requiresEncrypted, fieldCtx)
 	if err != nil {
 		return false, err
@@ -403,6 +406,18 @@ func decryptJSONValueField(obj map[string]json.RawMessage, key string, session D
 	}
 	obj[key] = applyDecryptedJSON(plaintext)
 	return true, nil
+}
+
+// refuseEmptyEncryptedValue refuses an empty string in a field that NEAR
+// encrypts as a serialized JSON value (a number or an array). The provider
+// serializes the value before it encrypts it, so the ciphertext is never
+// empty; DecryptFieldOrSkip passes an empty string through as a string
+// field that was empty before encryption.
+func refuseEmptyEncryptedValue(raw json.RawMessage, requiresEncrypted bool, ctx string) error {
+	if v := bytes.TrimSpace(raw); requiresEncrypted && len(v) == 2 && v[0] == '"' && v[1] == '"' {
+		return fmt.Errorf("%w: %s: empty string in place of an encrypted value", ErrDecryptionFailed, ctx)
+	}
+	return nil
 }
 
 func decryptChatObject(fields map[string]json.RawMessage, session Decryptor, ctx string, endpoint EndpointType) (bool, error) {
@@ -1088,7 +1103,11 @@ func decryptResponseDataArrayField(dataRaw json.RawMessage, fieldName, parseCont
 			// NearAI skips null values during encryption. Treat null as absent.
 			return false, nil
 		}
-		plaintext, err := DecryptFieldOrSkip(raw, session, requiresEncrypted, fmt.Sprintf("data[%d].%s", i, fieldName))
+		fieldCtx := fmt.Sprintf("data[%d].%s", i, fieldName)
+		if err := refuseEmptyEncryptedValue(raw, requiresEncrypted, fieldCtx); err != nil {
+			return false, err
+		}
+		plaintext, err := DecryptFieldOrSkip(raw, session, requiresEncrypted, fieldCtx)
 		if err != nil {
 			return false, err
 		}
@@ -1144,9 +1163,9 @@ func decryptResponseRerankResults(resultsRaw json.RawMessage, session Decryptor,
 
 // decryptRerankScore decrypts results[i].relevance_score. NEAR E2EE version 3
 // encrypts the score as a JSON number. When the session requires the score
-// encrypted, a missing or null score fails, and so does a decrypted value
-// that is not a number: json.Unmarshal accepts null into a float64 without
-// an error, so null is refused before the number check.
+// encrypted, a missing, null or empty score fails, and so does a decrypted
+// value that is not a number: json.Unmarshal accepts null into a float64
+// without an error, so null is refused before the number check.
 func decryptRerankScore(item map[string]json.RawMessage, i int, session Decryptor, endpoint EndpointType) (bool, error) {
 	fieldCtx := fmt.Sprintf("results[%d].relevance_score", i)
 	raw, ok := item["relevance_score"]
