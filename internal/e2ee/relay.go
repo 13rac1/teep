@@ -1230,7 +1230,7 @@ func decryptRerankDocument(item map[string]json.RawMessage, i int, requiresEncry
 // Returns the rewritten data JSON, or nil if nothing was decrypted.
 // Score endpoint path: /v1/score.
 func decryptResponseScoreData(dataRaw json.RawMessage, session Decryptor, endpoint EndpointType) (json.RawMessage, error) {
-	return decryptResponseDataArrayField(dataRaw, EncFieldScore, "parse data as score array", EncFieldScore, session, endpoint)
+	return decryptResponseDataArrayField(dataRaw, EncFieldScore, "parse data as score array", EncFieldScoreData, session, endpoint)
 }
 
 const (

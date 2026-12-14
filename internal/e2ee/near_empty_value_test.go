@@ -120,3 +120,50 @@ func TestNearAcceptsEmptyStringInEncryptedStringField(t *testing.T) {
 		t.Fatalf("output %s; want an empty document.text and relevance_score 0.5", out)
 	}
 }
+
+// NEAR encrypts the top-level score of a /v1/score response and sends
+// data[].score as plaintext. The two fields have separate policy paths, so the
+// plaintext rule for data[].score does not apply to the top-level score.
+func TestNearScoreEndpointTopLevelScoreRequiresEncryption(t *testing.T) {
+	session, encrypt := newNearTestSession(t)
+	for _, tc := range []struct {
+		name  string
+		score any
+	}{
+		{"plaintext number", 0.5},
+		{"empty string", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			body := marshalBody(t, map[string]any{"score": tc.score})
+			out, err := DecryptNonStreamResponseForEndpoint(body, session, EndpointScore)
+			if want := "failed: score: "; !errors.Is(err, ErrDecryptionFailed) || !strings.Contains(err.Error(), want) {
+				t.Fatalf("error %v (output %s); want an ErrDecryptionFailed error containing %q", err, out, want)
+			}
+		})
+	}
+
+	out, err := DecryptNonStreamResponseForEndpoint(marshalBody(t, map[string]any{"score": encrypt("0.5")}), session, EndpointScore)
+	if err != nil {
+		t.Fatalf("encrypted top-level score: %v", err)
+	}
+	var top struct {
+		Score float64 `json:"score"`
+	}
+	if err := json.Unmarshal(out, &top); err != nil || top.Score != 0.5 {
+		t.Fatalf("output %s (%v); want score 0.5", out, err)
+	}
+
+	plainData := marshalBody(t, map[string]any{"data": []map[string]any{{"index": 0, "score": 0.5}}})
+	out, err = DecryptNonStreamResponseForEndpoint(plainData, session, EndpointScore)
+	if err != nil {
+		t.Fatalf("plaintext data[].score: %v", err)
+	}
+	var data struct {
+		Data []struct {
+			Score float64 `json:"score"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(out, &data); err != nil || len(data.Data) != 1 || data.Data[0].Score != 0.5 {
+		t.Fatalf("output %s (%v); want data[0].score 0.5", out, err)
+	}
+}

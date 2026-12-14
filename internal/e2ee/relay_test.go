@@ -2953,7 +2953,7 @@ type nearCloudLikeSession struct {
 }
 
 func (s *nearCloudLikeSession) IsResponseFieldEncrypted(fieldPath string, endpoint EndpointType) bool {
-	if endpoint == EndpointScore && fieldPath == "score" {
+	if endpoint == EndpointScore && fieldPath == EncFieldScoreData {
 		return false
 	}
 	return s.fullFieldVeniceSession.IsResponseFieldEncrypted(fieldPath, endpoint)
@@ -3091,8 +3091,14 @@ func TestDecryptNonStreamResponseForEndpoint_TopLevelScoreDecrypted(t *testing.T
 	}
 }
 
-func TestDecryptNonStreamResponseForEndpoint_TopLevelScorePlaintextAccepted(t *testing.T) {
-	session := testNearCloudLikeSession(t)
+// TestDecryptNonStreamResponseForEndpoint_TopLevelScorePlaintextRefused runs
+// on a real NEAR session, so it checks the production policy for the
+// top-level score on the score endpoint and on the chat endpoint.
+func TestDecryptNonStreamResponseForEndpoint_TopLevelScorePlaintextRefused(t *testing.T) {
+	session, err := NewNearCloudSession()
+	if err != nil {
+		t.Fatal(err)
+	}
 	defer session.Zero()
 
 	body := map[string]any{"score": 0.42}
@@ -3101,19 +3107,11 @@ func TestDecryptNonStreamResponseForEndpoint_TopLevelScorePlaintextAccepted(t *t
 		t.Fatalf("marshal body: %v", err)
 	}
 
-	out, err := DecryptNonStreamResponseForEndpoint(b, session, EndpointScore)
-	if err != nil {
-		t.Fatalf("expected plaintext top-level score accepted for /v1/score endpoint: %v", err)
-	}
-
-	var parsed struct {
-		Score float64 `json:"score"`
-	}
-	if err := json.Unmarshal(out, &parsed); err != nil {
-		t.Fatalf("unmarshal output: %v", err)
-	}
-	if parsed.Score != 0.42 {
-		t.Fatalf("score = %v, want 0.42", parsed.Score)
+	for _, endpoint := range []EndpointType{EndpointScore, EndpointChat} {
+		out, err := DecryptNonStreamResponseForEndpoint(b, session, endpoint)
+		if want := "score: expected encrypted"; !errors.Is(err, ErrDecryptionFailed) || !strings.Contains(err.Error(), want) {
+			t.Fatalf("%s: error %v (output %s); want an ErrDecryptionFailed error containing %q", endpoint, err, out, want)
+		}
 	}
 }
 
