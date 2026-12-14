@@ -10,13 +10,13 @@ import (
 	"testing"
 )
 
-// Session ids of the live captures of 2026-10-31 from tee.redpill.ai for
-// qwen/qwen3.8-27b. The Chutes session shares its evidence bundle with two
+// Session ids of the live capture of 2026-12-10 from tee.redpill.ai for
+// qwen/qwen3.8-27b. The Chutes session shares its evidence bundle with five
 // other sessions of the list.
 const (
-	phalaDirectSessionID = "f82e2a6b603a3d0b1abe395f979440f0da44a425b238cfcb5354f20906f43cc7"
-	chutesSessionID      = "18aa6d5d8b108534e293deb250cb7b2f99b5790b10a500d4d5066647bee1dcf4"
-	chutesBundleDigest   = "sha256:59ab9617c38fb81ee8d214b26e9f0fb77394e95c8e19665e393a238adedd4df7"
+	phalaDirectSessionID = "0c95acc681f05e81bbae70c7ba8665324fec983ca38135dbbcf26ee813f9a8a5"
+	chutesSessionID      = "0c9987d33a95d5c4d5787984518c65e20dcc48605417b6227cc5f48c35ac3ff6"
+	chutesBundleDigest   = "sha256:e246b88f91cbf42321fa4436718c1df29b5f75f6dd2dde938d880c7c5f5075f7"
 )
 
 func readTestdata(t *testing.T, name string) []byte {
@@ -33,10 +33,10 @@ func TestParseSessionFixtures(t *testing.T) {
 	if err != nil {
 		t.Fatalf("phala-direct session: %v", err)
 	}
-	if direct.VerifierID != "private-ai-verifier/phala-direct/v1" || direct.Endpoint != "https://qwen3-8-27b.usc2-87.phala.com" || direct.Identity == nil {
+	if direct.VerifierID != "private-ai-verifier/phala-direct/v1" || direct.Endpoint != "https://qwen3-8-27b.use1-fast.phala.com" || direct.Identity == nil {
 		t.Errorf("phala-direct session: verifier %q endpoint %q identity %v", direct.VerifierID, direct.Endpoint, direct.Identity != nil)
 	}
-	if b := direct.ChannelBindings; len(b) != 1 || b[0].Type != BindingTLSSPKI || b[0].SPKISHA256 != "40b08c951ded6697cd92a41a09efa317afd47a889fa68f9846800c78f7211997" {
+	if b := direct.ChannelBindings; len(b) != 1 || b[0].Type != BindingTLSSPKI || b[0].SPKISHA256 != "ee8b99cc409f3599884974cb3a4d703388a09bfd93408b33bc8bffc658a8680d" {
 		t.Errorf("phala-direct channel binding = %+v", b)
 	}
 	if direct.Evidence.MediaType != "application/json" || direct.Claims["tee_attested"].Source != "hardware_proven" {
@@ -50,7 +50,7 @@ func TestParseSessionFixtures(t *testing.T) {
 	if chutes.Identity != nil || chutes.EvidenceDigest != chutesBundleDigest {
 		t.Errorf("Chutes session: identity %v digest %s", chutes.Identity, chutes.EvidenceDigest)
 	}
-	if b := chutes.ChannelBindings; len(b) != 1 || b[0].Type != BindingE2EEPublicKey || b[0].KeyID != "5616c527-26bc-4bd4-9660-16ccae26994c" || b[0].Algorithm != "chutes-ml-kem-768" {
+	if b := chutes.ChannelBindings; len(b) != 1 || b[0].Type != BindingE2EEPublicKey || b[0].KeyID != "f827f025-a596-4807-b129-4e6c656f7c18" || b[0].Algorithm != "chutes-ml-kem-768" {
 		t.Errorf("Chutes channel binding = %+v", b)
 	}
 	parts, err := chutes.Evidence.Parts()
@@ -98,8 +98,8 @@ func TestParseSessionList(t *testing.T) {
 			sameBundle++
 		}
 	}
-	if len(sessions) != 18 || direct != 4 || chutes != 14 || sameBundle != 3 {
-		t.Errorf("sessions=%d phala-direct=%d chutes=%d bundle=%d, want 18, 4, 14, 3", len(sessions), direct, chutes, sameBundle)
+	if len(sessions) != 10 || direct != 1 || chutes != 9 || sameBundle != 6 {
+		t.Errorf("sessions=%d phala-direct=%d chutes=%d bundle=%d, want 10, 1, 9, 6", len(sessions), direct, chutes, sameBundle)
 	}
 }
 
@@ -132,8 +132,8 @@ func TestRebuildSession(t *testing.T) {
 		}
 		rebuilt++
 	}
-	if rebuilt != 3 {
-		t.Errorf("rebuilt %d sessions, want 3", rebuilt)
+	if rebuilt != 6 {
+		t.Errorf("rebuilt %d sessions, want 6", rebuilt)
 	}
 	if _, err := RebuildSession(full, full); err == nil {
 		t.Error("a full record was rebuilt as a list entry")
@@ -202,7 +202,7 @@ func TestParseSessionRejectsMalformedRecords(t *testing.T) {
 			b := v["channel_binding"].([]any)[0].(map[string]any)
 			b["spki_sha256"] = strings.ToUpper(b["spki_sha256"].(string))
 		}},
-		{"missing claim", func(v map[string]any) { delete(claims(v), "gpu_attested") }},
+		{"missing claim", func(v map[string]any) { delete(claims(v), "no_unattested_accelerators") }},
 		{"no extra", func(v map[string]any) { delete(claims(v), "extra") }},
 		{"unknown claim with source", func(v map[string]any) {
 			claims(v)["model_weights_provenance"] = map[string]any{"status": "unknown", "source": "hardware_proven", "reason": "x"}
@@ -234,6 +234,18 @@ func TestParseSessionRejectsMalformedRecords(t *testing.T) {
 	}
 }
 
+// A record that names the accelerator claim gpu_attested, and not
+// no_unattested_accelerators, fails.
+func TestParseSessionRejectsGPUAttested(t *testing.T) {
+	value := smallSession(t)
+	claims(value)["gpu_attested"] = claims(value)["no_unattested_accelerators"]
+	delete(claims(value), "no_unattested_accelerators")
+	_, err := ParseSession(withID(t, value))
+	if err == nil || !strings.Contains(err.Error(), "missing member claims.no_unattested_accelerators") {
+		t.Fatalf("err = %v, want missing member claims.no_unattested_accelerators", err)
+	}
+}
+
 // key_id is the optional member of an E2EE binding.
 func TestParseSessionE2EEBindingWithoutKeyID(t *testing.T) {
 	value := smallSession(t)
@@ -254,7 +266,7 @@ func TestParseSessionRejectsUndefinedCanonicalForm(t *testing.T) {
 	body, id := withID(t, smallSession(t))
 	for name, changed := range map[string]string{
 		"duplicate member": strings.Replace(string(body), `{"api_version":"aci/1",`, `{"api_version":"aci/1","api_version":"aci/1",`, 1),
-		"fraction":         strings.Replace(string(body), `"established_at":1794555115`, `"established_at":1794555115.5`, 1),
+		"fraction":         strings.Replace(string(body), `"established_at":1796922878`, `"established_at":1796922878.5`, 1),
 	} {
 		if changed == string(body) {
 			t.Fatalf("%s: test did not change the record", name)
@@ -316,6 +328,11 @@ func TestParseSessionListRejectsMalformedEntries(t *testing.T) {
 		"listed twice":       func() { list["sessions"] = append(sessions, sessions[0]) },
 		"other api_version":  func() { list["api_version"] = "aci/2" },
 		"entry without id":   func() { delete(first, "session_id") },
+		"entry with gpu_attested": func() {
+			c := first["claims"].(map[string]any)
+			c["gpu_attested"] = c["no_unattested_accelerators"]
+			delete(c, "no_unattested_accelerators")
+		},
 	} {
 		saved := encode(list)
 		change()

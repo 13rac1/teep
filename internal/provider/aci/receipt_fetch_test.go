@@ -12,7 +12,7 @@ import (
 	"time"
 )
 
-const liveReceiptID = "rcpt-1826460efe743d41ac2765c7"
+const liveReceiptID = "rcpt-4d87e97c0a65f672036637e7"
 
 // receiptServer serves the live receipt after notFound answers of HTTP 404,
 // and counts the requests.
