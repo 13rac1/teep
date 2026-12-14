@@ -1414,7 +1414,7 @@ type supplyChainResult struct {
 // verifySupplyChain runs compose binding, sigstore digest, and rekor provenance checks.
 //
 // scPolicy must be non-nil (set at config load, SEE: fromConfig). A nil
-// here is a configuration error; the panic stops the request (net/http
+// here is a teep internal error; the panic stops the request (net/http
 // recovers it) instead of serving unvalidated compose data (GH #118,
 // commit 766cb3f).
 func (s *Server) verifySupplyChain(
