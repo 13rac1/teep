@@ -131,7 +131,7 @@ Key verified cryptographic bindings:
 ### Shared Gateway and Hostname Evidence
 
 - **Venice (2026-11-13 fixtures):** Two models with different upstream vendors (`e2ee-glm-5-2-p` → `z-ai/glm-5.2`, `e2ee-gpt-oss-120b-p` → `openai/gpt-oss-120b`) return the same `workload_keyset_digest`, signing key, TLS binding, and `app_compose` (both fixtures omit GPU evidence).
-- **Phala Cloud & NanoGPT:** In the historical 2026-10-29 captures ([`422be60c`](https://github.com/13rac1/teep/commit/422be60c), [`40e98537`](https://github.com/13rac1/teep/commit/40e98537)), `tee.redpill.ai` (`qwen/qwen3.8-27b`) and `nano-gpt.com` (`TEE/gemma-4-26b-a4b-uncensored`) shared the exact same keyset digest and `app_compose` (`sha256` `aa767dbc…`). In current fixtures, the 2026-11-13 Venice and NanoGPT captures and the 2026-11-19 Phala Cloud canonical capture all verify against the same KMS root and gateway `app_id` pin set.
+- **Phala Cloud & NanoGPT:** In the historical 2026-10-29 captures ([`422be60c`](https://github.com/13rac1/teep/commit/422be60c), [`40e98537`](https://github.com/13rac1/teep/commit/40e98537)), `tee.redpill.ai` (`qwen/qwen3.8-27b`) and `nano-gpt.com` (`TEE/gemma-4-26b-a4b-uncensored`) shared the exact same keyset digest and `app_compose` (`sha256` `aa767dbc…`). In current fixtures, the 2026-11-13 Venice and NanoGPT captures and the 2026-12-10 Phala Cloud canonical capture all verify against the same KMS root and gateway `app_id` pin set.
 - In every capture, the attested VM reports `num_gpus: 0`, `service_capabilities.serving: "aggregator"`, and `source_provenance.repo_url` naming `Dstack-TEE/private-ai-gateway`.
 
 | Provider (Capture Date) | Client Connects To | `downstream_tls_binding` Host | TEE-Only Hostname? |
