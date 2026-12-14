@@ -201,7 +201,7 @@ on every attempt and that transport wrappers preserve idle-connection cleanup.
 - JSON unmarshalling MUST use the internal/jsonstrict parser.
 - All low-level parsers MUST return unknown field names to callers instead of logging or deduplicating them internally. Callers own the policy decision to fail, warn once per logical operation, or use lower-severity logging in hot paths.
 - Use `jsonstrict.Unmarshal` in low-level parsers. `jsonstrict.UnmarshalWarn` is appropriate only where the caller owns the diagnostic policy. Architectural checks must recognize nonlogging strict decoding; they must not require parsers to log.
-- Keep one commit per implementation phase. Record the phase's status in the plan only as a link to its commit. The commit message explains the problem, why this change, its user-visible effect, and what a reviewer needs to verify it. The code and its comments explain how the code works. The reference document holds the contract. Review history and check output stay in the review and the check.
+- Keep one commit per implementation phase after squashing phase fixups. The commit message explains the problem, why this change, its user-visible effect, and what a reviewer needs to verify it. The code and its comments explain how the code works. The owning reference document holds the contract. Review history and check output stay in the review and the check.
 - Malformed attestation data MUST fail the entire response, not skip elements.
 - **Do not request fallback-based nil handling for internal objects and required
   arguments after validated construction**. A panic is acceptable for a
@@ -342,10 +342,11 @@ constraint, rather than requesting documentation without saying what is needed.
   and [attestation gaps](../../docs/attestation_gaps/README.md). Flag claims of
   independent verification when teep relies on a provider assertion or delegates
   verification to a gateway; distinguish direct and gateway guarantees.
-- Check completed plans describe the resulting design, label pre-implementation
-  surveys and investigation results as historical, and link to maintained
-  references. Do not require an exhaustive change log or preservation of every
-  discarded implementation detail.
+- When a plan completes, check that all enduring contracts, rules, and
+  limitations have moved into their owning maintained documentation, inbound
+  links are updated, and the completed plan file is deleted from `docs/plans/`
+  (without creating a completed-plan archive; see
+  [planning workflow](../../docs/workflows/planning.md)).
 - When `AGENTS.md` changes, compare affected instructions in `.github/instructions`
   with the new rules. Flag conflicting or weaker review requirements and missing
   review checks, rather than requiring verbatim duplication.

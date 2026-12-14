@@ -1,5 +1,51 @@
 # Plan: Phala Cloud Tinfoil Backend Support
 
+- **Status:** Blocked on live RedPill gateway unknowns (not started)
+- **Plan path:** `docs/plans/phalacloud-tinfoil-support.md`
+- **Working branch:** TBD (record when implementation branch is created)
+- **Starting baseline SHA:** TBD (record `main` SHA when implementation begins; `main` at last workflow update: `daac6ae1`)
+- **Workflow references:** [AGENTS.md](../../AGENTS.md), [docs/workflows/planning.md](../workflows/planning.md), [docs/workflows/review.md](../workflows/review.md)
+- **Scope:** Add Tinfoil as a third backend format behind Phala Cloud (RedPill), including attestation parsing, `ReportDataVerifier`, dynamic per-request encryptor selection, backend-format-aware inapplicable factors, and supply-chain verification.
+- **Preserved security invariants:** Fail closed on every enforced validation failure; never downgrade EHBP encryption to plaintext silently; preserve TLS-1.3, WebPKI, and CT checks; document any unverified gateway TLS channel binding explicitly in `docs/attestation_gaps/` rather than hiding it (see [AGENTS.md](../../AGENTS.md)).
+- **Owning documentation:** `docs/providers/phalacloud/phalacloud_support.md`, `docs/providers/tinfoil/tinfoil_support.md`, `docs/attestation_gaps/`, `docs/api_support.md`, and `README.md`.
+- **Cross-plan conflict check:** `docs/plans/supply_chain_caching.md`, `docs/plans/tinfoil_endpoints.md`, and `docs/plans/mapleai_support.md` touch overlapping packages (`internal/provider/phalacloud`, `internal/provider/tinfoil`, `internal/proxy`, `internal/verify`). Reconcile against current `main` (including Phala Cloud's ACI/1 gateway mode) before editing shared packages.
+
+## Agent handoff protocol
+
+An incoming agent must be able to resume this plan from Git and this file alone:
+
+1. **Reconcile checkout with this plan (read-only first):**
+   ```sh
+   git status
+   git branch --show-current
+   git log --oneline <starting-baseline-SHA>..HEAD
+   ```
+2. **Skip completed work:** Skip any row in `### Execution checkpoints` marked `Done` whose recorded commit SHA and validation/review evidence match the checkout. Reopen any row invalidated by later changes.
+3. **Validation commands:**
+   - Before every code commit: `make check`.
+   - Focused tests while iterating: `go test -race ./internal/provider/phalacloud/... ./internal/provider/tinfoil/... ./internal/proxy/... ./internal/verify/...`.
+   - Plan completion: `make integration` and `make reports` (requires `PHALACLOUD_API_KEY`, `TEEP_LIVE_TESTS=1`, and a live Tinfoil-backed RedPill model).
+   - Documentation and cleanup verification: `git diff --check`.
+4. **In-place progress discipline:** Update rows in `### Execution checkpoints` in place (`Pending`, `In progress`, `Blocked`, `Done`). Prune resolved items from `#### Open findings and next action`. Follow [docs/workflows/planning.md](../workflows/planning.md) and [docs/workflows/review.md](../workflows/review.md) for per-commit reviews, unsquashed `--fixup` tracking until the final integration boundary, broad review scope, and completed-plan cleanup.
+
+### Execution checkpoints
+
+| Phase or item | Target | Commit or ref | Validation | Review | Status |
+| --- | --- | --- | --- | --- | --- |
+| Prerequisite live investigation | Confirm RedPill routes to Tinfoil backends and preserves EHBP headers | — | Live gateway probe | N/A | Blocked |
+| Pre-implementation design review | Resolve dynamic encryptor design & TLS channel binding decision | — | N/A (design) | Pending | Pending |
+| Phase 1 | Parsing, `ReportDataVerifier`, inapplicable factors, supply chain & TLS binding (Code Changes 1, 2, 4, 5, 6) | — | `make check` | Pending | Pending |
+| Phase 2 | Dynamic per-request encryptor selection & proxy integration (Code Change 3) | — | `make check` | Pending | Pending |
+| Phase 3 | Integration tests, replay fixtures & owning documentation (`## Tests`) | — | `make check`, `make integration`, `make reports` | Pending | Pending |
+| Final Integration Boundary | Phases 1–3 (`git diff <base>..HEAD` as one unit) + full fixup set | — | `make check`, `make integration`, `make reports` | Pending | Pending |
+| Completed-plan cleanup & final plan-free review | Verify owning docs, delete plan, review `git diff <base>..HEAD` | — | `git diff --check` | Pending | Pending |
+
+#### Open findings and next action
+
+- Blocker 1: Confirm whether any live model on Phala Cloud (`tee.redpill.ai`, or legacy `api.redpill.ai`) is backed by a Tinfoil enclave today.
+- Blocker 2: Confirm whether RedPill preserves `Ehbp-Encapsulated-Key` and `Ehbp-Response-Nonce` headers end-to-end.
+- Next action: Run live RedPill investigation to resolve Blockers 1–2, then run the independent pre-implementation design review before starting `Phase 1`.
+
 Extracted from `tinfoil_support.md`. Phala Cloud (RedPill) is a multi-backend
 gateway. It already routes to Chutes and dstack backends. This plan covers
 adding Tinfoil as a third backend format.
@@ -14,7 +60,11 @@ adding Tinfoil as a third backend format.
 - `inapplicableForProvider("phalacloud")` returns `DefaultInapplicable`, which
   is wrong for Tinfoil backends (different inapplicable set).
 
-## Code Changes
+## Code Changes (Mapped to Implementation Phases)
+
+- **Phase 1 (Attestation parsing, verification, factors, supply chain, and TLS binding):** Items `1`, `2`, `4`, `5`, and `6` below, with unit tests and updates to `docs/providers/phalacloud/phalacloud_support.md` and `docs/attestation_gaps/`.
+- **Phase 2 (Dynamic per-request encryptor selection):** Item `3` below (`internal/proxy/`), with unit and concurrency tests and updates to `docs/api_support.md` and `docs/providers/tinfoil/tinfoil_support.md`.
+- **Phase 3 (Integration tests and owning docs):** Replay and live integration coverage in `## Tests` below plus final updates to `README.md` and owning provider/gap docs.
 
 ### 1. Attestation parsing (`phalacloud/phalacloud.go`)
 
@@ -129,3 +179,9 @@ lifecycle.
   - Plaintext request/response through Phala to Tinfoil backend.
   - EHBP E2EE request/response (if headers are preserved).
   - Attestation report with correct factor evaluations.
+
+## Final Integration Boundary and Cleanup
+
+- **Scope:** `Phases 1–3` examined together as `git diff <base>..HEAD` (including all unsquashed `--fixup` commits), satisfying the whole-changeset review loop when no subsequent non-plan edits occur per [docs/workflows/planning.md](../workflows/planning.md).
+- **Required evidence:** Passing `make check`, `make integration` (`PHALACLOUD_API_KEY`, `TEEP_LIVE_TESTS=1`), `make reports`, `git diff --check`, and completed per-commit reviews.
+- **Exit criteria:** Follow [docs/workflows/planning.md](../workflows/planning.md) and [docs/workflows/review.md](../workflows/review.md): integration-boundary review converges with zero unresolved material findings (under the 3-review-round limit); if any `--fixup` commits exist, squash them into their introducing phase commits, verify `git diff <pre-squash-HEAD> HEAD` is empty, rerun invalidated checks, and complete the post-squash review; after user review rounds, confirm all enduring contracts and gaps live in `docs/providers/phalacloud/phalacloud_support.md`, `docs/providers/tinfoil/tinfoil_support.md`, `docs/attestation_gaps/`, `docs/api_support.md`, and `README.md`, delete this completed plan from `docs/plans/`, and run a fresh final plan-free combined diff review.

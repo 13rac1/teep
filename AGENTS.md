@@ -41,16 +41,24 @@ The proxy receives concurrent API inference requests to multiple models from mul
 
 This repository is managed by Git and hosted on GitHub.
 
-- For multi-phase plans, use one commit per phase.
+- For multi-phase plans, use one commit per phase (track review fixes with `git commit --fixup=<introducing-SHA>` and squash them into their introducing phase commits after the next integration-boundary review converges; see [docs/workflows/planning.md](docs/workflows/planning.md)).
 - A pull request whose purpose is a bug fix changes only what the bug requires: the defect, a regression test that fails without the fix, and the documentation that described the old behavior. Improvements, refactors, and hardening go in their own pull requests.
 - A bug found during other work is fixed in that work as its own commit, named as a fix in the subject, with its regression test. Never add code that preserves known wrong behavior so that other work can proceed; fix the bug or record it in an issue.
 - Ensure new code has unit test coverage before committing.
-  - Run `make check` before each commit.
-  - Stage only specific files you modified. Do not use `git add .` or `git add -A`.
+  - Run `make check` before each code commit (for doc-only commits, check links and `git diff --check`).
+  - Stage only specific files you modified. Do not use `git add .` or `git add -A`. Preserve unrelated tracked, untracked, and ignored files.
+  - Do not push, merge, publish, or rewrite shared remote history without user instructions (plan or review recommendations alone do not authorize this).
 - Ensure major features have integration test coverage upon plan completion.
   - Run `make integration` and `make reports` when finishing a plan or any major change.
 - Do not mention audit identifiers in code or commit messages.
 - A pull request body follows [the pull request template](.github/PULL_REQUEST_TEMPLATE.md): Problem, Change, Effect and To verify, and a Point of discussion only for a design question that the reviewer must decide. A change to `docs/attestation_gaps/` or `docs/providers/` uses [the document template](.github/PULL_REQUEST_TEMPLATE/document.md), and a change to `docs/plans/` uses [the plan template](.github/PULL_REQUEST_TEMPLATE/plan.md); choose one with `gh pr create --template <name>.md` or `?template=<name>.md` on the compare URL.
+
+## Independent Review and Planning
+
+Use independent subagents for design challenge, audits, and implementation review as a normal part of engineering work, without waiting for a separate delegation request.
+
+- **Independent subagent review:** Before substantive design work and for every non-trivial code, attestation, cryptography, transport, configuration, or documentation change (including standalone fixes), follow [docs/workflows/review.md](docs/workflows/review.md).
+- **Multi-phase plans:** Use a committed plan under `docs/plans/` when the user requests one, when continuing an existing plan, or when staged work spans multiple dependent phases with distinct design decisions, commit boundaries, and review checkpoints. Routine standalone changes use the independent review workflow above without a plan file. Before creating, revising, executing, or completing a plan, follow [docs/workflows/planning.md](docs/workflows/planning.md).
 
 ## Repository Rules
 
@@ -197,8 +205,8 @@ Reference implementations to mirror when adding providers or verification logic:
 - Expand [provider documentation](docs/providers/) to cover every supported provider, using [Tinfoil provider support](docs/providers/tinfoil/tinfoil_support.md) as the reference for structure and depth. When adding or changing a provider, add or update its documentation for configuration, supported endpoints, routing, trust boundaries, attestation evidence and binding, TLS and E2EE behavior, supply-chain verification, factor enforcement, known limitations, and test coverage. Describe each provider's actual guarantees, including differences between direct and gateway modes.
 - Keep [measurement allowlists](docs/measurement_allowlists.md) and [attestation gaps](docs/attestation_gaps/README.md) consistent with validation and known limitations. Distinguish what teep independently verifies from provider assertions and verification delegated to a gateway.
 - A document in `docs/attestation_gaps/` or `docs/providers/` states security facts, so its review is a technical review, not a style review. Before approval, check each statement about what teep verifies, allows, retries or pins in the code, with file and function; check each statement about a provider's code or service at the commit or dated capture that the document cites; and have an adversarial reader check the attacker, the gain and the control of each Impact item. A finding names the source line that contradicts the text. Check style last. A plan in `docs/plans/` gets the same review: check each statement about what teep does today in the code, and each statement about another plan or document at the commit that the plan cites.
-- Keep [implementation plans](docs/plans/) consistent with the completed design. Mark pre-implementation descriptions and investigation results as historical, and link completed plans to maintained reference documentation. Do not leave abandoned designs described as current behavior.
-- Keep one commit per implementation phase. Record the phase's status in the plan only as a link to its commit. The commit message explains the problem, why this change, its user-visible effect, and what a reviewer needs to verify it. The code and its comments explain how the code works. The reference document holds the contract. Review history and check output stay in the review and the check.
+- Active implementation plans live in `docs/plans/` and follow [docs/workflows/planning.md](docs/workflows/planning.md). Before completing a plan, move all enduring rules, contracts, and limitations into their owning maintained documentation, update inbound links, and delete the completed plan from the working tree (Git history preserves it; do not create a completed-plan archive).
+- Keep one commit per implementation phase after squashing phase fixups. The commit message explains the problem, why this change, its user-visible effect, and what a reviewer needs to verify it. The code and its comments explain how the code works. The owning reference document holds the contract. Review history and check output stay in the review and the check.
 - Keep the code-review instructions in [.github/instructions](.github/instructions/) in sync with `AGENTS.md` and its security rules. When these rules change, update the affected review instructions in the same change; do not retain conflicting or weaker security requirements.
 - Check documentation links, code references, and examples for accuracy. Prefer one maintained explanation with links from related documents over repeated descriptions that can diverge.
 
