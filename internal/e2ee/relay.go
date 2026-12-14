@@ -1142,7 +1142,6 @@ func decryptResponseRerankResults(resultsRaw json.RawMessage, session Decryptor,
 	return out, nil
 }
 
-// decryptRerankDocument decrypts item["document"].text of results[i] in place.
 // decryptRerankScore decrypts results[i].relevance_score. NEAR E2EE version 3
 // encrypts the score as a JSON number. When the session requires the score
 // encrypted, a missing or null score fails, and so does a decrypted value
@@ -1165,6 +1164,7 @@ func decryptRerankScore(item map[string]json.RawMessage, i int, session Decrypto
 	return true, nil
 }
 
+// decryptRerankDocument decrypts item["document"].text of results[i] in place.
 func decryptRerankDocument(item map[string]json.RawMessage, i int, requiresEncrypted bool, session Decryptor, endpoint EndpointType) (bool, error) {
 	docRaw, ok := item["document"]
 	if !ok {
