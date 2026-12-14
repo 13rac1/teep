@@ -2,6 +2,7 @@ package e2ee
 
 import (
 	"encoding/json"
+	"errors"
 	"strings"
 	"testing"
 )
@@ -56,14 +57,14 @@ func TestNearRerankRelevanceScoreDecrypted(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := DecryptNonStreamResponseForEndpoint(plain, session, EndpointRerank); err == nil || !strings.Contains(err.Error(), "results[0].relevance_score") {
-		t.Fatalf("plaintext score: error %v; want a results[0].relevance_score error", err)
+	if _, err := DecryptNonStreamResponseForEndpoint(plain, session, EndpointRerank); err == nil || !strings.Contains(err.Error(), "results[0].relevance_score") || !errors.Is(err, ErrDecryptionFailed) {
+		t.Fatalf("plaintext score: error %v; want a results[0].relevance_score error that wraps ErrDecryptionFailed", err)
 	}
 }
 
 // A rerank result must carry a relevance_score that decrypts to a JSON
 // number. An encrypted null, an encrypted string, a plaintext null and a
-// missing score fail.
+// missing score fail, and each error wraps ErrDecryptionFailed.
 func TestNearRerankRelevanceScoreRequired(t *testing.T) {
 	session, err := NewNearCloudSession()
 	if err != nil {
@@ -97,8 +98,8 @@ func TestNearRerankRelevanceScoreRequired(t *testing.T) {
 				t.Fatal(err)
 			}
 			out, err := DecryptNonStreamResponseForEndpoint(body, session, EndpointRerank)
-			if err == nil || !strings.Contains(err.Error(), "results[0].relevance_score") {
-				t.Fatalf("error %v (output %s); want a results[0].relevance_score error", err, out)
+			if err == nil || !strings.Contains(err.Error(), "results[0].relevance_score") || !errors.Is(err, ErrDecryptionFailed) {
+				t.Fatalf("error %v (output %s); want a results[0].relevance_score error that wraps ErrDecryptionFailed", err, out)
 			}
 		})
 	}

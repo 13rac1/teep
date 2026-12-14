@@ -60,9 +60,14 @@ An HTTP error alone does not prove that the provider did not process inference.
 Malformed JSON, invalid SSE structure, and response size limits fail the
 request without invalidating authorization. Only an authentication,
 decryption, or encryption-policy failure uses the decryption-failure
-classification. Re-attestation cannot repair an ordinary response schema
-error. NEAR non-streaming SSE reassembly decrypts each delta once and uses
-that same result for content and tool-call metadata.
+classification. A field that the session requires encrypted is an
+encryption-policy failure when the response omits it or holds a value other
+than its ciphertext, and so is a rerank `document` that is not an object. A
+container of encrypted fields with the wrong type, such as a chat content
+part that is not an object, is a response schema error. Re-attestation
+cannot repair an ordinary response schema error. NEAR non-streaming SSE
+reassembly decrypts each delta once and uses that same result for content
+and tool-call metadata.
 
 Phala Cloud receipt failures, keyset changes and refused sessions end the
 generation without a cooldown: a network cut of an honest stream also fails

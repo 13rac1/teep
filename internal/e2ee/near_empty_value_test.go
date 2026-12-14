@@ -167,3 +167,51 @@ func TestNearScoreEndpointTopLevelScoreRequiresEncryption(t *testing.T) {
 		t.Fatalf("output %s (%v); want data[0].score 0.5", out, err)
 	}
 }
+
+// A field that the session requires encrypted but the response lacks is an
+// encryption-policy failure: the error wraps ErrDecryptionFailed.
+func TestNearMissingEncryptedFieldWrapsDecryptionFailure(t *testing.T) {
+	session, encrypt := newNearTestSession(t)
+	score := encrypt("0.5")
+	for _, tc := range []struct {
+		name     string
+		endpoint EndpointType
+		body     map[string]any
+		want     string
+	}{
+		{"embedding missing", EndpointEmbeddings, map[string]any{
+			"data": []map[string]any{{"index": 0}},
+		}, "data[0].embedding: missing"},
+		{"document missing", EndpointRerank, map[string]any{
+			"results": []map[string]any{{"index": 0, "relevance_score": score}},
+		}, "results[0].document: missing"},
+		{"document not an object", EndpointRerank, map[string]any{
+			"results": []map[string]any{{"index": 0, "document": "text", "relevance_score": score}},
+		}, "results[0].document: expected object"},
+		{"document text missing", EndpointRerank, map[string]any{
+			"results": []map[string]any{{"index": 0, "document": map[string]any{}, "relevance_score": score}},
+		}, "results[0].document.text: missing"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := DecryptNonStreamResponseForEndpoint(marshalBody(t, tc.body), session, tc.endpoint)
+			if !errors.Is(err, ErrDecryptionFailed) || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("error %v; want an ErrDecryptionFailed error containing %q", err, tc.want)
+			}
+		})
+	}
+}
+
+// A container of encrypted fields with the wrong type is a response schema
+// error, not an encryption-policy failure: the error does not wrap
+// ErrDecryptionFailed, and the proxy keeps the authorization.
+func TestNearWrongTypeContainerIsSchemaError(t *testing.T) {
+	session, _ := newNearTestSession(t)
+	body := marshalBody(t, map[string]any{"choices": []map[string]any{{
+		"index":   0,
+		"message": map[string]any{"role": "assistant", "content": []any{"part"}},
+	}}})
+	_, err := DecryptNonStreamResponseForEndpoint(body, session, EndpointChat)
+	if want := "content[0]: expected object"; err == nil || errors.Is(err, ErrDecryptionFailed) || !strings.Contains(err.Error(), want) {
+		t.Fatalf("error %v; want an error containing %q that does not wrap ErrDecryptionFailed", err, want)
+	}
+}

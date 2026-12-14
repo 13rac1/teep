@@ -420,6 +420,16 @@ func refuseEmptyEncryptedValue(raw json.RawMessage, requiresEncrypted bool, ctx 
 	return nil
 }
 
+// missingFieldError reports a field that the response lacks. When the session
+// requires the field encrypted, the error wraps ErrDecryptionFailed, so the
+// caller treats it as an encryption-policy failure.
+func missingFieldError(requiresEncrypted bool, msg string) error {
+	if requiresEncrypted {
+		return fmt.Errorf("%w: %s", ErrDecryptionFailed, msg)
+	}
+	return errors.New(msg)
+}
+
 func decryptChatObject(fields map[string]json.RawMessage, session Decryptor, ctx string, endpoint EndpointType) (bool, error) {
 	changed := false
 	for key := range fields {
@@ -1096,7 +1106,7 @@ func decryptResponseDataArrayField(dataRaw json.RawMessage, fieldName, parseCont
 	out, changed, err := decryptJSONArrayObjects(dataRaw, true, parseContext, func(i int, item map[string]json.RawMessage) (bool, error) {
 		raw, ok := item[fieldName]
 		if !ok {
-			return false, fmt.Errorf("data[%d].%s: missing", i, fieldName)
+			return false, missingFieldError(requiresEncrypted, fmt.Sprintf("data[%d].%s: missing", i, fieldName))
 		}
 		sawField = true
 		if IsJSONNull(raw) {
@@ -1165,12 +1175,13 @@ func decryptResponseRerankResults(resultsRaw json.RawMessage, session Decryptor,
 // encrypts the score as a JSON number. When the session requires the score
 // encrypted, a missing, null or empty score fails, and so does a decrypted
 // value that is not a number: json.Unmarshal accepts null into a float64
-// without an error, so null is refused before the number check.
+// without an error, so null is refused before the number check. Each of these
+// errors wraps ErrDecryptionFailed.
 func decryptRerankScore(item map[string]json.RawMessage, i int, session Decryptor, endpoint EndpointType) (bool, error) {
 	fieldCtx := fmt.Sprintf("results[%d].relevance_score", i)
 	raw, ok := item["relevance_score"]
 	if session.IsResponseFieldEncrypted(EncFieldRerankRelevanceScore, endpoint) && (!ok || IsJSONNull(raw)) {
-		return false, fmt.Errorf("%s: missing", fieldCtx)
+		return false, fmt.Errorf("%w: %s: missing", ErrDecryptionFailed, fieldCtx)
 	}
 	changed, err := decryptJSONValueField(item, "relevance_score", session, fieldCtx, EncFieldRerankRelevanceScore, endpoint)
 	if err != nil || !changed {
@@ -1178,7 +1189,7 @@ func decryptRerankScore(item map[string]json.RawMessage, i int, session Decrypto
 	}
 	var score float64
 	if IsJSONNull(item["relevance_score"]) || json.Unmarshal(item["relevance_score"], &score) != nil {
-		return false, fmt.Errorf("%s: decrypted value is not a number", fieldCtx)
+		return false, fmt.Errorf("%w: %s: decrypted value is not a number", ErrDecryptionFailed, fieldCtx)
 	}
 	return true, nil
 }
@@ -1187,7 +1198,7 @@ func decryptRerankScore(item map[string]json.RawMessage, i int, session Decrypto
 func decryptRerankDocument(item map[string]json.RawMessage, i int, requiresEncrypted bool, session Decryptor, endpoint EndpointType) (bool, error) {
 	docRaw, ok := item["document"]
 	if !ok {
-		return false, fmt.Errorf("results[%d].document: missing", i)
+		return false, missingFieldError(requiresEncrypted, fmt.Sprintf("results[%d].document: missing", i))
 	}
 	if IsJSONNull(docRaw) {
 		// NearAI only encrypts document.text when document is an object.
@@ -1196,7 +1207,7 @@ func decryptRerankDocument(item map[string]json.RawMessage, i int, requiresEncry
 	}
 	if !jsonRawStartsWithToken(docRaw, '{') {
 		if requiresEncrypted {
-			return false, fmt.Errorf("results[%d].document: expected object", i)
+			return false, fmt.Errorf("%w: results[%d].document: expected object", ErrDecryptionFailed, i)
 		}
 		return false, nil
 	}
@@ -1206,7 +1217,7 @@ func decryptRerankDocument(item map[string]json.RawMessage, i int, requiresEncry
 	}
 	if _, ok := doc["text"]; !ok {
 		if requiresEncrypted {
-			return false, fmt.Errorf("results[%d].document.text: missing", i)
+			return false, fmt.Errorf("%w: results[%d].document.text: missing", ErrDecryptionFailed, i)
 		}
 		return false, nil
 	}
