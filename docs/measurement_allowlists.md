@@ -418,8 +418,10 @@ the `ovmf.fd` of the published `dstack-0.6.7.tar.gz` asset
 as that of dstack-0.6.3, so it has the same MRTD. The release notes of
 `mkosi-os-v0.6.7` and the `tdvf.mrtd.single_pass` value of its
 `measurement.tdx.cbor` give the same value. The captured Phala model CVM
-sessions run these three images; for 0.6.7 the repository holds only the
-quote of the session.
+sessions run these three images. For 0.6.7 the repository holds two full
+session records (`session_phala_direct.json` and
+`session_phala_direct_qwen2_5.json`); for 0.6.3 and 0.6.4 it holds only the
+quotes.
 
 The MRTD does not exclude a dstack 0.6 dev image. The releases publish no
 dev image to measure, but at `c5df598f` the OVMF build

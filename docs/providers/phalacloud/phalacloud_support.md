@@ -563,7 +563,7 @@ stream failed.
   `TestVerifyReceiptWithoutRequestHash` and
   `TestParseReceiptRefusesMalformed` in
   [receipt tests](../../../internal/provider/aci/receipt_test.go) check the
-  live receipt of 2026-11-01 against the replayed capture.
+  live receipt of 2026-12-10 against the replayed capture.
   `TestRestoredRequestHashLive`, `TestRestoredForm`,
   `TestEncryptRequestRestoredHash` and
   `TestEncryptRequestRestoredHashNotReproducible` in
