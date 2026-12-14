@@ -3899,7 +3899,7 @@ func (p *SupplyChainPolicy) HasSignedComponents() bool {
 }
 
 // Lookup returns the ImageProvenance entry for repo, or nil. Nil-safe: a
-// nil receiver (a configuration error — Validate rejects nil at startup)
+// nil receiver (a teep internal error — Validate rejects nil at startup)
 // returns nil, which fails closed downstream as a factor Fail.
 func (p *SupplyChainPolicy) Lookup(repo string) *ImageProvenance {
 	if p == nil {
