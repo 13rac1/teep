@@ -183,6 +183,8 @@ type ociIndex struct {
 
 // checkIndex fetches index from the registry and requires that its bytes hash
 // to index and that manifest is its only linux/amd64 image.
+// A linux/amd64 image with a variant, such as v3, counts as a linux/amd64
+// image.
 func (c *RegistryClient) checkIndex(ctx context.Context, repo, index, manifest string) error {
 	token, err := c.pullToken(ctx, repo)
 	if err != nil {
@@ -209,7 +211,7 @@ func (c *RegistryClient) checkIndex(ctx context.Context, repo, index, manifest s
 	}
 	var amd64 []string
 	for _, m := range idx.Manifests {
-		if m.Platform != nil && m.Platform.OS == "linux" && m.Platform.Architecture == "amd64" && m.Platform.Variant == "" {
+		if m.Platform != nil && m.Platform.OS == "linux" && m.Platform.Architecture == "amd64" {
 			amd64 = append(amd64, m.Digest)
 		}
 	}
