@@ -270,8 +270,11 @@ Instance deprioritization (`MarkFailed`), response-header withholding in
     `e2e_pubkey`, `nonces[]`), `nonce_expires_in`, and `nonce_expires_at`.
   - `GET /chutes/{chute}/evidence?nonce=<64-hex>` returns `evidence[]`
     (`quote` as base64 TDX quote, `gpu_evidence`, `instance_id`, `certificate`,
-    and optional `tee_type`, `attested_body`, `signature`),
-    `failed_instance_ids`, and optional `excluded_instance_ids`.
+    and optional `tee_type`, `attested_body`, `signature`,
+    `gpu_evidence_raw`, `workload`, `nvswitch_evidence_raw`),
+    `failed_instance_ids`, and optional `excluded_instance_ids`. teep
+    does not use `gpu_evidence_raw` (`gpu_evidence` as a JSON string),
+    `workload` or `nvswitch_evidence_raw` (`instanceEvidence`).
 - **`REPORTDATA` binding (`ReportDataVerifier` in
   [`internal/provider/chutes/reportdata.go`](../../../internal/provider/chutes/reportdata.go)):**
   Computes `SHA256(nonce.Hex() + raw.SigningKey)` using the client-generated
