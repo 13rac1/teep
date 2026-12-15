@@ -479,6 +479,7 @@ type Server struct {
 	e2eeFailed         sync.Map     // cacheKey → true; tracks provider+model pairs with E2EE decryption failures
 	reasoningStripLogs hourlyLogLimiter
 	stats              stats
+	logger             *slog.Logger      // optional injected logger; nil uses slog.Default()
 	modelsMu           sync.RWMutex      // protects modelsCache and modelsCachedAt
 	modelsCache        []json.RawMessage // cached /v1/models response
 	modelsCachedAt     time.Time         // when modelsCache was populated
@@ -724,8 +725,21 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	if _, pattern := s.mux.Handler(r); pattern == "" {
 		ctx := reqid.WithID(r.Context(), reqid.New())
-		slog.WarnContext(ctx, "unmatched route", "method", r.Method, "path", r.URL.Path)
+		// The client chooses the method and the path: the log names a
+		// standard method or "other", and the length of the path.
+		s.log().WarnContext(ctx, "unmatched route", "method", logMethod(r.Method), "path_bytes", len(r.URL.Path))
 	}
+}
+
+// logMethod returns method when it is a method that RFC 9110 or RFC 5789
+// defines, and "other" for any other value.
+func logMethod(method string) string {
+	switch method {
+	case http.MethodGet, http.MethodHead, http.MethodPost, http.MethodPut, http.MethodPatch,
+		http.MethodDelete, http.MethodConnect, http.MethodOptions, http.MethodTrace:
+		return method
+	}
+	return "other"
 }
 
 // statusRecorder wraps http.ResponseWriter to capture the status code.
@@ -1677,7 +1691,9 @@ func (s *Server) endpointHandler(ep *endpointConfig, observe func(*attestation.V
 			}
 		}
 		if !ok {
-			s.logInferenceBlock(ctx, "resolve_model", ep.name, "", model, http.StatusBadRequest, fmt.Errorf("unknown model %q", model))
+			// A model string that routes nowhere is client text, not a
+			// routing model name: the log names only its length.
+			s.logInferenceBlock(ctx, "resolve_model", ep.name, "", "", http.StatusBadRequest, fmt.Errorf("unknown model (%d bytes)", len(model)))
 			http.Error(w, fmt.Sprintf("unknown model %q: use provider:model format (e.g. venice:qwen3-5b)", model), http.StatusBadRequest)
 			return
 		}
@@ -2503,6 +2519,13 @@ func (s *Server) logRuntimeFactorBlock(
 	)
 }
 
+func (s *Server) log() *slog.Logger {
+	if s.logger != nil {
+		return s.logger
+	}
+	return slog.Default()
+}
+
 func (s *Server) logInferenceBlock(
 	ctx context.Context,
 	action string,
@@ -2523,10 +2546,10 @@ func (s *Server) logInferenceBlock(
 		attrs = append(attrs, "err", err)
 	}
 	if statusCode == http.StatusTooManyRequests {
-		slog.InfoContext(ctx, "inference blocked", attrs...)
+		s.log().InfoContext(ctx, "inference blocked", attrs...)
 		return
 	}
-	slog.WarnContext(ctx, "inference blocked", attrs...)
+	s.log().WarnContext(ctx, "inference blocked", attrs...)
 }
 
 func (s *Server) logUpstreamStatus(ctx context.Context, providerName, model, path string, statusCode int) {
