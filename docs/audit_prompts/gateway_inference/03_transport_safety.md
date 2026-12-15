@@ -85,7 +85,7 @@ Verify and report:
 - that ephemeral cryptographic key material (E2EE session keys) is zeroed after use, with acknowledgment of language-level limitations (GC may copy),
 - that attestation nonces are not reused across requests,
 - that error messages returned to clients do not leak internal server addresses, attestation state, or cryptographic material,
-- that debug/verbose logging modes do not inadvertently log full request/response bodies containing user inference data,
+- that debug/verbose logging modes do not inadvertently log full request/response bodies or other inference content, as `AGENTS.md` defines it,
 - that the model backend's signing key is only used for ECDH key exchange after REPORTDATA binding verification.
 
 ## Best-Practice Audit Points
@@ -128,7 +128,7 @@ Chutes providers do **not** use attestation-bound TLS pinning or the nearcloud a
 However, the following transport safety checks still apply to chutes:
 - Response body size limits (`io.LimitReader`) on attestation and inference responses.
 - SSE streaming buffer bounds for encrypted streaming (`e2e_init`, `e2e` event types).
-- Sensitive data handling (API key redaction, no inference data logging).
+- Sensitive data handling (API key redaction; no inference content in logs, as `AGENTS.md` defines it).
 - No request-level `Connection` header; each encrypted request uses a currently attested backend key.
 
 The audit should verify that chutes transport paths apply the same bounded-read discipline as nearcloud even though the connection lifecycle is simpler.

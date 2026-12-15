@@ -64,7 +64,7 @@ There are **NO** acceptable workarounds, fallbacks, or error recoveries for secu
 
 ### Sensitive Data Handling
 
-- NEVER log or print API keys, inference request bodies, or response bodies.
+- NEVER log or print API keys or inference content. `AGENTS.md` ("Always Protect Sensitive Data") defines inference content and lists the only protocol metadata that may be logged; apply that rule as written.
 - API keys in logs must be redacted (first few characters only).
 - Ephemeral key material should be zeroed after use (with acknowledgment of GC limitations).
 - Config files containing secrets should have permission checks.
