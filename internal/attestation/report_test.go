@@ -123,14 +123,14 @@ func allExcept(exclude ...string) []string {
 // BuildReport-level tests (cross-cutting concerns)
 // ---------------------------------------------------------------------------
 
-// TestBuildReportFactorCount ensures exactly 37 factors are produced.
+// TestBuildReportFactorCount ensures exactly 43 factors are produced.
 func TestBuildReportFactorCount(t *testing.T) {
 	nonce := NewNonce()
 	raw := buildMinimalRaw(nonce, validSigningKey(t))
 	report := BuildReport(&ReportInput{Provider: "venice", Model: "test-model", Raw: raw, Nonce: nonce, AllowFail: DefaultAllowFail})
 
-	if len(report.Factors) != 42 {
-		t.Errorf("factor count: got %d, want 42", len(report.Factors))
+	if len(report.Factors) != 43 {
+		t.Errorf("factor count: got %d, want 43", len(report.Factors))
 	}
 }
 
@@ -204,8 +204,8 @@ func TestBuildReportInapplicableOverride(t *testing.T) {
 
 	// NotApplicable factors must not appear in the score denominator.
 	scoreDenom := report.Passed + report.Failed + report.Skipped
-	if report.NotApplicableCount != 15 {
-		t.Errorf("NotApplicableCount: got %d, want 15", report.NotApplicableCount)
+	if report.NotApplicableCount != 16 {
+		t.Errorf("NotApplicableCount: got %d, want 16", report.NotApplicableCount)
 	}
 	if scoreDenom+report.NotApplicableCount != len(report.Factors) {
 		t.Errorf("score denominator (%d) + N/A (%d) != total factors (%d)",
@@ -2748,8 +2748,8 @@ func TestBuildReportGatewayFactorCount(t *testing.T) {
 	// gateway_tee_boot_config, gateway_tee_reportdata_binding,
 	// gateway_compose_binding, gateway_cpu_id_registry, gateway_event_log_integrity,
 	// gateway_tee_tcb_current, gateway_tee_tcb_not_revoked
-	if len(report.Factors) != 57 {
-		t.Errorf("factor count with gateway: got %d, want 57", len(report.Factors))
+	if len(report.Factors) != 58 {
+		t.Errorf("factor count with gateway: got %d, want 58", len(report.Factors))
 		for _, f := range report.Factors {
 			t.Logf("  [%s] %s: %s", f.Status, f.Name, f.Detail)
 		}

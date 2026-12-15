@@ -92,6 +92,7 @@ const (
 	FactorE2EEUsable           = "e2ee_usable"
 	FactorACIKeyCustody        = "aci_key_custody"
 	FactorACISessionVerified   = "aci_session_verified"
+	FactorACISessionHost       = "aci_session_host_attested"
 	FactorACIReceiptVerified   = "aci_receipt_verified"
 	FactorACIBackendNamed      = "aci_backend_named"
 	FactorTLSKeyBinding        = "tls_key_binding"
@@ -823,13 +824,17 @@ var ACIDefaultAllowFail = []string{
 // not reach. The report echoes no nonce, so nonce_match and
 // gateway_nonce_match fail and are allowed; freshness rests on the enforced
 // gateway_tee_reportdata_binding. The keyset lists the TLS key of the host,
-// and the attester pins it, so tls_key_binding is enforced.
+// and the attester pins it, so tls_key_binding is enforced. The pinned
+// session of a model can be of a gateway whose evidence does not cover the
+// model host (the NEAR AI gateway), so aci_session_host_attested fails for
+// that model and is allowed to fail.
 var PhalaCloudACIDefaultAllowFail = append(
 	slices.DeleteFunc(slices.Clone(ACIDefaultAllowFail), func(f string) bool { return f == FactorTLSKeyBinding }),
 	FactorNvidiaSignature,
 	FactorNvidiaClientNonce,
 	FactorNonceMatch,
 	FactorGWNonceMatch,
+	FactorACISessionHost,
 )
 
 // NanoGPTACIDefaultAllowFail is the default allow_fail list for the gateway
@@ -852,8 +857,8 @@ var KnownFactors = []string{
 	FactorTEEReportData, FactorIntelPCSCollateral, FactorTEETCBCurrent,
 	FactorTEETCBNotRevoked, FactorNvidiaPayloadPresent, FactorNvidiaSignature, FactorNvidiaClaims,
 	FactorNvidiaClientNonce, FactorNvidiaNRAS, FactorE2EECapable, FactorE2EEUsable,
-	FactorACIKeyCustody, FactorACIBackendNamed, FactorACISessionVerified, FactorACIReceiptVerified,
-	FactorTLSKeyBinding, FactorCPUGPUChain, FactorNVSwitchBinding,
+	FactorACIKeyCustody, FactorACIBackendNamed, FactorACISessionVerified, FactorACISessionHost,
+	FactorACIReceiptVerified, FactorTLSKeyBinding, FactorCPUGPUChain, FactorNVSwitchBinding,
 	FactorMeasuredWeights, FactorBuildTransparency, FactorComponentRecognition,
 	FactorProviderSigner, FactorComponentSignature, FactorCPUIDRegistry,
 	FactorComposeBinding, FactorSigstoreVerify, FactorSigstoreCode, FactorEventLogIntegrity,
@@ -1044,8 +1049,13 @@ type ACISessionResult struct {
 // have a served_at in this period (§9.3).
 type ACIPinnedSession struct {
 	ID            string
+	VerifierID    string
 	EstablishedAt int64
 	ExpiresAt     int64
+	// GatewayScope is true when the evidence of the session covers a
+	// gateway and not the model host to which the gateway forwards the
+	// request. aci_session_host_attested fails for it.
+	GatewayScope bool
 }
 
 // ACISessionRefusal names a session that teep did not pin, and why.
@@ -1436,6 +1446,7 @@ func buildEvaluators(includeGateway bool) []evaluatorFunc {
 		evalACIKeyCustody,
 		evalACIBackendNamed,
 		evalACISessionVerified,
+		evalACISessionHost,
 		evalACIReceiptVerified,
 		// Tier 3: Supply Chain & Channel Integrity
 		evalTLSKeyBinding,
@@ -2279,6 +2290,42 @@ func evalACISessionVerified(in *ReportInput) []FactorResult {
 	return factor(TierBinding, FactorACISessionVerified, Pass,
 		fmt.Sprintf("%d attested sessions pinned (%d refused%s). The audit of each checked: %s. It does not check the workload policy",
 			len(s.Pinned), len(s.Refused), refusalSummary(s.Refused), strings.Join(s.Checked, "; ")))
+}
+
+// evalACISessionHost states whether the evidence of every pinned session
+// covers the model host that serves the request. The evidence of a
+// gateway-scope session (the NEAR AI gateway) covers the gateway, which
+// forwards the request to a model host that no evidence covers, and has no
+// GPU evidence. Skip when no session is pinned: aci_session_verified
+// reports that. NotApplicable for every format other than the canonical
+// ACI/1 report. The Phala Cloud audit pins gateway-scope sessions only when
+// the session list holds no session of a model host, so its pinned set is
+// all of one scope; the count and the list of verifiers also state a mixed
+// set correctly.
+func evalACISessionHost(in *ReportInput) []FactorResult {
+	if in.Raw == nil || !in.Raw.ACICanonicalReport {
+		return factor(TierBinding, FactorACISessionHost, NotApplicable,
+			"not the canonical ACI/1 report")
+	}
+	s := in.ACISessions
+	if s == nil || s.Err != nil || len(s.Pinned) == 0 {
+		return factor(TierBinding, FactorACISessionHost, Skip,
+			"no attested session is pinned; aci_session_verified states why")
+	}
+	var gateway []string
+	for _, p := range s.Pinned {
+		if p.GatewayScope {
+			gateway = append(gateway, p.VerifierID)
+		}
+	}
+	if len(gateway) > 0 {
+		slices.Sort(gateway)
+		return factor(TierBinding, FactorACISessionHost, Fail,
+			fmt.Sprintf("%d of %d pinned sessions have the evidence of a gateway (%s), not of the model host to which the gateway forwards the request; no evidence covers that host or its GPUs",
+				len(gateway), len(s.Pinned), strings.Join(slices.Compact(gateway), ", ")))
+	}
+	return factor(TierBinding, FactorACISessionHost, Pass,
+		fmt.Sprintf("the evidence of each of the %d pinned sessions covers the model host", len(s.Pinned)))
 }
 
 // evalACIReceiptVerified states whether the receipt of the teep verify

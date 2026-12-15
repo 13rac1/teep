@@ -302,11 +302,28 @@ var factorRegistry = []factorInfo{
 			"sessions behind the requested model, fetches a bounded set of " +
 			"them, and audits the evidence of each: the TDX quote and its " +
 			"TCB, MRTD and MRSEAM, the REPORTDATA binding to the session's " +
-			"nonce, the channel binding, the GPU evidence, and for the Phala " +
-			"model CVM the compose binding and the event-log replay. Each " +
+			"nonce, the channel binding, the GPU evidence (none for a NEAR AI " +
+			"gateway session; see aci_session_host_attested), and for the " +
+			"Phala model CVM and the NEAR AI gateway the compose binding and " +
+			"the event-log replay. Each " +
 			"request pins the sessions that pass (aci_session_ids), and the " +
 			"gateway forwards it only through one of them. Fails when no " +
 			"session passes. Enforced. Not applicable for other formats.",
+	},
+	{
+		Name:    attestation.FactorACISessionHost,
+		Tier:    2,
+		Summary: "A pinned session has the evidence of a gateway, not of the model host",
+		Description: "Phala Cloud ACI/1 specific: passes when the evidence of " +
+			"every pinned session covers the model host that serves the " +
+			"request. The evidence of a NEAR AI gateway session " +
+			"(private-ai-verifier/near-ai-gateway/v1) covers that gateway, " +
+			"which forwards the request to a model host that no evidence " +
+			"covers, and has no GPU evidence. teep pins such a session only " +
+			"when the session list holds no session of a model host. Allowed to " +
+			"fail by default for Phala Cloud, so the report states the gap. " +
+			"Skipped when no session is pinned. Not applicable for other " +
+			"formats.",
 	},
 	{
 		Name:    attestation.FactorACIReceiptVerified,

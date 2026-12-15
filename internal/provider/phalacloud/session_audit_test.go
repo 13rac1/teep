@@ -349,16 +349,16 @@ func TestModelCVMComposeBindingRefusesVersion(t *testing.T) {
 		t.Fatal(err)
 	}
 	tdx := offlineAuditor(s).TDX(context.Background(), ev.raw.IntelQuote)
-	if err := checkModelCVMComposeBinding(ev.raw, tdx.MRConfigID); err != nil {
+	if err := checkComposeBinding(ev.raw, tdx.MRConfigID); err != nil {
 		t.Fatal(err)
 	}
-	if err := checkModelCVMComposeBinding(ev.raw, nil); err == nil || err.Error() != "MRConfigID is empty" {
+	if err := checkComposeBinding(ev.raw, nil); err == nil || err.Error() != "MRConfigID is empty" {
 		t.Errorf("empty MRConfigID: err = %v", err)
 	}
 	for _, version := range []byte{0, 2, 4, 0xff} {
 		id := slices.Clone(tdx.MRConfigID)
 		id[0] = version
-		err := checkModelCVMComposeBinding(ev.raw, id)
+		err := checkComposeBinding(ev.raw, id)
 		want := fmt.Sprintf("MRConfigID version %d is not supported", version)
 		if err == nil || !strings.Contains(err.Error(), want) {
 			t.Errorf("version %d: err = %v, want %q", version, err, want)
@@ -453,4 +453,86 @@ func TestCheckSessionGPUResultRequiresVerifiedSignatures(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "signatures were not verified") {
 		t.Fatalf("err = %v, want the unverified signatures refused", err)
 	}
+}
+
+// The session of the NEAR AI gateway passes the quote, MRTD and MRSEAM,
+// REPORTDATA, binding, event-log replay and compose binding checks. Its
+// evidence covers the gateway and not the model host, so the audit checks
+// no GPU and does not report the GPU check.
+func TestSessionAuditNearGateway(t *testing.T) {
+	s := loadSession(t, "session_near_ai_gateway.json", nearGatewaySessionID)
+	checks, err := offlineAuditor(s).Audit(context.Background(), s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{auditCheckBinding, auditCheckQuote, auditCheckMeasurements, auditCheckReportData, auditCheckGatewayImage, auditCheckEventLog, auditCheckCompose}
+	if !slices.Equal(checks, want) {
+		t.Fatalf("checks = %q, want %q", checks, want)
+	}
+}
+
+// Each check refuses a NEAR AI gateway session that fails it.
+func TestSessionAuditNearGatewayRefuses(t *testing.T) {
+	s := loadSession(t, "session_near_ai_gateway.json", nearGatewaySessionID)
+	auditor := offlineAuditor(s)
+	quote := func(change func(*attestation.TDXVerifyResult)) SessionAuditor {
+		return SessionAuditor{TDX: func(ctx context.Context, hexQuote string) *attestation.TDXVerifyResult {
+			r := auditor.TDX(ctx, hexQuote)
+			change(r)
+			return r
+		}, Offline: true}
+	}
+	for _, tc := range []struct {
+		name    string
+		auditor SessionAuditor
+		change  func(*sessionEvidence)
+		want    string
+	}{
+		{"signature", quote(func(r *attestation.TDXVerifyResult) { r.SignatureErr = errors.New("bad") }), nil, "TDX quote signature"},
+		{"TCB out of date online", SessionAuditor{TDX: quote(func(r *attestation.TDXVerifyResult) { r.TcbStatus = pcs.TcbComponentStatusOutOfDate }).TDX}, nil, "TCB status"},
+		{"no collateral online", SessionAuditor{TDX: quote(func(r *attestation.TDXVerifyResult) { r.CollateralErr = errors.New("PCS down") }).TDX}, nil, "TDX collateral"},
+		{"MRTD", quote(func(r *attestation.TDXVerifyResult) { r.MRTD = make([]byte, 48) }), nil, "MRTD"},
+		{"REPORTDATA", quote(func(r *attestation.TDXVerifyResult) { r.ReportData[0] ^= 1 }), nil, "REPORTDATA"},
+		{"RTMR1 of another image", quote(func(r *attestation.TDXVerifyResult) { r.RTMRs[1][0] ^= 1 }), nil, "not those of a NEAR AI gateway release image"},
+		{"RTMR2 of another image", quote(func(r *attestation.TDXVerifyResult) { r.RTMRs[2][0] ^= 1 }), nil, "not those of a NEAR AI gateway release image"},
+		{"RTMR3", quote(func(r *attestation.TDXVerifyResult) { r.RTMRs[3][0] ^= 1 }), nil, "RTMR3"},
+		{"compose", auditor, func(ev *sessionEvidence) { ev.raw.AppCompose += " " }, "compose binding"},
+		{"session nonce", auditor, func(ev *sessionEvidence) { ev.nonce[0] ^= 1 }, "REPORTDATA"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ev, err := sessionEvidenceOf(context.Background(), s)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tc.change != nil {
+				tc.change(ev)
+			}
+			_, err = tc.auditor.auditEvidence(context.Background(), s, ev)
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("err = %v, want %q", err, tc.want)
+			}
+		})
+	}
+}
+
+// The MRTD of the NEAR AI gateway is in the nearcloud gateway list only: the
+// policy of a Phala model CVM refuses it.
+func TestNearGatewayMRTDOnlyInGatewayPolicy(t *testing.T) {
+	s := loadSession(t, "session_near_ai_gateway.json", nearGatewaySessionID)
+	tdx := offlineAuditor(s).TDX(context.Background(), mustEvidence(t, s).raw.IntelQuote)
+	if err := checkSessionMeasurements(tdx, sessionMeasurementPolicy(s)); err != nil {
+		t.Fatalf("gateway policy: %v", err)
+	}
+	if err := checkSessionMeasurements(tdx, modelCVMMeasurementPolicy()); err == nil || !strings.Contains(err.Error(), "MRTD") {
+		t.Fatalf("model CVM policy: err = %v, want an MRTD refusal", err)
+	}
+}
+
+func mustEvidence(t *testing.T, s *aci.Session) *sessionEvidence {
+	t.Helper()
+	ev, err := sessionEvidenceOf(context.Background(), s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return ev
 }

@@ -80,7 +80,10 @@ The gateway forwards a request to an upstream that serves the model and
 records each upstream that it verified in an attested session (ACI/1 §8).
 For qwen/qwen3.8-27b these were Phala's own model CVM (the gateway's
 verifier label is `private-ai-verifier/phala-direct/v1`) and Chutes
-instances. teep verifies a bounded set of the sessions and pins them on
+instances. For other models the gateway also records the NEAR AI cloud
+gateway (`private-ai-verifier/near-ai-gateway/v1`), whose evidence covers
+the NEAR AI gateway and not the model host behind it. teep verifies a
+bounded set of the sessions and pins them on
 every request; the gateway then serves the request only through a pinned
 session (ACI/1 §5.3, §9.2).
 
@@ -89,14 +92,16 @@ sessions of the model (`GET /v1/aci/sessions?model=`) and fetches session
 records (`GET /v1/aci/sessions/{id}`):
 
 - The bundles of the Phala model CVM, at most 4 (one was listed on
-  2026-11-01 and two on 2026-11-02, 276 KB each), then Chutes bundles by
-  the number of sessions they cover, largest first, while the fetched
-  Chutes records stay within 8 MiB (a constant). Sessions that the gateway established from one
+  2026-11-01 and two on 2026-11-02, 276 KB each), then Chutes bundles and
+  then NEAR AI gateway bundles, each by the number of sessions they cover,
+  largest first, while the fetched records stay within 8 MiB (a constant).
+  A NEAR AI gateway record therefore cannot use the limit before a Chutes
+  bundle is fetched. Sessions that the gateway established from one
   evidence fetch share their evidence; one GET per bundle gives every
   session of the bundle, whose records teep rebuilds and checks against
   their ids (`aci.RebuildSession`).
-- A Chutes GET starts only while the rest of the limit holds the largest
-  Chutes record fetched so far, because the gateway sends a whole record
+- Such a GET starts only while the rest of the limit holds the largest
+  of these records fetched so far, because the gateway sends a whole record
   even when teep stops reading.
 - Sessions of another verifier are not fetched: teep does not verify their
   evidence.
@@ -118,19 +123,35 @@ one is not pinned:
 2. MRTD and MRSEAM: the Phala model CVM against the dstack base list, the
    MRTD of dstack-0.6.3, 0.6.4 and 0.6.7 and the MRSEAM of TDX module
    2.0.20, which no other provider accepts (`modelCVMMeasurementPolicy`),
-   a Chutes instance against the Chutes list.
+   a Chutes instance against the Chutes list, the NEAR AI gateway against
+   the MRTD and MRSEAM of the nearcloud gateway list
+   (`nearcloud.DefaultGatewayMeasurementPolicy`).
 3. REPORTDATA with the session's own nonce: for the Phala model CVM
    sha256(signing_address ‖ tls_cert_fingerprint) and the gateway's request
    nonce, with an ecdsa address that binds the signing key; for Chutes
-   sha256(nonce_hex + e2e_pubkey).
-4. The channel binding names the TLS key of the Phala model CVM or the
-   ML-KEM key of one Chutes instance in the evidence; the identity of the
-   Phala model CVM names its signing address.
+   sha256(nonce_hex + e2e_pubkey); for the NEAR AI gateway
+   sha256(signing_address ‖ tls_cert_fingerprint) and the verifier's
+   request nonce (`nearcloud.GatewayReportDataVerifier`).
+4. The channel binding names the TLS key of the Phala model CVM or of the
+   NEAR AI gateway, or the ML-KEM key of one Chutes instance, in the
+   evidence; the identity of the Phala model CVM or the NEAR AI gateway
+   names its signing address. A NEAR AI gateway session must have the
+   endpoint `https://cloud-api.near.ai`.
 5. The GPU evidence, verified locally with the session nonce, without NRAS:
    the certificate chain and SPDM signature of every GPU must verify, as for
-   `nvidia_signature`.
-6. For every Phala model CVM, the event-log replay of RTMR0-3 and the
-   compose binding. For one with the dstack 0.6 MRTD, first the RTMR1 and
+   `nvidia_signature`. The evidence of the NEAR AI gateway has no GPU
+   evidence, and it does not cover the model host to which the gateway
+   forwards the request. The audit checks no GPU for it.
+6. For every Phala model CVM and the NEAR AI gateway, the event-log replay
+   of RTMR0-3 and the compose binding. For the NEAR AI gateway, first the
+   MRTD, RTMR1 and RTMR2 of the dstack-0.5.15 release image together
+   (`checkNearGatewayImage`): MRTD alone does not tell a release image from
+   a dev image built from the same source. The values were reproduced from
+   the published image (see
+   [measurement allowlists](../../measurement_allowlists.md)) and are the
+   `os` values of `measurements.json` of the `Dstack-TEE/private-ai-gateway`
+   release `gateway-stable-2026-12-07`. The audit checks no RTMR0 of the
+   NEAR AI gateway: RTMR0 measures the CPU and memory of the VM. For one with the dstack 0.6 MRTD, first the RTMR1 and
    RTMR2 of the dstack-0.6.3, 0.6.4 or 0.6.7 release image
    (`checkDstack06Image`, see
    [measurement allowlists](../../measurement_allowlists.md)). A dev
@@ -158,7 +179,11 @@ one is not pinned:
    refusal names the expected and the actual MRConfigID.
 
 The parts of a session's evidence must have exactly the members that teep
-reads. For a Chutes bundle these include the newer members of the Chutes
+reads. A NEAR AI gateway bundle is the gateway section of
+`https://cloud-api.near.ai/v1/attestation/report` for the verifier's nonce;
+its `provider` must be `nearai`, its `trust_boundary` `near-ai-gateway`
+and its `signing_algo` `ecdsa`, and the values that it states twice must
+agree. For a Chutes bundle these include the newer members of the Chutes
 evidence response: `excluded_instance_ids`, and for each entry `tee_type`
 (`tdx`), `signature` and `attested_body`. teep decodes `attested_body` of
 the bound instance and requires that its quote (under `tdx_quote` or
@@ -166,17 +191,32 @@ the bound instance and requires that its quote (under `tdx_quote` or
 evidence request. teep does not verify `signature`: Chutes publishes no
 key for it.
 
+A NEAR AI gateway session that passes the audit is pinned only when the
+session list holds no session of a model host, of any verifier
+(`listsModelHost`). Otherwise the gateway session is refused: when a model
+host session passes, so that the gateway cannot route the request to a
+model host that teep did not verify, and when every model host session is
+refused, so that the model is blocked as it is without a gateway session.
+
 `aci_session_verified` (enforced) passes when at least one session passes.
 Its detail lists the checks that the audit made for every pinned session:
 the channel binding, the quote, online the collateral and TCB, the MRTD and
-MRSEAM against the built-in list of the upstream, REPORTDATA and the GPU
-evidence with the session nonce, and, when every pinned session is a Phala
-model CVM, the event-log replay and the compose binding, with RTMR1 and
+MRSEAM against the built-in list of the upstream, REPORTDATA with the
+session nonce, the GPU evidence when no pinned session is of the NEAR AI
+gateway, and, when every pinned session is a Phala model CVM or the NEAR AI
+gateway, the event-log replay and the compose binding, with RTMR1 and
 RTMR2 of a release image when every one has the dstack 0.6 MRTD (check 6).
 The rest of the workload policy of the upstream (RTMR0, RTMR3, the RTMRs of
 other images, the compose content and the container images) is not checked.
 These checks do not pass the factors of the inference host (see
 [Factor enforcement](#factor-enforcement)).
+
+`aci_session_host_attested` (allowed to fail) passes when the evidence of
+every pinned session covers the model host. It fails when a pinned session
+is of the NEAR AI gateway, whose evidence covers the gateway and not the
+model host behind it, and its detail names the verifier. It is skipped when
+no session is pinned.
+
 The report and the authorization carry the ids of the passed sessions, and
 every Phala Cloud request carries them in `provider.aci_session_ids`; a
 request without a verified session is not sent, and a client's own `aci_`
@@ -446,7 +486,9 @@ The ACI/1 report selects `PhalaCloudACIDefaultAllowFail`: the list shared with
 Venice and NanoGPT (`ACIDefaultAllowFail`) without `tls_key_binding`, which
 is enforced, and with the GPU signature and nonce factors, because the
 report carries no GPU evidence, and `nonce_match` and
-`gateway_nonce_match`, because the report echoes no nonce.
+`gateway_nonce_match`, because the report echoes no nonce, and
+`aci_session_host_attested`, because the evidence of a NEAR AI gateway
+session does not cover the model host.
 The report carries no quote of the inference host, so its factors (the
 `tee_*` factors, `compose_binding`, `event_log_integrity` and the `nvidia_*`
 factors) fail and are allowed, also when the session audit made a check of
@@ -491,6 +533,10 @@ stream failed.
   Cloud or NRAS request for a session.
 - The bounded set narrows routing to the pinned upstreams (see the point of
   discussion).
+- A model whose only passing sessions are of the NEAR AI gateway is served
+  through a model host that no evidence covers, with no GPU evidence.
+  `aci_session_host_attested` fails for it and is allowed to fail. See
+  [ACI Gateway: Inference Host and Upstream Gaps](../../attestation_gaps/aci_gateway.md#inference-host-and-upstream-gaps).
 - E2EE v2 defines field paths only for message content. teep refuses a
   request that carries `messages[].tool_calls`, `messages[].function_call`, `messages[].refusal`, `messages[].audio`, `prediction`, `tools`, `functions` and `response_format.json_schema`, and a response with tool calls.
   Not encrypted: the top-level `model`, `messages[].name`, `stop`, `tool_choice` and the top-level `function_call` (which name a function), and the other request parameters, including provider-specific prompt fields, which pass in plaintext.
