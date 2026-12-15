@@ -11,6 +11,7 @@ import (
 	"crypto/x509/pkix"
 	"encoding/hex"
 	"errors"
+	"math"
 	"math/big"
 	"net"
 	"net/http"
@@ -375,6 +376,182 @@ func TestCheckTLSState_SCTLogNotFound(t *testing.T) {
 	t.Logf("SCT not found error: %v", err)
 }
 
+// testLog is a CT log key for the SCT tests, with its ID and public key.
+type testLog struct {
+	key    *ecdsa.PrivateKey
+	id     [32]byte
+	pubDER []byte
+}
+
+func newTestLog(t *testing.T) testLog {
+	t.Helper()
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatalf("generate log key: %v", err)
+	}
+	pubDER, err := x509.MarshalPKIXPublicKey(&key.PublicKey)
+	if err != nil {
+		t.Fatalf("marshal log key: %v", err)
+	}
+	return testLog{key: key, id: sha256.Sum256(pubDER), pubDER: pubDER}
+}
+
+// checkSCT runs the CT check of cert with one handshake SCT against ll.
+func checkSCT(t *testing.T, ll *loglist3.LogList, cert *x509.Certificate, sct []byte) error {
+	t.Helper()
+	c := tlsct.NewChecker()
+	c.InjectLogList(ll)
+	return c.CheckTLSState(context.Background(), "example.com", &tls.ConnectionState{
+		PeerCertificates:            []*x509.Certificate{cert},
+		SignedCertificateTimestamps: [][]byte{sct},
+	})
+}
+
+// An SCT from a Static CT API (tiled) log verifies with the tiled log's key:
+// a certificate whose SCTs all come from tiled logs passes. An SCT that the
+// tiled log did not sign, or one from a log that is not listed, fails.
+func TestCheckTLSState_TiledLogSCT(t *testing.T) {
+	log := newTestLog(t)
+	usable := &loglist3.LogStates{Usable: &loglist3.LogState{Timestamp: time.Now().Add(-24 * time.Hour)}}
+	tiledOnly := &loglist3.LogList{Operators: []*loglist3.Operator{{
+		Name:      "test operator",
+		TiledLogs: []*loglist3.TiledLog{{Description: "test tiled log", LogID: log.id[:], Key: log.pubDER, State: usable}},
+	}}}
+	cert := selfSignedCert(t)
+	now := time.Now()
+
+	if err := checkSCT(t, tiledOnly, cert, signedTestSCT(t, log.key, log.id, cert, now)); err != nil {
+		t.Errorf("SCT of a tiled log: %v", err)
+	}
+
+	// The log is found, so the failure must come from the signature check.
+	other := newTestLog(t)
+	err := checkSCT(t, tiledOnly, cert, signedTestSCT(t, other.key, log.id, cert, now))
+	if err == nil {
+		t.Error("SCT with the tiled log's ID but another key passed")
+	} else if !strings.Contains(err.Error(), "no valid SCTs") || strings.Contains(err.Error(), "not found") {
+		t.Errorf("SCT with another key: %v, want a signature failure of a found log", err)
+	}
+	if err := checkSCT(t, emptyLogList(t), cert, signedTestSCT(t, log.key, log.id, cert, now)); err == nil ||
+		!strings.Contains(err.Error(), "SCT log ID not found in the CT log list") {
+		t.Errorf("SCT of an unlisted log: %v", err)
+	}
+}
+
+// Only an SCT of a log in a trusted state counts, for RFC 6962 logs and
+// tiled logs alike: usable or qualified, read-only only for an SCT issued
+// before that state began, and a certificate expiry inside the log's
+// temporal interval. Retired, pending and rejected logs, and logs with no
+// state, fail.
+func TestCheckTLSState_LogState(t *testing.T) {
+	now := time.Now()
+	past, future := now.Add(-time.Hour), now.Add(time.Hour)
+	at := func(ts time.Time) *loglist3.LogState { return &loglist3.LogState{Timestamp: ts} }
+	cert := selfSignedCert(t) // expires in one hour
+	tests := []struct {
+		name     string
+		state    *loglist3.LogStates
+		interval *loglist3.TemporalInterval
+		wantErr  string // empty: the SCT counts
+	}{
+		{"usable", &loglist3.LogStates{Usable: at(past)}, nil, ""},
+		{"qualified", &loglist3.LogStates{Qualified: at(past)}, nil, ""},
+		{"read-only after the SCT", &loglist3.LogStates{ReadOnly: &loglist3.ReadOnlyLogState{LogState: *at(future)}}, nil, ""},
+		{"read-only before the SCT", &loglist3.LogStates{ReadOnly: &loglist3.ReadOnlyLogState{LogState: *at(past)}}, nil, "read-only"},
+		{"retired after the SCT", &loglist3.LogStates{Retired: at(future)}, nil, "retired"},
+		{"retired before the SCT", &loglist3.LogStates{Retired: at(past)}, nil, "retired"},
+		{"pending", &loglist3.LogStates{Pending: at(past)}, nil, "pending"},
+		{"rejected", &loglist3.LogStates{Rejected: at(past)}, nil, "rejected"},
+		{"no state", nil, nil, "no state"},
+		{"empty state", &loglist3.LogStates{}, nil, "no state"},
+		{"expiry inside the interval", &loglist3.LogStates{Usable: at(past)},
+			&loglist3.TemporalInterval{StartInclusive: past, EndExclusive: now.Add(2 * time.Hour)}, ""},
+		{"expiry after the interval", &loglist3.LogStates{Usable: at(past)},
+			&loglist3.TemporalInterval{StartInclusive: past.Add(-time.Hour), EndExclusive: past}, "temporal interval"},
+		{"expiry before the interval", &loglist3.LogStates{Usable: at(past)},
+			&loglist3.TemporalInterval{StartInclusive: now.Add(2 * time.Hour), EndExclusive: now.Add(3 * time.Hour)}, "temporal interval"},
+		// Boundaries: the SCT carries now in milliseconds.
+		{"read-only at the SCT time", &loglist3.LogStates{ReadOnly: &loglist3.ReadOnlyLogState{LogState: *at(time.UnixMilli(now.UnixMilli()))}}, nil, "read-only"},
+		{"expiry at the interval start", &loglist3.LogStates{Usable: at(past)},
+			&loglist3.TemporalInterval{StartInclusive: cert.NotAfter, EndExclusive: cert.NotAfter.Add(time.Hour)}, ""},
+		{"expiry at the interval end", &loglist3.LogStates{Usable: at(past)},
+			&loglist3.TemporalInterval{StartInclusive: past, EndExclusive: cert.NotAfter}, "temporal interval"},
+		// A bound that the list leaves out decodes to the zero time.
+		{"interval without a start", &loglist3.LogStates{Usable: at(past)},
+			&loglist3.TemporalInterval{EndExclusive: now.Add(2 * time.Hour)}, "without a start or an end"},
+		{"interval without an end", &loglist3.LogStates{Usable: at(past)},
+			&loglist3.TemporalInterval{StartInclusive: past}, "without a start or an end"},
+	}
+	for _, kind := range []string{"rfc6962", "tiled"} {
+		for _, tc := range tests {
+			t.Run(kind+"/"+tc.name, func(t *testing.T) {
+				log := newTestLog(t)
+				op := &loglist3.Operator{Name: "test operator"}
+				if kind == "tiled" {
+					op.TiledLogs = []*loglist3.TiledLog{{LogID: log.id[:], Key: log.pubDER, State: tc.state, TemporalInterval: tc.interval}}
+				} else {
+					op.Logs = []*loglist3.Log{{LogID: log.id[:], Key: log.pubDER, State: tc.state, TemporalInterval: tc.interval}}
+				}
+				err := checkSCT(t, &loglist3.LogList{Operators: []*loglist3.Operator{op}}, cert, signedTestSCT(t, log.key, log.id, cert, now))
+				switch {
+				case tc.wantErr == "" && err != nil:
+					t.Errorf("SCT refused: %v", err)
+				case tc.wantErr != "" && (err == nil || !strings.Contains(err.Error(), tc.wantErr)):
+					t.Errorf("err = %v, want one that names %q", err, tc.wantErr)
+				}
+			})
+		}
+	}
+}
+
+// signedTestSCT returns a TLS-marshalled SCT for cert, signed by key
+// under logID at ts, with the leaf_index extension that a Static CT API log
+// adds.
+func signedTestSCT(t *testing.T, key *ecdsa.PrivateKey, logID [32]byte, cert *x509.Certificate, ts time.Time) []byte {
+	t.Helper()
+	return signedTestSCTMillis(t, key, logID, cert, uint64(ts.UnixMilli()))
+}
+
+// signedTestSCTMillis is signedTestSCT with the raw SCT timestamp, in
+// milliseconds since 1970.
+func signedTestSCTMillis(t *testing.T, key *ecdsa.PrivateKey, logID [32]byte, cert *x509.Certificate, millis uint64) []byte {
+	t.Helper()
+	sct := ct.SignedCertificateTimestamp{
+		SCTVersion: ct.V1,
+		LogID:      ct.LogID{KeyID: logID},
+		Timestamp:  millis,
+		Extensions: ct.CTExtensions{0x00, 0x00, 0x05, 0x00, 0x00, 0x00, 0x00, 0x2a},
+	}
+	leaf := ct.MerkleTreeLeaf{
+		Version:  ct.V1,
+		LeafType: ct.TimestampedEntryLeafType,
+		TimestampedEntry: &ct.TimestampedEntry{
+			Timestamp:  sct.Timestamp,
+			EntryType:  ct.X509LogEntryType,
+			X509Entry:  &ct.ASN1Cert{Data: cert.Raw},
+			Extensions: sct.Extensions,
+		},
+	}
+	input, err := ct.SerializeSCTSignatureInput(sct, ct.LogEntry{Leaf: leaf})
+	if err != nil {
+		t.Fatalf("serialize SCT signature input: %v", err)
+	}
+	digest := sha256.Sum256(input)
+	sig, err := ecdsa.SignASN1(rand.Reader, key, digest[:])
+	if err != nil {
+		t.Fatalf("sign SCT: %v", err)
+	}
+	sct.Signature = ct.DigitallySigned{
+		Algorithm: cttls.SignatureAndHashAlgorithm{Hash: cttls.SHA256, Signature: cttls.ECDSA},
+		Signature: sig,
+	}
+	raw, err := cttls.Marshal(sct)
+	if err != nil {
+		t.Fatalf("marshal SCT: %v", err)
+	}
+	return raw
+}
+
 // fabricateHandshakeSCT creates a TLS-marshalled SCT with a random LogID.
 func fabricateHandshakeSCT(t *testing.T) []byte {
 	t.Helper()
@@ -621,6 +798,22 @@ func TestLoadLogList(t *testing.T) {
 		t.Logf("invalid JSON error: %v", err)
 	})
 
+	// A list with a null entry is refused when it is fetched and is not
+	// cached: the next call fetches the list again.
+	t.Run("null entry", func(t *testing.T) {
+		mock := &mockRoundTripper{handler: handlerResponse(http.StatusOK, `{"operators":[{"logs":[null]}]}`)} //nolint:bodyclose // closed by loadLogList
+		c := tlsct.NewChecker()
+		c.SetLogListHTTP(&http.Client{Transport: mock})
+		for i := range 2 {
+			if _, err := tlsct.LoadLogList(context.Background(), c); err == nil || !strings.Contains(err.Error(), "null operator or log entry") {
+				t.Fatalf("call %d: err = %v, want a refusal of the null entry", i, err)
+			}
+		}
+		if mock.calls != 2 {
+			t.Fatalf("expected 2 HTTP calls (no caching), got %d", mock.calls)
+		}
+	})
+
 	t.Run("pre-populated cache returns without HTTP", func(t *testing.T) {
 		mock := &mockRoundTripper{handler: handlerResponse(http.StatusOK, validJSON)} //nolint:bodyclose // closed by loadLogList
 		c := tlsct.NewChecker()
@@ -686,4 +879,165 @@ func TestLiveCheckTLSState(t *testing.T) {
 		t.Fatalf("CheckTLSState (cached): %v", err)
 	}
 	t.Log("second call: cache hit")
+}
+
+// An SCT dated more than a day before the certificate's NotBefore, or in the
+// future, does not count, whatever the state of its log.
+func TestCheckTLSState_SCTTime(t *testing.T) {
+	log := newTestLog(t)
+	ll := &loglist3.LogList{Operators: []*loglist3.Operator{{
+		Name: "test operator",
+		Logs: []*loglist3.Log{{LogID: log.id[:], Key: log.pubDER, State: &loglist3.LogStates{
+			ReadOnly: &loglist3.ReadOnlyLogState{LogState: loglist3.LogState{Timestamp: time.Now().Add(24 * time.Hour)}},
+		}}},
+	}}}
+	cert := selfSignedCert(t) // NotBefore one hour ago
+	tests := []struct {
+		name    string
+		ts      time.Time
+		wantErr string
+	}{
+		{"shortly before NotBefore", cert.NotBefore.Add(-time.Hour), ""},
+		{"backdated before a read-only state", cert.NotBefore.Add(-48 * time.Hour), "before the certificate's NotBefore"},
+		{"in the future", time.Now().Add(2 * time.Hour), "in the future"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			err := checkSCT(t, ll, cert, signedTestSCT(t, log.key, log.id, cert, tc.ts))
+			switch {
+			case tc.wantErr == "" && err != nil:
+				t.Errorf("SCT refused: %v", err)
+			case tc.wantErr != "" && (err == nil || !strings.Contains(err.Error(), tc.wantErr)):
+				t.Errorf("err = %v, want one that names %q", err, tc.wantErr)
+			}
+		})
+	}
+}
+
+// An SCT timestamp above the int64 range is refused as out of range. Without
+// the bound it converted to a date before 1970 and failed with the NotBefore
+// error.
+func TestCheckTLSState_SCTTimestampRange(t *testing.T) {
+	log := newTestLog(t)
+	usable := &loglist3.LogStates{Usable: &loglist3.LogState{Timestamp: time.Now().Add(-time.Hour)}}
+	ll := &loglist3.LogList{Operators: []*loglist3.Operator{{
+		Name: "test operator",
+		Logs: []*loglist3.Log{{LogID: log.id[:], Key: log.pubDER, State: usable}},
+	}}}
+	cert := selfSignedCert(t)
+	for _, millis := range []uint64{math.MaxInt64 + 1, math.MaxUint64} {
+		err := checkSCT(t, ll, cert, signedTestSCTMillis(t, log.key, log.id, cert, millis))
+		if err == nil || !strings.Contains(err.Error(), "SCT timestamp is out of range") {
+			t.Errorf("timestamp %d: err = %v, want out of range", millis, err)
+		}
+	}
+}
+
+// A log ID that the list holds twice does not count, so the state of one
+// entry cannot hide the state of the other.
+func TestCheckTLSState_DuplicateLogID(t *testing.T) {
+	log := newTestLog(t)
+	usable := &loglist3.LogStates{Usable: &loglist3.LogState{Timestamp: time.Now().Add(-time.Hour)}}
+	rejected := &loglist3.LogStates{Rejected: &loglist3.LogState{Timestamp: time.Now().Add(-time.Hour)}}
+	ll := &loglist3.LogList{Operators: []*loglist3.Operator{{
+		Name:      "test operator",
+		Logs:      []*loglist3.Log{{LogID: log.id[:], Key: log.pubDER, State: usable}},
+		TiledLogs: []*loglist3.TiledLog{{LogID: log.id[:], Key: log.pubDER, State: rejected}},
+	}}}
+	cert := selfSignedCert(t)
+	err := checkSCT(t, ll, cert, signedTestSCT(t, log.key, log.id, cert, time.Now()))
+	if err == nil || !strings.Contains(err.Error(), "listed more than once") {
+		t.Errorf("err = %v, want a refusal of the duplicate log ID", err)
+	}
+}
+
+// A log entry whose ID is not the hash of its key, or that sets more than one
+// state, does not count.
+func TestCheckTLSState_MalformedLogEntry(t *testing.T) {
+	log := newTestLog(t)
+	other := newTestLog(t)
+	cert := selfSignedCert(t)
+	usable := &loglist3.LogState{Timestamp: time.Now().Add(-time.Hour)}
+	tests := []struct {
+		name    string
+		entry   *loglist3.Log
+		wantErr string
+	}{
+		{"ID of another key", &loglist3.Log{LogID: log.id[:], Key: other.pubDER, State: &loglist3.LogStates{Usable: usable}}, "does not match the hash of its key"},
+		{"usable and rejected", &loglist3.Log{LogID: log.id[:], Key: log.pubDER, State: &loglist3.LogStates{Usable: usable, Rejected: usable}}, "more than one state"},
+	}
+	for _, kind := range []string{"rfc6962", "tiled"} {
+		for _, tc := range tests {
+			t.Run(kind+"/"+tc.name, func(t *testing.T) {
+				op := &loglist3.Operator{Name: "test operator"}
+				if kind == "tiled" {
+					op.TiledLogs = []*loglist3.TiledLog{{LogID: tc.entry.LogID, Key: tc.entry.Key, State: tc.entry.State}}
+				} else {
+					op.Logs = []*loglist3.Log{tc.entry}
+				}
+				err := checkSCT(t, &loglist3.LogList{Operators: []*loglist3.Operator{op}}, cert, signedTestSCT(t, log.key, log.id, cert, time.Now()))
+				if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+					t.Errorf("err = %v, want one that names %q", err, tc.wantErr)
+				}
+			})
+		}
+	}
+}
+
+// A CT log list with a null operator, log or tiled log is refused with an
+// error. The JSON decoder accepts null array elements, and reading one
+// panicked inside the TLS handshake.
+func TestCheckTLSState_NullLogListEntry(t *testing.T) {
+	log := newTestLog(t)
+	cert := selfSignedCert(t)
+	sct := signedTestSCT(t, log.key, log.id, cert, time.Now())
+	for _, body := range []string{
+		`{"operators":[null]}`,
+		`{"operators":[{"logs":[null]}]}`,
+		`{"operators":[{"tiled_logs":[null]}]}`,
+	} {
+		t.Run(body, func(t *testing.T) {
+			ll, err := loglist3.NewFromJSON([]byte(body))
+			if err != nil {
+				t.Fatalf("NewFromJSON: %v", err)
+			}
+			err = checkSCT(t, ll, cert, sct)
+			if err == nil || !strings.Contains(err.Error(), "null operator or log entry") {
+				t.Errorf("err = %v, want a refusal of the null entry", err)
+			}
+		})
+	}
+}
+
+// Only a production log counts. The list leaves log_type out for production
+// logs and marks test and monitoring-only logs with it; a usable state does
+// not make such a log count.
+func TestCheckTLSState_LogType(t *testing.T) {
+	usable := &loglist3.LogStates{Usable: &loglist3.LogState{Timestamp: time.Now().Add(-time.Hour)}}
+	cert := selfSignedCert(t)
+	for _, kind := range []string{"rfc6962", "tiled"} {
+		for _, tc := range []struct{ logType, wantErr string }{
+			{"", ""},
+			{"prod", ""},
+			{"test", `log_type "test"`},
+			{"monitoring_only", `log_type "monitoring_only"`},
+		} {
+			t.Run(kind+"/"+tc.logType, func(t *testing.T) {
+				log := newTestLog(t)
+				op := &loglist3.Operator{Name: "test operator"}
+				if kind == "tiled" {
+					op.TiledLogs = []*loglist3.TiledLog{{LogID: log.id[:], Key: log.pubDER, Type: tc.logType, State: usable}}
+				} else {
+					op.Logs = []*loglist3.Log{{LogID: log.id[:], Key: log.pubDER, Type: tc.logType, State: usable}}
+				}
+				err := checkSCT(t, &loglist3.LogList{Operators: []*loglist3.Operator{op}}, cert, signedTestSCT(t, log.key, log.id, cert, time.Now()))
+				switch {
+				case tc.wantErr == "" && err != nil:
+					t.Errorf("SCT refused: %v", err)
+				case tc.wantErr != "" && (err == nil || !strings.Contains(err.Error(), tc.wantErr)):
+					t.Errorf("err = %v, want one that names %q", err, tc.wantErr)
+				}
+			})
+		}
+	}
 }

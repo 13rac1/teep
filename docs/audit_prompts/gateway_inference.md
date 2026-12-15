@@ -590,7 +590,8 @@ The audit MUST verify:
 - that the `signing_key` is bound to the model backend's TDX quote via `tee_reportdata_binding` — without this binding, a MITM could substitute the key,
 - that the E2EE session is created with a fresh ephemeral Ed25519 key pair per request, with the X25519 private key derived from the Ed25519 seed,
 - that the ephemeral Ed25519 public key is transmitted to the model backend via the `X-Client-Pub-Key` header (64 hex chars),
-- that the `X-Signing-Algo: ed25519` and `X-Encryption-Version: 2` headers are set,
+- that the `X-Signing-Algo: ed25519` and `X-Encryption-Version: 3` headers are set,
+- that each encrypted request field carries the E2EE version 3 associated data (`NearRequestAAD`), which binds the `X-Client-Pub-Key` value and the field label, and that a request in which no field is encrypted is refused,
 - that the model's Ed25519 public key is converted to X25519 for the ECDH shared secret derivation,
 - that the ECDH shared secret is used as input to HKDF-SHA256 with info string `"ed25519_encryption"`,
 - that XChaCha20-Poly1305 is used for symmetric encryption/decryption (24-byte nonce, authenticated encryption),
@@ -807,7 +808,7 @@ The gateway inference model introduces a trust delegation that does not exist in
 
 The audit MUST evaluate the security properties that survive a gateway compromise:
 - **E2EE key integrity**: Because the model backend's signing key is bound to the model's TDX quote via REPORTDATA (not to the gateway's quote), a compromised gateway cannot substitute the E2EE key without also compromising the model backend's TDX quote.
-- **Request/response confidentiality**: If E2EE is active, the gateway sees only encrypted content. A compromised gateway cannot read or modify encrypted message content.
+- **Request/response confidentiality**: If E2EE is active, the gateway sees only encrypted content. A compromised gateway cannot read encrypted message content. Under NEAR E2EE version 3 it can replace an encrypted response field with its own text encrypted to the client key ([API support](../api_support.md)).
 - **Metadata visibility**: A compromised gateway can observe HTTP headers, request timing, model selection, and response sizes — even with E2EE enabled. This is a residual risk inherent to the gateway architecture.
 - **Attestation relay integrity**: A compromised gateway could attempt to relay a different model backend's attestation (pointing to a compromised machine). The pinning of the gateway's own TLS certificate via its TDX quote limits this — but the model backend's TLS fingerprint is not directly verified against a live connection (since the proxy connects to the gateway). The audit MUST document whether there is a binding between the gateway and the specific model backend that prevents the gateway from routing to an unattested machine.
 

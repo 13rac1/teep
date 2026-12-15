@@ -7,6 +7,7 @@ import (
 	"net"
 	"net/http/httptrace"
 	"sync/atomic"
+	"syscall"
 )
 
 // InferenceAttempt records whether any connection was assigned to an attempt.
@@ -90,6 +91,45 @@ func IsOriginTrustFailure(err error) bool {
 		return false
 	}
 	return IsTrustFailure(err)
+}
+
+// TransportReason names the class of a failed request for a client. Local
+// connection capacity is named first, because it is a failure of teep, not of
+// a connection. A forward proxy failure and a certificate transparency failure are named
+// before the others: their chains can hold the error of another connection
+// (the proxy, or the CT log list download), which must not be reported as a
+// failure of the origin.
+func TransportReason(err error) string {
+	netErr, isNetErr := errors.AsType[net.Error](err)
+	_, isCT := errors.AsType[*ctVerificationError](err)
+	_, isDNS := errors.AsType[*net.DNSError](err)
+	switch {
+	case errors.Is(err, ErrConnectionCapacity):
+		return "outbound connection capacity exhausted"
+	case isProxyFailure(err):
+		return "proxy connection failed"
+	case isCT:
+		return "certificate transparency check failed"
+	case errors.Is(err, context.Canceled):
+		return "request canceled"
+	case errors.Is(err, context.DeadlineExceeded), isNetErr && netErr.Timeout():
+		return "timeout"
+	case errors.Is(err, syscall.ECONNREFUSED):
+		return "connection refused"
+	case isDNS:
+		return "DNS lookup failed"
+	case IsTrustFailure(err):
+		return "TLS certificate not trusted"
+	}
+	return "connection failed"
+}
+
+func isProxyFailure(err error) bool {
+	if _, ok := errors.AsType[*proxyHandshakeError](err); ok {
+		return true
+	}
+	op, ok := errors.AsType[*net.OpError](err)
+	return ok && op.Op == "proxyconnect"
 }
 
 type ctVerificationError struct{ err error }

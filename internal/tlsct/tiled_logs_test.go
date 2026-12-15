@@ -10,6 +10,7 @@ import (
 	"crypto/x509"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -43,13 +44,19 @@ func TestCheckTLSState_LogCollections(t *testing.T) {
 					case "unknown log":
 						logID[0] ^= 1
 					case "invalid key":
+						// The SCT signature does not cover the log ID, so
+						// an ID that is the hash of the bad key reaches the
+						// key parse.
 						logKey = []byte("invalid public key")
+						logID = sha256.Sum256(logKey)
+						candidate.LogID.KeyID = logID
 					}
+					usable := &loglist3.LogStates{Usable: &loglist3.LogState{Timestamp: time.Now().Add(-time.Hour)}}
 					op := &loglist3.Operator{}
 					if tiled {
-						op.TiledLogs = []*loglist3.TiledLog{{LogID: logID[:], Key: logKey}}
+						op.TiledLogs = []*loglist3.TiledLog{{LogID: logID[:], Key: logKey, State: usable}}
 					} else {
-						op.Logs = []*loglist3.Log{{LogID: logID[:], Key: logKey}}
+						op.Logs = []*loglist3.Log{{LogID: logID[:], Key: logKey, State: usable}}
 					}
 					checker := tlsct.NewChecker()
 					checker.InjectLogList(&loglist3.LogList{Operators: []*loglist3.Operator{op}})
@@ -67,6 +74,9 @@ func TestCheckTLSState_LogCollections(t *testing.T) {
 							err := checker.CheckTLSState(context.Background(), "example.com", state)
 							if (err == nil) != (outcome == "valid") {
 								t.Errorf("CT verification: %v; expected %s", err, outcome)
+							}
+							if outcome == "invalid key" && (err == nil || !strings.Contains(err.Error(), "parse log public key")) {
+								t.Errorf("CT verification: %v; want a log key parse failure", err)
 							}
 						})
 					}

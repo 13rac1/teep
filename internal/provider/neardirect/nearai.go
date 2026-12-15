@@ -141,10 +141,9 @@ func fetchAttestationForRoute(ctx context.Context, a *Attester, route provider.R
 	return raw, nil
 }
 
-// Preparer injects the NEAR AI Authorization header into an outgoing request.
-// NEAR AI's E2EE protocol headers are not yet publicly specified; this
-// implementation sets the Authorization header only. Additional headers will
-// be added when the protocol is documented.
+// Preparer sets the NEAR AI Authorization header on an outgoing request and,
+// for an E2EE request, the four NEAR E2EE version 3 headers. The headers and
+// their values are documented in docs/api_support.md.
 type Preparer struct {
 	apiKey string
 }
@@ -154,7 +153,9 @@ func NewPreparer(apiKey string) *Preparer {
 	return &Preparer{apiKey: apiKey}
 }
 
-// PrepareRequest injects the NEAR AI Authorization header into req.
+// PrepareRequest sets the NEAR AI Authorization header on req. When headers
+// is not empty, it requires each NEAR E2EE header exactly once with the
+// version 3 values, and copies them to req.
 func (p *Preparer) PrepareRequest(req *http.Request, headers http.Header, _ *e2ee.ChutesE2EE, _ bool, _ string, _ provider.PreparationData) error {
 	req.Header.Set("Authorization", "Bearer "+p.apiKey)
 	if len(headers) == 0 {
@@ -166,7 +167,7 @@ func (p *Preparer) PrepareRequest(req *http.Request, headers http.Header, _ *e2e
 			return fmt.Errorf("incomplete NEAR E2EE headers: %s", name)
 		}
 	}
-	if headers.Get("X-Signing-Algo") != "ed25519" || headers.Get("X-Encryption-Version") != "2" || headers.Get("X-Encrypt-All-Fields") != "true" {
+	if headers.Get("X-Signing-Algo") != "ed25519" || headers.Get("X-Encryption-Version") != "3" || headers.Get("X-Encrypt-All-Fields") != "true" {
 		return errors.New("invalid NEAR E2EE protocol headers")
 	}
 	for _, name := range names {

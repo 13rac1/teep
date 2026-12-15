@@ -82,22 +82,29 @@ func (m *mockNearUpstream) serve(w http.ResponseWriter, r *http.Request, encrypt
 		_, _ = io.WriteString(w, m.buildPlaintextResponse(body, r.URL.Path))
 		return
 	}
-	if r.Header.Get("X-Encrypt-All-Fields") != "true" || r.Header.Get("Connection") != "" {
+	if r.Header.Get("X-Encrypt-All-Fields") != "true" || r.Header.Get("X-Encryption-Version") != "3" || r.Header.Get("Connection") != "" {
 		http.Error(w, "invalid encryption headers", http.StatusBadRequest)
+		return
+	}
+	// As the model backend does in E2EE v3, decrypt each request field with
+	// the reply key that arrived in X-Client-Pub-Key.
+	replyPub, err := hex.DecodeString(r.Header.Get("X-Client-Pub-Key"))
+	if err != nil || len(replyPub) != ed25519.PublicKeySize {
+		http.Error(w, "invalid reply key", http.StatusBadRequest)
 		return
 	}
 	var response string
 	switch r.URL.Path {
 	case "/v1/chat/completions":
 		var messages []map[string]json.RawMessage
-		messages, err = m.decryptChatBody(body)
+		messages, err = m.decryptChatBody(body, replyPub)
 		if err == nil {
 			response, err = m.encryptSSEResponse(m.chatResponse(messages), r.Header.Get("X-Client-Pub-Key"))
 		}
 		w.Header().Set("Content-Type", "text/event-stream")
 	case "/v1/images/generations":
 		var prompt string
-		prompt, err = m.decryptImageBody(body)
+		prompt, err = m.decryptImageBody(body, replyPub)
 		if err == nil {
 			response, err = m.encryptImageResponse(prompt, r.Header.Get("X-Client-Pub-Key"))
 		}
@@ -112,7 +119,7 @@ func (m *mockNearUpstream) serve(w http.ResponseWriter, r *http.Request, encrypt
 	_, _ = io.WriteString(w, response)
 }
 
-func (m *mockNearUpstream) decryptChatBody(encBody []byte) ([]map[string]json.RawMessage, error) {
+func (m *mockNearUpstream) decryptChatBody(encBody, replyPub []byte) ([]map[string]json.RawMessage, error) {
 	var full map[string]json.RawMessage
 	if err := json.Unmarshal(encBody, &full); err != nil {
 		return nil, fmt.Errorf("parse encrypted body: %w", err)
@@ -132,7 +139,7 @@ func (m *mockNearUpstream) decryptChatBody(encBody []byte) ([]map[string]json.Ra
 		if err := json.Unmarshal(contentRaw, &ctHex); err != nil {
 			return nil, fmt.Errorf("message %d: parse encrypted content: %w", i, err)
 		}
-		plaintext, err := e2ee.DecryptXChaCha20(ctHex, m.keys.x25519Priv)
+		plaintext, err := e2ee.DecryptXChaCha20WithAAD(ctHex, m.keys.x25519Priv, e2ee.NearRequestAAD(replyPub, "messages[].content"))
 		if err != nil {
 			return nil, fmt.Errorf("message %d: decrypt content: %w", i, err)
 		}
@@ -147,7 +154,7 @@ func (m *mockNearUpstream) decryptChatBody(encBody []byte) ([]map[string]json.Ra
 }
 
 // decryptImageBody decrypts the prompt field from an encrypted image body.
-func (m *mockNearUpstream) decryptImageBody(encBody []byte) (string, error) {
+func (m *mockNearUpstream) decryptImageBody(encBody, replyPub []byte) (string, error) {
 	var full map[string]json.RawMessage
 	if err := json.Unmarshal(encBody, &full); err != nil {
 		return "", fmt.Errorf("parse encrypted body: %w", err)
@@ -156,7 +163,7 @@ func (m *mockNearUpstream) decryptImageBody(encBody []byte) (string, error) {
 	if err := json.Unmarshal(full["prompt"], &ctHex); err != nil {
 		return "", fmt.Errorf("parse encrypted prompt: %w", err)
 	}
-	plaintext, err := e2ee.DecryptXChaCha20(ctHex, m.keys.x25519Priv)
+	plaintext, err := e2ee.DecryptXChaCha20WithAAD(ctHex, m.keys.x25519Priv, e2ee.NearRequestAAD(replyPub, "prompt"))
 	if err != nil {
 		return "", fmt.Errorf("decrypt prompt: %w", err)
 	}

@@ -586,7 +586,7 @@ const maxKeysetLifetime = 365 * 24 * time.Hour
 // the E2EE signing key and nonce (SEE: venice.ReportDataVerifier), not the
 // keyset digest, so this is a rotation bound that holds against an honest
 // gateway, not a hardware-enforced expiry.
-// SEE: docs/attestation_gaps/aci_gateway.md residual exposure 7.
+// SEE: docs/attestation_gaps/aci_gateway.md#relay-and-compatibility-route-gaps.
 func keysetNotExpired(notAfter string, now time.Time) (ok bool, detail string) {
 	na, err := notAfterCanonical(notAfter)
 	if err != nil {

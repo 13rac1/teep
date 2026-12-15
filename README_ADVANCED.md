@@ -163,6 +163,8 @@ Each factor produces PASS, FAIL, or SKIP. Factors marked `[ENFORCED]` cause the 
 | 10 | `signing_key_present` | Enclave ECDH public key present in response. Required for E2EE key exchange. |
 | 11 | `response_schema` | Attestation response JSON matches expected schema (no unknown or missing fields). |
 
+On AMD SEV-SNP, a failed certificate retrieval and a rejected certificate or report fail the same factors with different details. [AMD certificate retrieval](docs/providers/tinfoil/tinfoil_support.md#amd-certificate-retrieval) describes the two classes.
+
 ### Tier 2: Binding & Crypto
 
 | # | Factor | Description |
@@ -221,11 +223,92 @@ exposes none, and the core `tee_*` factors state that.
 | 46 | `gateway_tee_hardware_config` | Gateway RTMR[0] matches the hardware config allowlist. For an SEV-SNP gateway, the guest policy forbids debug, the migration agent and single-socket mode, allows SMT, and the firmware build and version meet the minimums. |
 | 47 | `gateway_tee_boot_config` | Gateway RTMR[1] and RTMR[2] match the boot config allowlists. Not applicable to an SEV-SNP gateway, whose launch measurement (`gateway_tee_measurement`) covers the boot. |
 | 48 | `gateway_tee_reportdata_binding` | Gateway REPORTDATA binding verified: nearcloud binds `sha256(signing_address ‖ tls_fingerprint)`; Venice ACI/1 binds `keccak256(signing key)` + nonce; Tinfoil binds the HPKE key and endorsed section hashes. |
-| 49 | `gateway_compose_binding` | Gateway `sha256(app_compose)` matches TDX MRConfigID, with the `app_compose` rules of `compose_binding`. Enforced for Venice ACI/1 — the gateway publishes its manifest with digest-pinned images. |
+| 49 | `gateway_compose_binding` | Gateway `sha256(app_compose)` matches TDX MRConfigID, with the `app_compose` rules of `compose_binding`. When `gateway_compose_hash_allow` is set for the provider, the hash must also be in that list. When `gateway_compose_template_allow`, `gateway_launcher_digest_allow` and `gateway_min_commit` are set, the compose must also pass the [template rule](docs/measurement_allowlists.md#gateway-policy). With either policy set, an SEV-SNP gateway fails. Enforced for Venice ACI/1 — the gateway publishes its manifest with digest-pinned images. |
 | 50 | `gateway_cpu_id_registry` | Gateway CPU PPID verified against the Proof of Cloud registry. |
 | 51 | `gateway_event_log_integrity` | Gateway event log replayed; all 4 RTMRs match the gateway TDX quote. |
 | 52 | `gateway_tee_tcb_current` | Gateway TCB SVN meets minimum threshold (SEV-SNP; TDX defers to Intel PCS collateral). |
 | 53 | `gateway_tee_tcb_not_revoked` | Same check as `gateway_tee_tcb_current` for an SEV-SNP gateway; teep does not read the AMD CRL, so this factor does not test revocation. TDX defers to Intel PCS collateral. |
+
+## Published Results: "Not yet handled by TEE Proof"
+
+"Not yet handled by TEE Proof" is the state of a published result that teep
+could not verify, in one of these cases:
+
+- The reason is in teep. For example, teep does not implement a check, a list
+  in teep is not updated, or teep did not run the E2EE probe. The probe also
+  does not run for some refused results: the result stays refused, and the
+  label is the cause of the missing E2EE result.
+- The cause is not decided: it can be in teep or at the provider.
+
+The label does not say that the provider passed or failed, and it is not a
+refusal of the provider. It is also not a factor result: each factor stays
+PASS, FAIL or SKIP, and teep still blocks requests when an enforced factor
+fails. The label is applied to a result when it is published from captures;
+teep prints factor results only.
+
+## Supply-chain evidence and policy
+
+Supply-chain checks establish different properties. An allowed repository name
+identifies a permitted component; it does not authenticate an image. For dstack compose evidence, [compose binding](internal/attestation/compose.go)
+verifies `app_compose` against the quote's MRCONFIGID: `VerifyComposeBinding` (v1)
+compares MRCONFIGID with `0x01 || sha256(app_compose)`, and
+`VerifyComposeBindingV3` (v3) compares MRCONFIGID with
+`0x03 || sha256("dstack-mr-config-v3:\0" || document)` where the document is built
+from `app_compose` and RTMR3 events. This binds the manifest to the attested
+environment. A digest
+in that manifest identifies image bytes; a mutable tag alone does not. Neither
+form of compose binding establishes a publisher signature or a source audit.
+
+The [component policy and evaluators](internal/attestation/report.go) distinguish:
+
+- `ComposeBindingOnly`: no Sigstore provenance is required for that component.
+  Digest-pinned compose evidence supplies the image reference; tag-only manifests
+  provide a weaker configuration binding. Do not interpret this policy as image
+  signature verification.
+- `SigstorePresent`: evaluate transparency evidence, including Rekor signed-entry
+  timestamps and inclusion proofs in the provenance path. A configured signing-key
+  fingerprint adds an identity constraint; this category does not imply the same
+  workflow/source identity checks as `FulcioSigned`.
+- `FulcioSigned`: check Fulcio certificate presence, configured OIDC issuer and
+  workflow identity, and allowed source repository, together with the applicable
+  transparency checks. Some policy entries explicitly set `NoDSSE`, which omits
+  the DSSE signature-error check. Such entries must not be described as providing
+  that additional signature guarantee.
+
+Repository recognition, signer recognition, transparency, and attested measurement
+matching have separate outcomes. Read factor details and effective policy together:
+a pass with compose-only exceptions is not a claim that every component is signed,
+and an allowed failure remains a failure. Current factor defaults live in [the attestation implementation](internal/attestation/report.go)
+and [config validation](internal/config/config.go), supply-chain policies live in
+`internal/provider/*/policy.go`, and measurement allowlists live in
+[provider defaults](internal/defaults/defaults.go); avoid treating a copied list
+of factor names as the policy specification.
+
+Provider evidence determines the scope of these checks:
+
+| Provider | Supply-chain scope and implementation |
+| --- | --- |
+| NearDirect | Model-tier compose and component policy. See [policy](internal/provider/neardirect/policy.go) and [NEAR reference](docs/providers/near/near_attestation.md). |
+| NearCloud | Extends the model policy with gateway components. Model and gateway compose bindings remain separate even when digest retrievals are shared. See [policy](internal/provider/nearcloud/policy.go) and [NEAR reference](docs/providers/near/near_attestation.md). |
+| Venice | Includes `neardirect.SupplyChainPolicy()` for dstack evidence and `aci.GatewayImages()` (`ComposeBindingOnly`) for ACI/1 in [policy](internal/provider/venice/policy.go); ACI/1 responses attest only the gateway, not model-host software (see [ACI/1 trust boundaries](docs/attestation_gaps/aci_gateway.md)). |
+| Tinfoil | Signed release evidence and measurement matching use the Tinfoil pathway. Cloud authenticates the router (`tinfoil_v3_direct` is currently disabled). See [policy](internal/provider/tinfoil/policy.go) and [Tinfoil reference](docs/providers/tinfoil/tinfoil_support.md). |
+| NanoGPT | Uses `ComposeBindingOnly` for dStack model-tier images (tag-based references do not establish immutable image identity) and ACI/1 `private-ai-gateway` images (`aci.GatewayImages()`). See [policy](internal/provider/nanogpt/policy.go) and [NanoGPT reference](docs/providers/nanogpt/nanogpt_support.md). |
+| Chutes | Uses `NoSupplyChainPolicy()` in [proxy](internal/proxy/proxy.go) and [verify](internal/verify/factory.go), so teep performs no client-verified image provenance check for Chutes (see [sek8s evidence limitations](docs/attestation_gaps/sek8s_integrity.md)). |
+| PhalaCloud | Uses `ComposeBindingOnly` for ACI/1 `private-ai-gateway` components (`aci.GatewayImages()`) with no model-tier images. See [policy](internal/provider/phalacloud/policy.go) and [Phala Cloud reference](docs/providers/phalacloud/phalacloud_support.md). |
+
+Provider construction requires a real policy or the explicit
+`NoSupplyChainPolicy()` sentinel. A missing policy is not interchangeable with that
+sentinel. Supply-chain policies are defined in Go per provider with no TOML
+configuration schema. Measurement allowlists are a separate trust input; see
+[measurement policy and provenance](docs/measurement_allowlists.md).
+
+These checks supply admission results. Their reuse follows the
+[transport authorization contract](docs/transport/README.md), which separates
+HTTP/2 connection reuse from authorization lifetime and publishes authenticated
+identity, encryption key, and report together for migrated providers. Other
+providers retain their own runtime behavior until migrated. Proposed portable
+persistence and operator decisions are specified in the
+[cache plan](docs/plans/supply_chain_caching.md), not assumed to be implemented here.
 
 ## TOML Configuration
 

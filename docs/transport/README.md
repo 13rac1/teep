@@ -45,7 +45,30 @@ CT verification obtains log public keys from Google's
 [all-logs list](https://www.gstatic.com/ct/log_list/v3/all_logs_list.json),
 cached in memory for 24 hours. SCT log IDs can identify either RFC 6962 logs
 or Static CT API logs (`tiled_logs`). Both use SCT signature verification;
-an unknown log ID or invalid signature does not authenticate an SCT.
+an unknown log ID or invalid signature does not authenticate an SCT. The list
+holds every known log, so an SCT counts only when its log is a production log
+(no `log_type`, or `prod`) and is `usable` or `qualified`, or `readonly` with
+the SCT issued before the log became read-only. A `test` or `monitoring_only`
+log does not count.
+A log that is `retired`, pending or rejected, or that has no state, does not
+count. When the log has a `temporal_interval`, the interval must have a start
+and an end, and the certificate must expire inside it. An SCT dated more than
+a day before the certificate's `NotBefore`, or more than an hour in the future,
+does not count. A log ID that the list
+holds more than once, that is not the hash of its key, or whose entry sets more
+than one state does not count. The list holds each log's current state only,
+so an SCT of a log that is rejected now does not count, whenever it was issued.
+
+teep requires one SCT. Chrome and Apple count an SCT of a retired log only when
+it is embedded in the certificate, was issued before the retirement, and comes
+with an SCT of a log that is not retired: see the "Embedded SCTs" criteria of
+the [Chrome CT policy](https://github.com/GoogleChrome/CertificateTransparency/blob/19802ffd7e4df1ddedc1380f7cd8de8d64ad150e/ct_policy.md),
+the `Retired` state in Chrome's
+[log states](https://github.com/GoogleChrome/CertificateTransparency/blob/3f9ff4c52ad71163d7f030589d220f4202f281cb/log_states.md),
+the [Apple CT policy](https://github.com/apple/apple-root-program/blob/405544f55e81f3634fa3d2f45af889e2cee636f9/ct/ct-policy.md)
+and the `Retired` state of the
+[Apple CT log program](https://github.com/apple/apple-root-program/blob/4843bf0cb66df49ead24068577682147f56bc997/ct/ct-log-program.md).
+With one SCT, no SCT of a retired log can meet that rule.
 
 For E2EE routes, every logical request must acquire a valid authorization that
 binds the backend encryption key through attestation, including requests that

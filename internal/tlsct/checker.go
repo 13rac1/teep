@@ -3,12 +3,14 @@ package tlsct
 import (
 	"context"
 	"crypto/sha256"
+	"crypto/subtle"
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net"
 	"net/http"
 	"strings"
@@ -259,12 +261,25 @@ func (c *Checker) checkTLSState(
 
 	var verifyErrs []string
 	for _, candidate := range scts {
-		key, found := ctLogKey(logList, candidate.sct.LogID.KeyID)
-		if !found {
-			verifyErrs = append(verifyErrs, "SCT log ID not found in trusted log list")
+		listed, err := findLog(logList, candidate.sct.LogID.KeyID)
+		if err != nil {
+			verifyErrs = append(verifyErrs, err.Error())
 			continue
 		}
-		pub, pkErr := ctx509.ParsePKIXPublicKey(key)
+		if candidate.sct.Timestamp > math.MaxInt64 {
+			verifyErrs = append(verifyErrs, "SCT timestamp is out of range")
+			continue
+		}
+		sctTime := time.UnixMilli(int64(candidate.sct.Timestamp))
+		if err := checkSCTTime(sctTime, leaf.NotBefore, time.Now()); err != nil {
+			verifyErrs = append(verifyErrs, err.Error())
+			continue
+		}
+		if err := listed.acceptsSCT(sctTime, leaf.NotAfter); err != nil {
+			verifyErrs = append(verifyErrs, err.Error())
+			continue
+		}
+		pub, pkErr := ctx509.ParsePKIXPublicKey(listed.key)
 		if pkErr != nil {
 			verifyErrs = append(verifyErrs, "parse log public key: "+pkErr.Error())
 			continue
@@ -284,15 +299,159 @@ func (c *Checker) checkTLSState(
 	return fmt.Errorf("no valid SCTs: %s", strings.Join(verifyErrs, "; "))
 }
 
-// ctLogKey finds the SCT verification key in either CT log collection.
-func ctLogKey(list *loglist3.LogList, id [sha256.Size]byte) ([]byte, bool) {
-	if log := list.FindLogByKeyHash(id); log != nil {
-		return log.Key, true
+// errNullLogListEntry refuses a CT log list with a null operator or log:
+// the JSON decoder accepts null array elements, and reading them would panic
+// inside the TLS handshake.
+var errNullLogListEntry = errors.New("CT log list has a null operator or log entry")
+
+// checkLogListEntries refuses a fetched list with a null entry, so that the
+// list is not cached and the next handshake fetches it again. findLog keeps
+// its own check for a list set by other means.
+func checkLogListEntries(list *loglist3.LogList) error {
+	for _, op := range list.Operators {
+		if op == nil {
+			return errNullLogListEntry
+		}
+		for _, log := range op.Logs {
+			if log == nil {
+				return errNullLogListEntry
+			}
+		}
+		for _, log := range op.TiledLogs {
+			if log == nil {
+				return errNullLogListEntry
+			}
+		}
 	}
-	if log := list.FindTiledLogByKeyHash(id); log != nil {
-		return log.Key, true
+	return nil
+}
+
+// listedLog holds what the SCT check needs of a log in the CT log list.
+type listedLog struct {
+	key      []byte
+	logType  string
+	state    *loglist3.LogStates
+	interval *loglist3.TemporalInterval
+}
+
+// findLog returns the log in either CT log collection whose ID is id. A log
+// ID that is not listed, or that is listed more than once, is an error: with
+// two entries, the state and interval of one could hide those of the other.
+func findLog(list *loglist3.LogList, id [sha256.Size]byte) (listedLog, error) {
+	var found []listedLog
+	for _, op := range list.Operators {
+		if op == nil {
+			return listedLog{}, errNullLogListEntry
+		}
+		for _, log := range op.Logs {
+			if log == nil {
+				return listedLog{}, errNullLogListEntry
+			}
+			if subtle.ConstantTimeCompare(log.LogID, id[:]) == 1 {
+				found = append(found, listedLog{key: log.Key, logType: log.Type, state: log.State, interval: log.TemporalInterval})
+			}
+		}
+		for _, log := range op.TiledLogs {
+			if log == nil {
+				return listedLog{}, errNullLogListEntry
+			}
+			if subtle.ConstantTimeCompare(log.LogID, id[:]) == 1 {
+				found = append(found, listedLog{key: log.Key, logType: log.Type, state: log.State, interval: log.TemporalInterval})
+			}
+		}
 	}
-	return nil, false
+	// The SCT signature does not cover the log ID, so a listed key must hash
+	// to its ID; otherwise one key could appear under a second, trusted ID.
+	for _, l := range found {
+		keyHash := sha256.Sum256(l.key)
+		if subtle.ConstantTimeCompare(keyHash[:], id[:]) != 1 {
+			return listedLog{}, errors.New("SCT log ID does not match the hash of its key in the CT log list")
+		}
+	}
+	switch len(found) {
+	case 0:
+		return listedLog{}, errors.New("SCT log ID not found in the CT log list")
+	case 1:
+		return found[0], nil
+	default:
+		return listedLog{}, errors.New("SCT log ID listed more than once in the CT log list")
+	}
+}
+
+// stateCount returns the number of states set in ls. The list should set one;
+// LogStatus picks the first one set, which could hide a rejected state.
+func stateCount(ls *loglist3.LogStates) int {
+	n := 0
+	for _, set := range []bool{ls.Pending != nil, ls.Qualified != nil, ls.Usable != nil, ls.ReadOnly != nil, ls.Retired != nil, ls.Rejected != nil} {
+		if set {
+			n++
+		}
+	}
+	return n
+}
+
+// sctBeforeNotBefore and sctFutureSkew bound the SCT timestamp. A log issues
+// the SCT for a certificate shortly before the CA signs it, and CAs date
+// NotBefore at or before signing, so an honest SCT is not more than a day
+// older than NotBefore. An SCT dated in the future is refused, with an
+// allowance for clock skew.
+const (
+	sctBeforeNotBefore = 24 * time.Hour
+	sctFutureSkew      = time.Hour
+)
+
+// checkSCTTime refuses an SCT dated long before the certificate's NotBefore
+// or in the future. Without it, the holder of a read-only log's key could
+// date an SCT before the log became read-only.
+func checkSCTTime(sctTime, notBefore, now time.Time) error {
+	if sctTime.Before(notBefore.Add(-sctBeforeNotBefore)) {
+		return errors.New("SCT timestamp is more than a day before the certificate's NotBefore")
+	}
+	if sctTime.After(now.Add(sctFutureSkew)) {
+		return errors.New("SCT timestamp is in the future")
+	}
+	return nil
+}
+
+// acceptsSCT reports, as an error, why an SCT that the log issued at sctTime
+// for a certificate that expires at notAfter cannot count. The list holds
+// every known log, including test, pending and rejected logs, so only a
+// production log in a trusted state counts: usable or qualified, or read-only for an SCT
+// issued before that state began. A retired log does not count: Chrome and
+// Apple count its SCT only next to an SCT of a log that is not retired, and
+// teep requires one SCT. When the log has a temporal interval, notAfter must
+// fall inside it.
+func (l listedLog) acceptsSCT(sctTime, notAfter time.Time) error {
+	// Production logs leave log_type out; the list marks test and
+	// monitoring-only logs with it.
+	if l.logType != "" && l.logType != "prod" {
+		return fmt.Errorf("SCT log has log_type %q in the CT log list, not prod", l.logType)
+	}
+	if l.state != nil && stateCount(l.state) > 1 {
+		return errors.New("SCT log has more than one state in the CT log list")
+	}
+	switch l.state.LogStatus() {
+	case loglist3.UsableLogStatus, loglist3.QualifiedLogStatus:
+	case loglist3.ReadOnlyLogStatus:
+		if !sctTime.Before(l.state.ReadOnly.Timestamp) {
+			return errors.New("SCT issued at or after the time its log became read-only")
+		}
+	case loglist3.RetiredLogStatus:
+		return errors.New("SCT log is retired")
+	case loglist3.PendingLogStatus:
+		return errors.New("SCT log is pending, not trusted yet")
+	case loglist3.RejectedLogStatus:
+		return errors.New("SCT log is rejected")
+	default:
+		return errors.New("SCT log has no state in the CT log list")
+	}
+	if l.interval != nil && (l.interval.StartInclusive.IsZero() || l.interval.EndExclusive.IsZero()) {
+		return errors.New("SCT log has a temporal interval without a start or an end in the CT log list")
+	}
+	if l.interval != nil && (notAfter.Before(l.interval.StartInclusive) || !notAfter.Before(l.interval.EndExclusive)) {
+		return errors.New("certificate expiry is outside the temporal interval of the SCT log")
+	}
+	return nil
 }
 
 func (c *Checker) addCacheEntry(key string) {
@@ -388,6 +547,9 @@ func (c *Checker) loadLogListWithRequest(
 	}
 	ll, err := loglist3.NewFromJSON(body)
 	if err != nil {
+		return nil, err
+	}
+	if err := checkLogListEntries(ll); err != nil {
 		return nil, err
 	}
 

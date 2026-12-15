@@ -83,6 +83,28 @@ func TestNearCloudE2EE_ChatNonStream(t *testing.T) {
 	})
 }
 
+// TestNearCloudE2EE_NoEncryptedFieldRefused verifies that a chat request in
+// which teep encrypts no field fails before it is sent. Such a request carries
+// no binding of the reply key, and the mock backend would answer it with 200.
+func TestNearCloudE2EE_NoEncryptedFieldRefused(t *testing.T) {
+	testtls.RunWithFallbackRoot(t, func(t *testing.T, authority *testtls.Authority) {
+		t.Helper()
+		ts := newMockNearCloudProxyServer(t, authority, true)
+		defer ts.Close()
+
+		body := `{"model":"nearcloud:test-model","messages":[{"role":"assistant","content":null}],"stream":false}`
+		resp, err := http.Post(ts.URL+"/v1/chat/completions", "application/json", strings.NewReader(body))
+		if err != nil {
+			t.Fatalf("POST: %v", err)
+		}
+		defer resp.Body.Close()
+		respBody, _ := io.ReadAll(resp.Body)
+		if resp.StatusCode != http.StatusBadGateway {
+			t.Fatalf("status %d: %s; want 502", resp.StatusCode, respBody)
+		}
+	})
+}
+
 // TestNearCloudE2EE_ToolCallNullContent verifies that messages with null
 // content (e.g. assistant tool-call messages) pass through encryption
 // without error, and that tool_calls fields are preserved.

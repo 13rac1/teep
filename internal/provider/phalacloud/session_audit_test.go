@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"os"
 	"slices"
 	"strings"
 	"testing"
@@ -30,31 +31,19 @@ func offlineAuditor(s *aci.Session) SessionAuditor {
 	return SessionAuditor{TDX: attestation.NewTDXVerifier(true, nil, time.Unix(s.EstablishedAt, 0)), Offline: true}
 }
 
-// The session of the Phala model CVM passes every check: quote, MRTD and
-// MRSEAM, REPORTDATA, binding, GPU evidence, compose binding and event-log
-// replay.
+// The sessions of two Phala model CVMs on dstack-0.6.7 pass every check:
+// quote, MRTD and MRSEAM, REPORTDATA, binding, GPU evidence, release image,
+// compose binding of MRConfigID version 3 and event-log replay. The second
+// CVM runs on TDX module 2.0.20.
 func TestSessionAuditPhalaModelCVM(t *testing.T) {
-	s := loadSession(t, "session_phala_direct.json", phalaDirectSessionID)
-	if err := offlineAuditor(s).Audit(context.Background(), s); err != nil {
-		t.Fatal(err)
-	}
-}
-
-// The session of a Phala model CVM on dstack-0.6.3 passes every check:
-// MRTD of dstack-0.6.3, MRSEAM of TDX module 2.0.20, and an MRConfigID of
-// version 3.
-func TestSessionAuditPhalaModelCVMDstack063(t *testing.T) {
-	s := loadSession(t, "session_phala_direct_0_6_3.json", phalaDirect063SessionID)
-	if err := offlineAuditor(s).Audit(context.Background(), s); err != nil {
-		t.Fatal(err)
-	}
-}
-
-// The session of a Phala model CVM on dstack-0.6.4 passes every check.
-func TestSessionAuditPhalaModelCVMDstack064(t *testing.T) {
-	s := loadSession(t, "session_phala_direct_0_6_4.json", phalaDirect064SessionID)
-	if err := offlineAuditor(s).Audit(context.Background(), s); err != nil {
-		t.Fatal(err)
+	for _, tc := range []struct{ file, id string }{
+		{"session_phala_direct.json", phalaDirectSessionID},
+		{"session_phala_direct_qwen2_5.json", phalaDirectQwen25SessionID},
+	} {
+		s := loadSession(t, tc.file, tc.id)
+		if _, err := offlineAuditor(s).Audit(context.Background(), s); err != nil {
+			t.Errorf("%s: %v", tc.file, err)
+		}
 	}
 }
 
@@ -109,6 +98,9 @@ func TestDstack06ImagesFromRelease(t *testing.T) {
 		{"dstack-0.6.4", dstack06Cmdline("4910dee53b84eed040c8179c91390ec41dc71ac8ff755ebe3a860e209e2c5573", "605687808"),
 			"a31999a4ebc98c7c12313205f24efa813ac291fd2078b981af4b968f7bebb5680471bf737aa9fdcd1836dbca28bb1b0c",
 			"92dcd9f2330b49ebf5a4ba40269e6dbe3b2812a8bc51cf777115687ad9e4489f3679ad7d0bb286ed1134ca4d74b58d3f"},
+		{"dstack-0.6.7", dstack06Cmdline("0ab2ac413cf506ef42e65d2630c30cf10921c3399d962474e6e4eef3d2fcbe1a", "643293184"),
+			"370e3aa11bbf9c949b8c63a35883d680c6525f0c5a97cfad38453d2cfae3e2001b587519cd505d3428c14db8711d0584",
+			"04c790c34163f3501ebdeef556ba42cf1ce81b23db74603828a841b2251518f9316aa2deb018de627c85492064c46787"},
 	}
 	images := dstack06Images()
 	if len(images) != len(releases) {
@@ -122,19 +114,55 @@ func TestDstack06ImagesFromRelease(t *testing.T) {
 	}
 }
 
+// The quotes of Phala model CVMs on dstack-0.6.3, 0.6.4 and 0.6.7 have the
+// dstack 0.6 MRTD and the RTMR1 and RTMR2 of their release image. Each
+// quote is verified offline at the established_at of its session. The
+// dstack-0.6.3 quote is from session 1b1391ca... of
+// deepseek/deepseek-v4.1-flash-1017 and the dstack-0.6.4 quote from session
+// 2fe1110a... of qwen/qwen3.8-27b, both captured on 2026-11-19; the
+// dstack-0.6.7 quote is from session da2e780c... of
+// qwen/qwen-2.5-7b-instruct, captured on 2026-12-09.
+func TestDstack06Quotes(t *testing.T) {
+	for _, tc := range []struct {
+		file          string
+		establishedAt time.Time
+	}{
+		{"quote_phala_direct_0_6_3.hex", time.Unix(1795115481, 0)},
+		{"quote_phala_direct_0_6_4.hex", time.Unix(1795117080, 0)},
+		{"quote_phala_direct_0_6_7.hex", time.Date(2026, 12, 9, 17, 48, 0, 0, time.UTC)},
+	} {
+		t.Run(tc.file, func(t *testing.T) {
+			quote, err := os.ReadFile("../aci/testdata/" + tc.file)
+			if err != nil {
+				t.Fatal(err)
+			}
+			tdx := attestation.VerifyTDXQuoteOffline(context.Background(), strings.TrimSpace(string(quote)), tc.establishedAt)
+			if tdx.ParseErr != nil || tdx.SignatureErr != nil || tdx.CertChainErr != nil || tdx.DebugEnabled {
+				t.Fatalf("quote: parse %v, signature %v, cert chain %v, debug %v", tdx.ParseErr, tdx.SignatureErr, tdx.CertChainErr, tdx.DebugEnabled)
+			}
+			if err := checkSessionMeasurements(tdx, modelCVMMeasurementPolicy()); err != nil {
+				t.Fatal(err)
+			}
+			if imageChecked, err := checkDstack06Image(tdx); err != nil || !imageChecked {
+				t.Fatalf("imageChecked = %v, err = %v, want a checked image", imageChecked, err)
+			}
+		})
+	}
+}
+
 // With the dstack 0.6 MRTD, the audit refuses an image other than a
 // release: another rootfs hash on the release command line, RTMR1 and
 // RTMR2 of two different releases, and an event log without an RTMR2
 // event.
 func TestDstack06ImageRefuses(t *testing.T) {
-	s := loadSession(t, "session_phala_direct_0_6_3.json", phalaDirect063SessionID)
+	s := loadSession(t, "session_phala_direct.json", phalaDirectSessionID)
 	ev, err := sessionEvidenceOf(context.Background(), s)
 	if err != nil {
 		t.Fatal(err)
 	}
 	tdx := offlineAuditor(s).TDX(context.Background(), ev.raw.IntelQuote)
-	if err := checkModelCVMIntegrity(ev.raw, tdx); err != nil {
-		t.Fatal(err)
+	if imageChecked, err := checkModelCVMIntegrity(ev.raw, tdx); err != nil || !imageChecked {
+		t.Fatalf("imageChecked = %v, err = %v, want a checked image", imageChecked, err)
 	}
 	setRTMR := func(i int, value string) *attestation.TDXVerifyResult {
 		b, err := hex.DecodeString(value)
@@ -145,27 +173,29 @@ func TestDstack06ImageRefuses(t *testing.T) {
 		copy(r.RTMRs[i][:], b)
 		return &r
 	}
-	_, otherRootfs := dstack06ReleaseRTMRs(t, dstack06Cmdline(strings.Repeat("ab", 32), "605532160"), strings.Repeat("00", 48),
-		"1a30ac18a2b6c1321ea0498a34ed530f82eca5603ca4ef91a0beebf121e8f9140fe3fdd7ef3c13a537a2ed97877c2bf4")
+	_, otherRootfs := dstack06ReleaseRTMRs(t, dstack06Cmdline(strings.Repeat("ab", 32), "643293184"), strings.Repeat("00", 48),
+		"04c790c34163f3501ebdeef556ba42cf1ce81b23db74603828a841b2251518f9316aa2deb018de627c85492064c46787")
 	for name, r := range map[string]*attestation.TDXVerifyResult{
 		"other rootfs hash": setRTMR(2, otherRootfs),
+		"RTMR2 of 0.6.3":    setRTMR(2, dstack06Images()[0].rtmr2),
+		"RTMR1 of 0.6.3":    setRTMR(1, dstack06Images()[0].rtmr1),
 		"RTMR2 of 0.6.4":    setRTMR(2, dstack06Images()[1].rtmr2),
 		"RTMR1 of 0.6.4":    setRTMR(1, dstack06Images()[1].rtmr1),
 		"RTMR2 of no image": setRTMR(2, strings.Repeat("00", 48)),
 	} {
-		err := checkModelCVMIntegrity(ev.raw, r)
+		_, err := checkModelCVMIntegrity(ev.raw, r)
 		if err == nil || !strings.Contains(err.Error(), "not those of a dstack 0.6 release image") {
 			t.Errorf("%s: err = %v, want image refusal", name, err)
 		}
 	}
 	raw := *ev.raw
 	raw.EventLog = slices.DeleteFunc(slices.Clone(ev.raw.EventLog), func(e attestation.EventLogEntry) bool {
-		return e.IMR == 2 && strings.HasPrefix(e.Digest, "1a30ac18")
+		return e.IMR == 2 && strings.HasPrefix(e.Digest, "04c790c3")
 	})
 	if len(raw.EventLog) != len(ev.raw.EventLog)-1 {
 		t.Fatalf("removed %d events, want 1", len(ev.raw.EventLog)-len(raw.EventLog))
 	}
-	if err := checkModelCVMIntegrity(&raw, tdx); err == nil || !strings.Contains(err.Error(), "RTMR2") {
+	if _, err := checkModelCVMIntegrity(&raw, tdx); err == nil || !strings.Contains(err.Error(), "RTMR2") {
 		t.Errorf("no initrd event: err = %v, want RTMR2 refusal", err)
 	}
 }
@@ -174,7 +204,7 @@ func TestDstack06ImageRefuses(t *testing.T) {
 // module 2.0.20 MRSEAM: the dstack providers that use the base list refuse
 // the same quote, and their policies do not hold the MRSEAM.
 func TestDstack06MRTDOnlyInModelCVMPolicy(t *testing.T) {
-	s := loadSession(t, "session_phala_direct_0_6_3.json", phalaDirect063SessionID)
+	s := loadSession(t, "session_phala_direct_qwen2_5.json", phalaDirectQwen25SessionID)
 	ev, err := sessionEvidenceOf(context.Background(), s)
 	if err != nil {
 		t.Fatal(err)
@@ -218,7 +248,7 @@ func TestDstack06MRTDOnlyInModelCVMPolicy(t *testing.T) {
 // An MRConfigID of version 3 binds the document that the dstack VMM builds;
 // each change to its inputs, or a second event of one name, fails.
 func TestComposeBindingV3Refuses(t *testing.T) {
-	s := loadSession(t, "session_phala_direct_0_6_3.json", phalaDirect063SessionID)
+	s := loadSession(t, "session_phala_direct.json", phalaDirectSessionID)
 	ev, err := sessionEvidenceOf(context.Background(), s)
 	if err != nil {
 		t.Fatal(err)
@@ -263,12 +293,12 @@ func TestComposeBindingV3Refuses(t *testing.T) {
 	}
 }
 
-// Two captured sessions on different images give two real version 3
+// Two captured sessions of different CVMs give two real version 3
 // MRConfigIDs, and the document that teep builds binds each of them.
 func TestComposeBindingV3Sessions(t *testing.T) {
 	for _, tc := range []struct{ file, id, mrConfigID string }{
-		{"session_phala_direct_0_6_3.json", phalaDirect063SessionID, "03cbc87e7e00c90482583a96f1c52bc5feee3bd9c48bd5c65c2c7f5920d2649bba000000000000000000000000000000"},
-		{"session_phala_direct_0_6_4.json", phalaDirect064SessionID, "033bed77e2385be5001870d916e0985f7d1f6247c096e035d5b1d3721213f9ea48000000000000000000000000000000"},
+		{"session_phala_direct.json", phalaDirectSessionID, "03fe2d7a83506710614c373c60dc217bac2788d2fb3ad25319be03a0510ff23440000000000000000000000000000000"},
+		{"session_phala_direct_qwen2_5.json", phalaDirectQwen25SessionID, "0331790fe5d9658df13a332f5cc7ea7b7f4dd457b0222a2f69b0378a81301f1d7c000000000000000000000000000000"},
 	} {
 		t.Run(tc.file, func(t *testing.T) {
 			s := loadSession(t, tc.file, tc.id)
@@ -290,7 +320,7 @@ func TestComposeBindingV3Sessions(t *testing.T) {
 // A refused version 3 binding names the expected and the actual
 // MRConfigID and copies no app_compose or document text into the error.
 func TestComposeBindingV3RefusalIsBounded(t *testing.T) {
-	s := loadSession(t, "session_phala_direct_0_6_3.json", phalaDirect063SessionID)
+	s := loadSession(t, "session_phala_direct.json", phalaDirectSessionID)
 	ev, err := sessionEvidenceOf(context.Background(), s)
 	if err != nil {
 		t.Fatal(err)
@@ -313,7 +343,7 @@ func TestComposeBindingV3RefusalIsBounded(t *testing.T) {
 // every other first byte by name, including version 2 and a value of zero
 // bytes, which the dstack guest accepts.
 func TestModelCVMComposeBindingRefusesVersion(t *testing.T) {
-	s := loadSession(t, "session_phala_direct_0_6_3.json", phalaDirect063SessionID)
+	s := loadSession(t, "session_phala_direct.json", phalaDirectSessionID)
 	ev, err := sessionEvidenceOf(context.Background(), s)
 	if err != nil {
 		t.Fatal(err)
@@ -340,7 +370,7 @@ func TestModelCVMComposeBindingRefusesVersion(t *testing.T) {
 // 1.4.x on TDX module 1.5.34), REPORTDATA, binding and GPU evidence.
 func TestSessionAuditChutes(t *testing.T) {
 	s := loadSession(t, "session_chutes.json", chutesSessionID)
-	if err := offlineAuditor(s).Audit(context.Background(), s); err != nil {
+	if _, err := offlineAuditor(s).Audit(context.Background(), s); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -382,7 +412,7 @@ func TestSessionAuditRefuses(t *testing.T) {
 			if tc.change != nil {
 				tc.change(ev)
 			}
-			err = tc.auditor.auditEvidence(context.Background(), s, ev)
+			_, err = tc.auditor.auditEvidence(context.Background(), s, ev)
 			if err == nil || !strings.Contains(err.Error(), tc.want) {
 				t.Fatalf("err = %v, want %q", err, tc.want)
 			}

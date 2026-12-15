@@ -116,9 +116,9 @@ one is not pinned:
 1. The TDX quote: structure, Intel certificate chain, signature, debug off,
    and online a TCB that is UpToDate.
 2. MRTD and MRSEAM: the Phala model CVM against the dstack base list, the
-   MRTD of dstack-0.6.3 and 0.6.4 and the MRSEAM of TDX module 2.0.20,
-   which no other provider accepts (`modelCVMMeasurementPolicy`), a Chutes
-   instance against the Chutes list.
+   MRTD of dstack-0.6.3, 0.6.4 and 0.6.7 and the MRSEAM of TDX module
+   2.0.20, which no other provider accepts (`modelCVMMeasurementPolicy`),
+   a Chutes instance against the Chutes list.
 3. REPORTDATA with the session's own nonce: for the Phala model CVM
    sha256(signing_address ‖ tls_cert_fingerprint) and the gateway's request
    nonce, with an ecdsa address that binds the signing key; for Chutes
@@ -129,12 +129,13 @@ one is not pinned:
 5. The GPU evidence, verified locally with the session nonce, without NRAS:
    the certificate chain and SPDM signature of every GPU must verify, as for
    `nvidia_signature`.
-6. For the Phala model CVM with the dstack 0.6 MRTD, the RTMR1 and RTMR2
-   of the dstack-0.6.3 or 0.6.4 release image (`checkDstack06Image`, see
-   [measurement allowlists](../../measurement_allowlists.md)). A dev image
-   has the same MRTD and a different `dstack.rootfs_hash` in the kernel
-   command line that RTMR2 measures. Then the event-log replay of RTMR0-3
-   and the compose binding. An MRConfigID of version 1 is 0x01 and
+6. For every Phala model CVM, the event-log replay of RTMR0-3 and the
+   compose binding. For one with the dstack 0.6 MRTD, first the RTMR1 and
+   RTMR2 of the dstack-0.6.3, 0.6.4 or 0.6.7 release image
+   (`checkDstack06Image`, see
+   [measurement allowlists](../../measurement_allowlists.md)). A dev
+   image has the same MRTD and a different `dstack.rootfs_hash` in the
+   kernel command line that RTMR2 measures. An MRConfigID of version 1 is 0x01 and
    sha256(app_compose). A dstack 0.6 VMM writes version 3 when app_compose
    has a `key_provider_id`, and version 1 when it has none
    (`mr_config_version` in dstack `vmm/src/app/mr_config.rs`). Version 3
@@ -166,11 +167,16 @@ evidence request. teep does not verify `signature`: Chutes publishes no
 key for it.
 
 `aci_session_verified` (enforced) passes when at least one session passes.
-Its detail states what a pinned session proves: genuine TDX and GPU
-evidence with an allowed MRTD and MRSEAM, and states that the workload
-policy is not checked. Of that policy, the audit checks only RTMR1 and
-RTMR2 for the dstack 0.6 MRTD (check 6); RTMR0, RTMR3, the RTMRs of other
-images, the compose content and the container images are not checked.
+Its detail lists the checks that the audit made for every pinned session:
+the channel binding, the quote, online the collateral and TCB, the MRTD and
+MRSEAM against the built-in list of the upstream, REPORTDATA and the GPU
+evidence with the session nonce, and, when every pinned session is a Phala
+model CVM, the event-log replay and the compose binding, with RTMR1 and
+RTMR2 of a release image when every one has the dstack 0.6 MRTD (check 6).
+The rest of the workload policy of the upstream (RTMR0, RTMR3, the RTMRs of
+other images, the compose content and the container images) is not checked.
+These checks do not pass the factors of the inference host (see
+[Factor enforcement](#factor-enforcement)).
 The report and the authorization carry the ids of the passed sessions, and
 every Phala Cloud request carries them in `provider.aci_session_ids`; a
 request without a verified session is not sent, and a client's own `aci_`
@@ -227,6 +233,10 @@ apart. Then `aci.VerifyReceipt` checks:
    `required: true` cites a pinned session whose period, `established_at`
    to `expires_at`, holds `served_at`.
 
+`aci.VerifyReceipt` does not require a `request.forwarded` event and does
+not compare `chat_id` or the `model_id` of `upstream.verified` with the
+request or the pinned session.
+
 A non-stream response reaches the client only after its receipt verifies.
 A stream is relayed to the client before its receipt is checked: teep
 checks the receipt after the stream ends. The property is: every response
@@ -246,7 +256,7 @@ verification: the next request verifies again, and a gateway that passes
 the verification can do it again. A non-stream response is held until its
 receipt verifies, so it is not delivered before the check. The gateway
 publishes no signed statement about a stream before its end, so a client
-that leaves early cannot check what it received (residual exposure 12 of
+that leaves early cannot check what it received (see [relay and compatibility-route gaps](../../attestation_gaps/aci_gateway.md#relay-and-compatibility-route-gaps) of
 the [gateway gap document](../../attestation_gaps/aci_gateway.md)).
 
 When the relay of a stream fails after content went out, teep names the
@@ -374,7 +384,7 @@ The latency on the live gateway is not measured yet.
 
 The alternative is no receipt check: E2EE v2 responses then stay
 confidential but not authenticated against a party on the TLS path
-(residual exposure 10 of the
+(see [relay and compatibility-route gaps](../../attestation_gaps/aci_gateway.md#relay-and-compatibility-route-gaps) of the
 [ACI gateway gaps](../../attestation_gaps/aci_gateway.md)).
 
 ## Point of discussion: the bounded set of sessions
@@ -437,6 +447,13 @@ Venice and NanoGPT (`ACIDefaultAllowFail`) without `tls_key_binding`, which
 is enforced, and with the GPU signature and nonce factors, because the
 report carries no GPU evidence, and `nonce_match` and
 `gateway_nonce_match`, because the report echoes no nonce.
+The report carries no quote of the inference host, so its factors (the
+`tee_*` factors, `compose_binding`, `event_log_integrity` and the `nvidia_*`
+factors) fail and are allowed, also when the session audit made a check of
+the same subject. The audit checks the MRTD and MRSEAM against a built-in
+list, not `mrtd_allow` and `mrseam_allow`, and the REPORTDATA and GPU
+evidence against the session nonce, not the client nonce. A user who
+enforces one of these factors blocks every Phala Cloud model.
 `aci_session_verified` and `aci_receipt_verified` are enforced.
 `aci_receipt_verified` is a deferred skip, which does not block, when there
 is no probe receipt to check: in `teep serve`, which checks the receipt of
@@ -468,10 +485,10 @@ stream failed.
   authorization ends.
 - teep checks RTMR1 and RTMR2 of a Phala model CVM only with the dstack 0.6
   MRTD, and has no policy for RTMR0, RTMR3, the compose content and the
-  container images. A dstack 0.6 release after 0.6.4 is refused until its
-  values are added. teep checks only MRTD, MRSEAM, RTMR1 and RTMR2 of a
-  Chutes instance. It sends no Sigstore, Proof of Cloud or NRAS request for a
-  session.
+  container images. A dstack 0.6 release other than 0.6.3, 0.6.4 and 0.6.7
+  is refused until its values are added. teep checks only MRTD, MRSEAM,
+  RTMR1 and RTMR2 of a Chutes instance. It sends no Sigstore, Proof of
+  Cloud or NRAS request for a session.
 - The bounded set narrows routing to the pinned upstreams (see the point of
   discussion).
 - E2EE v2 defines field paths only for message content. teep refuses a
@@ -522,7 +539,7 @@ stream failed.
 - `TestVerifyRun_PhalaCloudCanonical_Fixture` and
   `TestPhalaCloudCanonical_PinsDecideCustody` in
   [canonical report replay tests](../../../internal/integration/phalacloud_canonical_test.go)
-  replay a live capture of 2026-11-01 from `tee.redpill.ai` (4.8 MB): the
+  replay a live capture of 2026-12-10 from `tee.redpill.ai` (3.4 MB): the
   report, the sessions, and the pinned E2EE v2 test exchange with its
   `X-ACI-Keyset-Digest` and `X-Receipt-Id`.
 - `TestParseSessionFixtures`, `TestRebuildSession`,
@@ -531,9 +548,9 @@ stream failed.
   [session tests](../../../internal/provider/aci/session_test.go), and
   `TestPinSessions` and `TestPinSessionsRefuses` in
   [pin tests](../../../internal/provider/aci/pin_test.go).
-- `TestSessionAuditPhalaModelCVM`, `TestSessionAuditPhalaModelCVMDstack063`,
-  `TestSessionAuditPhalaModelCVMDstack064`, `TestDstack06ImagesFromRelease`,
-  `TestDstack06ImageRefuses`, `TestDstack06MRTDOnlyInModelCVMPolicy`,
+- `TestSessionAuditPhalaModelCVM`, `TestDstack06ImagesFromRelease`,
+  `TestDstack06Quotes`, `TestDstack06ImageRefuses`,
+  `TestDstack06MRTDOnlyInModelCVMPolicy`,
   `TestComposeBindingV3Sessions`, `TestComposeBindingV3Refuses`,
   `TestComposeBindingV3RefusalIsBounded`,
   `TestModelCVMComposeBindingRefusesVersion`, `TestSessionAuditChutes` and
@@ -550,7 +567,7 @@ stream failed.
   `TestVerifyReceiptWithoutRequestHash` and
   `TestParseReceiptRefusesMalformed` in
   [receipt tests](../../../internal/provider/aci/receipt_test.go) check the
-  live receipt of 2026-11-01 against the replayed capture.
+  live receipt of 2026-12-10 against the replayed capture.
   `TestRestoredRequestHashLive`, `TestRestoredForm`,
   `TestEncryptRequestRestoredHash` and
   `TestEncryptRequestRestoredHashNotReproducible` in

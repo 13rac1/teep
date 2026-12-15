@@ -650,7 +650,7 @@ func setServedFingerprint(value any, fp string) {
 }
 
 func TestPreparerPreservesCompleteE2EEHeaders(t *testing.T) {
-	headers := http.Header{"X-Signing-Algo": {"ed25519"}, "X-Client-Pub-Key": {strings.Repeat("ab", 32)}, "X-Encryption-Version": {"2"}, "X-Encrypt-All-Fields": {"true"}, "X-Unrelated": {"ignored"}}
+	headers := http.Header{"X-Signing-Algo": {"ed25519"}, "X-Client-Pub-Key": {strings.Repeat("ab", 32)}, "X-Encryption-Version": {"3"}, "X-Encrypt-All-Fields": {"true"}, "X-Unrelated": {"ignored"}}
 	preparer := neardirect.NewPreparer("test-key")
 	request := httptest.NewRequest(http.MethodPost, "https://test.near.ai/v1/chat/completions", http.NoBody)
 	if err := preparer.PrepareRequest(request, headers, nil, true, "/v1/chat/completions", provider.PreparationData{}); err != nil {
@@ -668,6 +668,12 @@ func TestPreparerPreservesCompleteE2EEHeaders(t *testing.T) {
 	}
 	if request.Header.Get("X-Unrelated") != "" {
 		t.Fatal("copied unrelated header")
+	}
+	// E2EE v2 does not bind the reply key, so the preparer refuses it.
+	v2 := headers.Clone()
+	v2.Set("X-Encryption-Version", "2")
+	if err := preparer.PrepareRequest(request, v2, nil, true, "/v1/chat/completions", provider.PreparationData{}); err == nil {
+		t.Error("accepted E2EE v2")
 	}
 }
 

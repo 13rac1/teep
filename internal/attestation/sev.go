@@ -42,7 +42,7 @@ func (g *sevClientHTTPSGetter) GetContext(ctx context.Context, url string) ([]by
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode >= 300 {
-		return nil, fmt.Errorf("failed to retrieve %s, status code received %d", url, resp.StatusCode)
+		return nil, &SEVCertStatusError{URL: url, StatusCode: resp.StatusCode}
 	}
 	body, err := io.ReadAll(io.LimitReader(resp.Body, maxCertResponseSize+1))
 	if err != nil {
@@ -53,6 +53,54 @@ func (g *sevClientHTTPSGetter) GetContext(ctx context.Context, url string) ([]by
 	}
 	return body, nil
 }
+
+// SEVCertStatusError reports a certificate server response with a status code
+// that is not 2xx. A non-2xx status that reaches the getter is an
+// SEVCertStatusError; certificate getters return it for AMD KDS and for the
+// Tinfoil KDS proxy. With the shared attestation client, RetryTransport
+// replaces a 5xx with a transport error before it reaches the getter, so a
+// 5xx is a retrieval failure. rejectsRequest decides which statuses reject
+// the evidence.
+type SEVCertStatusError struct {
+	URL        string
+	StatusCode int
+}
+
+func (e *SEVCertStatusError) Error() string {
+	return fmt.Sprintf("failed to retrieve %s, status code received %d", e.URL, e.StatusCode)
+}
+
+// rejectsRequest reports whether the server refused the certificate request
+// itself. The VCEK URL contains the chip ID, reported TCB and product line
+// from the report, which the provider controls. A 4xx for that URL is a
+// rejection of the evidence, not a retrieval failure. 408 and 429 report
+// server load or timing, not the request content, so they stay retrieval
+// failures.
+func (e *SEVCertStatusError) rejectsRequest() bool {
+	switch e.StatusCode {
+	case http.StatusRequestTimeout, http.StatusTooManyRequests:
+		return false
+	}
+	return e.StatusCode >= 400 && e.StatusCode < 500
+}
+
+// SEVCertURLError reports a certificate URL that a getter refuses without
+// sending a request. go-sev-guest builds each certificate URL on the AMD KDS
+// host, and report fields, which the provider controls, select its path and
+// query (product line, signing key, chip ID and TCB). A refused URL is
+// therefore a rejection of the evidence, the same as a 4xx answer. It is not
+// a retrieval failure. A host other than AMD KDS can come only from a change
+// in go-sev-guest or teep; a getter refuses that URL too.
+type SEVCertURLError struct {
+	URL string
+	Err error
+}
+
+func (e *SEVCertURLError) Error() string {
+	return fmt.Sprintf("refused SEV-SNP certificate URL %s: %v", e.URL, e.Err)
+}
+
+func (e *SEVCertURLError) Unwrap() error { return e.Err }
 
 // maxCertResponseSize is the maximum body size accepted from any
 // AMD KDS or Intel PCS certificate endpoint.
@@ -84,6 +132,15 @@ type SEVVerifyResult struct {
 
 	// CertChainErr is non-nil if VCEK certificate chain verification failed.
 	CertChainErr error
+
+	// FetchErr is non-nil if the certificate getter failed to retrieve the
+	// VCEK certificate or its ASK/ARK chain because of a transport error, a
+	// 5xx response, a refused TLS connection or a capacity limit. The
+	// certificate chain and report signature are then not verified, and
+	// CertChainErr and SignatureErr are nil. A 4xx response, or a URL that
+	// the getter refuses without a request (*SEVCertURLError), is a rejection
+	// and sets CertChainErr and SignatureErr instead.
+	FetchErr error
 
 	// DebugEnabled is true if the guest policy debug bit is set.
 	DebugEnabled bool
@@ -271,19 +328,27 @@ func validateSEVTCB(tcb SEVTCBVersion) error {
 // then uses the AMD Key Distribution Service to fetch the VCEK certificate and
 // verify the report signature and certificate chain.
 //
-// This function never panics. All errors are captured in the returned result.
+// getter is required. A nil getter is a teep internal error, not a
+// provider failure, so this function panics instead of recording it in the
+// provider's result. All evidence and retrieval errors are captured in the
+// returned result.
 func VerifySEVReportOnline(ctx context.Context, report []byte, getter trust.HTTPSGetter) *SEVVerifyResult {
+	requireSEVCertGetter(getter)
 	result := VerifySEVReportOffline(ctx, report)
 	if result.ParseErr != nil {
 		return result
 	}
 
-	err := verifySEVEvidence(ctx, report, getter)
-	if err != nil {
-		result.CertChainErr = err
-		result.SignatureErr = err
-		slog.DebugContext(ctx, "SEV-SNP online verification failed", "err", err)
-	} else {
+	outcome := verifySEVEvidence(ctx, report, getter)
+	switch {
+	case outcome.fetchErr != nil:
+		result.FetchErr = outcome.fetchErr
+		slog.DebugContext(ctx, "SEV-SNP certificate retrieval failed", "err", outcome.fetchErr)
+	case outcome.verifyErr != nil:
+		result.CertChainErr = outcome.verifyErr
+		result.SignatureErr = outcome.verifyErr
+		slog.DebugContext(ctx, "SEV-SNP online verification failed", "err", outcome.verifyErr)
+	default:
 		result.OnlineVerified = true
 	}
 
@@ -295,37 +360,98 @@ func VerifySEVReportOnline(ctx context.Context, report []byte, getter trust.HTTP
 type SEVVerifier func(ctx context.Context, report []byte) *SEVVerifyResult
 
 // NewSEVVerifier returns a SEVVerifier for the given mode. If offline is true,
-// AMD KDS certs are not fetched and signature/cert chain verification is skipped.
+// AMD KDS certs are not fetched and signature/cert chain verification is skipped,
+// and getter can be nil. If offline is false, getter is required, and a nil
+// getter causes a panic at construction.
 func NewSEVVerifier(offline bool, getter trust.HTTPSGetter) SEVVerifier {
 	if offline {
 		return VerifySEVReportOffline
 	}
+	requireSEVCertGetter(getter)
 	return func(ctx context.Context, report []byte) *SEVVerifyResult {
 		return VerifySEVReportOnline(ctx, report, getter)
 	}
 }
 
+// requireSEVCertGetter panics if getter is nil. Online verification cannot
+// start without a getter, and the provider did not cause the fault, so the
+// fault must not appear as a failed provider factor.
+func requireSEVCertGetter(getter trust.HTTPSGetter) {
+	if getter == nil {
+		panic("attestation: teep internal error: online SEV-SNP verification requires a SEV certificate getter, got nil; this is not a provider failure")
+	}
+}
+
+// sevEvidenceOutcome holds at most one error. fetchErr means the getter did
+// not deliver a certificate, so no verification decision was made. verifyErr
+// means verification rejected the evidence or could not start.
+type sevEvidenceOutcome struct {
+	fetchErr  error
+	verifyErr error
+}
+
+// sevGetterError is a go-sev-guest error caused by a certificate getter
+// error. go-sev-guest already includes the getter error text in its own
+// message, so Error shows that message once. Unwrap keeps the getter error
+// for errors.Is and errors.As.
+type sevGetterError struct {
+	verify error
+	getter error
+}
+
+func (e *sevGetterError) Error() string   { return e.verify.Error() }
+func (e *sevGetterError) Unwrap() []error { return []error{e.verify, e.getter} }
+
+// sevVerifyOptions returns the go-sev-guest options for online verification.
+// verifySEVEvidence classifies getter errors as retrieval failures, which is
+// only correct while every getter call aborts verification. Do not enable
+// CheckRevocations or other options that make a getter call whose error
+// verification can ignore. TestSEVVerifyOptionsAbortOnGetterError checks this.
+func sevVerifyOptions(getter trust.HTTPSGetter) *sevverify.Options {
+	return &sevverify.Options{Getter: getter}
+}
+
 // verifySEVEvidence verifies the certificate chain and report signature.
-func verifySEVEvidence(ctx context.Context, raw []byte, getter trust.HTTPSGetter) (retErr error) {
+func verifySEVEvidence(ctx context.Context, raw []byte, getter trust.HTTPSGetter) sevEvidenceOutcome {
 	report, err := sevabi.ReportToProto(raw)
 	if err != nil {
-		return err
+		return sevEvidenceOutcome{verifyErr: err}
 	}
-	if getter == nil {
-		return errors.New("SEV certificate getter is required")
-	}
-	// go-sev-guest converts certificate fetch errors to text. Preserve their
-	// causes within this verification, without sharing failure state across callers.
+	// go-sev-guest converts certificate fetch errors to text and uses the same
+	// error type for fetch and parse failures. The getter errors recorded here
+	// are the only exact retrieval signal. Each verification owns its record.
+	//
+	// A recorded getter error counts as a retrieval failure only while every
+	// getter call aborts verification and CheckRevocations stays off. With
+	// CheckRevocations, go-sev-guest ignores a failed CRL download when
+	// another distribution point succeeds, so a recorded error would not
+	// explain the final result.
 	observed := &sevEvidenceGetter{base: getter}
-	defer func() {
-		if retErr != nil {
-			retErr = errors.Join(retErr, observed.failure())
-		}
-	}()
-	opts := &sevverify.Options{Getter: observed}
+	opts := sevVerifyOptions(observed)
 	evidence, err := sevverify.GetAttestationFromReportContext(ctx, report, opts)
-	if err != nil {
-		return err
+	if err == nil {
+		err = sevverify.SnpAttestationContext(ctx, evidence, opts)
 	}
-	return sevverify.SnpAttestationContext(ctx, evidence, opts)
+	if err == nil {
+		return sevEvidenceOutcome{}
+	}
+	getterErr := observed.failure()
+	if getterErr == nil {
+		return sevEvidenceOutcome{verifyErr: err}
+	}
+	wrapped := &sevGetterError{verify: err, getter: getterErr}
+	if sevGetterRejects(getterErr) {
+		return sevEvidenceOutcome{verifyErr: wrapped}
+	}
+	return sevEvidenceOutcome{fetchErr: wrapped}
+}
+
+// sevGetterRejects reports whether a getter error refuses the certificate URL
+// itself. The URL contains report fields, so a refusal rejects the evidence.
+func sevGetterRejects(err error) bool {
+	if refused := (*SEVCertURLError)(nil); errors.As(err, &refused) {
+		return true
+	}
+	status := (*SEVCertStatusError)(nil)
+	return errors.As(err, &status) && status.rejectsRequest()
 }

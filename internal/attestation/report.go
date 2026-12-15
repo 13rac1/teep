@@ -1,6 +1,7 @@
 package attestation
 
 import (
+	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/base64"
 	"encoding/hex"
@@ -652,9 +653,13 @@ var ChutesDefaultAllowFail = []string{
 // cpu_id_registry is allowed to fail because Tinfoil does not participate in
 // Proof of Cloud. intel_pcs_collateral is allowed because SEV-SNP uses AMD
 // KDS instead of Intel PCS. SEV-SNP certificate-chain and quote-signature
-// checks require a request to kdsintf.amd.com, which is often unavailable or
-// returns errors for tinfoil_v3_cloud; the gateway pair carries that fetch
-// now that the router reports there, so both pairs are listed.
+// checks require a VCEK request, which Tinfoil's getter sends to
+// kds-proxy.tinfoil.sh, not to kdsintf.amd.com. That request is often
+// unavailable or returns errors for tinfoil_v3_cloud; the gateway pair carries
+// that fetch now that the router reports there, so both pairs are listed.
+// allow_fail applies to the factor, not to the cause: it lets both a
+// retrieval failure (FetchErr) and a rejection (CertChainErr, SignatureErr,
+// including a 4xx for the VCEK URL) through. Both still appear in the report.
 // NVIDIA GPU and CPU-GPU/NVSwitch binding factors are
 // reported but currently allowed to fail by default, due to the hashing
 // issue documented in docs/attestation_gaps/tinfoil_nvidia_json.md
@@ -670,10 +675,12 @@ var TinfoilCloudDefaultAllowFail = []string{
 	FactorNVSwitchBinding,
 	FactorComponentRecognition,
 
-	// DANGER: these two run the AMD KDS fetch for the router. The core pair
-	// below covered it while the router reported in the core tier; moving the
-	// router to the gateway tier made the fetch enforced and a KDS outage
-	// blocking. SEE: TestTinfoilCloud_KDSOutageDoesNotBlock.
+	// DANGER: these two run the VCEK fetch through kds-proxy.tinfoil.sh for the
+	// router. The core pair below covered it while the router reported in the
+	// core tier; moving the router to the gateway tier made the fetch enforced
+	// and a KDS outage blocking. Allowing them also lets a rejected certificate
+	// or report signature through, not only a retrieval failure.
+	// SEE: TestTinfoilCloud_KDSOutageDoesNotBlock.
 	FactorGWCertChain,
 	FactorGWQuoteSignature,
 
@@ -717,7 +724,7 @@ var VeniceACIDefaultAllowFail = append(slices.Clone(ACIDefaultAllowFail),
 	// nvidia_payload (observed 2026-11-12), so the GPU signature and its
 	// client nonce cannot be checked. The failure is reported and does
 	// not block requests until the response carries GPU evidence again.
-	// SEE: docs/attestation_gaps/aci_gateway.md, residual exposure 11.
+	// SEE: docs/attestation_gaps/aci_gateway.md#inference-host-and-upstream-gaps.
 	FactorNvidiaSignature,
 	FactorNvidiaClientNonce,
 )
@@ -1022,6 +1029,10 @@ type ACIKeysetResult struct {
 type ACISessionResult struct {
 	Pinned  []ACIPinnedSession
 	Refused []ACISessionRefusal
+	// Checked names the checks that the audit made for every pinned
+	// session. aci_session_verified lists them. They do not pass the
+	// factors of the inference host, which keep their own results.
+	Checked []string
 	// Err is set when the sessions could not be fetched or selected.
 	Err error
 	// UnknownFields holds the paths of the members of the session list,
@@ -1151,6 +1162,7 @@ type ReportInput struct {
 	GatewayNonceHex string // echoed request_nonce from gateway response
 	GatewayNonce    Nonce  // nonce we sent to the gateway
 	GatewayCompose  *ComposeBindingResult
+	GatewaySource   *GatewaySourceResult // GatewaySources.Check; nil unless the gateway policy sets a compose template
 	GatewayEventLog []EventLogEntry
 	GatewayPolicy   MeasurementPolicy // separate measurement allowlists for gateway CVM (GW-M-04)
 
@@ -1483,9 +1495,11 @@ const NonceSourceNotEchoed = "not_echoed"
 // noEchoDetail is the detail of nonce_match for NonceSourceNotEchoed.
 const noEchoDetail = "no echoed nonce; freshness rests on tee_reportdata_binding"
 
-// NonceSourceAttestedBody is the NonceSource of a nonce that only a body
-// signed under an unpublished key states, and that no quote binds (the
-// Chutes evidence that NanoGPT relays). nonce_match fails for it.
+// NonceSourceAttestedBody is the NonceSource of a nonce stated only in
+// attested_body (whose RSA-PKCS1v15-SHA256 signature under the entry's
+// quote-bound certificate key teep does not yet verify) and not bound by
+// REPORTDATA[0:32] (the Chutes evidence that NanoGPT relays). nonce_match
+// fails for it.
 const NonceSourceAttestedBody = "attested_body"
 
 func evalNonceMatch(in *ReportInput) []FactorResult {
@@ -1588,7 +1602,11 @@ func evalSEVParseDependent(in *ReportInput) []FactorResult {
 			Detail: fmt.Sprintf("valid SEV-SNP report, measurement: %s...", prefixHex(measHex))},
 	}
 
+	// Check FetchErr first: CertChainErr and SignatureErr are nil when retrieval failed.
 	switch {
+	case in.SEV.FetchErr != nil:
+		results = append(results, FactorResult{Tier: TierCore, Name: FactorTEECertChain, Status: Fail,
+			Detail: fmt.Sprintf("SEV-SNP certificate retrieval failed; VCEK cert chain not verified: %v", in.SEV.FetchErr)})
 	case in.SEV.CertChainErr != nil:
 		results = append(results, FactorResult{Tier: TierCore, Name: FactorTEECertChain, Status: Fail,
 			Detail: fmt.Sprintf("VCEK cert chain verification failed: %v", in.SEV.CertChainErr)})
@@ -1600,7 +1618,11 @@ func evalSEVParseDependent(in *ReportInput) []FactorResult {
 			Detail: "offline mode; VCEK cert chain not verified (requires AMD KDS)"})
 	}
 
+	// Check FetchErr first: CertChainErr and SignatureErr are nil when retrieval failed.
 	switch {
+	case in.SEV.FetchErr != nil:
+		results = append(results, FactorResult{Tier: TierCore, Name: FactorTEEQuoteSignature, Status: Fail,
+			Detail: fmt.Sprintf("SEV-SNP certificate retrieval failed; SEV-SNP report signature not verified: %v", in.SEV.FetchErr)})
 	case in.SEV.SignatureErr != nil:
 		results = append(results, FactorResult{Tier: TierCore, Name: FactorTEEQuoteSignature, Status: Fail,
 			Detail: fmt.Sprintf("SEV-SNP report signature invalid: %v", in.SEV.SignatureErr)})
@@ -2233,8 +2255,12 @@ func evalACIKeyCustody(in *ReportInput) []FactorResult {
 // evalACISessionVerified states whether at least one attested session of the
 // requested model passed every check of the session audit. The gateway
 // forwards a pinned request only through a pinned session, so the sessions
-// are the verified upstreams of the request. NotApplicable for every format
-// other than the canonical ACI/1 report; enforced for it.
+// are the verified upstreams of the request. The detail lists the checks
+// that the audit made for every pinned session. The factors of the inference
+// host do not take their result from these checks: the audit uses built-in
+// measurement lists and the session nonce, not the configured allowlists and
+// the client nonce. NotApplicable for every format other than the canonical
+// ACI/1 report; enforced for it.
 func evalACISessionVerified(in *ReportInput) []FactorResult {
 	if in.Raw == nil || !in.Raw.ACICanonicalReport {
 		return factor(TierBinding, FactorACISessionVerified, NotApplicable,
@@ -2253,7 +2279,8 @@ func evalACISessionVerified(in *ReportInput) []FactorResult {
 			fmt.Sprintf("no attested session passed the audit (%d refused%s)", len(s.Refused), refusalSummary(s.Refused)))
 	}
 	return factor(TierBinding, FactorACISessionVerified, Pass,
-		fmt.Sprintf("%d attested sessions pinned: genuine TDX and GPU with allowed MRTD/MRSEAM, workload policy not checked (%d refused%s)", len(s.Pinned), len(s.Refused), refusalSummary(s.Refused)))
+		fmt.Sprintf("%d attested sessions pinned (%d refused%s). The audit of each checked: %s. It does not check the workload policy",
+			len(s.Pinned), len(s.Refused), refusalSummary(s.Refused), strings.Join(s.Checked, "; ")))
 }
 
 // evalACIReceiptVerified states whether the receipt of the teep verify
@@ -3556,19 +3583,63 @@ func evalGatewayReportDataBinding(in *ReportInput) []FactorResult {
 	}
 }
 func evalGatewayComposeBinding(in *ReportInput) []FactorResult {
-	if in.GatewaySEV != nil {
+	gp := in.GatewayPolicy
+	pinned := gp.HasComposeHashPolicy() || gp.HasComposeTemplatePolicy()
+	switch {
+	case in.GatewaySEV != nil && pinned:
+		return factor(TierGateway, FactorGWComposeBinding, Fail, "a gateway compose policy is set; the SEV-SNP gateway has no app_compose")
+	case in.GatewaySEV != nil:
 		return factor(TierGateway, FactorGWComposeBinding, NotApplicable,
 			"compose binding is a dstack TDX concept; the gateway is SEV-SNP")
 	}
+	missing := "no gateway app_compose in attestation response"
+	if in.GatewayTDX != nil && in.GatewayTDX.ParseErr != nil {
+		missing = "gateway TDX quote not parseable"
+	}
 	switch {
+	case (in.GatewayCompose == nil || !in.GatewayCompose.Checked) && pinned:
+		return factor(TierGateway, FactorGWComposeBinding, Fail, missing+"; a gateway compose policy is set")
 	case in.GatewayCompose == nil || !in.GatewayCompose.Checked:
-		return factor(TierGateway, FactorGWComposeBinding, Skip, "no gateway app_compose in attestation response")
+		return factor(TierGateway, FactorGWComposeBinding, Skip, missing)
 	case in.GatewayCompose.Err != nil:
 		return factor(TierGateway, FactorGWComposeBinding, Fail, fmt.Sprintf("gateway compose binding failed: %v", in.GatewayCompose.Err))
-	default:
+	case !pinned:
 		return factor(TierGateway, FactorGWComposeBinding, Pass, "gateway sha256(app_compose) matches MRConfigID")
 	}
+	detail := "gateway sha256(app_compose) matches MRConfigID"
+	if gp.HasComposeHashPolicy() {
+		sum := sha256.Sum256([]byte(in.Raw.GatewayAppCompose))
+		composeHash := hex.EncodeToString(sum[:])
+		if !containsAllowlist(gp.Compose.HashAllow, composeHash) {
+			return factor(TierGateway, FactorGWComposeBinding, Fail,
+				fmt.Sprintf("gateway compose hash %s not in gateway_compose_hash_allow", composeHash))
+		}
+		detail += fmt.Sprintf("; compose hash %s in gateway_compose_hash_allow", composeHash)
+	}
+	if gp.HasComposeTemplatePolicy() {
+		d, err := gatewayComposeRuleDetail(in.GatewaySource)
+		if err != nil {
+			return factor(TierGateway, FactorGWComposeBinding, Fail, err.Error())
+		}
+		detail += "; " + d
+	}
+	return factor(TierGateway, FactorGWComposeBinding, Pass, detail)
 }
+
+// gatewayComposeRuleDetail renders the result of GatewaySources.Check, which
+// makes every check of the template rule.
+func gatewayComposeRuleDetail(r *GatewaySourceResult) (string, error) {
+	switch {
+	case r == nil:
+		return "", errors.New("gateway compose rule not checked")
+	case r.Err != nil:
+		return "", r.Err
+	}
+	t := r.Template
+	return fmt.Sprintf("template %s in gateway_compose_template_allow; launcher sha256:%s in gateway_launcher_digest_allow; gateway OS listed; commit %s on the default branch of github.com/%s and not older than gateway_min_commit",
+		t.Hash, t.LauncherDigest, t.Commit, t.Repo), nil
+}
+
 func evalGatewayCPUIDRegistry(in *ReportInput) []FactorResult {
 	if in.GatewaySEV != nil {
 		return factor(TierGateway, FactorGWCPUIDRegistry, NotApplicable,
@@ -3835,7 +3906,7 @@ func (p *SupplyChainPolicy) HasSignedComponents() bool {
 }
 
 // Lookup returns the ImageProvenance entry for repo, or nil. Nil-safe: a
-// nil receiver (a configuration error — Validate rejects nil at startup)
+// nil receiver (a teep internal error — Validate rejects nil at startup)
 // returns nil, which fails closed downstream as a factor Fail.
 func (p *SupplyChainPolicy) Lookup(repo string) *ImageProvenance {
 	if p == nil {
@@ -4193,7 +4264,11 @@ func evalGatewaySEVParseDependent(in *ReportInput) []FactorResult {
 			prefixHex(hex.EncodeToString(in.GatewaySEV.Measurement))),
 	}}
 
+	// Check FetchErr first: CertChainErr and SignatureErr are nil when retrieval failed.
 	switch {
+	case in.GatewaySEV.FetchErr != nil:
+		results = append(results, FactorResult{Tier: TierGateway, Name: FactorGWCertChain, Status: Fail,
+			Detail: fmt.Sprintf("SEV-SNP certificate retrieval failed; gateway VCEK cert chain not verified: %v", in.GatewaySEV.FetchErr)})
 	case in.GatewaySEV.CertChainErr != nil:
 		results = append(results, FactorResult{Tier: TierGateway, Name: FactorGWCertChain, Status: Fail,
 			Detail: fmt.Sprintf("gateway VCEK cert chain verification failed: %v", in.GatewaySEV.CertChainErr)})
@@ -4205,7 +4280,11 @@ func evalGatewaySEVParseDependent(in *ReportInput) []FactorResult {
 			Detail: "offline mode; gateway VCEK cert chain not verified (requires AMD KDS)"})
 	}
 
+	// Check FetchErr first: CertChainErr and SignatureErr are nil when retrieval failed.
 	switch {
+	case in.GatewaySEV.FetchErr != nil:
+		results = append(results, FactorResult{Tier: TierGateway, Name: FactorGWQuoteSignature, Status: Fail,
+			Detail: fmt.Sprintf("SEV-SNP certificate retrieval failed; gateway report signature not verified: %v", in.GatewaySEV.FetchErr)})
 	case in.GatewaySEV.SignatureErr != nil:
 		results = append(results, FactorResult{Tier: TierGateway, Name: FactorGWQuoteSignature, Status: Fail,
 			Detail: fmt.Sprintf("gateway report signature invalid: %v", in.GatewaySEV.SignatureErr)})

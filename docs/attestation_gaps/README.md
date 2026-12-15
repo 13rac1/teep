@@ -10,16 +10,17 @@ New reports should follow [TEMPLATE.md](TEMPLATE.md).
 
 ## Reports
 
+- [ACI/1 Specification: Assurance Limits and Deployment Requirements](aci_specification.md)
 - [Dstack Integrity Chain: In-Band Discovery Gap](dstack_integrity.md)
+- [Dstack KMS Key Custody: Unverified Key-Release Authority and Shared Secrets](dstack_kms_key_custody.md)
+- [NEAR Cloud Gateway Integrity: Direct Retirement, Gateway Plaintext, and Partial Backend Admission](near_gateway_integrity.md)
 - [NEAR Image Provenance: Platform Digest Discovery Gap](near_image_provenance.md)
 - [NEAR Model Endpoints: No Endpoint in the Model List](near_model_endpoints.md)
-- [NEAR Compose-Manager Deployments Run Code That No Digest Names](near_compose_manager.md)
-- [NearCloud E2EE: Gateway Header-Forwarding Gaps](e2ee_plaintext_gaps.md)
+- [NEAR Compose-Manager: Unverified In-CVM Builds and Runtime Deployment Gaps](near_compose_manager.md)
 - [Hardware Attestation Binding Issues and Mitigations](gpu_cpu_binding.md)
-- [Model Weight Authentication](model_weights.md)
-- [Proof of Cloud Registry: JWT Validation Failure](poc_jwt_validation.md)
-- [Chutes/sek8s Integrity Chain](sek8s_integrity.md)
-- [Tinfoil Model Endpoints: Verify Probe Covers Chat Only](tinfoil_model_endpoints.md)
+- [Model Weight Authentication: Runtime Weights Not Covered by TEE Measurements](model_weights.md)
+- [Sek8s Integrity Chain — Chutes Provider](sek8s_integrity.md)
+- [Tinfoil Cloud Integrity: Router Plaintext and Unbound Downstream Evidence](tinfoil_cloud_integrity.md)
 - [Phala Cloud Model Endpoints: No Endpoint Field in the Model List](phalacloud_model_endpoints.md)
 - [ACI/1 Gateway: Attested Gateway, Unattested Inference Host](aci_gateway.md)
 - [NanoGPT Chutes Evidence: No Nonce Binding, No Serving Instance](nanogpt_chutes_evidence.md)

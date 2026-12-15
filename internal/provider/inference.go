@@ -160,7 +160,7 @@ func PrepareInferenceHeaders(req *http.Request, prov *Provider, session e2ee.Dec
 		e2eeHeaders = make(http.Header)
 		e2eeHeaders.Set("X-Signing-Algo", "ed25519")
 		e2eeHeaders.Set("X-Client-Pub-Key", s.ClientEd25519PubHex())
-		e2eeHeaders.Set("X-Encryption-Version", "2")
+		e2eeHeaders.Set("X-Encryption-Version", "3")
 		e2eeHeaders.Set("X-Encrypt-All-Fields", "true")
 	}
 	return prov.Preparer.PrepareRequest(req, e2eeHeaders, meta, stream, endpointPath, authenticated)

@@ -145,3 +145,4 @@ e2ee = true
 # gateway_rtmr0_allow = ["..."]
 # gateway_rtmr1_allow = ["..."]
 # gateway_rtmr2_allow = ["..."]
+# gateway_compose_hash_allow = ["..."]

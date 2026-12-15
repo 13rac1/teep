@@ -201,7 +201,7 @@ on every attempt and that transport wrappers preserve idle-connection cleanup.
 - JSON unmarshalling MUST use the internal/jsonstrict parser.
 - All low-level parsers MUST return unknown field names to callers instead of logging or deduplicating them internally. Callers own the policy decision to fail, warn once per logical operation, or use lower-severity logging in hot paths.
 - Use `jsonstrict.Unmarshal` in low-level parsers. `jsonstrict.UnmarshalWarn` is appropriate only where the caller owns the diagnostic policy. Architectural checks must recognize nonlogging strict decoding; they must not require parsers to log.
-- Keep one commit per implementation phase. Record the phase's status in the plan only as a link to its commit. The commit message explains the problem, why this change, its user-visible effect, and what a reviewer needs to verify it. The code and its comments explain how the code works. The reference document holds the contract. Review history and check output stay in the review and the check.
+- Keep one commit per implementation phase after squashing phase fixups. The commit message explains the problem, why this change, its user-visible effect, and what a reviewer needs to verify it. The code and its comments explain how the code works. The owning reference document holds the contract. Review history and check output stay in the review and the check.
 - Malformed attestation data MUST fail the entire response, not skip elements.
 - **Do not request fallback-based nil handling for internal objects and required
   arguments after validated construction**. A panic is acceptable for a
@@ -342,15 +342,25 @@ constraint, rather than requesting documentation without saying what is needed.
   and [attestation gaps](../../docs/attestation_gaps/README.md). Flag claims of
   independent verification when teep relies on a provider assertion or delegates
   verification to a gateway; distinguish direct and gateway guarantees.
-- Check completed plans describe the resulting design, label pre-implementation
-  surveys and investigation results as historical, and link to maintained
-  references. Do not require an exhaustive change log or preservation of every
-  discarded implementation detail.
+- When a plan completes, check that all enduring contracts, rules, and
+  limitations have moved into their owning maintained documentation, inbound
+  links are updated, and the completed plan file is deleted from `docs/plans/`
+  (without creating a completed-plan archive; see
+  [planning workflow](../../docs/workflows/planning.md)).
 - When `AGENTS.md` changes, compare affected instructions in `.github/instructions`
   with the new rules. Flag conflicting or weaker review requirements and missing
   review checks, rather than requiring verbatim duplication.
 - Verify affected links, code references, and examples. Prefer correcting a
   maintained explanation and its links over adding another copy.
+- For a change to `docs/attestation_gaps/` or `docs/providers/`, check each
+  statement about teep against the code, and each statement about a provider
+  against the commit or dated capture that the document cites. Report the
+  statement, the source line that contradicts it, and the correction. Check
+  the attacker, the gain and the control of each Impact item. A review of such
+  a document without these source checks is not a review; check style last.
+- For a change to `docs/plans/`, check each statement about what teep does
+  today against the code, and each statement about another plan or document
+  at the commit that the plan cites, and report findings the same way.
 
 ## Writing Style Review
 
@@ -386,7 +396,7 @@ commit messages, and user-visible strings, and to your own review comments.
   uncertainty or optional simplification; do not propose a bypass for a provider
   that correctly fails verification.
 - A commit message explains the problem, the reason for the change, its effect, and what to verify. Ask for reasoning about how the code works to move to a comment at the decision point, and for a contract to move to the document that holds it.
-- A pull request body follows `.github/PULL_REQUEST_TEMPLATE.md`: Problem, Change, Effect and To verify, and a Point of discussion only for a design question that the reviewer must decide.
+- A pull request body follows `.github/PULL_REQUEST_TEMPLATE.md`: Problem, Change, Effect and To verify, and a Point of discussion only for a design question that the reviewer must decide. A change to `docs/attestation_gaps/` or `docs/providers/` follows `.github/PULL_REQUEST_TEMPLATE/document.md`, and a change to `docs/plans/` follows `.github/PULL_REQUEST_TEMPLATE/plan.md`; the checklist of each holds its source checks.
 - After an amendment round, review the final change as a whole against this
   document, with the enumeration in Concurrency Safety. The delta of the round
   shows what moved; the whole shows what the moves left open.

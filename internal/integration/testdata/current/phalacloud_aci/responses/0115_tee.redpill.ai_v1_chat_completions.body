@@ -1,0 +1,34 @@
+data: {"id":"req_5abfee0bde3aaa11752266d4b3ff0f76","object":"chat.completion.chunk","created":1796923827,"model":"qwen/qwen3.8-27b","choices":[{"index":0,"delta":{"reasoning_content":null,"role":"assistant"},"logprobs":null,"finish_reason":null}]}
+
+data: {"id":"req_5abfee0bde3aaa11752266d4b3ff0f76","object":"chat.completion.chunk","created":1796923827,"model":"qwen/qwen3.8-27b","choices":[{"index":0,"delta":{"reasoning_content":"045ec8e67a47897ff8a244c036c931f67a720a0fcda923b3a30c4692f1b3e0686f0f0cb5914310e169e4fae7ae23292634d4b6aedb2562c03852bc890dd455935c21cb39d637f9c8ca986db7d31499cb09fe1682e44865d170267b7f1af85a"},"logprobs":null,"finish_reason":null}]}
+
+data: {"id":"req_5abfee0bde3aaa11752266d4b3ff0f76","object":"chat.completion.chunk","created":1796923827,"model":"qwen/qwen3.8-27b","choices":[{"index":0,"delta":{"reasoning_content":"042aac3211eed12643713fd01740ac025cd191c82a0e4a3c38c084e30c089812031ed90b7af33876a46139f1a3ee6c01bbcb70afdec382a2871f8a8d8d2811248219d8ecc45010c6336e1d0d01fb4209bfe2131fc33b8130b2a8e61f20e46ecbc0a1d99059143cdab568b8f43a98a43d"},"logprobs":null,"finish_reason":null}]}
+
+data: {"id":"req_5abfee0bde3aaa11752266d4b3ff0f76","object":"chat.completion.chunk","created":1796923827,"model":"qwen/qwen3.8-27b","choices":[{"index":0,"delta":{"reasoning_content":"04b30b46fc2a474ecff113937881a8adc891570a10fd13ea94975d88e4c17ef6114521633859ed8cdbcefec5518869529306b20d5fa762bd5f3063d1251ae437ec9c421083531c33fc6f9646aa19ff2c18ec4e7f0ce657e9ecaf90219ba1a465988159ec47829446"},"logprobs":null,"finish_reason":null}]}
+
+data: {"id":"req_5abfee0bde3aaa11752266d4b3ff0f76","object":"chat.completion.chunk","created":1796923827,"model":"qwen/qwen3.8-27b","choices":[{"index":0,"delta":{"reasoning_content":"043029df3458dace06f6c34247b1097abfaf372586bc3e2098ed9b89a926dd7dda76c433bf230263997f04e0d35371c160d3398471b5bc799702aba7a30420f0dfbcac100a9c2e1d69ddc3ab95d57038c1c9c0d68e1bff56000bd2dd0232e119ca41d71bdf4dd3719ab2ea3cce"},"logprobs":null,"finish_reason":null}]}
+
+data: {"id":"req_5abfee0bde3aaa11752266d4b3ff0f76","object":"chat.completion.chunk","created":1796923827,"model":"qwen/qwen3.8-27b","choices":[{"index":0,"delta":{"reasoning_content":"042f0bb7e9b827a0d3226c68daafb03ef061a14c41eb842ca190a47236470c5a9510a7918212ccc8f14bc5734ebb2db574a3fd28677b36cd01fa74ebcbf9c3f7a8080ba631c42b8b5e69fd86857a3a6f6a6588d1ebd850e959baff0b098ff424e68c"},"logprobs":null,"finish_reason":null}]}
+
+data: {"id":"req_5abfee0bde3aaa11752266d4b3ff0f76","object":"chat.completion.chunk","created":1796923827,"model":"qwen/qwen3.8-27b","choices":[{"index":0,"delta":{"reasoning_content":"04b79ad4adbc304f2ad0eac97fdf63942f2b14f00b885bbb22ec46bb089147eda6874fa6fc5200ac7142262637623daaabef6efbeec83c00fe06d513bb8ebc170dc7c92909f6fd784d2e281d9988d81a8f575109d1a7938164f7d3d67b7084ef4c"},"logprobs":null,"finish_reason":null}]}
+
+data: {"id":"req_5abfee0bde3aaa11752266d4b3ff0f76","object":"chat.completion.chunk","created":1796923827,"model":"qwen/qwen3.8-27b","choices":[{"index":0,"delta":{"reasoning_content":"044df71e1f2008d54146a606e2505a4a1bd826ccab8f4f64f0fb95dbd40435bf92c0b26707bef1f3c6fba43f135fdb025abd06f8d2a4b258695e2b1734303806ab3eded22ba0183d2201df77daabd1b1dcd46dc2cd985ed06a6d2b61d967babd199b2790935b70c7f81f"},"logprobs":null,"finish_reason":null}]}
+
+data: {"id":"req_5abfee0bde3aaa11752266d4b3ff0f76","object":"chat.completion.chunk","created":1796923827,"model":"qwen/qwen3.8-27b","choices":[{"index":0,"delta":{"reasoning_content":"047786c86575f73db5ceb09bb41d7a2bd9e4557afdfc1ad2f2317b3d3ecc77c4c8941e54ec357bbf5c6395906f28538c1d79ae092116d3bebfd79aaedefefe7b473d08e1eeee88366554a18df3f0c5283f8f857acecdebf0e4fda607470f"},"logprobs":null,"finish_reason":null}]}
+
+data: {"id":"req_5abfee0bde3aaa11752266d4b3ff0f76","object":"chat.completion.chunk","created":1796923827,"model":"qwen/qwen3.8-27b","choices":[{"index":0,"delta":{"reasoning_content":"046d1f46b9db33f660d53e035605fa7ebc31e9ccd69fae254cefc5cf58833afa94925c4fa0a9b126ce289c742229f2d4b8c31eedf45bf7d678b216b99e04f559e244aa2aa607df268e0104fc0bf2f5ee63abbcb2a0f052322e15ed675a3caeee76f505"},"logprobs":null,"finish_reason":null}]}
+
+data: {"id":"req_5abfee0bde3aaa11752266d4b3ff0f76","object":"chat.completion.chunk","created":1796923827,"model":"qwen/qwen3.8-27b","choices":[{"index":0,"delta":{"reasoning_content":"040cc7e100d2afdd30dc79f21260ae4c05033ba9833f63f99357bec1cdc95b414cd0a7f6efd84713bf02f671ffe7eed69f88440d1c0e53b588f5d04f08dfee67577914c836fc79125113d07bf25728584301b99d579d3f6567188db49755"},"logprobs":null,"finish_reason":null}]}
+
+data: {"id":"req_5abfee0bde3aaa11752266d4b3ff0f76","object":"chat.completion.chunk","created":1796923827,"model":"qwen/qwen3.8-27b","choices":[{"index":0,"delta":{"reasoning_content":"0498b4e414f9f337e90b330a86c897a1dab946fe75cf448cc93244138f084ee0624c4fc57e17f5f88f98f0427f1f170046e389a3c5266a1452dff5e8edc4baf279730130ecf219976fe74faa21bb244e2c2a332252a63d9e8ae53cbdc992"},"logprobs":null,"finish_reason":null}]}
+
+data: {"id":"req_5abfee0bde3aaa11752266d4b3ff0f76","object":"chat.completion.chunk","created":1796923827,"model":"qwen/qwen3.8-27b","choices":[{"index":0,"delta":{"reasoning_content":null,"content":"04ced0a678281ee826b22b0608a36a18c0ce44fd478f30335e9cabc6ef652e01ac39c9ec059202c5ca6dc5bdf8ab0fbdd1f60b5451b0c9abbe90223331af9fda1117f403b250d485fa5318b97d018811c024403973a65efcd61a289afb4302c8c932bc5d"},"logprobs":null,"finish_reason":null}]}
+
+data: {"id":"req_5abfee0bde3aaa11752266d4b3ff0f76","object":"chat.completion.chunk","created":1796923827,"model":"qwen/qwen3.8-27b","choices":[{"index":0,"delta":{"reasoning_content":null,"content":"04796fe1c05ddf3093fa4bb4c43eebef9d7482913189495d3630cd3fb0733295e0f9486473e42f6738e85d386e6a2bf6cac5ec0c78b9b4e395a6bf750e727e9daef95d3f9a00e5419fbdfd0575ee863683340f5b98a0eaf32a556bf62364"},"logprobs":null,"finish_reason":null}]}
+
+data: {"id":"req_5abfee0bde3aaa11752266d4b3ff0f76","object":"chat.completion.chunk","created":1796923827,"model":"qwen/qwen3.8-27b","choices":[{"index":0,"delta":{"reasoning_content":null},"logprobs":null,"finish_reason":"stop"}]}
+
+data: {"id":"req_5abfee0bde3aaa11752266d4b3ff0f76","object":"chat.completion.chunk","created":1796923827,"model":"qwen/qwen3.8-27b","choices":[],"usage":{"prompt_tokens":54,"total_tokens":81,"completion_tokens":27,"prompt_tokens_details":{"cached_tokens":0},"reasoning_tokens":23,"completion_tokens_details":{"reasoning_tokens":23},"cost":0.0000783}}
+
+data: [DONE]
+

@@ -100,7 +100,7 @@ Run a standalone check against any configured provider:
 teep verify venice --model e2ee-qwen3-5-122b-a10b
 ```
 
-Teep checks up to 53 factors across hardware, encryption, and supply chain, then prints which pass, fail, or skip. Factors that skip are typically optional policy checks not configured for your setup. Factors that fail are known current limitations — see [attestation gaps](docs/attestation_gaps/) for details.
+Teep checks up to 53 factors across hardware, encryption, and supply chain, then prints which pass, fail, or skip. Factors that skip are typically optional policy checks not configured for your setup. Factors that fail are known current limitations — see [attestation gaps](docs/attestation_gaps/) for details. A published result can also have the label ["Not yet handled by TEE Proof"](README_ADVANCED.md#published-results-not-yet-handled-by-tee-proof).
 
 Exits with code 1 if any enforced factor fails. For the full factor list, see [Verification Factors](#verification-factors).
 
@@ -158,6 +158,8 @@ Is the hardware genuine? These checks verify the TDX quote (or SEV-SNP report) i
 | 9 | `tee_boot_config` | RTMR[1] and RTMR[2] match boot config allowlists; not applicable to SEV-SNP, whose launch measurement (`tee_measurement`) covers the boot |
 | 10 | `signing_key_present` | Enclave ECDH public key present (API field: `signing_key`) |
 | 11 | `response_schema` | Attestation response JSON matches expected schema (no unknown or missing fields) |
+
+On AMD SEV-SNP, a failed certificate retrieval and a rejected certificate or report fail the same factors with different details. [AMD certificate retrieval](docs/providers/tinfoil/tinfoil_support.md#amd-certificate-retrieval) describes the two classes.
 
 </details>
 
@@ -238,7 +240,7 @@ serving inference exposes none, and the core tee_* factors state that. See
 | 47 | `gateway_tee_hardware_config` | Gateway RTMR[0] matches hardware config allowlist; for an SEV-SNP gateway, the guest policy forbids debug, the migration agent and single-socket mode, allows SMT, and the firmware build and version meet the minimums |
 | 48 | `gateway_tee_boot_config` | Gateway RTMR[1] and RTMR[2] match boot config allowlists; not applicable to an SEV-SNP gateway, whose launch measurement (`gateway_tee_measurement`) covers the boot |
 | 49 | `gateway_tee_reportdata_binding` | Gateway REPORTDATA binding verified |
-| 50 | `gateway_compose_binding` | Gateway sha256(app_compose) matches TDX MRConfigID; not applicable to an SEV-SNP gateway |
+| 50 | `gateway_compose_binding` | Gateway sha256(app_compose) matches TDX MRConfigID, and is in `gateway_compose_hash_allow` when that list is set; with `gateway_compose_template_allow`, `gateway_launcher_digest_allow` and `gateway_min_commit` set, the compose also passes the [template rule](docs/measurement_allowlists.md#gateway-policy); not applicable to an SEV-SNP gateway, unless a compose policy is set, which fails |
 | 51 | `gateway_cpu_id_registry` | Gateway CPU PPID verified in Proof of Cloud registry; not applicable to an SEV-SNP gateway |
 | 52 | `gateway_event_log_integrity` | Gateway event log replayed; all 4 RTMRs match quote; not applicable to an SEV-SNP gateway, which exposes no event log |
 | 53 | `gateway_tee_tcb_current` | Gateway TCB SVNs (bootloader, TEE, SNP, microcode) meet the minimum thresholds (SEV-SNP) |

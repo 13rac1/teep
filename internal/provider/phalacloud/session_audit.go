@@ -39,36 +39,69 @@ type SessionAuditor struct {
 	Offline bool
 }
 
-// Audit returns nil when every check passes for s, a full session record.
-func (a SessionAuditor) Audit(ctx context.Context, s *aci.Session) error {
+// The checks that Audit names when they pass. They describe the session's
+// evidence, not the report factors of the same subject: the measurement
+// list is built in, and the nonce is the session's, not the client's.
+const (
+	auditCheckBinding      = "channel binding of the session key"
+	auditCheckQuote        = "TDX quote structure, certificate chain, signature and debug bit"
+	auditCheckTCB          = "Intel PCS collateral and TCB UpToDate"
+	auditCheckMeasurements = "MRTD and MRSEAM in the built-in list of the upstream (not mrtd_allow or mrseam_allow)"
+	auditCheckReportData   = "REPORTDATA with the session nonce (not the client nonce)"
+	auditCheckGPU          = "GPU evidence signatures and claims with the session nonce (no NRAS)"
+	auditCheckEventLog     = "event-log replay of RTMR0-3"
+	auditCheckCompose      = "compose binding (MRConfigID version 1 or 3)"
+	auditCheckImage        = "RTMR1 and RTMR2 of a dstack 0.6.3, 0.6.4 or 0.6.7 release image"
+)
+
+// Audit returns the checks it made when every check passes for s, a full
+// session record.
+func (a SessionAuditor) Audit(ctx context.Context, s *aci.Session) ([]string, error) {
 	ev, err := sessionEvidenceOf(ctx, s)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	for _, path := range ev.unknown {
 		s.Unknown = append(s.Unknown, "evidence."+path)
 	}
-	return a.auditEvidence(ctx, s, ev)
+	checks, err := a.auditEvidence(ctx, s, ev)
+	if err != nil {
+		return nil, err
+	}
+	return append([]string{auditCheckBinding}, checks...), nil
 }
 
-func (a SessionAuditor) auditEvidence(ctx context.Context, s *aci.Session, ev *sessionEvidence) error {
+func (a SessionAuditor) auditEvidence(ctx context.Context, s *aci.Session, ev *sessionEvidence) ([]string, error) {
 	tdx := a.TDX(ctx, ev.raw.IntelQuote)
 	if err := a.checkQuote(tdx); err != nil {
-		return err
+		return nil, err
+	}
+	checks := []string{auditCheckQuote}
+	if !a.Offline {
+		checks = append(checks, auditCheckTCB)
 	}
 	if err := checkSessionMeasurements(tdx, sessionMeasurementPolicy(s)); err != nil {
-		return err
+		return nil, err
 	}
 	if _, err := ev.reportData.VerifyReportData(tdx.ReportData, ev.raw, ev.nonce); err != nil {
-		return fmt.Errorf("REPORTDATA: %w", err)
+		return nil, fmt.Errorf("REPORTDATA: %w", err)
 	}
 	if err := checkSessionGPU(ctx, ev); err != nil {
-		return err
+		return nil, err
 	}
-	if s.VerifierID == verifierPhalaDirect {
-		return checkModelCVMIntegrity(ev.raw, tdx)
+	checks = append(checks, auditCheckMeasurements, auditCheckReportData, auditCheckGPU)
+	if s.VerifierID != verifierPhalaDirect {
+		return checks, nil
 	}
-	return nil
+	imageChecked, err := checkModelCVMIntegrity(ev.raw, tdx)
+	if err != nil {
+		return nil, err
+	}
+	checks = append(checks, auditCheckEventLog, auditCheckCompose)
+	if imageChecked {
+		checks = append(checks, auditCheckImage)
+	}
+	return checks, nil
 }
 
 func (a SessionAuditor) checkQuote(tdx *attestation.TDXVerifyResult) error {
@@ -105,11 +138,11 @@ func sessionMeasurementPolicy(s *aci.Session) attestation.MeasurementPolicy {
 	return modelCVMMeasurementPolicy()
 }
 
-// dstack06MRTD is the MRTD of the non-GPU dstack-0.6.3 and 0.6.4 images
-// (os_image_hash 38a6f9... and feff36...), which the Phala model CVMs run.
-// A dev image built from the same source has the same MRTD, so the audit
-// accepts it only with the RTMR1 and RTMR2 of a release image
-// (checkDstack06Image).
+// dstack06MRTD is the MRTD of the non-GPU dstack-0.6.3, 0.6.4 and 0.6.7
+// images (os_image_hash 38a6f9..., feff36... and e6cd2f...), which the
+// Phala model CVMs run. A dev image built from the same source has the
+// same MRTD, so the audit accepts it only with the RTMR1 and RTMR2 of a
+// release image (checkDstack06Image).
 const dstack06MRTD = "83baf004a06c83f6371d4d9e19c8bb1ead734ba7696e56d6b52271011394a6f24efecc27af3b5c1da41594dbfa706e97"
 
 // tdxModule2020MRSEAM is the MRSEAM of TDX module 2.0.20 (Granite Rapids /
@@ -149,23 +182,28 @@ func dstack06Images() []dstack06Image {
 			rtmr1: "0d390cdff163d981adbe90bb1d3666463be9de93a83de9b09ad0fe233974fdddc475731ba40d0bdc523efe8887cf82b8",
 			rtmr2: "df939336955fec7a8d316b4ee4fe7b7e0810194c6911aa61c559882ad17984bfb4a7fc7c3112d25a4968f23bd6b907be",
 		},
+		{
+			name:  "dstack-0.6.7",
+			rtmr1: "21d36d7a206505748362d8d6621add7d1ffd286f9f0621a9186f78f4cf83d7534453349f8ba88e4855e43c083628c33a",
+			rtmr2: "d234c5ee806a40c0290470f72eba805ef56d002a03b671b663370d9567a4fde7e0e9b16860a12bf4c5bbafa75f5a85a6",
+		},
 	}
 }
 
 // checkDstack06Image requires a quote with dstack06MRTD to have the RTMR1
-// and RTMR2 of one release image. A quote with another MRTD has no RTMR
-// policy here.
-func checkDstack06Image(tdx *attestation.TDXVerifyResult) error {
+// and RTMR2 of one release image, and reports whether it checked them. A
+// quote with another MRTD has no RTMR policy here.
+func checkDstack06Image(tdx *attestation.TDXVerifyResult) (bool, error) {
 	if subtle.ConstantTimeCompare([]byte(hex.EncodeToString(tdx.MRTD)), []byte(dstack06MRTD)) != 1 {
-		return nil
+		return false, nil
 	}
 	rtmr1, rtmr2 := hex.EncodeToString(tdx.RTMRs[1][:]), hex.EncodeToString(tdx.RTMRs[2][:])
 	for _, img := range dstack06Images() {
 		if subtle.ConstantTimeCompare([]byte(rtmr1), []byte(img.rtmr1)) == 1 && subtle.ConstantTimeCompare([]byte(rtmr2), []byte(img.rtmr2)) == 1 {
-			return nil
+			return true, nil
 		}
 	}
-	return fmt.Errorf("RTMR1 %s and RTMR2 %s are not those of a dstack 0.6 release image", rtmr1, rtmr2)
+	return false, fmt.Errorf("RTMR1 %s and RTMR2 %s are not those of a dstack 0.6 release image", rtmr1, rtmr2)
 }
 
 func checkSessionMeasurements(tdx *attestation.TDXVerifyResult, policy attestation.MeasurementPolicy) error {
@@ -226,24 +264,26 @@ func checkSessionGPUResult(result *attestation.NvidiaVerifyResult, nonce attesta
 // and the quote's MRConfigID to bind the app compose: version 1 binds its
 // hash, version 3 (dstack 0.6 with a key_provider_id) a launch document
 // that holds its hash and values of the event log. The model CVM has GPUs:
-// checkSessionGPU has required its GPU evidence.
-func checkModelCVMIntegrity(raw *attestation.RawAttestation, tdx *attestation.TDXVerifyResult) error {
-	if err := checkDstack06Image(tdx); err != nil {
-		return err
+// checkSessionGPU has required its GPU evidence. It reports whether
+// checkDstack06Image checked the image.
+func checkModelCVMIntegrity(raw *attestation.RawAttestation, tdx *attestation.TDXVerifyResult) (bool, error) {
+	imageChecked, err := checkDstack06Image(tdx)
+	if err != nil {
+		return false, err
 	}
 	rtmrs, err := attestation.ReplayEventLog(raw.EventLog)
 	if err != nil {
-		return fmt.Errorf("event log: %w", err)
+		return false, fmt.Errorf("event log: %w", err)
 	}
 	for i := range rtmrs {
 		if subtle.ConstantTimeCompare(rtmrs[i][:], tdx.RTMRs[i][:]) != 1 {
-			return fmt.Errorf("event log does not reproduce RTMR%d of the quote", i)
+			return false, fmt.Errorf("event log does not reproduce RTMR%d of the quote", i)
 		}
 	}
 	if err := checkModelCVMComposeBinding(raw, tdx.MRConfigID); err != nil {
-		return fmt.Errorf("compose binding: %w", err)
+		return false, fmt.Errorf("compose binding: %w", err)
 	}
-	return nil
+	return imageChecked, nil
 }
 
 // checkModelCVMComposeBinding verifies an MRConfigID of version 1 or 3 and

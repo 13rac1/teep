@@ -74,12 +74,19 @@ const (
 	EncFieldRevisedPrompt        = "revised_prompt"
 	EncFieldEmbedding            = "embedding"
 	EncFieldRerankDocumentText   = "results[].document.text"
+	// EncFieldRerankRelevanceScore is results[].relevance_score, which NEAR
+	// E2EE version 3 encrypts.
+	EncFieldRerankRelevanceScore = "results[].relevance_score"
 	// EncFieldCompletionText is choices[].text of /v1/completions. The NEAR
 	// policy requires it encrypted on every endpoint; no other endpoint uses
 	// "text" as a policy path (chat uses content[].text, rerank
 	// results[].document.text).
 	EncFieldCompletionText = "text"
-	EncFieldScore          = "score"
+	// EncFieldScore is the top-level score of a response. EncFieldScoreData
+	// is data[].score of a /v1/score response; the two need separate paths
+	// because NEAR encrypts the first and sends the second as plaintext.
+	EncFieldScore     = "score"
+	EncFieldScoreData = "data[].score"
 )
 
 // Decryptor is implemented by field-level E2EE sessions used by relay

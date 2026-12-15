@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -21,6 +22,7 @@ import (
 	"github.com/13rac1/teep/internal/provider/aci"
 	"github.com/13rac1/teep/internal/tlsct"
 	"github.com/13rac1/teep/internal/tlsct/testtls"
+	"github.com/google/go-tdx-guest/pcs"
 )
 
 // The attester lists the sessions of the model, fetches the bundle of the
@@ -72,38 +74,38 @@ func TestFetchSessionsSelectsBoundedBundles(t *testing.T) {
 		if set.err != nil {
 			t.Fatal(set.err)
 		}
-		// The list, the four Phala model CVM bundles (this server serves
-		// the first; the other three are not found), and the Chutes bundle
-		// of three sessions. No other bundle is requested.
-		if len(requests) != 6 || !strings.HasPrefix(requests[0], aci.SessionsPath+"?") ||
-			requests[1] != aci.SessionsPath+"/"+phalaDirectSessionID || requests[5] != aci.SessionsPath+"/"+chutesSessionID {
+		// The list, the Phala model CVM bundle, the Chutes bundle of six
+		// sessions, then the Chutes bundle of three sessions, which this
+		// server does not serve.
+		if len(requests) != 4 || !strings.HasPrefix(requests[0], aci.SessionsPath+"?") ||
+			requests[1] != aci.SessionsPath+"/"+phalaDirectSessionID || requests[2] != aci.SessionsPath+"/"+chutesSessionID {
 			t.Fatalf("requests %q", requests)
 		}
-		if len(set.sessions) != 4 {
-			t.Fatalf("fetched %d sessions, want 4 (1 Phala model CVM, 3 Chutes of one bundle)", len(set.sessions))
+		if len(set.sessions) != 7 {
+			t.Fatalf("fetched %d sessions, want 7 (1 Phala model CVM, 6 Chutes of one bundle)", len(set.sessions))
 		}
 		for _, other := range set.sessions[2:] {
 			if other.Evidence != set.sessions[1].Evidence {
 				t.Errorf("session %s holds its own copy of the bundle evidence", other.ID)
 			}
 		}
-		if len(set.refused) != 14 {
-			t.Errorf("refused %d sessions before the audit, want 14", len(set.refused))
+		if len(set.refused) != 3 {
+			t.Errorf("refused %d sessions before the audit, want 3", len(set.refused))
 		}
 
 		raw := &attestation.RawAttestation{ACISessions: set}
-		auditor := SessionAuditor{TDX: attestation.NewTDXVerifier(true, nil, time.Unix(1794555200, 0)), Offline: true}
+		auditor := SessionAuditor{TDX: attestation.NewTDXVerifier(true, nil, time.Unix(1796923400, 0)), Offline: true}
 		result := AuditSessions(context.Background(), auditor, raw)
 		if result.Err != nil {
 			t.Fatal(result.Err)
 		}
-		// The Phala model CVM session and the three Chutes sessions of the
+		// The Phala model CVM session and the six Chutes sessions of the
 		// fetched bundle pass; the others were not fetched.
-		if got := len(result.Pinned); got != 4 || result.Pinned[0].ID != phalaDirectSessionID {
-			t.Errorf("pinned %d sessions (%v), want 4 starting with the Phala model CVM", got, result.Pinned)
+		if got := len(result.Pinned); got != 7 || result.Pinned[0].ID != phalaDirectSessionID {
+			t.Errorf("pinned %d sessions (%v), want 7 starting with the Phala model CVM", got, result.Pinned)
 		}
-		if got := len(result.Refused); got != 14 {
-			t.Errorf("refused %d sessions, want 14", got)
+		if got := len(result.Refused); got != 3 {
+			t.Errorf("refused %d sessions, want 3", got)
 		}
 	})
 }
@@ -244,4 +246,76 @@ func TestFetchSessionsBoundsModelCVMBundles(t *testing.T) {
 			t.Errorf("refused %d, %d by the limit; want %d and 2", len(set.refused), limited, maxModelCVMBundles+2)
 		}
 	})
+}
+
+// Checked holds the checks that the audit made for every pinned session:
+// the Phala model CVM adds the event-log replay and the compose binding, and
+// with the dstack 0.6 MRTD the release image; a Chutes session does not, and
+// only an online audit checks the TCB.
+func TestAuditSessionsChecked(t *testing.T) {
+	phala := loadSession(t, "session_phala_direct.json", phalaDirectSessionID)
+	qwen25 := loadSession(t, "session_phala_direct_qwen2_5.json", phalaDirectQwen25SessionID)
+	chutesSession := loadSession(t, "session_chutes.json", chutesSessionID)
+	audit := func(auditor SessionAuditor, sessions ...*aci.Session) *attestation.ACISessionResult {
+		r := AuditSessions(context.Background(), auditor, &attestation.RawAttestation{ACISessions: &sessionSet{sessions: sessions}})
+		if len(r.Pinned) != len(sessions) {
+			t.Fatalf("pinned %d of %d sessions: %+v", len(r.Pinned), len(sessions), r.Refused)
+		}
+		return r
+	}
+	offline := offlineAuditor(phala)
+	only := audit(offline, phala)
+	for _, c := range []string{auditCheckBinding, auditCheckQuote, auditCheckMeasurements, auditCheckReportData, auditCheckGPU, auditCheckEventLog, auditCheckCompose, auditCheckImage} {
+		if !slices.Contains(only.Checked, c) {
+			t.Errorf("Phala model CVM: %q not in %q", c, only.Checked)
+		}
+	}
+	if slices.Contains(only.Checked, auditCheckTCB) {
+		t.Errorf("offline audit lists the TCB check: %q", only.Checked)
+	}
+	// The quote of phala with the MRTD of dstack-nvidia-0.5.15, which the
+	// model CVM policy allows: the audit makes no release image check for
+	// that session.
+	phalaQuote := func() string {
+		ev, err := sessionEvidenceOf(context.Background(), phala)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return ev.raw.IntelQuote
+	}()
+	nvidiaMRTD, err := hex.DecodeString("e107136c99ae1745ab299e9462927890b7b1c984d5ef53fa5830584ad4246db663fdf96563b913e9e2471906b26f7aae")
+	if err != nil {
+		t.Fatal(err)
+	}
+	otherMRTD := SessionAuditor{Offline: true, TDX: func(ctx context.Context, hexQuote string) *attestation.TDXVerifyResult {
+		r := offline.TDX(ctx, hexQuote)
+		if hexQuote == phalaQuote {
+			r.MRTD = nvidiaMRTD
+		}
+		return r
+	}}
+	if r := audit(otherMRTD, phala); slices.Contains(r.Checked, auditCheckImage) {
+		t.Errorf("release image check listed for an MRTD other than dstack 0.6: %q", r.Checked)
+	}
+	if r := audit(otherMRTD, phala, qwen25); slices.Contains(r.Checked, auditCheckImage) || !slices.Contains(r.Checked, auditCheckCompose) {
+		t.Errorf("dstack 0.6 and another MRTD pinned: %q, want the compose binding and no release image", r.Checked)
+	}
+	mixed := audit(offline, phala, chutesSession)
+	for _, c := range []string{auditCheckEventLog, auditCheckCompose, auditCheckImage} {
+		if slices.Contains(mixed.Checked, c) {
+			t.Errorf("%q listed with a Chutes session pinned: %q", c, mixed.Checked)
+		}
+	}
+	if !slices.Contains(mixed.Checked, auditCheckQuote) {
+		t.Errorf("quote check not listed: %q", mixed.Checked)
+	}
+
+	upToDate := SessionAuditor{TDX: func(ctx context.Context, hexQuote string) *attestation.TDXVerifyResult {
+		r := offline.TDX(ctx, hexQuote)
+		r.CollateralErr, r.TcbStatus = nil, pcs.TcbComponentStatusUpToDate
+		return r
+	}}
+	if online := audit(upToDate, phala); !slices.Contains(online.Checked, auditCheckTCB) {
+		t.Errorf("online audit does not list the TCB check: %q", online.Checked)
+	}
 }

@@ -1,12 +1,12 @@
 {
   "provider": "phalacloud",
   "model": "qwen/qwen3.8-27b",
-  "nonce_hex": "263ebcc8becde5acb63514e1d571453a7d901e2124675623c670831a7c3921a7",
-  "captured_at": "2026-11-19T20:08:56.587116387Z",
-  "duration_ms": 13996,
+  "nonce_hex": "d51442d5ff0f216f3eccb0299c8eabefcd32bca82f8954335e93980e32107991",
+  "captured_at": "2026-12-10T17:30:27.762128948Z",
+  "duration_ms": 18140,
   "e2ee": {
     "attempted": true,
-    "detail": "E2EE v2 secp256k1: 14 encrypted fields decrypted across 17 chunks",
+    "detail": "E2EE v2 secp256k1: 13 encrypted fields decrypted across 16 chunks",
     "key_type": "ecdsa",
     "receipt": {
       "detail": "receipt verified, including the request hash"

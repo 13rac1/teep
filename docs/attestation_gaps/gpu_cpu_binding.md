@@ -1,515 +1,259 @@
 # Hardware Attestation Binding Issues and Mitigations
 
-Two independent hardware security gaps in the Intel TDX + NVIDIA Hopper Confidential Computing stack — TDX attestation key extraction and missing CPU-to-GPU attestation binding — allow an attacker with physical access to completely subvert all attestation guarantees.  No compensating controls exist in the current hardware or protocol stack.  Five complementary mitigation options are evaluated, with a staged deployment trajectory from immediate verifier-side changes to medium-term hardware upgrades.
+Two independent hardware attestation gaps affect the current Intel TDX and NVIDIA Hopper Confidential Computing stack: physical extraction of CPU attestation signing keys lets an attacker with physical access to any compatible hardware forge remote attestation quotes, and missing cryptographic binding between CPU and GPU attestation lets an attacker with no physical access combine fresh evidence from separate machines. No compensating controls exist in the current hardware or protocol stack, so closing both gaps requires a layered remediation path from registry checks and software binding to platform-level dual attestation and next-generation hardware.
 
 ## The Problem
 
-Two independent problems in the current Intel TDX + NVIDIA Hopper Confidential Computing stack undermine the integrity of hardware attestation.  These problems are independent, but their mitigation solutions have such a large degree of overlap that they are best discussed in tandem.
+Current confidential AI deployments pair an Intel TDX Confidential Virtual Machine (CVM) with an NVIDIA Hopper confidential GPU, but the two hardware attestation chains have two independent structural gaps. Although the gaps are separate, they compound directly and their remediations overlap across the same trust layers.
 
-**Problem 1 — TDX attestation key extraction.**
+First, physical memory interposition on any compatible host can extract a CPU's attestation signing keys, allowing an attacker with physical access to forge vendor-trusted quotes carrying arbitrary software claims and keys. Second, without requiring physical access, an attacker can exploit the fact that CPU and GPU attestation reports share only a client nonce and never reference each other by combining fresh evidence from two separate physical machines.
 
-[TEE.fail](https://tee.fail/) attacks
-extract the actual TDX attestation *signing keys* via DDR5 memory bus
-interposition.  With these keys an attacker can forge quotes with **arbitrary
-measurements, firmware claims, and REPORTDATA** — fabricating what code is
-running.  A forged quote is cryptographically indistinguishable from a legitimate one.
-
-**Problem 2 — No CPU-to-GPU binding.**
-
-CPU attestation (TDX quote) and GPU
-attestation (NVIDIA EAT / SPDM evidence) are two independent evidence chains
-sharing only a common nonce.  A remote verifier cannot prove both originated
-from the same physical machine, which means it cannot prove that the authenticated GPU is actually being used at all.
+When a client runs every check available today, the user keeps proof that a genuine NVIDIA GPU signed fresh hardware measurements for the client's nonce and that a valid vendor-signed CPU quote was presented. The user does not keep assurance against a physical attacker who extracts CPU signing keys, and does not keep assurance that the attested CPU and GPU reside in the same physical machine.
 
 ## Impact
 
-These problems compound: an attacker can forge or redirect CPU attestation
-(Problem 1) and splice in GPU evidence from a different machine (Problem 2).
-The combination means **all integrity and security guarantees of attestation
-can be completely subverted** by an attacker with physical access to **any
-Intel TDX and NVIDIA hardware**, not just your provider's hardware.
+The table below summarizes the gaps in this report and links each one to its impact breakdown and remediation:
 
-No compensating controls exist in the current hardware or protocol stack:
+| Gap | Exposure | Fix |
+| --- | --- | --- |
+| [Gap 1: CPU attestation key extraction](#gap-1-cpu-attestation-key-extraction) | Physical key extraction enables forged quotes with attacker keys | [Hardware allowlists](#layer-1-registry-based-cpu-identity-proof-of-cloud) (partial); [platform dual attestation](#layer-3-platform-level-dual-attestation-tpm--tee) (full) |
+| [Gap 2: Unbound CPU and GPU attestation](#gap-2-unbound-cpu-and-gpu-attestation) | Combined CPU and GPU evidence from separate physical machines | [CPU-quote GPU hash](#layer-2-application-layer-gpu-binding-in-tdx-reportdata), [TPM/vTPM measurement](#layer-3-platform-level-dual-attestation-tpm--tee), and [hardware PCIe binding](#layer-4-hardware--silicon-binding-tdx-connect--tdisp) |
 
-- **Security impact (Gap 1 — TEE.fail):** An attacker who extracts TDX attestation signing keys can forge quotes with arbitrary measurements, code claims, and REPORTDATA.  Forged quotes pass Intel's DCAP verification at the highest trust level.  The attacker can impersonate any CVM, bind their own signing keys in REPORTDATA, and intercept all E2EE traffic.
+Each gap below identifies what is exposed, who can exploit it, how the attack works, what limits the attack today, and where current controls fall short.
 
-- **Security impact (Gap 2 — CPU-to-GPU splicing):** Without CPU-to-GPU binding, any attacker controlling two legitimate machines can splice GPU evidence from one into the attestation response of the other.  Gap 2 is independently exploitable *without* TEE.fail.
+### Gap 1: CPU Attestation Key Extraction
 
-- **Compound security impact:** When combined, TEE.fail (Gap 1) defeats any application-layer GPU binding (Gap 2 mitigations) because forged REPORTDATA can contain fabricated GPU evidence hashes.  An attacker establishes E2EE with their own signing key and decrypts all inference traffic — complete confidentiality loss.
+- **Exposure:** Complete loss of remote attestation integrity and inference confidentiality. The attacker can impersonate any CVM configuration, bind attacker-controlled encryption and signing keys to a forged quote, and decrypt all end-to-end encrypted traffic.
+- **Attacker:** Anyone with brief physical access to any compatible Intel TDX host — not necessarily the provider's own machine.
+- **Attack:** Use a portable memory bus interposer to recover the CPU's attestation signing keys, then forge hardware quotes carrying arbitrary software measurements, firmware claims, and attacker-chosen workload keys.
+- **Current controls:** None.
+- **Control gap:** A forged quote signed with extracted keys is cryptographically indistinguishable from a legitimate quote and passes Intel's vendor verification at the highest trust level. Current-generation processors have no hardware fix, and standard attestation protocols bind the quote only to the CPU's extractable key rather than a second platform root of trust.
+
+### Gap 2: Unbound CPU and GPU Attestation
+
+- **Exposure:** False assurance that inference runs on an authenticated confidential GPU. A client cannot confirm that the verified GPU is attached to the verified CPU or processes the workload at all.
+- **Attacker:** Any operator or adversary who controls two legitimate machines (or one controlled CPU host plus network access to a legitimate GPU host's attestation endpoint).
+- **Attack:** Request fresh GPU attestation from Machine A using the client's nonce, generate a fresh CPU quote on Machine B using the same nonce, and return both evidence blobs together as a single attestation response.
+- **Current controls:** None.
+- **Control gap:** CPU and GPU attestation chains share only a client-provided nonce. The nonce prevents replaying old evidence, but neither report cryptographically references or commits to the other, so a remote verifier cannot prove both originated from the same physical machine. Gap 2 is independently exploitable without Gap 1.
+
+**Compound security impact:** Combining Gap 1 and Gap 2 defeats application-layer CPU-to-GPU binding as well. An attacker who extracts CPU signing keys from any compatible machine can forge a CPU quote with fabricated GPU hashes and attacker-controlled workload keys, pair it with fresh genuine GPU evidence relayed from any running confidential GPU, pass all verification checks, establish end-to-end encryption with the attacker's key, and decrypt all inference traffic.
+
+### Operational Impact
+
+- Security-conscious consumers cannot verify from standard attestation responses alone that a workload runs on an uncompromised CPU paired with a local confidential GPU, forcing reliance on out-of-band facility audits or third-party hardware registries.
+- Closing both gaps requires coordinated changes across multiple layers — cloud platform virtual TPM provisioning, CVM attestation agents, and eventually next-generation CPU and GPU hardware — rather than a single software update.
+- Even where providers add application-layer CPU-to-GPU binding on current Hopper hardware, security teams must manage the residual physical key-extraction risk until platform-level dual attestation is deployed.
 
 ---
 
 ## Technical Background
 
-Two complementary mitigation approach categories exist for these gaps:
+### Baseline CPU + GPU Attestation Architecture
 
-1. **Trust-based platform identity (Proof of Cloud):**
+In a current Intel TDX + NVIDIA Hopper Confidential Computing deployment, the CPU and GPU produce two separate attestation evidence chains with distinct key-storage boundaries:
 
-   A [vendor-neutral alliance](https://proofofcloud.org/) maintains a public
-   registry mapping hardware IDs (PPIDs, Chip IDs) to verified physical
-   facilities.  Alliance members independently verify hardware locations
-   through physical facility visits, automated zk-TLS / vTPM proofs, and/or
-   continuous monitoring
-   ([three levels are defined](https://proofofcloud.org/verification-methods)).
+```text
+┌──────────────────────────────────────────────────────────────────────┐
+│                       Physical Host (Current Stack)                  │
+│                                                                      │
+│  ┌────────────────────────────────────┐   ┌───────────────────────┐  │
+│  │        CPU TEE (Intel TDX)         │   │  GPU TEE (Hopper)     │  │
+│  │                                    │   │                       │  │
+│  │  Measurements: MRTD, RTMR[0..3]    │   │  SPDM measurements    │  │
+│  │  REPORTDATA (64 bytes):            │   │  IK: on-die fuses     │  │
+│  │    workload keys + client nonce N  │   │  AK: on-package HBM   │  │
+│  │                                    │   │  (immune to host DDR5 │  │
+│  │  Signed by Intel PCE / QE key      │   │   bus interposition)  │  │
+│  │  (transits host DDR5 DRAM)         │   │                       │  │
+│  └─────────────────┬──────────────────┘   └───────────┬───────────┘  │
+│                    │                                  │              │
+│                    │       NO CRYPTOGRAPHIC LINK      │              │
+│                    │     (only shared client nonce)   │              │
+└────────────────────┼──────────────────────────────────┼──────────────┘
+                     ▼                                  ▼
+             TDX Quote (DCAP)                 NVIDIA EAT / SPDM Evidence
+                     │                                  │
+                     └──────────────┬───────────────────┘
+                                    ▼
+                             Remote Verifier
+```
 
-   Consumers trust the alliance's registry to confirm that a PPID belongs to
-   a machine in a secured data center.  This raises the bar by requiring an
-   attacker to compromise both the TEE *and* the physical verification process.
-   However, it depends on:
-   - **Trust in the alliance:**  proofofcloud.org must be trustworthy.
-   - **No prior compromise:**  If a machine's TEE signing keys were extracted
-     *before* enrollment in the registry (or if an enrolled machine is
-     subsequently compromised), the attacker holds valid signing keys for a
-     PPID that *is* in the registry.  Forged quotes carrying that registered
-     PPID would pass the registry check.
-   - **Registry freshness:**  Stale entries weaken assurance.
+- **Intel TDX CPU attestation:** The TDX Trust Domain (TD) records firmware and software measurements in `MRTD` and runtime measurement registers (`RTMR[0..3]`) and includes a 64-byte `REPORTDATA` field carrying workload key bindings (such as a signing address or TLS fingerprint) and the client nonce. Intel's Provisioning Certification Enclave (PCE) and Quoting Enclave (QE) certify and sign the TDX quote, which remote verifiers validate via Intel DCAP. Because the PCE/QE execution path uses host DDR5 DRAM, its attestation signing keys are exposed to physical DDR5 bus interposition.
+- **NVIDIA Hopper GPU attestation:** The GPU holds a device-unique Identity Key (IK) burned into on-die fuses (the private key is destroyed during manufacturing) and regenerates an Attestation Key (AK) deterministically at each chip reset in GPU-local HBM memory, signed by the IK. During attestation, the GPU signs SPDM measurements and the client nonce into an Entity Attestation Token (EAT). Neither the on-die fuses nor on-package HBM is accessible via host DDR5 memory bus interposition, making GPU attestation keys immune to DDR5 bus extraction.
+- **Missing link:** On Hopper-generation systems, CPU-to-GPU communication uses encrypted bounce buffers managed in software rather than hardware-enforced PCIe device security. Neither the TDX quote nor the NVIDIA EAT commits to the other by default.
 
-   Proof of Cloud is therefore a meaningful barrier but not a complete
-   mitigation of TEE.fail attestation spoofing.
-
-2. **Cryptographic dual attestation (DCEA / CCxTrust / CNCF):**
-
-   Three similar proposed protocols can bind CVM attestation to a second
-   hardware root of trust (typically a platform TPM or vTPM), generating
-   self-contained cryptographic proofs:
-
-   - [DCEA](https://arxiv.org/html/2510.12469v1) (Data Center Execution
-   Assurance) cross-checks TDX RTMRs against vTPM PCR values with a sealed
-   Attestation Key (AK), proving the CVM runs on a specific physical platform.
-   - [CCxTrust](https://arxiv.org/html/2412.03842v2) extends this to a
-   vendor-neutral composite attestation framework using collaborative TEE +
-   TPM roots of trust, with an owner-controlled Certificate Authority.
-   - [CNCF hybrid attestation](https://www.cncf.io/blog/2025/10/08/a-tpm-based-combined-remote-attestation-method-for-confidential-computing/)
-   aggregates TEE and TPM evidence into a combined report.  These
-   proofs can be verified by **any remote verifier directly** (including API
-   consumers at request time) without trusting a third-party registry.
-
-   Live TPM authentication is **strictly stronger** than registry-based
-   defenses: even if an attacker extracts TDX signing keys via TEE.fail, they
-   cannot reproduce the TPM quote (signed by a sealed AK bound to the
-   platform's measured boot state).  The TPM AK is not extractable via the
-   same memory bus attack, and it produces fresh proofs at attestation time
-   that are bound to the specific platform.
-
-   Unlike Proof of Cloud, this
-   defense is **not vulnerable to pre-enrollment compromise**: a machine whose
-   TEE keys were previously extracted cannot produce valid TPM-backed
-   attestation using those extracted keys.
-
-   Proof of Cloud's Level 2 vTPM method references DCEA, but the alliance's
-   current verification levels do not require providers to expose live DCEA
-   proofs to end-user API consumers.  Even Level 3 (continuous monitoring)
-   verifies proofs on behalf of consumers rather than making them available
-   inline.  For teep's threat model (where the proxy must independently verify
-   attestation at request time), **direct proof availability from
-   providers is the stronger goal**, with Proof of Cloud registry lookups
-   serving as a complementary defense-in-depth layer.
+Closing these gaps requires two distinct assurance properties: **platform identity binding** resistant to CPU signing-key extraction (Gap 1), and **cryptographic CPU-to-GPU binding** proving both evidence chains come from the same physical machine (Gap 2). Protocol-specific details for each remediation layer appear in [Remediation](#remediation).
 
 ---
 
 ## Detailed Gap Analysis
 
-### Gap 1 — TDX attestation key extraction (TEE.fail)
+### Gap 1: TDX Attestation Key Extraction (TEE.fail)
 
-[TEE.fail](https://tee.fail/) (Georgia Tech / Purdue / Synkhronix, 2025)
-demonstrates practical DDR5 memory bus interposition that recovers ECDSA
-attestation *signing keys* from Intel's PCE for under $1,000 in portable
-equipment.  This breaks SGX and TDX attestation on fully patched systems.
+[TEE.fail](https://tee.fail/) (Georgia Tech / Purdue / Synkhronix, 2025) demonstrates practical DDR5 memory bus interposition that recovers ECDSA attestation signing keys from Intel's PCE for under $1,000 in portable equipment. This breaks SGX and TDX attestation on fully patched systems.
 
-With these keys, an attacker can forge TDX quotes with:
-- Arbitrary measurements (MRTD, RTMRs) — fabricating what code is running
-- Arbitrary firmware claims — impersonating any CVM configuration
-- Arbitrary REPORTDATA — binding attacker-controlled signing keys
+With recovered signing keys, an attacker can forge TDX quotes containing:
 
-A forged quote is cryptographically indistinguishable from a legitimate one
-and passes Intel's DCAP verification at the highest trust level.  Intel has
-[acknowledged the vulnerability](https://www.intel.com/content/www/us/en/security-center/announcement/intel-security-announcement-2025-10-28-001.html)
-but no hardware fix is available for current-generation processors.
+- **Arbitrary measurements (`MRTD`, `RTMR`s)** — fabricating which firmware, kernel, and application code are running.
+- **Arbitrary firmware claims** — impersonating any TCB level or CVM configuration.
+- **Arbitrary `REPORTDATA`** — binding attacker-controlled encryption or signing keys.
 
-### Gap 2 — No CPU-to-GPU binding
+A forged quote is cryptographically indistinguishable from a legitimate one and passes Intel's DCAP verification at the highest trust level. Intel has [acknowledged the vulnerability](https://www.intel.com/content/www/us/en/security-center/announcement/intel-security-announcement-2025-10-28-001.html), but no hardware fix is available for current-generation processors.
 
-CPU attestation (TDX quote) and GPU attestation (NVIDIA EAT / SPDM evidence)
-are two entirely independent evidence chains.  They share only a common nonce
-provided by the client.  The TDX quote proves "this CVM has these
-measurements."  The GPU EAT evidence proves "this GPU has these measurements
-and signed with this nonce."  Neither evidence chain references or commits to
-the other.
+### Gap 2: Unbound CPU and GPU Attestation
 
-A remote verifier receiving both evidence blobs **cannot prove they originated
-from the same physical machine**.  The nonce prevents replay (old evidence
-cannot be reused with a new nonce), but it does not prevent splicing — an
-attacker who controls two machines can collect fresh GPU evidence from Machine A
-(with the client's nonce) and a fresh TDX quote from Machine B (with the same
-nonce), then present them together.
+CPU attestation (TDX quote) and GPU attestation (NVIDIA EAT / SPDM evidence) are two independent evidence chains sharing only a client-provided nonce. The TDX quote proves "this CVM has these measurements." The GPU EAT proves "this GPU has these measurements and signed with this nonce." Neither evidence chain references or commits to the other.
 
-NVIDIA GPU attestation keys are immune to TEE.fail — the GPU's Identity Key
-(IK) is burned into on-die fuses and the Attestation Key (AK) lives in
-GPU-local memory (HBM, on-package), neither of which is accessible via DDR5
-memory bus interposition.  However, this does not help with the binding
-problem: authentic GPU evidence from a real GPU can be freely combined with a
-TDX quote from any machine.
+A remote verifier receiving both evidence blobs cannot prove they originated from the same physical machine. The nonce prevents replay (old evidence cannot be reused with a new nonce), but it does not prevent combining evidence across machines: an attacker controlling two legitimate machines collects fresh GPU evidence from Machine A (with the client's nonce) and a fresh TDX quote from Machine B (with the same nonce), then presents them together.
 
-### Compound exploitation
+Although NVIDIA GPU attestation keys are immune to TEE.fail (IK in on-die fuses, AK in on-package HBM), that immunity does not establish CPU-to-GPU binding: authentic GPU evidence from any real GPU can be freely combined with a TDX quote from any other machine.
 
-When both gaps are combined, an attacker can:
+### Compound Exploitation
 
-1. Extract TDX attestation signing keys from any Intel TDX machine (Gap 1)
-2. Forge a TDX quote with attacker-controlled REPORTDATA (binding attacker's
-   signing key) and legitimate-looking measurements
-3. Obtain authentic GPU evidence from any real GPU by requesting attestation
-   with the client's nonce (Gap 2 — GPU evidence is not bound to TDX quote)
-4. Present the forged TDX quote alongside the authentic GPU evidence
+When an attacker combines both gaps:
 
-The result: all verification checks pass.  The client establishes E2EE with
-the attacker's signing key.  The attacker decrypts all inference traffic.
+1. Extract TDX attestation signing keys from any Intel TDX machine (Gap 1).
+2. Forge a TDX quote with attacker-controlled `REPORTDATA` (binding the attacker's signing key) and legitimate-looking `MRTD`/`RTMR` measurements.
+3. Obtain authentic GPU evidence from any real GPU by sending a standard attestation request carrying the client's nonce (Gap 2).
+4. Present the forged TDX quote alongside the authentic GPU evidence.
 
-This compound attack does **not** require the attacker to compromise the
-provider's actual hardware — any Intel TDX + NVIDIA hardware suffices for key
-extraction, and GPU evidence can be obtained from any running CVM via a
-standard attestation API request.
+All verification checks pass. The client establishes end-to-end encryption with the attacker's key, and the attacker decrypts all inference traffic. This attack does not require compromising the provider's actual hardware: any Intel TDX machine suffices for key extraction, and GPU evidence can be collected from any running CVM over its normal attestation API.
 
 ---
 
 ## Remediation
 
-Five mitigation mechanisms are evaluated with respect to their ability to
-address CPU identity binding (Gap 1), CPU-to-GPU binding (Gap 2), or both:
+Closing both gaps requires **four additive defense-in-depth layers**, ordered from lowest implementation cost to deepest hardware assurance. No later layer requires removing an earlier one; each layer closes a new attack class or hardens an existing check. Inside Layer 3, two competing protocols (DCEA and CCxTrust/CNCF composite attestation) provide alternative ways to achieve TPM-backed dual attestation.
 
-1. **[Option 1 — Proof of Cloud Hardware Registry](#option-1--proof-of-cloud-hardware-registry-cpu-identity-only):**
-   Trust-based CPU identity binding.  The
-   [Proof of Cloud](https://proofofcloud.org/) alliance maintains a public
-   registry mapping hardware IDs (PPIDs) to verified data center facilities.
-   Conditionally mitigates Gap 1 (TEE.fail) — effectiveness depends on the
-   trustworthiness of the alliance and on enrolled machines not having been
-   previously compromised.  Deployed today for teep's `cpu_id_registry` and
-   `gateway_cpu_id_registry` factors.  Does not address GPU binding (Gap 2).
+- **Layer 1 — Registry-based CPU identity ([Proof of Cloud](#layer-1-registry-based-cpu-identity-proof-of-cloud)):** Verifier-side hardware registry check. Conditionally mitigates Gap 1; does not address Gap 2.
+- **Layer 2 — Application-layer GPU binding ([GPU Evidence Hash in TDX REPORTDATA](#layer-2-application-layer-gpu-binding-in-tdx-reportdata)):** CVM application and verifier change on existing Hopper hardware. Mitigates standalone Gap 2; does not defend against Gap 1.
+- **Layer 3 — Platform-level dual attestation ([TPM + TEE](#layer-3-platform-level-dual-attestation-tpm--tee)):** Binds CVM and GPU attestation to a platform TPM/vTPM via either **DCEA** (Intel TDX) or **CCxTrust / CNCF composite attestation** (vendor-neutral). Fully mitigates Gap 1 and provides platform-level Gap 2 binding.
+- **Layer 4 — Hardware / silicon binding ([TDX Connect + TDISP](#layer-4-hardware--silicon-binding-tdx-connect--tdisp)):** Silicon-level PCIe device binding on Granite Rapids CPUs and Blackwell GPUs. Provides hardware-enforced Gap 2 binding; combined with Layer 3, achieves full hardware-level assurance for both gaps.
 
-2. **[Option 2 — GPU Evidence Hash in TDX REPORTDATA](#option-2--gpu-evidence-hash-in-tdx-reportdata-software-only):**
-   Application-layer CPU-to-GPU binding.  The CVM hashes GPU EAT evidence
-   into the TDX REPORTDATA field.  Deployable today on existing hardware with
-   a CVM app change.  Addresses Gap 2 only.  Does not defend against
-   [TEE.fail](https://tee.fail/)-class key extraction (Gap 1) by itself.
+### Layer 1: Registry-Based CPU Identity (Proof of Cloud)
 
-3. **[Option 3 — vTPM / DCEA Platform-Mediated Binding](#option-3--vtpm--dcea-platform-mediated-binding-cpu-identity--gpu):**
-   Platform-level binding via measured boot.  Extends the
-   [DCEA](https://arxiv.org/html/2510.12469v1) protocol to bind both **CPU
-   identity** (via platform TPM EKC chain) and **GPU SPDM identity** (via
-   vTPM PCR extension) to TDX RTMRs.  Addresses both gaps.  Partially
-   deployable today (GCP vTPM exists; GPU PCR extension needed).  Ideally
-   these proofs would be exposed directly to API consumers (not only to a
-   registry like [Proof of Cloud](https://proofofcloud.org/)).
+#### Protocol Overview and Verification
 
-4. **[Option 4 — Composite Attestation via TPM + TEE Collaborative Trust](#option-4--composite-attestation-via-tpm--tee-collaborative-trust):**
-   Vendor-neutral composite evidence.  Bundles TEE and TPM attestation under
-   a joint report with an owner-controlled CA.  Works across TDX, SEV-SNP,
-   and ARM CCA.  Addresses both gaps.  Prototype stage.
+The [Proof of Cloud](https://proofofcloud.org/) alliance maintains a public, append-only, signed registry mapping hardware IDs (Intel DCAP PPIDs, AMD SEV-SNP Chip IDs) to verified physical data center facilities. Alliance members independently verify hardware locations across [three verification levels](https://proofofcloud.org/verification-methods): Level 1 (human-witnessed physical facility visits), Level 2 (automated zk-TLS, vTPM/DCEA, or RFID claims), and Level 3 (continuous monitoring).
 
-5. **[Option 5 — TDX Connect + TDISP](#option-5--tdx-connect--tdisp-hardware-binding):**
-   Hardware / silicon binding.  Intel TDX Connect incorporates GPU SPDM
-   identity into the trust domain report via PCIe IDE link encryption.
-   Addresses Gap 2 at the hardware level; combined with platform TPM addresses
-   both gaps. This option **requires Blackwell GPUs + Granite Rapids CPUs**;
-   software stack maturing.
+To query the registry via its multi-peer quorum protocol, a verifier:
 
-### Implementation Options
+1. Sends the full hex-encoded TDX quote concurrently to a quorum of registry peers (the trust servers extract the PPID on their side).
+2. Chains opaque partial signatures sequentially through the peers to obtain a signed JWT confirming registration status.
+3. Validates the JWT signature against the registry's signing key and checks the claims (quote hash, timestamp, expiry when present, and machine ID reported by the Stage 1 peers). [Any verifier that skips JWT signature validation accepts the last peer's TLS-authenticated response without verifying the quorum signature](https://github.com/13rac1/teep/issues/267), allowing that peer to return an answer unsigned by the other peers.
 
-#### Option 1 — Proof of Cloud Hardware Registry (CPU Identity Only)
+#### Binding Strength and Limitations
 
-##### Overview
+**Addresses Gap 1 conditionally; does not address Gap 2.** If an attacker extracts TDX signing keys via [TEE.fail](https://tee.fail/) on unauthorized hardware, the forged quote carries a PPID that is absent from the registry or mapped to a different facility, so the verifier rejects it.
 
-The [Proof of Cloud](https://proofofcloud.org/) alliance maintains a public,
-append-only, signed registry mapping hardware IDs (Intel DCAP PPIDs, AMD
-SEV-SNP Chip IDs) to verified physical data center facilities.  Alliance
-members independently verify hardware locations through physical facility
-visits, zk-TLS proofs, vTPM claims, and continuous monitoring.  A remote
-verifier queries the registry to confirm that a given PPID corresponds to a
-machine in a known, secured facility.
+**Binding strength: Low-medium (trust-based, conditional on clean enrollment history).** Effectiveness depends on strict assumptions and carries structural limitations:
 
-##### Addresses
+- **Trust in the alliance:** Consumers must trust that `proofofcloud.org` and alliance members verify facilities honestly and accurately. Multi-party cross-verification reduces but does not eliminate this trust assumption.
+- **Pre-enrollment or post-enrollment compromise:** If an attacker extracted TDX signing keys from a machine before enrollment — or compromises an enrolled machine afterward — the attacker holds valid signing keys for an enrolled PPID. Forged quotes carrying that PPID pass the registry check unless continuous monitoring (Level 3) detects the compromise.
+- **Registry freshness:** Point-in-time verification allows hardware to be physically moved after verification; Level 3 continuous monitoring mitigates this but is not universally deployed.
+- **No GPU coverage:** The registry tracks CPU PPIDs only, not NVIDIA GPU SPDM device certificates.
+- **No self-contained proof:** Unlike Layer 3 protocols, the registry acts as an oracle. Even though Level 2 references DCEA and Level 3 performs continuous monitoring, the alliance verifies proofs on behalf of consumers rather than requiring providers to expose live proofs inline to API clients.
 
-**Gap 1 partial mitigation (TEE.fail / CPU identity).**  If an attacker
-extracts TDX attestation keys via [TEE.fail](https://tee.fail/) and generates
-forged quotes on unauthorized hardware, the forged quote will carry a PPID
-that is either not in the registry or is mapped to a different facility.  The
-verifier rejects the quote based on the PPID mismatch.
+**Hardening actions:** Encourage providers to reach Level 2+ automated verification, monitor registry freshness, and require verifiers to validate quorum JWT signatures end-to-end.
 
-However, this only fully mitigates TEE.fail under two critical assumptions:
+### Layer 2: Application-Layer GPU Binding in TDX REPORTDATA
 
-1. **proofofcloud.org is trustworthy** — the registry operator and alliance
-   members must be honest and competent.
-2. **Enrolled machines have not been previously compromised** — if an
-   attacker extracted signing keys from a machine *before* its enrollment in
-   the registry, or compromises an enrolled machine at any point, the
-   attacker holds valid signing keys for a PPID that *is* in the registry.
-   Since TEE.fail enables complete attestation forgery (arbitrary
-   measurements, code claims, REPORTDATA), a forged quote carrying a
-   legitimate registered PPID would pass the registry check.
+Embed a canonical hash of the GPU attestation evidence inside the TDX `REPORTDATA` field so the TDX quote cryptographically commits to the GPU evidence. A remote verifier can then confirm that the TDX-attested application observed the exact GPU evidence presented.
 
-Does **not** address Gap 2 (CPU-to-GPU binding).  The registry contains no
-information about GPU device identity.
+**Binding strength: Medium (application-layer). Addresses standalone Gap 2 only.** This does not prove hardware co-location at the silicon level, but because the CVM is the trust boundary, committing to the GPU evidence before requesting the TDX quote prevents an external attacker from combining evidence from two separate machines without compromising the CPU TEE.
 
-##### Binding strength
+**Does not address Gap 1 (`TEE.fail`).** An attacker with extracted TDX signing keys can forge a TDX quote with arbitrary `REPORTDATA`, including a fabricated hash binding any GPU evidence. Layer 2 must therefore be paired with a Gap 1 defense (Layer 1 for conditional mitigation, Layer 3 for full defense).
 
-**Low-medium — trust-based, conditional on no prior compromise.**  Security
-depends on the integrity of the alliance's verification process, the freshness
-of registry entries, and the assumption that enrolled machines were not
-compromised before or during enrollment.  An attacker would need to compromise
-both the TEE *and* the alliance's multi-party verification, which is a
-significant barrier — but if the attacker already holds signing keys for an
-enrolled PPID (from a prior TEE.fail attack on that machine), the registry
-  provides no defense.  Unlike cryptographic dual attestation (Options 3–5),
-this is not a self-contained proof — it requires trusting the registry
-operator and assuming a clean enrollment history.
+#### Provider and Verifier Requirements
 
-##### What teep implements today
+**CVM-side changes (for example, Near AI / dstack):**
 
-The `cpu_id_registry` and `gateway_cpu_id_registry` factors query the Proof
-of Cloud registry via a multi-peer quorum protocol:
-
-1. **Stage 1:** Teep sends the full hex-encoded TDX quote to multiple
-   registry peers concurrently (the trust servers extract the PPID on their
-   side).  Requires quorum (currently 3 peers).
-2. **Stage 2:** Chains opaque partial signatures through peers sequentially
-   to produce a signed JWT confirming registration status.
-3. **Verification:** Validates the JWT claims: the quote hash, the
-   timestamp, the expiry when present, and the machine ID reported by the
-   stage-1 peers. teep does not verify the JWT signature.
-   `cpu_id_registry` reports:
-   - `Pass` when the quorum returns a JWT.
-   - `Fail` when a peer answers HTTP 403 (not registered).
-   - `Skip` when the query fails, when teep is offline and has a PPID, or
-     when the evidence has a device ID but no registry.
-   - `Fail` when the evidence has no PPID and no device ID.
-
-   `gateway_cpu_id_registry` follows the same rules, but reports `Skip` in
-   the last case. It is not applicable to a SEV-SNP gateway.
-
-##### Limitations
-
-- **Unverified JWT signature:**  teep does not verify the JWT signature.
-  The last peer in the chain can therefore return a registered answer that
-  the other peers did not sign, and teep reports `Pass`.
-- **Registry freshness:**  Point-in-time verification.  Hardware could be
-  physically moved after the last verification.  Level 3 (continuous
-  monitoring) mitigates this but is not universally deployed.
-- **Trust in alliance:**  Consumers must trust the alliance members performed
-  verification correctly.  Cross-verification by multiple independent members
-  reduces this risk.
-- **Pre-enrollment or post-enrollment compromise:**  If TEE signing keys were
-  extracted from a machine *before* it was enrolled in the registry, or from
-  an enrolled machine at any time, the attacker can forge quotes carrying
-  that machine's legitimate PPID.  These forged quotes pass the registry
-  check because the PPID is valid.  The registry cannot detect this unless
-  continuous monitoring (Level 3) independently detects the compromise.
-  Mechanisms that provide live TPM authentication of TEE attestation (Options
-  3–5) are strictly stronger because previously extracted TEE keys cannot
-  produce valid TPM-backed attestation.
-- **No GPU coverage:**  The registry maps CPU PPIDs only.  GPU device identity
-  (NVIDIA SPDM certificates) is not tracked.
-- **No self-contained proof:**  Unlike DCEA, the verifier cannot independently
-  check platform binding — it relies on the registry as an oracle.
-
-##### Deployment status
-
-Deployed in teep today.  `cpu_id_registry` is evaluated for inference CVM
-attestation; `gateway_cpu_id_registry` for gateway CVM attestation.  On
-2026-11-14 neither factor passed for any model of any provider. In 50
-`cpu_id_registry` results, the trust-server.nillion.network peer answered
-HTTP 403 "Machine is not whitelisted", which teep reports as not
-registered; in the other 50, the evidence carried no PPID to query. In 36
-`gateway_cpu_id_registry` results, the trust-server.scrtlabs.com peer
-served a TLS certificate that expired on 2026-09-07, so the 3-of-3 quorum
-could not complete and the factor reported `Skip`.
-
-#### Option 2 — GPU Evidence Hash in TDX REPORTDATA (Software-Only)
-
-##### Overview
-
-Embed a hash of the GPU attestation evidence inside the TDX REPORTDATA field
-so the TDX quote cryptographically commits to the GPU evidence.  A remote
-verifier can then confirm that the TDX-attested application saw exactly the GPU
-evidence being presented.
-
-##### Binding strength
-
-**Medium — application-layer binding.  Addresses Gap 2 only.**  This does not
-prove hardware co-location at the silicon level, but it proves that the CVM
-application observed and committed to a specific GPU evidence blob before
-requesting its TDX quote.  Since the CVM is the trust boundary (a compromised
-CVM is outside the threat model), this is sufficient to prevent an external
-attacker from splicing evidence from two separate machines.
-
-**Does not address Gap 1 (TEE.fail).**  If an attacker extracts TDX
-attestation *signing keys*, they can forge a TDX quote with arbitrary
-measurements and REPORTDATA — including a fabricated GPU hash claiming to bind
-to any GPU evidence.  Option 2 is only effective when combined
-with a Gap 1 mitigation (Option 1, 3, 4, or 5).
-
-##### What infrastructure providers must implement
-
-###### CVM-side changes (Near AI / dstack)
-
-1. **Collect GPU EAT evidence first.**  The attestation flow must collect
-   NVIDIA GPU evidence (the full EAT JSON payload) before generating the TDX
-   quote.
-
-2. **Compute a canonical hash of the GPU evidence.**  Use SHA-256 over the raw
-   GPU EAT JSON bytes:
-   ```
+1. **Collect GPU EAT evidence first.** Collect the full NVIDIA GPU EAT JSON payload before requesting the TDX quote. (Most attestation flows already follow this order, as the GPU driver collects SPDM measurements before the TDX report is requested.)
+2. **Compute a canonical hash over raw bytes.** Hash the GPU EAT JSON byte-for-byte as received from the GPU driver without re-serialization, pretty-printing, or field reordering:
+   ```text
    gpu_evidence_hash = SHA256(nvidia_eat_json_bytes)
    ```
-
-3. **Include the GPU hash in TDX REPORTDATA derivation.**  The current Near AI
-   REPORTDATA layout (64 bytes) is:
-   ```
+3. **Extend TDX `REPORTDATA` derivation.** Extend the 64-byte `REPORTDATA` layout so it commits to the GPU evidence hash. For example, extending Near AI's current layout:
+   ```text
+   # Current layout
    [0:32]  SHA256(signing_address_bytes || tls_fingerprint_bytes)
    [32:64] raw client nonce (32 bytes)
-   ```
 
-   This must be extended to cover the GPU evidence. For example:
-   ```
+   # Extended layout
    [0:32]  SHA256(signing_address || tls_fingerprint || gpu_evidence_hash)
    [32:64] raw client nonce
    ```
+4. **Return the GPU evidence hash or raw payload.** Include `gpu_evidence_hash` (or the raw GPU EAT bytes from which it is recomputed) in the attestation response so verifiers can reconstruct `REPORTDATA`. No hardware changes are required.
 
-4. **Include gpu_evidence_hash in the attestation response.**  The attestation
-   JSON returned to clients must include the GPU evidence hash (or the raw GPU
-   EAT payload from which it can be recomputed) so verifiers can reconstruct
-   the REPORTDATA.
+**Verifier-side changes:** Recompute `gpu_evidence_hash` from the raw NVIDIA EAT payload, reconstruct the expected `REPORTDATA` using the provider's derivation formula, and compare it against the TDX quote's `REPORTDATA` field using constant-time comparison.
 
-###### Client-side / verifier changes (teep)
+**Existing format precedent (Tinfoil V3):** Tinfoil's V3 attestation format implements Layer 2 binding by carrying endorsed `crypto_material` (TLS key fingerprint and HPKE key) and `device_evidence` sections and deriving:
 
-1. **Recompute gpu_evidence_hash** from the presented NVIDIA EAT payload.
-2. **Reconstruct the expected REPORTDATA** using the same derivation formula.
-3. **Compare** the reconstructed REPORTDATA against the TDX quote's REPORTDATA
-   field using constant-time comparison.
-4. **Promote `cpu_gpu_chain`** from its current `Fail` to a computed factor:
-   - `Pass` if the REPORTDATA includes and matches the GPU evidence hash.
-   - `Fail` if the GPU evidence hash does not match.
-   - `Skip` if the provider does not implement this scheme.
-
-###### Deployment considerations
-
-- **Backwards compatibility:**  Providers that have not adopted the new
-  REPORTDATA scheme will continue to produce attestations where `cpu_gpu_chain`
-  is `Skip` or `Fail`.  The factor should stay in the default `allow_fail`
-  lists until providers adopt the scheme, and then be enforced.
-
-- **Ordering constraint:**  GPU evidence must be collected before the TDX
-  report is generated.  This is already the natural order in most attestation
-  flows: the GPU driver collects SPDM measurements first, then the TDX report
-  is requested.
-
-- **Canonical serialization:**  The GPU EAT JSON must be hashed byte-for-byte
-  as received from the GPU driver.  Any re-serialization (pretty-printing,
-  field reordering) will break the hash.  The raw bytes should be preserved.
-
-- **No hardware changes required.**  This can be implemented entirely in the
-  CVM application layer and the client verifier.
-
-##### Tinfoil V3: Option 2 in Tinfoil's format, not yet verified by teep
-
-Tinfoil's V3 attestation format binds device evidence into REPORTDATA. The current format carries the evidence in endorsed sections (`crypto_material`, `device_evidence`) and derives:
-
-```
+```text
 crypto_material_hash = SHA-256(crypto_material section bytes)
 device_evidence_hash = SHA-256(device_evidence section bytes)
 REPORTDATA[0:32]     = SHA-256(algorithm URI || nonce || crypto_material_hash || device_evidence_hash)
 REPORTDATA[32:64]    = zeros
 ```
 
-`crypto_material` holds the TLS key fingerprint and the HPKE key, so REPORTDATA binds both keys, the client nonce and the device evidence.
+Because CPU hardware signs `REPORTDATA` inside the TDX or SEV-SNP report, the device evidence hash is hardware-authenticated. Tinfoil also states that its enclaves check the PCIe topology of 8-GPU HGX systems and abort boot when `nvattest` local verification fails. Even when a verifier checks `device_evidence`, this format retains the residual risks of Layer 2: it does not mitigate Gap 1 (`TEE.fail`) and remains vulnerable to the GPU evidence relay attack below.
 
-The CPU hardware signs REPORTDATA as part of the TDX or SEV-SNP report, so the device evidence hash is hardware-authenticated.
+#### Residual Risk: GPU Evidence Relay Attack
 
-teep does not read device evidence yet. It refuses a document whose `device_evidence` section carries items, which blocks the provider. Its verifier reports `gpu_bound=false`, so `cpu_gpu_chain` does not pass for Tinfoil. teep attests only the Tinfoil router: on 2026-11-14 the router served an empty `device_evidence` item list in all 14 `tinfoil_v3_cloud` runs, and `cpu_gpu_chain` failed, allowed by default.
+Combining Layer 1 (Proof of Cloud) and Layer 2 (`REPORTDATA` hashing) blocks independent exploitation of Gap 2, but an attacker who previously extracted TDX signing keys from an enrolled machine defeats both layers simultaneously. One might assume that extending Proof of Cloud to map CPU PPIDs to GPU device certificate fingerprints would close this gap because NVIDIA GPU keys are immune to `TEE.fail`. However, a **GPU evidence relay attack** succeeds without continued physical access or CVM compromise:
 
-Tinfoil states that its enclaves check the PCIe topology of 8-GPU HGX systems and abort boot when `nvattest` local verification fails. teep does not verify this.
+```text
+Precondition: Attacker previously extracted TDX signing keys from
+Machine-A (enrolled in Proof of Cloud with PPID-A, GPU-A installed).
+Machine-A continues running normally. Attacker has left the facility.
 
-When teep verifies Tinfoil's device evidence, Tinfoil V3 will have the residual risks of Option 2: it does **not** address Gap 1 (TEE.fail), and the GPU evidence relay attack described in [Stage 2 analysis](#gpu-evidence-relay-attack-stage-2-residual-risk) applies. Until then, Gap 2 stays open for Tinfoil. Tinfoil does not currently implement Proof of Cloud (Option 1), DCEA (Option 3), or TDX Connect (Option 5).
+1. Client sends attestation request (nonce=N) to attacker's service.
+2. Attacker relays nonce N to Machine-A's attestation API.
+   (This is a standard API request — indistinguishable from a
+   legitimate client.)
+3. Machine-A's CVM collects GPU evidence from GPU-A with nonce N
+   and returns {real TDX quote, real GPU EAT evidence}.
+4. Attacker DISCARDS Machine-A's real TDX quote.
+5. Attacker FORGES a TDX quote using extracted keys:
+   - PPID = PPID-A (passes Proof of Cloud)
+   - REPORTDATA = binding(ATTACKER_signing_key, gpu_evidence_hash)
+   - MRTD / RTMRs = expected legitimate values
+6. Attacker returns {forged TDX quote, relayed GPU evidence} to client.
 
-#### Option 3 — vTPM / DCEA Platform-Mediated Binding (CPU Identity + GPU)
-
-##### Overview
-
-The [DCEA](https://arxiv.org/html/2510.12469v1) (Data Center Execution Assurance)
-protocol binds CVM attestation to platform-level Trusted Platform Module (TPM)
-evidence, generating a cryptographic proof that the CVM executes on specific
-physical hardware.  DCEA was designed to address the physical-access gap
-exposed by the [TEE.fail](https://tee.fail/) attacks — DDR5 memory bus
-interposition that can extract TDX/SGX attestation keys from machines outside
-physically secured data centers.
-
-DCEA addresses **both binding gaps simultaneously**:
-
-- **Gap 1 (CPU identity / TEE.fail):**  The vTPM's Attestation Key (AK) is
-  sealed to the platform's measured boot state (PCR values).  The AK's
-  Endorsement Key Certificate (EKC) is issued by the cloud provider, chaining
-  to the provider's root CA.  Even if an attacker extracts TDX attestation
-  keys via TEE.fail, the TPM quote — signed by a sealed AK bound to the
-  platform — cannot be reproduced on different hardware.  This binds the
-  attestation to a specific physical machine.
-
-- **Gap 2 (CPU-to-GPU):**  The core RTMR ↔ PCR cross-checking mechanism can
-  be **extended to transitively bind GPU attestation** to the CVM and its
-  physical platform.  If the GPU driver's SPDM device identity is extended
-  into the vTPM's PCR chain, and the AK is sealed to those PCR values, a
-  remote verifier can confirm that the CPU TEE, GPU, and platform TPM all
-  describe the same physical machine.
-
-The [Proof of Cloud](https://proofofcloud.org/) alliance references DCEA as
-one of its Level 2 automated verification methods ("vTPM Cryptographic
-Claims"), but the alliance's model is a **registry**: verification happens
-between providers and alliance members, and consumers trust the registry
-rather than verifying DCEA proofs directly.  For teep's purposes, the stronger
-goal is for providers to **expose DCEA proofs in-band in their attestation API
-responses**, enabling direct client-side verification without trusting a
-third-party registry.
-
-Intel TDX Runtime Measurement Registers (RTMRs) share
-a well-defined mapping with vTPM Platform Configuration Registers (PCRs).  If
-the GPU driver's SPDM device identity and measurements are extended into the
-vTPM's PCR chain, and the vTPM's AK is sealed to those PCR values, a remote
-verifier can confirm that the CPU TEE, GPU, and platform TPM all describe the
-same physical machine.
-
-##### Background: TEE.fail and the physical-access threat
-
-See the [problem description](#the-problem) above for full details on
-[TEE.fail](https://tee.fail/).  In brief: DDR5 memory bus interposition
-(under $1,000 portable device) recovers ECDSA attestation *signing keys* from
-Intel's PCE, enabling complete forgery of TDX quotes — arbitrary measurements,
-code claims, and REPORTDATA — that pass Intel's DCAP verification at the
-highest trust level.
-
-The [DCEA](https://arxiv.org/html/2510.12469v1) protocol addresses this by
-binding CVM attestation to a second root of trust (the platform TPM / vTPM),
-whose Endorsement Key Certificate (EKC) is issued by the cloud provider.  Even
-if an attacker extracts TDX attestation keys, the attestation cannot be
-replayed on hardware outside the provider's data center because the TPM
-quote — signed by a sealed AK bound to the platform's measured boot state —
-cannot be reproduced off-platform.  These proofs are cryptographic
-and self-contained: **any verifier** can validate them if the provider includes
-them in the attestation response.
-
-##### How DCEA addresses both binding gaps
-
-The [DCEA protocol](https://arxiv.org/html/2510.12469v1) was originally designed
-for CVM-to-platform binding (proving the CVM runs on specific cloud hardware),
-which directly addresses Gap 1 (CPU identity / TEE.fail).
-To additionally address Gap 2 (CPU-to-GPU binding), the GPU's SPDM device
-identity is extended into the vTPM's PCR chain, adding a third leg to the
-trust chain:
-
+Result: all verification checks pass.
+Client establishes E2EE with attacker's signing key.
+Attacker decrypts all inference traffic.
 ```
+
+This attack works because:
+
+- **GPU evidence is bound to the nonce, not to the TDX quote or CVM identity.** The SPDM evidence proves only that GPU-A signed those measurements with nonce `N`.
+- **The CVM's attestation API is network-accessible.** Any client can request attestation with an arbitrary nonce, making the relay indistinguishable from legitimate traffic.
+- **`REPORTDATA` is entirely fabricated.** `TEE.fail` gives the attacker full control over the forged quote, letting the attacker bind their own signing key alongside the relayed GPU evidence hash.
+- **No physical access or CVM compromise is required at attack time.** The attacker needs only previously extracted TDX signing keys and network access to Machine-A's attestation API.
+
+Even if Proof of Cloud tracked GPU device certificate fingerprints alongside CPU PPIDs, the relay attack still succeeds because the attacker relays genuine, fresh GPU evidence from Machine-A's actual registered GPU.
+
+### Layer 3: Platform-Level Dual Attestation (TPM + TEE)
+
+Live cryptographic dual attestation binds CVM attestation to a second hardware trust root — a platform TPM or vTPM whose Attestation Key (AK) is sealed to the platform's measured boot state. Even if an attacker extracts TDX signing keys via `TEE.fail`, they cannot reproduce the TPM quote off-platform because the TPM AK is not extractable over the host DDR5 memory bus. Unlike Layer 1 (Proof of Cloud), live TPM-backed attestation is **not vulnerable to pre-enrollment compromise** and produces self-contained proofs that any remote verifier can check directly at request time when providers expose them in-band in their attestation API responses.
+
+Deploying Layer 3 makes TPM-backed dual attestation the primary defense for both gaps, while Layers 1 and 2 remain valuable defense-in-depth checks that catch implementation bugs or regressions in the TPM measurement chain. Two competing protocol families implement Layer 3: **DCEA** (Intel TDX-specific) and **CCxTrust / CNCF composite attestation** (vendor-neutral).
+
+#### Approach A: DCEA / vTPM Platform-Mediated Binding (Intel TDX)
+
+The [DCEA](https://arxiv.org/html/2510.12469v1) (Data Center Execution Assurance) protocol cross-checks Intel TDX Runtime Measurement Registers (`RTMR`s) against vTPM Platform Configuration Registers (`PCR`s) signed by a sealed AK whose Endorsement Key Certificate (EKC) chains to the cloud provider's root CA. Originally designed for CVM-to-platform binding (Gap 1), DCEA also covers Gap 2 by extending the GPU's SPDM device identity into the vTPM PCR chain:
+
+```text
 ┌──────────────────────────────────────────────────────────────────┐
 │                     Physical Platform (Cloud)                    │
 │                                                                  │
 │  ┌──────────┐     vTPM PCRs      ┌──────────────────────────┐   │
 │  │ Platform │  PCR 0-7: boot     │         CVM (TD)         │   │
 │  │ TPM/vTPM │  PCR 8-15: OS      │                          │   │
-│  │          │  PCR N: GPU SPDM   │  RTMR[0-2] ↔ PCR map   │   │
-│  │  AK sealed   identity hash   │  report_data = H(AK_pub) │   │
+│  │          │  PCR N: GPU SPDM   │  RTMR[0-2] ↔ PCR map     │   │
+│  │  AK sealed   identity hash    │  report_data = H(AK_pub) │   │
 │  │  to PCRs │                    │                          │   │
 │  └────┬─────┘                    │   ┌──────────────────┐   │   │
 │       │                          │   │  NVIDIA GPU      │   │   │
@@ -527,248 +271,100 @@ Verifier checks:
   5. EKC chains to provider      (platform is in data center — Gap 1)
 ```
 
-##### Binding strength
+**Binding strength: Medium-high (platform-mediated via measured boot).** Stronger than Layer 2 because the binding is rooted in the platform's measured boot chain and hardware-enforced TPM sealing policy, but weaker than Layer 4 silicon binding because it still depends on the host software stack extending the GPU identity into PCRs accurately.
 
-**Medium-high — platform-mediated binding via measured boot.**  This is
-stronger than Option 2 (application-layer) because the binding is rooted in
-the platform's measured boot chain rather than a single application-layer hash.
-The vTPM's AK is sealed to the PCR values by TPM hardware policy, so it cannot
-be used on a different machine.  However, it is weaker than Option 5 (hardware
-silicon binding) because it still depends on the host software stack correctly
-measuring the GPU into the PCRs.
-
-##### TDX RTMR ↔ vTPM PCR mapping
-
-Per the [DCEA protocol](https://arxiv.org/html/2510.12469v1) and Intel TDX documentation, measurements overlap as
-follows:
+**TDX RTMR ↔ vTPM PCR mapping:** Per [DCEA](https://arxiv.org/html/2510.12469v1) and Intel TDX documentation, measurements overlap as follows:
 
 | TDX Register | vTPM PCRs | Covered Components |
-|---|---|---|
-| MRTD | PCR 0 | Virtual firmware (immutable image) |
-| RTMR[0] | PCR 1, 7 | Virtual firmware data & configuration |
-| RTMR[1] | PCR 2–5 | OS kernel, initrd, boot parameters |
-| RTMR[2] | PCR 8–15 | OS applications / user-space integrity |
-| RTMR[3] | — | Reserved (runtime extensions) |
+| --- | --- | --- |
+| `MRTD` | PCR 0 | Virtual firmware (immutable image) |
+| `RTMR[0]` | PCR 1, 7 | Virtual firmware data and configuration |
+| `RTMR[1]` | PCR 2–5 | OS kernel, initrd, boot parameters |
+| `RTMR[2]` | PCR 8–15 | OS applications / user-space integrity |
+| `RTMR[3]` | — | Reserved (runtime extensions) |
 
-GPU SPDM device identity and measurements would be extended into PCRs in the
-RTMR[2] range (PCR 8–15), covering OS-level device enumeration and driver
-initialization.
+GPU SPDM device identity and measurements extend into PCRs in the `RTMR[2]` range (PCR 8–15, such as PCR 14 or PCR 15), covering OS-level device enumeration and driver initialization.
 
-##### What infrastructure providers must implement
+**Provider-side requirements (for example, Near AI / dstack):**
 
-###### CVM-side changes (Near AI / dstack)
+1. **Expose a vTPM to the CVM.** Provision a vTPM instance for the TD guest (available today on Google Cloud for TDX CVMs; custom stacks such as dstack must expose a vTPM to TD guests).
+2. **Extend GPU SPDM identity into vTPM PCRs.** During CVM boot, after the NVIDIA driver establishes the SPDM session, compute `gpu_spdm_hash = SHA256(gpu_device_certificate_bytes)` and extend it into a designated PCR (such as PCR 14 or 15) via `TPM2_PCR_Extend`.
+3. **Bind the AK public key into the TD report.** Embed `SHA256(AK_public_key)` in the TDX report's `report_data` field (or `MRCONFIGID`).
+4. **Seal the vTPM AK to PCR policy.** Seal the AK private key under a TPM policy covering PCRs 0–7 (boot chain) and the GPU-extended PCR so the AK can sign quotes only in the expected measured state with the expected GPU.
+5. **Expose composite evidence in-band.** Return the TDX quote (with AK hash), vTPM quote (PCRs signed by the sealed AK), vTPM EKC chain, and NVIDIA EAT evidence directly in the attestation API response.
 
-1. **Expose a vTPM to the CVM.**  The cloud provider must provision a vTPM
-   instance for the TD.  On Google Cloud, vTPM is already available for TDX
-   CVMs.  NearAI's dstack would need to expose vTPM to their TD guests.
+**Verifier-side requirements:** Verify the TDX quote via Intel QE; verify the vTPM quote signature and EKC chain to a known cloud provider root CA; confirm `SHA256(AK_public_key)` matches `report_data`; cross-check `RTMR` ↔ `PCR` consistency; and confirm `SHA256(gpu_device_certificate)` from the NVIDIA EAT matches the GPU-extended PCR.
 
-2. **Extend GPU SPDM identity into vTPM PCRs.**  During CVM boot, after the
-   NVIDIA driver establishes the SPDM session with the GPU:
-   - Compute `gpu_spdm_hash = SHA256(gpu_device_certificate_bytes)`.
-   - Extend this hash into a designated vTPM PCR (e.g., PCR 14 or PCR 15)
-     using `TPM2_PCR_Extend`.
-   - This captures the GPU's hardware-fused device identity in the platform
-     measurement chain.
-
-3. **Include AK public key hash in TD report_data.**  The CVM embeds
-   `SHA256(AK_public_key)` in the TDX report's `report_data` field (or
-   `MRCONFIGID`), binding the TD attestation to the specific vTPM instance.
-
-4. **Seal the vTPM AK to PCR policy.**  The AK private key is sealed under a
-   TPM policy bound to PCRs 0–7 (boot chain) and the GPU-extended PCR.  The
-   AK can only sign quotes when the platform matches the expected measured
-   state including the expected GPU.
-
-5. **Return composite evidence.**  The attestation response includes:
-   - The TDX quote (with AK hash in report_data).
-   - The vTPM quote (PCR values signed by the sealed AK).
-   - The vTPM's EKC chain (proving platform provenance).
-   - The NVIDIA EAT evidence (GPU attestation).
-
-###### Verifier changes (teep)
-
-1. **Verify TDX quote** — standard TDX verification via Intel QE signature.
-2. **Verify vTPM quote** — check AK signature, verify EKC chains to known
-   cloud provider root.
-3. **Cross-check AK binding** — confirm `SHA256(AK_public_key)` matches the
-   TDX report's `report_data` field.
-4. **Cross-check RTMR ↔ PCR consistency** — reconstruct expected PCR values
-   from the TDX RTMRs and compare.
-5. **Verify GPU in PCRs** — recompute `SHA256(gpu_device_certificate)` from
-   the NVIDIA EAT evidence and confirm it matches the GPU-extended PCR value.
-6. **Promote `cpu_gpu_chain`** to a computed factor:
-   - `Pass` if all cross-checks succeed.
-   - `Fail` if any mismatch is detected.
-   - `Skip` if the provider does not expose a vTPM or does not extend GPU
-     measurements.
-
-##### Security analysis
-
-The [DCEA protocol](https://arxiv.org/html/2510.12469v1) identifies six attack classes (A1–A6) and demonstrates mitigations for
-each.  Applied to both CPU identity (Gap 1) and GPU binding (Gap 2):
+**Security analysis (DCEA attack classes A1–A6 applied to Gaps 1 and 2):**
 
 | Attack | Gap | Mitigation |
-|--------|-----|------------|
+| --- | --- | --- |
 | **[TEE.fail](https://tee.fail/) key extraction** (attestation forgery) | Gap 1 | Even with extracted TDX keys, the attacker cannot reproduce the TPM quote signed by the platform-sealed AK; EKC chains to the provider's data center |
-| **Cross-machine CPU splicing** (quote from wrong machine) | Gap 1 | AK is sealed to PCRs of the specific platform; RTMR ↔ PCR cross-check detects mismatch; EKC chain pinpoints platform identity |
-| **Cross-machine GPU splicing** (GPU evidence from different machine) | Gap 2 | GPU SPDM identity is in the PCRs; AK is sealed to those PCRs; a quote from Machine B's vTPM will not contain Machine A's GPU identity |
+| **Cross-machine CPU evidence substitution** (quote from wrong machine) | Gap 1 | AK is sealed to PCRs of the specific platform; RTMR ↔ PCR cross-check detects mismatch; EKC chain pinpoints platform identity |
+| **Cross-machine GPU evidence substitution** (GPU evidence from different machine) | Gap 2 | GPU SPDM identity is in the PCRs; AK is sealed to those PCRs; a quote from Machine B's vTPM will not contain Machine A's GPU identity |
 | **vTPM quote forgery** | Gap 1 + 2 | AK sealed to PCR state; forged quotes fail signature or PCR policy |
-| **Relay / proxy** | Gap 1 + 2 | AK hash embedded in TD report_data; nonce freshness; concurrent challenges with timing bounds |
+| **Relay / proxy** | Gap 1 + 2 | AK hash embedded in TD `report_data`; nonce freshness; concurrent challenges with timing bounds |
 | **GPU evidence replay** | Gap 2 | GPU SPDM hash in PCRs binds to platform; replayed GPU evidence mismatches the vTPM quote |
 
-##### Deployment considerations
+**Deployment considerations:**
 
-- **vTPM availability:**  Google Cloud already exposes vTPM for TDX CVMs and
-  is the only platform with a DCEA reference implementation (both CVM and
-  bare-metal scenarios).  Azure provides vTPM for TDX confidential VMs, making
-  DCEA Scenario 1 feasible in principle, though Azure's paravisor architecture
-  introduces PCR measurement overlap challenges that are not yet validated for
-  DCEA.  AWS does not support Intel TDX.  See
-  [DCEA cloud provider coverage](#dcea-cloud-provider-coverage) for the full
-  provider matrix from the DCEA paper.  NearAI / dstack would need to add vTPM
-  support to their attestation flow regardless of cloud platform.
+- **GPU PCR extension:** Current NVIDIA GPU drivers do not extend SPDM measurements into vTPM PCRs; the CVM attestation agent or driver initialization scripts must perform this extension.
+- **Bare-metal variant:** On bare-metal hosts ([DCEA](https://arxiv.org/html/2510.12469v1) Scenario II), a discrete hardware TPM replaces the vTPM, Intel TXT extends measurements into PCR 17–18 for stronger host measurement binding, and the GPU SPDM identity would be extended into a TXT-measured PCR.
+- **Privacy:** The vTPM EKC encodes deployment metadata (cloud region, availability zone). Where privacy is required, DCEA proposes running the cross-check inside the TD and releasing a boolean result or zero-knowledge set-membership proof.
+- **Direct vs. registry verification:** Proof of Cloud can verify DCEA proofs via its Level 2/3 vTPM method as a fallback, but direct in-band exposure of vTPM quotes and EKC chains to API clients eliminates trust in the registry operator and provides request-time assurance.
 
-- **GPU PCR extension:**  The NVIDIA GPU driver currently does not extend SPDM
-  measurements into vTPM PCRs.  This requires a change to the CVM's
-  attestation agent or GPU driver initialization scripts.
+**Cloud provider coverage:** Because DCEA relies on Intel TDX `RTMR` ↔ vTPM `PCR` overlap, it is Intel TDX-specific (AMD SEV-SNP does not expose equivalent RTMRs). Per the [DCEA paper](https://arxiv.org/html/2510.12469v1) (Table 4):
 
-- **Bare-metal variant:**  On bare-metal deployments ([DCEA](https://arxiv.org/html/2510.12469v1) Scenario II), a
-  discrete hardware TPM replaces the vTPM.  Intel TXT extends measurements
-  into PCR 17–18, providing even stronger binding.  The GPU SPDM identity
-  would be extended into a TXT-measured PCR.
+| Platform | TDX CVM | vTPM | Bare metal TDX | HW TPM | DCEA feasibility |
+| --- | --- | --- | --- | --- | --- |
+| **GCP** | ✅ | ✅ | ✅ | ✅ | ✅ Full (reference implementation exists) |
+| **Azure** | ✅ | ✅ | ❌ | ❌ | ⚠️ Scenario 1 only; paravisor approach has measurement overlap caveats |
+| **AWS** | ❌ | ✅ | ❌ | ❌ | ❌ No Intel TDX support |
+| **IBM Cloud** | ✅ | ⚠️ | ❌ | ❌ | ⚠️ Limited vTPM support |
+| **OVH** | ✅ | ❌ | ✅ | ⚠️ | ❌ No vTPM for Scenario 1 |
 
-- **Privacy:**  The vTPM EKC encodes deployment metadata (cloud region,
-  availability zone).  If privacy is required, the [DCEA protocol](https://arxiv.org/html/2510.12469v1) proposes
-  performing the cross-check inside the TD and releasing only a boolean
-  result, or using zero-knowledge proofs for set membership.
+Google Cloud hosts the only existing DCEA reference implementation. On Azure, the paravisor architecture produces PCR measurements that the DCEA authors note do not overlap with guest OS runtime and platform configuration; Intel Trust Authority supports [Azure vTPM + TDX](https://docs.trustauthority.intel.com/main/articles/tutorial-azure-vtpm.html) attestation, making Azure plausible but unvalidated for DCEA. Providers not running on managed vTPM infrastructure must provision vTPM support themselves.
 
-- **Direct vs. registry verification:**  The [Proof of Cloud](https://proofofcloud.org/)
-  alliance can perform DCEA verification on behalf of consumers (via its
-  Level 2/3 vTPM method) and publish results to a trusted registry.  This is
-  useful as a fallback and for providers who cannot yet expose DCEA proofs in
-  their API.  However, for teep's fail-closed model, **direct DCEA proof
-  verification at request time is strongly preferred** — it eliminates trust
-  in the registry operator and provides real-time assurance rather than
-  point-in-time registry entries.  Providers should be encouraged to include
-  vTPM quotes and EKC chains in their attestation API responses.
+#### Approach B: Composite Attestation via TPM + TEE Collaborative Trust (CCxTrust / CNCF)
 
-- **Compatible with Option 2:**  Option 3 is orthogonal to Option 2.  Both
-  can be implemented simultaneously for defense in depth — Option 2 provides
-  application-layer binding via REPORTDATA, while Option 3 provides
-  platform-level binding via vTPM PCRs.
+The [CCxTrust](https://arxiv.org/html/2412.03842v2) architecture and the [CNCF hybrid attestation proposal](https://www.cncf.io/blog/2025/10/08/a-tpm-based-combined-remote-attestation-method-for-confidential-computing/) provide a vendor-neutral alternative to DCEA that works across Intel TDX, AMD SEV-SNP, and ARM CCA. Instead of relying on TDX-specific `RTMR` ↔ `PCR` overlap, they bundle TEE-native reports and TPM quotes into a single joint signed attestation envelope.
 
-#### Option 4 — Composite Attestation via TPM + TEE Collaborative Trust
+**Architecture:** [CCxTrust](https://arxiv.org/html/2412.03842v2) defines three collaborative roots of trust:
 
-##### Overview
+- **Root of Trust for Measurement (RTM):** The TEE measures the CVM (`MRTD`, `RTMR`s or SEV-SNP launch measurements), while the TPM independently measures the platform boot chain and attached devices (`PCR`s).
+- **Root of Trust for Report (RTR):** The TEE and TPM collaboratively generate a composite attestation report with cross-referencing nonces and measurement hashes to prevent combining evidence across machines.
+- **Root of Trust for Storage (RTS):** The TPM provides sealed storage for keys across reboots and migration.
 
-The [CCxTrust](https://arxiv.org/html/2412.03842v2) architecture and the [CNCF](https://www.cncf.io/blog/2025/10/08/a-tpm-based-combined-remote-attestation-method-for-confidential-computing/) hybrid
-attestation proposal describe composite attestation protocols
-that integrate TEE-native reports with TPM-based quotes into a unified
-evidence bundle.  Unlike Option 3 (which focuses on [DCEA](https://arxiv.org/html/2510.12469v1)'s RTMR-PCR
-cross-checking), this option uses a **joint attestation report** that combines
-TEE and TPM evidence under a single signed envelope, with the TPM providing an
-independent measurement root that covers GPU device identity.
+For GPU binding, the TPM measurement chain records platform boot (PCR 0–7), OS and hypervisor (PCR 17–18 via TXT on bare metal), and GPU driver SPDM device discovery (extended PCR), then bundles the TEE quote, TPM quote, and NVIDIA EAT evidence with cross-referencing hashes.
 
-##### Architecture
+**Binding strength: Medium (composite evidence with two independent hardware trust roots).** An attacker must compromise both the TEE and TPM roots simultaneously to combine evidence across machines.
 
-[CCxTrust](https://arxiv.org/html/2412.03842v2) defines three collaborative roots of trust:
+**Provider-side requirements:** Deploy a Confidential TPM (CTPM) inside the CVM or at the highest guest privilege level (VMPL 0 on AMD SEV-SNP, VTL / TD partition on Intel TDX), extend GPU SPDM evidence into CTPM PCRs before generating the composite report, bundle the TEE quote + TPM quote + NVIDIA EAT with cross-referencing hashes (such as embedding the TPM quote hash in TEE `report_data`), and optionally register with an Owner Certificate Authority (OCA) acting as both TEE OCA and TPM Privacy CA to decouple trust from CPU and GPU vendors.
 
-- **Root of Trust for Measurement (RTM):**  TEE and TPM independently measure
-  the system.  The TEE measures the CVM (MRTD, RTMRs), while the TPM measures
-  the platform boot chain and attached devices (PCRs).
+**Verifier-side requirements:** Parse the composite report, verify the TEE quote (vendor QE), TPM quote (EKC/AK chain), and GPU EAT (NVIDIA certificate chain) independently, cross-check shared nonces, measurement hashes, and GPU device identity across the TPM PCRs and NVIDIA EAT, and verify the OCA chain when used.
 
-- **Root of Trust for Report (RTR):**  TEE and TPM collaboratively generate a
-  composite attestation report.  Both reports are signed and bundled, with
-  cross-references preventing splicing.
+#### Comparing Layer 3 Approaches (DCEA vs. CCxTrust / CNCF)
 
-- **Root of Trust for Storage (RTS):**  TPM provides sealed storage for keys,
-  enabling persistence across reboots and migration.
-
-For GPU binding, the TPM's independent measurement chain captures:
-1. Platform boot (BIOS, firmware) → PCR 0–7.
-2. OS and hypervisor (via TXT if bare-metal) → PCR 17–18.
-3. GPU driver initialization and SPDM device discovery → extended PCR.
-4. The composite report bundles the TEE quote, TPM quote, and GPU EAT evidence
-   with cross-referencing nonces and measurement hashes.
-
-##### Binding strength
-
-**Medium — composite evidence with independent roots.**  The strength comes
-from requiring two independent roots of trust (TEE hardware + TPM hardware) to
-agree on the platform state.  An attacker must compromise both roots
-simultaneously to splice evidence.  Weaker than Option 5 (no silicon-level
-device binding) but provides a vendor-neutral framework that works across Intel
-TDX, AMD SEV-SNP, and heterogeneous accelerators.
-
-##### What infrastructure providers must implement
-
-###### CVM-side changes
-
-1. **Deploy a Confidential TPM (CTPM)** inside the CVM or at the highest
-   privilege level (VMPL 0 for AMD, VTL for Intel).  The CTPM runs as a
-   trusted service providing TPM functionality to the CVM, isolated from the
-   host.
-
-2. **Implement GPU measurement extension.**  The CVM's attestation agent
-   collects GPU SPDM evidence and extends it into the CTPM's PCRs before
-   generating the composite report.
-
-3. **Generate a composite attestation report.**  The attestation agent:
-   - Requests a TEE quote (TDX or SEV-SNP).
-   - Requests a TPM quote from the CTPM over the relevant PCRs.
-   - Bundles both with the NVIDIA EAT evidence.
-   - Signs the bundle or includes cross-referencing hashes (e.g., the TPM
-     quote hash in the TEE report_data).
-
-4. **Owner CA registration.**  In the [CCxTrust](https://arxiv.org/html/2412.03842v2) model, the platform registers
-   with an Owner Certificate Authority (OCA) that functions as both the TEE's
-   OCA and the TPM's Privacy CA.  This decouples trust from the CPU vendor
-   (Intel/AMD) and the GPU vendor (NVIDIA).
-
-###### Verifier changes (teep)
-
-1. **Parse the composite report** — extract TEE quote, TPM quote, and GPU
-   EAT evidence.
-2. **Verify each component independently** — TEE quote via vendor (Intel QE),
-   TPM quote via EKC/AK chain, GPU EAT via NVIDIA certificate chain.
-3. **Cross-check consistency** — confirm shared nonces, matching measurement
-   hashes, and GPU device identity present in both the TPM PCRs and the NVIDIA
-   EAT.
-4. **Verify OCA chain** if using [CCxTrust](https://arxiv.org/html/2412.03842v2)'s owner-controlled trust model.
-5. **Promote `cpu_gpu_chain`** — `Pass` if composite verification succeeds.
-
-##### Differences from Option 3
-
-| Aspect | Option 3 ([DCEA](https://arxiv.org/html/2510.12469v1) protocol) | Option 4 (Composite) |
-|--------|----------------|---------------------|
-| **Primary mechanism** | RTMR ↔ PCR cross-check | Joint attestation report |
-| **TPM role** | Platform identity and measurement anchor | Independent measurement root + sealed storage |
+| Aspect | Approach A: [DCEA](https://arxiv.org/html/2510.12469v1) | Approach B: [CCxTrust](https://arxiv.org/html/2412.03842v2) / [CNCF](https://www.cncf.io/blog/2025/10/08/a-tpm-based-combined-remote-attestation-method-for-confidential-computing/) |
+| --- | --- | --- |
+| **Primary mechanism** | `RTMR` ↔ `PCR` cross-check | Joint attestation report |
+| **TPM role** | Platform identity and measurement root | Independent measurement root + sealed storage |
 | **GPU binding** | GPU SPDM hash extended into PCR | GPU SPDM hash in composite report + PCR |
-| **Trust model** | Cloud provider issues EKC; proofs verifiable by any client | Owner CA (can be third-party or self-managed) |
-| **Vendor lock-in** | Requires Intel TDX (RTMR mapping) | Works across TDX, SEV-SNP, ARM CCA |
-| **tee.fail defense** | Strong (TPM as second root prevents replay of [tee.fail](https://tee.fail/) artifacts) | Strong (same TPM defense) |
-| **Client-verifiable** | Yes, if provider exposes proofs in API ([Proof of Cloud](https://proofofcloud.org/) registry is fallback) | Yes, composite report is self-contained |
-| **Maturity** | Reference implementation on GCP | Prototype on AMD SEV-SNP; [CNCF](https://www.cncf.io/blog/2025/10/08/a-tpm-based-combined-remote-attestation-method-for-confidential-computing/) spec in progress |
+| **Trust model** | Cloud provider issues EKC; proofs verifiable by any client | Owner CA (third-party or self-managed) |
+| **Vendor lock-in** | Requires Intel TDX (`RTMR` mapping) | Works across TDX, SEV-SNP, ARM CCA |
+| **TEE.fail defense** | Strong (TPM as second root prevents replay of forged TEE quotes) | Strong (same TPM defense) |
+| **Client-verifiable** | Yes, if provider exposes proofs in API (Proof of Cloud registry is fallback) | Yes, composite report is self-contained |
+| **Maturity** | Reference implementation on GCP | Prototype on AMD SEV-SNP; CNCF spec in progress |
 
-#### Option 5 — TDX Connect + TDISP (Hardware Binding)
+If a deployment targets non-Intel TEEs (such as AMD SEV-SNP) or if DCEA's cloud provider constraints block adoption, Approach B becomes the primary Layer 3 path rather than a parallel track.
 
-##### Overview
+### Layer 4: Hardware / Silicon Binding (TDX Connect + TDISP)
 
-Intel TDX Connect and PCI-SIG TDISP (TEE Device Interface Security Protocol)
-provide a hardware-enforced mechanism for extending the CPU TEE boundary to
-include PCIe devices.  This eliminates bounce buffers and provides the missing
-cryptographic binding between CPU and GPU attestation at the silicon level.
+Intel TDX Connect and PCI-SIG TDISP (TEE Device Interface Security Protocol) extend the CPU TEE boundary directly to PCIe devices over encrypted links, eliminating software bounce buffers and binding CPU and GPU attestation at the silicon level.
 
-##### Binding strength
+**Binding strength: Strong (hardware-enforced).** The CPU's TDX Connect report incorporates the GPU's SPDM identity directly into the trust domain measurement, while PCIe IDE encrypts and authenticates CPU-to-GPU traffic without host software intermediation. Combined with Layer 3's TPM-backed Gap 1 defense, Layer 4 achieves complete hardware-level assurance for both gaps while retaining Layers 1–3 as defense in depth.
 
-**Strong — hardware-enforced.**  The CPU's TDX Connect report includes the
-device's SPDM identity as part of the trust domain measurement.  PCIe link
-encryption (IDE) ensures data integrity and confidentiality between CPU and GPU
-without software intermediation.
-
-##### Architecture
-
-```
+```text
 ┌─────────────────────────────────────────────────────────────┐
 │                        CVM (Trust Domain)                   │
 │                                                             │
@@ -778,7 +374,7 @@ without software intermediation.
 │  │             │   link           │                      │  │
 │  │  TSM manages│                  │  SPDM Responder      │  │
 │  │  device     │                  │  Device Identity     │  │
-│  │  binding    │                  │  fused in silicon     │  │
+│  │  binding    │                  │  fused in silicon    │  │
 │  └──────┬──────┘                  └──────────────────────┘  │
 │         │                                                   │
 │         ▼                                                   │
@@ -789,354 +385,33 @@ without software intermediation.
 └─────────────────────────────────────────────────────────────┘
 ```
 
-##### Protocol stack
+#### Protocol Stack and Implementation Requirements
 
 | Layer | Protocol | Function |
-|-------|----------|----------|
+| --- | --- | --- |
 | Link encryption | **IDE** (Integrity and Data Encryption) | Encrypts all PCIe TLP traffic between CPU and GPU |
-| Device interface | **TDISP** (TEE Device Interface Security Protocol) | Manages the device interface lifecycle, establishes trusted device interfaces (TDIs) |
+| Device interface | **TDISP** (TEE Device Interface Security Protocol) | Manages the device interface lifecycle and establishes trusted device interfaces (TDIs) |
 | Device authentication | **SPDM** (Security Protocol and Data Model) | GPU authenticates to CPU using hardware-fused identity key; mutual attestation |
 | Key management | **IDE_KM** | Manages encryption keys for the IDE stream |
 | CPU-side coordination | **TSM** (TEE Security Manager) | Defines and enforces security policies for device integration |
 | GPU-side coordination | **DSM** (Device Security Manager) | Works with TSM to establish secure channels |
 
-##### What infrastructure providers must implement
-
-###### Hardware requirements
-
-1. **CPU:**  Intel Xeon 6 processors (code name "Granite Rapids") or later with
-   TDX Connect support.  Emerald Rapids / Sapphire Rapids CPUs (currently used
-   by NearAI) **do not** support TDX Connect.
-
-2. **GPU:**  NVIDIA Blackwell architecture (B200, B300, or later).  Hopper
-   architecture (H100, H200) **does not** support TDISP.  Per the NVIDIA
-   SecureAI whitepaper: *"To enable TDISP/IDE end-to-end, both the GPU and CPU
-   should support it."*
-
-3. **PCIe infrastructure:**  Any PCIe switch between CPU and GPU must support
-   IDE flow-through.  Direct CPU-to-GPU PCIe connections do not require switch
-   support.
-
-4. **Firmware:**  Updated NVIDIA GPU VBIOS and driver with TDISP support.
-
-###### Software / OS requirements
-
-1. **Host OS:**  Linux kernel with TDX Connect and TDISP guest support.
-   Ubuntu 25.10+ or equivalent with the required kernel patches.
-
-2. **Guest OS:**  CVM kernel with TDISP device driver support for establishing
-   secure device interfaces.
-
-3. **NVIDIA driver:**  Updated kernel-mode and user-mode drivers that
-   participate in the TDISP handshake and IDE key exchange instead of (or in
-   addition to) the current bounce-buffer + SPDM-only approach.
-
-4. **Attestation flow:**  The CVM's attestation agent must request a TDX
-   Connect report (rather than a standard TDX report).  This report includes
-   the SPDM device identity of attached GPUs as part of the trust domain
-   measurement.
-
-###### Verifier changes (teep)
-
-1. **Parse TDX Connect reports.**  These extend the standard TDX quote format
-   to include device identity claims.
-
-2. **Validate device identity against NVIDIA's certificate chain.**  The SPDM
-   device identity embedded in the TDX Connect report must chain to NVIDIA's
-   Device Identity Root CA.
-
-3. **Cross-reference.**  Confirm that the device identity in the TDX Connect
-   report matches the device identity in the NVIDIA EAT evidence.
-
-4. **Promote `cpu_gpu_chain` to `Pass`** when all cross-references succeed.
-
-###### Deployment timeline
-
-As of March 2026, the NVIDIA SecureAI whitepaper and Intel's announcements
-indicate that:
-
-- Granite Rapids processors with TDX Connect are **available** (Xeon 6).
-- Blackwell GPUs with TDISP support are **shipping** but TDISP software stack
-  maturity is evolving.
-- Intel and NVIDIA have demonstrated **bounce-buffer** composite attestation
-  (NearAI's current approach) and are working toward TDISP-based direct
-  integration.
-- Full production readiness of the TDISP stack is expected in late 2026 / 2027.
-
-### Deployment Priority
-
-The five options are **complementary, not mutually exclusive**.  Each layer
-addresses a different gap or strengthens an existing mitigation, and no later
-stage requires removing an earlier one.  The recommended path is ordered by
-implementation ease — each stage is the lowest-effort next step that
-meaningfully improves the security posture.
-
-#### How the options combine
-
-To understand the trajectory, it helps to see what each option does and does
-not defend against, and how combinations eliminate residual gaps:
-
-- **Option 1 (Proof of Cloud)** provides a conditional Gap 1 defense:
-  it detects forged quotes *unless* the attacker holds signing keys for an
-  enrolled PPID (potentially from before enrollment). It does nothing for Gap 2.
-- **Option 2 (GPU hash in REPORTDATA)** provides an application-layer Gap 2
-  defense: it binds GPU evidence to the TDX quote.  It does nothing for
-  Gap 1.  Crucially, if an attacker has TEE.fail capability on an enrolled
-  machine, they can forge a quote with fabricated REPORTDATA — defeating
-  Option 2 and Option 1 simultaneously.  Options 1 + 2 together therefore
-  cover *independent* exploitation of either gap, but not an attacker who
-  combines TEE.fail with GPU splicing.
-- **Option 3 (DCEA/vTPM)** provides a full Gap 1 defense (TPM-backed,
-  immune to TEE.fail) and, with GPU SPDM extended into PCRs, a full Gap 2
-  defense.  When DCEA is deployed, it becomes the primary defense for both
-  gaps.  Options 1 and 2 remain useful as defense-in-depth layers — redundant
-  checks that would catch regressions in the DCEA implementation or
-  measurement chain.
-- **Option 4 (CCxTrust/CNCF)** is an alternative to Option 3 for
-  vendor-neutral deployments (AMD SEV-SNP, ARM CCA).  It addresses the same
-  gaps using a different composite report format.  Track it for heterogeneous
-  provider support.
-- **Option 5 (TDX Connect + TDISP)** provides silicon-level Gap 2 defense.
-  Combined with the TPM-backed attestation from Option 3, this is the
-  strongest achievable posture.  All earlier options become additional
-  defense-in-depth layers.
-
-The following table shows the cumulative security posture at each stage:
-
-| Stage | Options active | Gap 1 (TEE.fail) | Gap 2 (CPU-GPU) | Residual risk |
-|-------|---------------|-------------------|-----------------|---------------|
-| **1** | 1 | ⚠️ Conditional | ❌ Open | TEE.fail on enrolled machines; all GPU splicing |
-| **2** | 1 + 2 | ⚠️ Conditional | ✅ App-layer | TEE.fail defeats both simultaneously via GPU evidence relay (see [Stage 2 analysis](#gpu-evidence-relay-attack-stage-2-residual-risk)) |
-| **3** | 1 + 2 + 3 | ✅ TPM-backed | ✅ Platform + app | Host measurement chain error (mitigated by measured boot); 1 + 2 provide redundancy; DCEA [cloud provider coverage is limited](#dcea-cloud-provider-coverage) |
-| **4** | 1 + 2 + 3 + 5 | ✅ TPM-backed | ✅ Silicon + platform + app | Silicon bugs; deepest defense-in-depth at all layers |
-
-#### Stage 1.  Strengthen Proof of Cloud registry (deployed)
-
-**Options:** 1 &nbsp; **Effort:** Verifier-side only &nbsp; **Gap 1:** Conditional ⚠️ &nbsp; **Gap 2:** Open ❌
-
-The [Proof of Cloud](https://proofofcloud.org/) registry (Option 1) is
-already deployed for teep's `cpu_id_registry` and `gateway_cpu_id_registry`
-factors.  Strengthen the existing deployment:
-- Encourage providers to achieve Level 2+ (automated) verification.
-- Monitor registry freshness; stale entries weaken assurance.
-- Treat `cpu_id_registry` as enforced for providers where the registry has
-  coverage.
-
-**Security posture after Stage 1:**  Gap 1 is conditionally mitigated —
-forged quotes from non-enrolled hardware are detected, but an attacker who
-extracted keys from an enrolled machine (pre- or post-enrollment) can still
-forge quotes carrying a valid PPID.  Gap 2 is entirely unmitigated — GPU
-evidence can be spliced from any machine.
-
-#### Stage 2.  GPU evidence hash in REPORTDATA (immediate — request from providers)
-
-**Options:** 1 + 2 &nbsp; **Effort:** CVM app change + verifier &nbsp; **Gap 1:** Conditional ⚠️ &nbsp; **Gap 2:** App-layer ✅
-
-Request NearAI / dstack implement Option 2: include a SHA-256 hash of the GPU
-EAT evidence in the TDX REPORTDATA derivation.  Update teep's `cpu_gpu_chain`
-factor to verify this binding.  This is the **lowest-cost mitigation for
-CPU-to-GPU splicing** (Gap 2), deployable on existing Hopper hardware with no
-infrastructure changes.
-
-Gap 2 is independently exploitable *without* TEE.fail — any attacker
-controlling two legitimate machines can splice GPU evidence from one into the
-attestation response of the other.  Option 2 closes this gap at the
-application layer, which has standalone value.
-
-**Security posture after Stage 2:**  Gaps 1 and 2 are each mitigated by
-independent mechanisms (Option 1 for Gap 1, Option 2 for Gap 2).  An attacker
-exploiting *only* Gap 2 (GPU splicing without TEE.fail) is now blocked.
-However, an attacker with TEE.fail capability on an enrolled machine defeats
-both defenses simultaneously: a forged TDX quote can carry fabricated
-REPORTDATA (defeating Option 2) *and* a legitimate PPID (defeating Option 1).
-This is the critical residual risk that Stage 3 eliminates.
-
-##### GPU evidence relay attack (Stage 2 residual risk)
-
-The residual risk at Stage 2 is worse than it might initially appear.  One
-might assume that adding GPU device identity tracking to the Proof of Cloud
-registry (mapping CPU PPID → GPU device certificate fingerprint) would
-strengthen the defense, since NVIDIA GPU attestation keys are immune to
-TEE.fail — the GPU's Identity Key (IK) is burned into on-die fuses and the
-Attestation Key (AK) lives in GPU-local memory (HBM, on-package), neither of
-which is accessible via DDR5 memory bus interposition.  An attacker who
-extracts TDX signing keys cannot also extract GPU signing keys using the same
-attack.
-
-However, a **GPU evidence relay attack** defeats this combination without
-requiring continued physical access or CVM compromise:
-
-```
-Precondition: Attacker previously extracted TDX signing keys from
-Machine-A (enrolled in PoC with PPID-A, GPU-A installed).
-Machine-A continues running normally.  Attacker has left the facility.
-
-1. Client sends attestation request (nonce=N) to attacker's service.
-2. Attacker relays nonce N to Machine-A's attestation API.
-   (This is a standard API request — indistinguishable from a
-   legitimate client.)
-3. Machine-A's CVM collects GPU evidence from GPU-A with nonce N
-   and returns {real TDX quote, real GPU EAT evidence}.
-4. Attacker DISCARDS Machine-A's real TDX quote.
-5. Attacker FORGES a TDX quote using extracted keys:
-   - PPID = PPID-A (passes Proof of Cloud)
-   - REPORTDATA = binding(ATTACKER_signing_key, gpu_evidence_hash)
-   - MRTD / RTMRs = expected legitimate values
-6. Attacker returns {forged TDX quote, relayed GPU evidence} to client.
-
-Result: all verification factors pass.
-
-Client establishes E2EE with attacker's signing key.
-Attacker decrypts all inference traffic.
-```
-
-This attack works because:
-
-- **GPU evidence is bound to the nonce, not to the TDX quote or CVM identity.**  The SPDM evidence proves "GPU-A signed these measurements with
-  nonce N" — it says nothing about which TDX quote will accompany it.
-
-- **The CVM's attestation API is network-accessible.**  Any client can request
-  attestation with an arbitrary nonce.  The attacker's relay request is
-  indistinguishable from a legitimate attestation request.
-
-- **REPORTDATA is entirely fabricated.**  TEE.fail gives the attacker full
-  control over the forged quote's contents.  The attacker constructs
-  REPORTDATA binding *their own* signing key and the relayed GPU evidence hash.
-
-- **No physical access or CVM compromise required at attack time.**  The
-  attacker only needs: (a) TDX signing keys extracted at any prior point, and
-  (b) network access to Machine-A's running CVM.
-
-Even if the Proof of Cloud registry were extended to track GPU device
-identities alongside CPU PPIDs — so the verifier confirms the GPU's SPDM
-certificate fingerprint matches the registered device for that PPID — the
-relay attack succeeds because the attacker obtains **real, fresh GPU
-attestation** from the enrolled machine's actual GPU via a normal API call.
-The GPU device identity is genuine and matches the registry.
-
-#### Stage 3.  DCEA / vTPM dual attestation (near-term — provider infrastructure)
-
-**Options:** 1 + 2 + 3 &nbsp; **Effort:** vTPM + CVM agent + verifier &nbsp; **Gap 1:** Full ✅ &nbsp; **Gap 2:** Full ✅
-
-Prioritize Option 3 ([DCEA](https://arxiv.org/html/2510.12469v1) protocol).
-NearAI / dstack (and other TDX providers) should:
-- Expose a vTPM to TD guests.
-- Extend GPU SPDM device identity into vTPM PCRs.
-- Include the AK public key hash in TDX report_data.
-- Seal the AK to PCR policy (boot chain + GPU PCR).
-- **Expose DCEA proofs directly in their attestation API responses** so that
-  clients like teep can verify them at request time.
-
-This is the **critical transition**: DCEA provides the first complete
-defense against TEE.fail attestation spoofing (Gap 1).
-
-The vTPM's Attestation Key is sealed to the platform's measured boot state —
-even if an attacker extracts TDX signing keys, the TPM quote cannot be
-reproduced on different hardware.  Unlike Proof of Cloud, DCEA is not vulnerable
-to pre-enrollment compromise: previously extracted TEE keys cannot produce valid
-TPM-backed attestation.
-
-With GPU SPDM identity extended into the vTPM PCR chain, DCEA also provides
-platform-level Gap 2 binding — stronger than Option 2's application-layer
-binding because the GPU identity is rooted in the measured boot chain rather
-than a single application-layer hash.
-
-**Why Options 1 and 2 remain valuable:**  After DCEA is deployed, Proof of
-Cloud (Option 1) provides a redundant Gap 1 check via a completely
-independent mechanism (registry lookup vs. TPM proof).  GPU hash in
-REPORTDATA (Option 2) provides a redundant Gap 2 check at the application
-layer, independent of the vTPM measurement chain.  These redundant layers
-catch implementation bugs or regressions in the DCEA stack — defense in depth.
-
-**Security posture after Stage 3:**  Both gaps are fully mitigated by
-TPM-backed cryptographic proofs, with Options 1 and 2 as redundant layers.
-The primary residual risk is errors in the host measurement chain (e.g., the
-GPU driver fails to extend SPDM identity into vTPM PCRs correctly), which
-measured boot mitigates.
-
-##### DCEA cloud provider coverage
-
-DCEA's primary implementation caveat is limited cloud provider support.  The
-DCEA protocol relies on the Intel TDX RTMR ↔ vTPM PCR mapping, which is
-**Intel TDX-specific** — AMD SEV-SNP does not provide RTMRs or comparable
-measurement registers required for the cross-check.  The [DCEA
-paper](https://arxiv.org/html/2510.12469v1) surveyed cloud provider support
-(Table 4 in the paper):
-
-| Platform | TDX CVM | vTPM | Bare metal TDX | HW TPM | DCEA feasibility |
-|----------|---------|------|----------------|--------|------------------|
-| **GCP** | ✅ | ✅ | ✅ | ✅ | ✅ Full (reference implementation exists) |
-| **Azure** | ✅ | ✅ | ❌ | ❌ | ⚠️ S1 only; paravisor approach has measurement overlap caveats |
-| **AWS** | ❌ | ✅ | ❌ | ❌ | ❌ No Intel TDX support |
-| **IBM Cloud** | ✅ | ⚠️ | ❌ | ❌ | ⚠️ Limited vTPM support |
-| **OVH** | ✅ | ❌ | ✅ | ⚠️ | ❌ No vTPM for S1 |
-
-The only existing reference implementation is on Google Cloud.  Azure
-supports TDX CVMs with vTPMs (DCEA Scenario 1 is feasible), but Azure uses a
-paravisor architecture and the DCEA paper notes that paravisor PCR
-measurements "do not overlap with the runtime and platform configuration
-of the guest OS, which is crucial for ensuring the binding." Intel Trust
-Authority already supports
-[Azure vTPM + TDX](https://docs.trustauthority.intel.com/main/articles/tutorial-azure-vtpm.html)
-attestation, so Azure support is plausible but unvalidated for DCEA.
-
-Of teep's current TDX providers, none runs on a major cloud provider's
-managed vTPM infrastructure; they would need to provision vTPM support
-themselves regardless of cloud platform.  teep attests only Tinfoil's
-SEV-SNP router, to which DCEA does not apply.  This is the primary
-deployment cost of Stage 3.
-
-Option 4 ([CCxTrust](https://arxiv.org/html/2412.03842v2) / CNCF) provides
-equivalent security properties using a vendor-neutral composite report format
-that works across Intel TDX, AMD SEV-SNP, and ARM CCA.  If teep needs to
-verify non-Intel providers, or if DCEA's cloud provider limitations prove
-blocking, Option 4 becomes the primary path rather than a parallel track.
-
-#### Stage 4.  TDX Connect + TDISP (medium-term — hardware upgrade)
-
-**Options:** 1 + 2 + 3 + 5 &nbsp; **Effort:** New hardware + full stack &nbsp; **Gap 1:** Full ✅ &nbsp; **Gap 2:** Silicon ✅
-
-When NearAI or other providers upgrade to Blackwell GPUs + Granite Rapids
-CPUs, implement Option 5.  TDX Connect incorporates GPU SPDM identity
-directly into the trust domain report at the silicon level via PCIe IDE link
-encryption, eliminating reliance on the host software stack for GPU binding.
-
-This is the **strongest achievable Gap 2 binding**: hardware-enforced at the
-PCIe layer, not dependent on measured boot correctly extending GPU identity
-into PCRs.  Combined with DCEA's TPM-backed Gap 1 defense (Stage 3), this
-provides complete attestation assurance at the hardware level.
-
-**All prior layers remain active** as defense-in-depth: Proof of Cloud
-(registry), GPU hash in REPORTDATA (application), and DCEA (platform).
-
-#### Parallel track: Composite attestation standards (monitor)
-
-Track [CCxTrust](https://arxiv.org/html/2412.03842v2) (Option 4) and
-[CNCF hybrid attestation](https://www.cncf.io/blog/2025/10/08/a-tpm-based-combined-remote-attestation-method-for-confidential-computing/)
-as the **vendor-neutral alternative** to Option 3 for providers using AMD
-SEV-SNP or heterogeneous accelerators.  CCxTrust provides the same dual-root
-security properties (TEE + TPM) via a composite report format with an
-owner-controlled CA, and works across Intel TDX, AMD SEV-SNP, and ARM CCA.
-
-When composite attestation standards mature, implement composite report
-parsing in teep.  This does not change the Intel TDX deployment trajectory
-above — it extends teep's coverage to non-Intel providers.
-
-#### Summary
-
-| Stage | Add option | Action | Who | Gap 1 after | Gap 2 after |
-|-------|-----------|--------|-----|-------------|-------------|
-| **1** | 1 (deployed) | Strengthen Proof of Cloud enforcement | teep (verifier) | ⚠️ Conditional | ❌ Open |
-| **2** | + 2 | Request GPU hash in REPORTDATA | Provider (CVM app) + teep | ⚠️ Conditional | ✅ App-layer |
-| **3** | + 3 | Deploy DCEA / vTPM with GPU PCR extension | Provider (infrastructure) + teep | ✅ Full (TPM) | ✅ Full (platform) |
-| *(parallel)* | 4 | Track CCxTrust / CNCF composite standards | Standards bodies + teep | ✅ Full (TPM) | ✅ Full (composite) |
-| **4** | + 5 | Upgrade to TDX Connect + TDISP hardware | Provider (hardware) + teep | ✅ Full (TPM) | ✅ Full (silicon) |
-
-Each stage is additive — no earlier option is removed when a later one is
-deployed.  The trajectory moves from the easiest, lowest-cost improvements
-(verifier-only changes, then CVM app changes) toward deeper infrastructure
-changes (vTPM provisioning, then hardware upgrades), with each step
-meaningfully reducing residual risk.
+- **Hardware requirements:** Intel Xeon 6 ("Granite Rapids") or later CPUs with TDX Connect (Sapphire Rapids and Emerald Rapids do not support TDX Connect); NVIDIA Blackwell GPUs (B200, B300, or later — Hopper H100/H200 GPUs do not support TDISP; per the NVIDIA SecureAI whitepaper, *"To enable TDISP/IDE end-to-end, both the GPU and CPU should support it"*); IDE flow-through PCIe switches if switches sit between CPU and GPU (direct CPU-to-GPU PCIe links need no switch support); and updated GPU VBIOS/driver firmware with TDISP support.
+- **Software / OS requirements:** Host Linux kernel with TDX Connect and TDISP guest support (Ubuntu 25.10+ or equivalent); CVM guest kernel with TDISP device driver support; updated NVIDIA kernel-mode and user-mode drivers participating in the TDISP handshake and IDE key exchange; and a CVM attestation agent requesting a TDX Connect report containing the attached GPUs' SPDM identities.
+- **Verifier-side requirements:** Parse TDX Connect reports (extended TDX quote format with device identity claims), validate the embedded SPDM device identity against NVIDIA's Device Identity Root CA, and cross-reference that device identity against the NVIDIA EAT evidence.
+- **Deployment timeline (as of March 2026):** Granite Rapids CPUs with TDX Connect are available; Blackwell GPUs with TDISP hardware support are shipping while the TDISP software stack matures; Intel and NVIDIA have demonstrated bounce-buffer composite attestation and expect full TDISP production readiness in late 2026 / 2027.
+
+### Cumulative Security Posture and Rollout Sequence
+
+Each stage adds a defense layer without removing prior layers, progressing from verifier-only checks and CVM software updates to platform vTPM provisioning and hardware upgrades.
+
+| Stage | Added / active layer | Action | Owner | Gap 1 (TEE.fail) | Gap 2 (CPU-GPU) | Residual risk |
+| --- | --- | --- | --- | --- | --- | --- |
+| **Stage 1** | Layer 1 (Proof of Cloud) | Strengthen Proof of Cloud verification and quorum signature checks | Verifier | ⚠️ Conditional | ❌ Open | `TEE.fail` on enrolled machines; all cross-machine GPU evidence substitution |
+| **Stage 2** | + Layer 2 (`REPORTDATA` hash) | Hash GPU EAT evidence into TDX `REPORTDATA` | Provider (CVM app) + Verifier | ⚠️ Conditional | ✅ App-layer | `TEE.fail` defeats both simultaneously via [GPU evidence relay](#residual-risk-gpu-evidence-relay-attack) |
+| **Stage 3** | + Layer 3 (Approach A: DCEA / vTPM) | Deploy DCEA / vTPM with GPU PCR extension and inline proofs | Provider (infrastructure) + Verifier | ✅ Full (TPM) | ✅ Platform + app | Host measurement chain error (mitigated by measured boot); DCEA cloud coverage is limited |
+| *(parallel)* | Layer 3 (Approach B: CCxTrust / CNCF) | Adopt CCxTrust / CNCF composite reports for SEV-SNP / heterogeneous TEEs | Standards + Provider + Verifier | ✅ Full (TPM) | ✅ Composite + app | Standards maturity and host measurement chain error |
+| **Stage 4** | + Layer 4 (TDX Connect + TDISP) | Upgrade to Granite Rapids + Blackwell TDX Connect / TDISP | Provider (hardware) + Verifier | ✅ Full (TPM) | ✅ Silicon + platform + app | Silicon bugs; deepest defense in depth across all layers |
 
 ---
 
@@ -1144,145 +419,70 @@ meaningfully reducing residual risk.
 
 ### Intel TDX Connect
 
-- **Intel TDX Connect Architecture Specification**
-  https://cdrdv2.intel.com/v1/dl/getContent/773614
-
-- **Intel TDX Connect TEE-IO Device Guide (v0.6.5)**
-  https://cdrdv2-public.intel.com/772642/whitepaper-tee-io-device-guide-v0-6-5.pdf
-
-- **Confidential AI with GPU Acceleration: Bounce Buffers Offer a Solution Today** (Intel blog, March 2026)
-  https://community.intel.com/t5/Blogs/Tech-Innovation/Artificial-Intelligence-AI/Confidential-AI-with-GPU-Acceleration-Bounce-Buffers-Offer-a/post/1740417
+- [Intel TDX Connect Architecture Specification](https://cdrdv2.intel.com/v1/dl/getContent/773614) (Intel, accessed 2026-03)
+- [Intel TDX Connect TEE-IO Device Guide (v0.6.5)](https://cdrdv2-public.intel.com/772642/whitepaper-tee-io-device-guide-v0-6-5.pdf) (Intel, v0.6.5)
+- [Confidential AI with GPU Acceleration: Bounce Buffers Offer a Solution Today](https://community.intel.com/t5/Blogs/Tech-Innovation/Artificial-Intelligence-AI/Confidential-AI-with-GPU-Acceleration-Bounce-Buffers-Offer-a/post/1740417) (Intel blog, March 2026)
 
 ### NVIDIA Confidential Computing
 
-- **Confidential Compute on NVIDIA Hopper H100** (whitepaper, WP-11459-001_v1.0)
-  https://images.nvidia.com/aem-dam/en-zz/Solutions/data-center/HCC-Whitepaper-v1.0.pdf
-  — GPU device-unique Identity Key (IK) is burned into fuses; Attestation Key (AK) is regenerated deterministically at each chip reset and signed by IK.  Private IK keys are destroyed during manufacturing.  GPU keys reside in on-die fuses and GPU-local HBM memory, not in host DDR5 DRAM — thus not extractable via TEE.fail's DDR5 bus interposition.
+- [Confidential Compute on NVIDIA Hopper H100](https://images.nvidia.com/aem-dam/en-zz/Solutions/data-center/HCC-Whitepaper-v1.0.pdf) (NVIDIA whitepaper, WP-11459-001_v1.0) — GPU device-unique Identity Key (IK) is burned into fuses; Attestation Key (AK) is regenerated deterministically at each chip reset and signed by IK; private IK keys are destroyed during manufacturing. Keys reside in on-die fuses and GPU-local HBM, not host DDR5 DRAM.
+- [NVIDIA Secure AI with Blackwell and Hopper GPUs](https://docs.nvidia.com/nvidia-secure-ai-with-blackwell-and-hopper-gpus-whitepaper.pdf) (NVIDIA whitepaper, WP-12554-001_v1.3)
+- [NVIDIA CC Deployment Guide for TDX](https://docs.nvidia.com/cc-deployment-guide-tdx.pdf) (NVIDIA SecureAI, accessed 2026-03)
+- [Hopper Single GPU Attestation Example — Quick Start Guide](https://docs.nvidia.com/attestation/quick-start-guide/latest/attestation-examples/hopper_single_gpu.html) (NVIDIA documentation, accessed 2026-03)
+- [nvTrust: Ancillary Software for NVIDIA Trusted Computing Solutions](https://github.com/NVIDIA/nvtrust) (NVIDIA)
 
-- **NVIDIA Secure AI with Blackwell and Hopper GPUs** (whitepaper, WP-12554-001_v1.3)
-  https://docs.nvidia.com/nvidia-secure-ai-with-blackwell-and-hopper-gpus-whitepaper.pdf
+### Composite Attestation and Cloud Tooling
 
-- **NVIDIA CC Deployment Guide for TDX** (SecureAI)
-  https://docs.nvidia.com/cc-deployment-guide-tdx.pdf
+- [Seamless Attestation of Intel TDX and NVIDIA H100 TEEs with Intel Trust Authority](https://community.intel.com/t5/Blogs/Products-and-Solutions/Security/Seamless-Attestation-of-Intel-TDX-and-NVIDIA-H100-TEEs-with/post/1525587) (Intel blog, December 2024)
+- [GPU Remote Attestation with Intel Trust Authority](https://docs.trustauthority.intel.com/main/articles/articles/ita/concept-gpu-attestation.html) (Intel Trust Authority documentation, accessed 2026-03)
+- [Azure vTPM + TDX Attestation Tutorial](https://docs.trustauthority.intel.com/main/articles/tutorial-azure-vtpm.html) (Intel Trust Authority documentation, accessed 2026-03)
 
-- **Hopper Single GPU Attestation Example — Quick Start Guide** (NVIDIA)
-  https://docs.nvidia.com/attestation/quick-start-guide/latest/attestation-examples/hopper_single_gpu.html
+### Academic and Vulnerability Research
 
-- **nvTrust: Ancillary Software for NVIDIA Trusted Computing Solutions**
-  https://github.com/NVIDIA/nvtrust
-
-### Composite Attestation
-
-- **Seamless Attestation of Intel TDX and NVIDIA H100 TEEs with Intel Trust Authority** (Intel blog, December 2024)
-  https://community.intel.com/t5/Blogs/Products-and-Solutions/Security/Seamless-Attestation-of-Intel-TDX-and-NVIDIA-H100-TEEs-with/post/1525587
-
-- **GPU Remote Attestation with Intel Trust Authority** (documentation)
-  https://docs.trustauthority.intel.com/main/articles/articles/ita/concept-gpu-attestation.html
-
-### Academic / Research
-
-- **NVIDIA GPU Confidential Computing Demystified** (Gu et al., IBM Research + Ohio State, 2025)
-  https://arxiv.org/html/2507.02770v1
-  — In-depth security analysis of GPU-CC architecture, including attestation flow, SPDM session, and data protection mechanisms.
-
-- **Securing AI Workloads with Intel TDX, NVIDIA Confidential Computing and Supermicro Servers** (Supermicro whitepaper)
-  https://www.supermicro.com/white_paper/white_paper_Intel_TDX.pdf
+- [tee.fail: Breaking Trusted Execution Environments via DDR5 Memory Bus Interposition](https://tee.fail/) (Georgia Tech / Purdue / Synkhronix, 2025) — Practical DDR5 memory bus interposition recovering ECDSA attestation keys from Intel's PCE for under $1,000, breaking SGX and TDX attestation on fully patched systems.
+- [Intel Security Announcement: TEE.fail](https://www.intel.com/content/www/us/en/security-center/announcement/intel-security-announcement-2025-10-28-001.html) (Intel, October 2025)
+- [NVIDIA GPU Confidential Computing Demystified](https://arxiv.org/html/2507.02770v1) (Gu et al., IBM Research + Ohio State, 2025) — Security analysis of GPU-CC architecture, attestation flow, SPDM session, and data protection mechanisms.
+- [Securing AI Workloads with Intel TDX, NVIDIA Confidential Computing and Supermicro Servers](https://www.supermicro.com/white_paper/white_paper_Intel_TDX.pdf) (Supermicro whitepaper, accessed 2026-03)
+- [Proof of Cloud: Data Center Execution Assurance for Confidential VMs](https://arxiv.org/html/2510.12469v1) (Rezabek et al., Flashbots / TU Munich, 2025) — Defines the DCEA cryptographic protocol binding CVM attestation to platform TPM/vTPM via RTMR-PCR cross-checks; reference implementation on Google Cloud with Intel TDX and Intel TXT.
+- [CCxTrust: Confidential Computing Platform Based on TEE and TPM Collaborative Trust](https://arxiv.org/html/2412.03842v2) (Shang et al., Chinese Academy of Sciences, 2024) — Collaborative roots of trust (RTM, RTR, RTS) combining TEE and TPM with a Confidential TPM (CTPM); prototype on AMD SEV-SNP.
+- [A TPM-based Combined Remote Attestation Method for Confidential Computing](https://www.cncf.io/blog/2025/10/08/a-tpm-based-combined-remote-attestation-method-for-confidential-computing/) (CNCF / JD.COM, October 2025) — Hybrid attestation combining TEE-native reports with TPM quotes via vTPM in SVSM (VMPL 0 on AMD) or TD partitions (Intel) and Privacy CA vAIK certificates.
+- [Remote Attestation of Confidential VMs Using Ephemeral vTPMs](https://dl.acm.org/doi/fullHtml/10.1145/3627106.3627112) (ACM CCS, 2023) — Confidential vTPM emulated inside a TEE and linked to the enclave trust root.
+- [The Trust Model of vTPM in Confidential VMs](https://gjolly.fr/blog/ek-cvm-binding/) (Gauthier Jolly, 2025) — Analysis of EK-to-CVM binding and vTPM convergence for confidential VMs.
+- [Intel vtpm-td: Trust Domain-based Virtual TPM](https://github.com/intel/vtpm-td) (Intel, 2025) — Dedicated-TD vTPM isolated from the host to mitigate malicious hypervisor proxying.
 
 ### Standards
 
-- **PCI-SIG TDISP 1.0** — TEE Device Interface Security Protocol
-  https://pcisig.com/specifications/tee-device-interface-security-protocol-tdisp
+- [PCI-SIG TDISP 1.0 — TEE Device Interface Security Protocol](https://pcisig.com/specifications/tee-device-interface-security-protocol-tdisp) (PCI-SIG, v1.0)
+- [DMTF SPDM — Security Protocol and Data Model](https://www.dmtf.org/standards/spdm) (DMTF, accessed 2026-03)
+- [PCIe IDE — Integrity and Data Encryption](https://pcisig.com/) (PCI-SIG, PCIe 6.0+)
+- [IETF RATS — Remote ATtestation procedureS Architecture (RFC 9334)](https://www.rfc-editor.org/rfc/rfc9334) (IETF, RFC 9334)
 
-- **DMTF SPDM** — Security Protocol and Data Model
-  https://www.dmtf.org/standards/spdm
+### Proof of Cloud Alliance and Industry Context
 
-- **PCIe IDE** — Integrity and Data Encryption (part of PCIe 6.0+)
-  https://pcisig.com/
-
-- **IETF RATS** — Remote ATtestation procedureS Architecture (RFC 9334)
-  https://www.rfc-editor.org/rfc/rfc9334
-
-### Industry Context
-
-- **Secure, Privacy & Verifiable LLMs with GPU TEEs** (Phala Network blog, April 2025)
-  https://phala.com/posts/GPU-TEEs-is-Alive-on-OpenRouter
-  — Covers NearAI, RedPill, and Phala implementations of GPU TEE for LLM inference.
-
-### DCEA (Data Center Execution Assurance)
-
-- **[Proof of Cloud: Data Center Execution Assurance for Confidential VMs](https://arxiv.org/html/2510.12469v1)** (Rezabek et al., Flashbots / TU Munich, 2025)
-  https://arxiv.org/html/2510.12469v1
-  — Defines the DCEA cryptographic protocol binding CVM attestation to platform TPM/vTPM via RTMR-PCR cross-checks; demonstrates mitigations for relay, proxy, and Frankenstein attacks; reference implementation on Google Cloud with Intel TDX and Intel TXT.  DCEA proofs are self-contained and verifiable by any remote party.
-
-### Proof of Cloud Alliance
-
-- **[Proof of Cloud — Verifiable Cloud Hardware Registry](https://proofofcloud.org/)** (Proof of Cloud Alliance, 2025)
-  https://proofofcloud.org/
-  — Vendor-neutral alliance maintaining a public registry mapping TEE hardware IDs (PPIDs, Chip IDs) to verified physical facilities.  Three verification levels: Level 1 (human-witnessed), Level 2 (automated via zk-TLS, vTPM/DCEA, RFID), Level 3 (continuous monitoring).  Level 2 references DCEA as one method but the registry model means proofs are verified by the alliance on behalf of consumers, not exposed directly to API users.
-
-- **[Proof of Cloud — Verification Methods](https://proofofcloud.org/verification-methods)**
-  https://proofofcloud.org/verification-methods
-  — Detailed methodologies for each verification level.
-
-- **[tee.fail: Breaking Trusted Execution Environments via DDR5 Memory Bus Interposition](https://tee.fail/)** (Georgia Tech / Purdue / Synkhronix, 2025)
-  https://tee.fail/
-  — Demonstrates practical DDR5 memory bus interposition recovering ECDSA attestation keys from Intel's PCE; breaks SGX and TDX attestation on fully patched systems for under $1,000.
-
-- **Intel Security Announcement: TEE.fail** (Intel, October 2025)
-  https://www.intel.com/content/www/us/en/security-center/announcement/intel-security-announcement-2025-10-28-001.html
-
-### TPM + TEE Composite Attestation
-
-- **[CCxTrust: Confidential Computing Platform Based on TEE and TPM Collaborative Trust](https://arxiv.org/html/2412.03842v2)** (Shang et al., Chinese Academy of Sciences, 2024)
-  https://arxiv.org/html/2412.03842v2
-  — Proposes collaborative roots of trust (RTM, RTR, RTS) combining TEE and TPM; implements Confidential TPM (CTPM) for CVMs; composite attestation protocol with 24% efficiency improvement; prototype on AMD SEV-SNP.
-
-- **[A TPM-based Combined Remote Attestation Method for Confidential Computing](https://www.cncf.io/blog/2025/10/08/a-tpm-based-combined-remote-attestation-method-for-confidential-computing/)** (CNCF / JD.COM, 2025)
-  — Hybrid attestation combining TEE-native reports with TPM quotes; vTPM running inside SVSM at VMPL 0 (AMD) or TD partitions (Intel); Privacy CA issuing vAIK certificates; deployed in production on Hygon CSV with AMD SNP and Intel TDX support in development.
-
-- **Remote Attestation of Confidential VMs Using Ephemeral vTPMs** (ACM CCS, 2023)
-  https://dl.acm.org/doi/fullHtml/10.1145/3627106.3627112
-  — Implements confidential vTPM emulated inside a TEE, linked to enclave root of trust; provides TPM properties (measured boot, sealing) isolated from both host and guest.
-
-- **The Trust Model of vTPM in Confidential VMs** (Gauthier Jolly, 2025)
-  https://gjolly.fr/blog/ek-cvm-binding/
-  — Discusses EK-to-CVM binding and the convergence toward vTPM as the attestation abstraction for confidential VMs.
-
-- **Intel vtpm-td: Trust Domain-based Virtual TPM** (Intel, 2025)
-  https://github.com/intel/vtpm-td
-  — Intel's implementation of a vTPM running as a dedicated TD, providing TPM functionality isolated from the host; mitigates malicious hypervisor proxying attacks.
+- [Proof of Cloud — Verifiable Cloud Hardware Registry](https://proofofcloud.org/) (Proof of Cloud Alliance, accessed 2026-03) — Public registry mapping TEE hardware IDs (PPIDs, Chip IDs) to verified physical facilities across three verification levels.
+- [Proof of Cloud — Verification Methods](https://proofofcloud.org/verification-methods) (Proof of Cloud Alliance, accessed 2026-03) — Detailed methodologies for Levels 1–3.
+- [Secure, Privacy & Verifiable LLMs with GPU TEEs](https://phala.com/posts/GPU-TEEs-is-Alive-on-OpenRouter) (Phala Network blog, April 2025) — Overview of NearAI, RedPill, and Phala GPU TEE inference deployments.
 
 ---
 
 ## Teep Status
 
-### Affected validation factors
+| Gap / Layer | Affected Factor(s) | Current Teep Behavior | Limitation / Next Step |
+| --- | --- | --- | --- |
+| **Gap 1 / Layer 1 (Proof of Cloud)** | `cpu_id_registry`, `gateway_cpu_id_registry` | Queries Proof of Cloud via a 3-peer quorum protocol and validates JWT claims (`quote hash`, `timestamp`, `expiry`, `machine ID`) | **Unverified JWT signature ([#267](https://github.com/13rac1/teep/issues/267)):** teep does not verify the JWT signature, so the last peer in the chain can return a registered answer unsigned by the other peers and teep reports `Pass`. Enforce JWT signature verification, and enforce `cpu_id_registry` once providers achieve registry coverage |
+| **Gap 2 / Layer 2 (`REPORTDATA` GPU hash)** | `cpu_gpu_chain` | Returns `Pass` in [`report.go` `evalCPUGPUChain`](../../internal/attestation/report.go#L2406-L2412) only when `in.TinfoilSC != nil && in.TinfoilSC.GPUHashBound` (otherwise `Fail`); teep sets `GPUHashBound` only from `"gpu_bound=true"` (`internal/proxy/proxy.go:1513`, `internal/verify/attest.go:313`), and the only producer (`internal/provider/tinfoil/verify.go:74`) always writes `"gpu_bound=false"`. Allowed in the default `allow_fail` list of every provider except disabled `tinfoil_v3_direct` | Tinfoil V3 binds `device_evidence` into `REPORTDATA`, but teep does not read device evidence yet ([#268](https://github.com/13rac1/teep/issues/268)); rejecting non-empty `device_evidence` blocks the provider, and empty `device_evidence` reports `gpu_bound=false`. Implement GPU hash / `device_evidence` verification, then move `cpu_gpu_chain` from `allow_fail` to enforced once providers adopt it |
+| **Gaps 1 + 2 / Layer 3 (DCEA / CCxTrust)** | `cpu_id_registry`, `cpu_gpu_chain` | Not yet implemented | None of teep's current TDX providers runs on managed cloud vTPM infrastructure; teep attests only Tinfoil's SEV-SNP router, to which Intel TDX-specific DCEA does not apply. Add inline DCEA proof verification for TDX providers and track CCxTrust/CNCF composite reports for non-Intel providers |
+| **Gap 2 / Layer 4 (TDX Connect + TDISP)** | `cpu_gpu_chain` | Not yet implemented | Requires Granite Rapids CPUs and Blackwell GPUs; add TDX Connect report parsing and NVIDIA SPDM device identity cross-checking as providers upgrade hardware |
 
-CPU identity binding:
+### Proof of Cloud Implementation Details and Committed Capture Status
 
-- **`cpu_id_registry`** — [Proof of Cloud](https://proofofcloud.org/) registry
-  mitigation of [TEE.fail](https://tee.fail/) at inference CVM
-- **`gateway_cpu_id_registry`** — [Proof of Cloud](https://proofofcloud.org/)
-  registry mitigation of [TEE.fail](https://tee.fail/) at gateway CVM
-
-CPU-to-GPU binding:
-
-- **`cpu_gpu_chain`** — `Fail` for every provider in
-  [`report.go` `evalCPUGPUChain`](../../internal/attestation/report.go#L2365-L2371);
-  its `Pass` branch needs a Tinfoil GPU hash binding, which teep does not
-  verify yet
-
-### Current behavior
-
-`cpu_id_registry` and `gateway_cpu_id_registry` are evaluated via the Proof of
-Cloud multi-peer quorum protocol (Option 1, deployed).  `cpu_gpu_chain`
-fails for every provider.  Tinfoil binds a device evidence section into
-REPORTDATA, but the router that teep attests carries no GPU evidence, and
-teep does not read device evidence yet.  No other provider binds GPU
-evidence to the CPU quote (Options 2–5).
-
-Once providers adopt Option 2 (GPU evidence hash in REPORTDATA), teep will
-verify the binding in `cpu_gpu_chain`.  The factor is in the default
-`allow_fail` list of every provider except `tinfoil_v3_direct`, which
-enforces it and is disabled.  It should stay allowed until providers deploy
-the scheme, and then be enforced.
+- **Quorum protocol:**
+  - **Stage 1:** Teep sends the full hex-encoded TDX quote concurrently to 3 registry peers, which extract the PPID.
+  - **Stage 2:** Teep chains opaque partial signatures sequentially through the peers to obtain a signed JWT, then validates the quote hash, timestamp, expiry (when present), and Stage 1 machine ID without verifying the JWT signature ([#267](https://github.com/13rac1/teep/issues/267)). A single unreachable peer fails the 3-of-3 quorum and reports `Skip` (see [#155](https://github.com/13rac1/teep/issues/155)).
+- **Factor evaluation rules:**
+  - **`cpu_id_registry`:** Reports `Pass` when the quorum returns a JWT; `Fail` when a peer answers HTTP 403 (not registered) or when the evidence has no PPID and no device ID; and `Skip` when the query fails, when teep is offline and has a PPID, or when the evidence has a device ID but no registry.
+  - **`gateway_cpu_id_registry`:** Follows the same rules, except it reports `Skip` when the evidence has no PPID and no device ID, and is not applicable to a SEV-SNP gateway.
+- **Tinfoil V3 and `cpu_gpu_chain` (committed capture [`tinfoil_v3_cloud_tinfoil`](../../internal/integration/testdata/current/tinfoil_v3_cloud_tinfoil), 2026-11-13):**
+  - Teep attests only the Tinfoil router: in the committed `tinfoil_v3_cloud_tinfoil` capture, the router serves an empty `device_evidence` item list and `cpu_gpu_chain` fails, allowed by default.
+  - Teep does not verify Tinfoil's claimed 8-GPU HGX PCIe topology or `nvattest` boot check.
+  - Tinfoil does not currently implement Proof of Cloud (Layer 1) or TDX Connect (Layer 4).

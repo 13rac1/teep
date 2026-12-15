@@ -458,9 +458,10 @@ type Server struct {
 	registryClient     *attestation.RegistryClient
 	nvidiaVerifier     *attestation.NVIDIAVerifier
 	mux                *http.ServeMux
-	attestClient       *http.Client            // for attestation fetches
-	collateral         trust.HTTPSGetter       // for Intel PCS collateral fetches
-	verifyQuote        attestation.TDXVerifier // constructed from cfg.Offline + collateral
+	attestClient       *http.Client                // for attestation fetches
+	gatewaySources     *attestation.GatewaySources // the gateway compose rule
+	collateral         trust.HTTPSGetter           // for Intel PCS collateral fetches
+	verifyQuote        attestation.TDXVerifier     // constructed from cfg.Offline + collateral
 	tinfoilSEVVerifier attestation.SEVVerifier
 	sevVerifier        attestation.SEVVerifier // constructed from cfg.Offline + AMD KDS getter
 	upstreamClient     *http.Client            // for chat completions forwards
@@ -518,6 +519,7 @@ func New(cfg *config.Config) (*Server, error) {
 		})
 	attestClient := attestFactory.NewClient()
 	s.attestClient = attestClient
+	s.gatewaySources = attestation.NewGatewaySources(attestClient, cfg.Offline)
 
 	upstreamTransport := newUpstreamTransport()
 	upstreamClient := tlsct.NewHTTPClientWithTransport(0, upstreamTransport, !cfg.Offline)
@@ -1115,6 +1117,7 @@ func (s *Server) verifyAttestation(ctx context.Context, prov *provider.Provider,
 		return g
 	})
 	gatewayTDXResult, gatewayComposeResult, gatewayPoCResult := gw.TDX, gw.Compose, gw.PoC
+	gatewaySource := s.gatewaySources.Check(ctx, raw.GatewayAppCompose, gatewayTDXResult, gatewayComposeResult, prov.GatewayMeasurementPolicy)
 	nvidiaResult, nvidiaDur := verifyNVIDIA(ctx, raw, nonce, prov.Name)
 	nrasResult, nrasDur := s.verifyNVIDIAOnline(ctx, raw, nonce, prov.Name)
 	pocResult, pocDur := s.verifyPoC(ctx, raw, prov.Name)
@@ -1154,6 +1157,7 @@ func (s *Server) verifyAttestation(ctx context.Context, prov *provider.Provider,
 		GatewaySEV:             gatewaySEVResult,
 		GatewayTDX:             gatewayTDXResult,
 		GatewayCompose:         gatewayComposeResult,
+		GatewaySource:          gatewaySource,
 		GatewayPoC:             gatewayPoCResult,
 		GatewayNonceHex:        raw.GatewayNonceHex,
 		GatewayNonce:           nonce,
@@ -1412,7 +1416,7 @@ type supplyChainResult struct {
 // verifySupplyChain runs compose binding, sigstore digest, and rekor provenance checks.
 //
 // scPolicy must be non-nil (set at config load, SEE: fromConfig). A nil
-// here is a configuration error; the panic stops the request (net/http
+// here is a teep internal error; the panic stops the request (net/http
 // recovers it) instead of serving unvalidated compose data (GH #118,
 // commit 766cb3f).
 func (s *Server) verifySupplyChain(

@@ -128,10 +128,10 @@ gateway_rtmr1_allow = ["..."]
 gateway_rtmr2_allow = ["..."]
 ```
 
-The captured ACI/1 gateway evidence for Venice, Phala Cloud and NanoGPT
-matches the non-dev `dstack-0.5.12` release, so its Go defaults
-(`aci.GatewayMeasurementPolicy`) check MRTD/MRSEAM against the shared dstack
-gateway allowlist and omit RTMR0–2. `gateway_tee_measurement`,
+The captured ACI/1 gateway evidence matches non-dev dstack releases:
+`dstack-0.5.12` for Venice and NanoGPT, and `dstack-0.5.15` for Phala Cloud.
+The Go defaults (`aci.GatewayMeasurementPolicy`) check MRTD/MRSEAM against
+the shared dstack gateway allowlist and omit RTMR0–2. `gateway_tee_measurement`,
 `gateway_tee_hardware_config`, and `gateway_tee_boot_config` are allowed to
 fail by default because the compiled allowlist changes only with a teep
 release. An operator who wants RTMR enforcement pins the approved values in
@@ -139,6 +139,71 @@ the policy section of each provider that uses the gateway (or in the global
 policy), omits the corresponding factor from `allow_fail`, and refreshes them
 when the gateway redeploys. See [the ACI/1 gateway attestation
 gaps](attestation_gaps/aci_gateway.md).
+
+`gateway_compose_hash_allow` lists the sha256 of the gateway app_compose
+values the gateway may run (32 bytes of hex, not 48). When it is set,
+`gateway_compose_binding` fails unless the compose binds to MRConfigID and its
+hash is in the list. When it is absent, the compose is not pinned. For an
+SEV-SNP gateway, which has no app_compose, a set list fails the factor. Set
+the list per provider in `[providers.<name>.policy]`: each gateway provider
+runs a different compose, and a list in the global `[policy]` applies to
+every gateway provider.
+
+`gateway_compose_template_allow` and `gateway_launcher_digest_allow` accept a
+private-ai-gateway release by rule instead of by hash, so a redeploy that
+changes only what the rule allows passes with no table change. With
+`gateway_compose_template_allow` set, `gateway_compose_binding` fails unless
+each of these holds, checked in this order (an SEV-SNP gateway, which has no
+app_compose, fails):
+
+- the compose's template is in `gateway_compose_template_allow`. The template
+  hash is the sha256 of the raw app_compose with each of these values replaced
+  by `{name}`: the gateway source commit (`commit`), the
+  `private-ai-gateway.config-rev` label (`config_rev`), and the image digest
+  of the launcher (`launcher`). Each must occur exactly once. Everything
+  else, including the dstack-verifier and privatemode-proxy images, the
+  pre-launch script, `allowed_envs`, the set of services and the
+  dstack-ingress image, is fixed by the template.
+- the launcher digest is in `gateway_launcher_digest_allow` (32 bytes of hex).
+  The three keys `gateway_compose_template_allow`,
+  `gateway_launcher_digest_allow` and `gateway_min_commit` must be set
+  together.
+- the gateway quote parses, its certificate chain and signature verify, debug
+  is off, and its MRConfigID binds the app_compose.
+- the gateway MRTD, RTMR1 and RTMR2 are in `gateway_mrtd_allow`,
+  `gateway_rtmr1_allow` and `gateway_rtmr2_allow`, which must be set. The host
+  sets MRConfigID, so the compose runs as stated only on a known guest OS.
+  The default gateway policy has no RTMR1 or RTMR2 list; `teep verify
+  --update-config` records the observed values, which trusts them on first
+  use: a dev image recorded once passes the rule from then on. Set RTMR1 and
+  RTMR2 only to the values of a reproduced non-dev build of the guest OS
+  image, as `DstackGatewayMeasurementPolicy` does for MRTD. The rule checks these values
+  itself: `gateway_tee_measurement` and `gateway_tee_boot_config` stay in the
+  default `allow_fail`. RTMR0 depends on the VM's CPU count and memory, so it
+  is not checked.
+- the commit is on the default branch of the GitHub repository the compose
+  names and descends from `gateway_min_commit`, by GitHub's compare API
+  (`HEAD...<commit>` is `behind` or `identical`, and
+  `<gateway_min_commit>...<commit>` is `ahead` or `identical`).
+  `gateway_min_commit` is a full commit id, required with the rule. This
+  proves that the commit is published on the default branch. It does not
+  prove that anyone reviewed the commit, or that it is the newest: every
+  commit on the default branch after the minimum passes, including each
+  intermediate commit of a pull request merged with a merge commit.
+  teep sends these requests only when every check above passed.
+  A confirmed commit is kept for one hour; a refusal that GitHub answered is
+  kept for one minute; after a rate limit answer (HTTP 403 or 429), teep sends
+  no request until `Retry-After` or `x-ratelimit-reset`, at most one hour.
+  Offline, or with GitHub unreachable, an unconfirmed commit fails. The
+  request is unauthenticated, so the quota is 60 requests an hour for each
+  address.
+
+The gateway compose keys (`gateway_compose_hash_allow`,
+`gateway_compose_template_allow`, `gateway_launcher_digest_allow` and
+`gateway_min_commit`) merge as one: a layer that sets any of them replaces all
+of them from the layers below. When `gateway_compose_hash_allow` and
+`gateway_compose_template_allow` are both set, both apply: the compose hash
+must be in the list and the compose must pass the rule.
 
 ### Merge order
 
@@ -301,8 +366,9 @@ dstack-mr measure
 | `f06dfda6dce1cf90...` | dstack-nvidia-0.5.5 |
 | `df4d77c857de652b...` | dstack-nvidia-0.5.11 and 0.5.12 |
 | `7fe60787222bd394...` | dstack-0.5.12 (`Dstack-TEE/meta-dstack` `v0.5.12`, `is_dev: false`, `os_image_hash` `8db40cb23008d621...`) |
+| `20038376b1450555...` | dstack-0.5.15 (`Dstack-TEE/meta-dstack` `v0.5.15`, `is_dev: false`, `os_image_hash` `4597735f1a38ad8e...`) |
 | `e107136c99ae1745...` | dstack-nvidia-0.5.15 (`Dstack-TEE/meta-dstack` `v0.5.15`, `is_dev: false`, `os_image_hash` `3bb7d262416f47db...`) |
-| `83baf004a06c83f6...` | dstack-0.6.3 and 0.6.4 (`Dstack-TEE/dstack` `mkosi-os-v0.6.3` and `mkosi-os-v0.6.4`, `is_dev: false`, `os_image_hash` `38a6f97b60e47eb9...` and `feff3645893ad910...`); Phala Cloud session audit only |
+| `83baf004a06c83f6...` | dstack-0.6.3, 0.6.4 and 0.6.7 (`Dstack-TEE/dstack` `mkosi-os-v0.6.3`, `mkosi-os-v0.6.4` and `mkosi-os-v0.6.7`, `is_dev: false`, `os_image_hash` `38a6f97b60e47eb9...`, `feff3645893ad910...` and `e6cd2f2dad00b908...`); Phala Cloud session audit only |
 
 For dstack-0.5.12, MRTD (`7fe60787222bd394...`), RTMR0 (`d090162bff4b1d1d...`),
 RTMR1 (`4ae609807c765916...`), and RTMR2 (`764489f277a85401...`) were reproduced
@@ -314,6 +380,18 @@ deployment parameters (`--cpu 4 --memory 8589934592 --qemu-version 8.2.2
 --hotplug-off true`). NearCloud and ACI/1 gateway policies include the
 reproduced MRTD. The NearCloud gateway policy also includes the reproduced
 RTMR0, RTMR1, and RTMR2.
+
+For dstack-0.5.15, MRTD (`20038376b1450555...`), RTMR1 (`786417fa26b5d90d...`)
+and RTMR2 (`255b32bf5ea23ac7...`) were reproduced with `dstack-mr measure` from
+`Dstack-TEE/dstack` `v0.5.15` on the published `dstack-0.5.15.tar.gz` asset
+(`sha256:6f74f48f6d7aaf6f...`, `metadata.json` `is_dev: false`,
+`ovmf_variant: pre202505`) using the private-ai-gateway deployment parameters
+(`--cpu 16 --memory 34359738368 --qemu-version 8.2.2 --pci-hole64-size 0
+--num-gpus 0 --num-nvswitches 0 --hotplug-off false`). The three values match
+the quote of the Phala Cloud gateway at `tee.redpill.ai` on 2026-12-10 and the
+`measurements.json` of the `gateway-stable-2026-12-07` release of
+`Dstack-TEE/private-ai-gateway`. The NearCloud and ACI/1 gateway policies
+include the MRTD.
 
 For dstack-0.6.3, the MRTD `83baf004a06c83f6...` is reproduced from
 `ovmf.fd` (`sha256:ca9f1ac2ff25096f...`) of the published
@@ -333,8 +411,17 @@ parameters. The value was computed with a port of the MRTD code of
 `mkosi-os-v0.6.3` release (`sha256:1bcec55ac0ff7a40...`, `git_revision`
 `c5df598f`). For dstack-0.6.4 the value is the `tdx_mrtd` of
 `image-hashes.txt` of `mkosi-os-v0.6.4` (`sha256:c7d2768aac9cc556...`,
-`git_revision` `bb800914`); its firmware was not measured. The captured Phala
-model CVM sessions run these two images.
+`git_revision` `bb800914`); its firmware was not measured. For dstack-0.6.7
+the `ovmf.fd` of the published `dstack-0.6.7.tar.gz` asset
+(`sha256:f76487a9fada25d7...`, `metadata.json` `is_dev: false`,
+`ovmf_variant: pre202505`, `git_revision` `cff41d01`) has the same SHA-256
+as that of dstack-0.6.3, so it has the same MRTD. The release notes of
+`mkosi-os-v0.6.7` and the `tdvf.mrtd.single_pass` value of its
+`measurement.tdx.cbor` give the same value. The captured Phala model CVM
+sessions run these three images. For 0.6.7 the repository holds two full
+session records (`session_phala_direct.json` and
+`session_phala_direct_qwen2_5.json`); for 0.6.3 and 0.6.4 it holds only the
+quotes.
 
 The MRTD does not exclude a dstack 0.6 dev image. The releases publish no
 dev image to measure, but at `c5df598f` the OVMF build
@@ -351,22 +438,35 @@ MRTD only with the RTMR1 and RTMR2 of one release image
 |-------|-------------------|-------------------|----------------------------------|
 | dstack-0.6.3 | `549dd5172adaa95c...` | `1fc033f6517d587d...` | `22a7b7dac173d974...` |
 | dstack-0.6.4 | `0d390cdff163d981...` | `df939336955fec7a...` | `4910dee53b84eed0...` |
+| dstack-0.6.7 | `21d36d7a20650574...` | `d234c5ee806a40c0...` | `0ab2ac413cf506ef...` |
 
 The values come from the published `os_image_hash` of each release. The
 `vm_config` of each captured session (0.6.3: session `1b1391ca...`, 0.6.4:
-session `2fe1110a...`) carries `tdx_measurement.checksum_file`, whose
-SHA-256 is the `os_image_hash` of `image-hashes.txt`, and
-`tdx_measurement.measurement`, whose SHA-256 is the
-`measurement.tdx.cbor` line of that checksum file. Its `image` map gives
-the kernel command line, `kernel_authenticode` and `initrd_sha384`. From
-these, `dstack-mr` (`dstack/dstack-mr/src/tdx.rs`, dstack `247c3add`)
-computes RTMR1 as the kernel authenticode and four fixed boot events, and
-RTMR2 as the UTF-16 command line with `" initrd=initrd"` and the initrd
-digest. The results are the RTMR1 and RTMR2 of both captured quotes.
-`image-hashes.txt` does not list the rootfs hash; it reaches RTMR2 through
-this chain. `TestDstack06ImagesFromRelease` repeats the computation from the
-command line, kernel and initrd values. The images do not depend on the
-CPU, memory or GPU parameters; RTMR0 does, and has no allowlist here.
+session `2fe1110a...`, 0.6.7: live session `da2e780c...` of 2026-12-09)
+carries `tdx_measurement.checksum_file`, whose SHA-256 is the
+`os_image_hash` of the release, and `tdx_measurement.measurement`, whose
+SHA-256 is the `measurement.tdx.cbor` line of that checksum file. Its
+`image` map gives the kernel command line, `kernel_authenticode` and
+`initrd_sha384`. From these, `dstack-mr` (`dstack/dstack-mr/src/tdx.rs`, dstack `247c3add`; the
+same at `cff41d01`) computes RTMR1 as the kernel authenticode and four
+fixed boot events, and RTMR2 as the UTF-16 command line with
+`" initrd=initrd"` and the initrd digest. The results are the RTMR1 and
+RTMR2 of the captured quotes. For 0.6.3 and 0.6.4, `image-hashes.txt` does
+not list the rootfs hash; it reaches RTMR2 through this chain.
+
+The `mkosi-os-v0.6.7` release publishes no `image-hashes.txt`. Its
+`dstack-0.6.7.tar.gz` asset holds the checksum file `sha256sum.txt`, whose
+SHA-256 is the `os_image_hash` in the release notes, and the
+`measurement.tdx.cbor` that it lists. dstack-0.6.7 sets
+`kernel_header_normalized`, so `kernel_authenticode` is the Authenticode
+SHA-384 of `bzImage` itself. The Authenticode SHA-384 of `bzImage` and the
+SHA-384 of `initramfs.cpio.gz` of the asset are equal to the values in
+`measurement.tdx.cbor`.
+
+`TestDstack06ImagesFromRelease` repeats the computation from the command
+line, kernel and initrd values, and `TestDstack06Quotes` checks the quote
+of each session. The images do not depend on the CPU, memory or GPU
+parameters; RTMR0 does, and has no allowlist here.
 
 This MRTD is not in the shared `dstackMRTDAllow` list. It is the MRTD of a
 non-GPU `dstack-*` image, and only the Phala Cloud session audit of the Phala

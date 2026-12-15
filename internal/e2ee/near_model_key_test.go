@@ -84,11 +84,11 @@ func TestNearModelKeyConcurrentSessionReuse(t *testing.T) {
 					t.Error("invalid encrypted request")
 					return
 				}
-				plain, err := models[index].Decrypt(request.Messages[0].Content)
+				plain, err := requestOpener(models[index].x25519Priv, session)(request.Messages[0].Content, "messages[].content")
 				if err != nil || string(plain) != "test" {
 					t.Error("selected model could not authenticate request")
 				}
-				if _, err := models[1-index].Decrypt(request.Messages[0].Content); err == nil {
+				if _, err := requestOpener(models[1-index].x25519Priv, session)(request.Messages[0].Content, "messages[].content"); err == nil {
 					t.Error("different model decrypted request")
 				}
 			})

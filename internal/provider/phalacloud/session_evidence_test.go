@@ -13,16 +13,15 @@ import (
 )
 
 const (
-	phalaDirectSessionID = "f82e2a6b603a3d0b1abe395f979440f0da44a425b238cfcb5354f20906f43cc7"
-	chutesSessionID      = "18aa6d5d8b108534e293deb250cb7b2f99b5790b10a500d4d5066647bee1dcf4"
-	// phalaDirect063SessionID is the session of Phala's
-	// deepseek/deepseek-v4.1-flash-1017 model CVM on dstack-0.6.3 and TDX
-	// module 2.0.20, captured on 2026-11-19.
-	phalaDirect063SessionID = "1b1391cafe178d0b7e4628ce445e046a503477c5dda0c3d1ad4ead016beef861"
-	// phalaDirect064SessionID is the session of Phala's qwen/qwen3.8-27b
-	// model CVM on dstack-0.6.4 and TDX module 2.0.20, from the
-	// phalacloud_aci capture.
-	phalaDirect064SessionID = "2fe1110a3a65d1ead7e616b6d151dbfc1f7fa1253492531f9cbaee543d2055d7"
+	// phalaDirectSessionID is the session of Phala's qwen/qwen3.8-27b model
+	// CVM on dstack-0.6.7, and chutesSessionID a Chutes session of the same
+	// model, from the phalacloud_aci capture of 2026-12-10.
+	phalaDirectSessionID = "0c95acc681f05e81bbae70c7ba8665324fec983ca38135dbbcf26ee813f9a8a5"
+	chutesSessionID      = "0c9987d33a95d5c4d5787984518c65e20dcc48605417b6227cc5f48c35ac3ff6"
+	// phalaDirectQwen25SessionID is the session of Phala's
+	// qwen/qwen-2.5-7b-instruct model CVM on dstack-0.6.7 and TDX module
+	// 2.0.20, captured on 2026-12-10.
+	phalaDirectQwen25SessionID = "2704e67d518dcde4bb1d4108c1b4156bcf7c09301a52dc177024ec3a7cd8a577"
 )
 
 func loadSession(t *testing.T, name, id string) *aci.Session {
@@ -58,10 +57,10 @@ func TestSessionEvidencePhalaDirect(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if ev.raw.TLSFingerprint != s.ChannelBindings[0].SPKISHA256 || ev.raw.NvidiaPayload == "" || len(ev.raw.EventLog) != 30 {
+	if ev.raw.TLSFingerprint != s.ChannelBindings[0].SPKISHA256 || ev.raw.NvidiaPayload == "" || len(ev.raw.EventLog) != 33 {
 		t.Errorf("raw: tls %s, nvidia %d bytes, events %d", ev.raw.TLSFingerprint, len(ev.raw.NvidiaPayload), len(ev.raw.EventLog))
 	}
-	if ev.nonce.Hex() != "a91ca002e0eb40605ad4ecd9b050f4b9326c80ecacd7e741b0fdddf4334df3bd" {
+	if ev.nonce.Hex() != "9b22d26b3011491f07c4ccfd07b671782831f7d639181fe906fec3fba3d60bf3" {
 		t.Errorf("nonce = %s", ev.nonce.Hex())
 	}
 	if _, err := ev.reportData.VerifyReportData(reportDataOf(t, s, ev.raw.IntelQuote), ev.raw, ev.nonce); err != nil {
@@ -81,10 +80,10 @@ func TestSessionEvidenceChutes(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if ev.raw.InstanceID != "5616c527-26bc-4bd4-9660-16ccae26994c" || len(ev.raw.GPUEvidence) == 0 {
+	if ev.raw.InstanceID != "f827f025-a596-4807-b129-4e6c656f7c18" || len(ev.raw.GPUEvidence) == 0 {
 		t.Errorf("raw: instance %s, GPUs %d", ev.raw.InstanceID, len(ev.raw.GPUEvidence))
 	}
-	if !strings.HasPrefix(ev.nonce.Hex(), "640862de9dcfde45") {
+	if !strings.HasPrefix(ev.nonce.Hex(), "8905ceddbdae67c6") {
 		t.Errorf("nonce = %s", ev.nonce.Hex())
 	}
 	if _, err := ev.reportData.VerifyReportData(reportDataOf(t, s, ev.raw.IntelQuote), ev.raw, ev.nonce); err != nil {

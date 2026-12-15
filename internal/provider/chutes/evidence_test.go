@@ -44,6 +44,24 @@ func TestParseEvidence(t *testing.T) {
 	}
 }
 
+// The members that Chutes added in 2026-12, in the shape it sends them, are
+// known to teep.
+func TestParseEvidence_RawMembersKnown(t *testing.T) {
+	nonce := attestation.NewNonce()
+	doc := chutestest.Evidence(t, nonce, "inst-a")
+	e := chutestest.Entry(t, doc, 0)
+	e["gpu_evidence_raw"] = "[]"
+	e["workload"] = nil
+	e["nvswitch_evidence_raw"] = nil
+	raw, err := chutes.ParseEvidence(context.Background(), chutestest.Marshal(t, doc), nonce, 256)
+	if err != nil {
+		t.Fatalf("ParseEvidence: %v", err)
+	}
+	if len(raw.UnknownFields) != 0 || len(raw.MissingFields) != 0 {
+		t.Errorf("UnknownFields = %q, MissingFields = %q, want none", raw.UnknownFields, raw.MissingFields)
+	}
+}
+
 // A member that teep does not know is returned for the response_schema
 // factor, not refused. An absent member that teep does not require is
 // returned too.
