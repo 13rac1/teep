@@ -293,8 +293,10 @@ that lists the manifest ([`RegistryClient`](../../../internal/attestation/image_
 2. Fetch each candidate index from the registry by digest and require that its
    bytes hash to that digest, so the registry needs no trust.
 3. Require the index to list the pinned digest as its only `linux/amd64`
-   manifest. The attestation manifest that names the pinned digest in an
-   annotation, with platform `unknown/unknown`, does not count.
+   manifest. A `linux/amd64` manifest with a variant, such as `v3`, counts
+   as a `linux/amd64` manifest. The attestation manifest that names the
+   pinned digest in an annotation, with platform `unknown/unknown`, does not
+   count.
 4. Fetch the index's Rekor provenance and require it to satisfy the image's
    signer policy, the same check that a directly pinned digest gets.
 

@@ -92,6 +92,10 @@ func TestResolveSignedIndexes(t *testing.T) {
 	good := indexJSON(launcherManifest, "amd64")
 	arm := indexJSON(launcherManifest, "arm64")
 	attOnly := indexJSON(otherManifest, "amd64")
+	// The index also lists a linux/amd64 image with a variant.
+	withVariant := []byte(strings.Replace(string(good), `"manifests":[`,
+		`"manifests":[{"mediaType":"application/vnd.oci.image.manifest.v1+json","digest":"sha256:`+otherManifest+
+			`","size":1433,"platform":{"architecture":"amd64","os":"linux","variant":"v3"}},`, 1))
 	for _, tc := range []struct {
 		name    string
 		fix     indexFixture
@@ -100,6 +104,7 @@ func TestResolveSignedIndexes(t *testing.T) {
 		{"signed index lists the manifest", indexFixture{good, digestOf(good), realFulcioCertPEM}, ""},
 		{"manifest listed for another platform", indexFixture{arm, digestOf(arm), realFulcioCertPEM}, "not only sha256:" + launcherManifest},
 		{"manifest named only by the attestation manifest", indexFixture{attOnly, digestOf(attOnly), realFulcioCertPEM}, "not only sha256:" + launcherManifest},
+		{"index lists another linux/amd64 image with a variant", indexFixture{withVariant, digestOf(withVariant), realFulcioCertPEM}, "not only sha256:" + launcherManifest},
 		{"index bytes do not hash to the tag digest", indexFixture{good, strings.Repeat("ab", 32), realFulcioCertPEM}, "registry returned bytes with digest"},
 		{"index signed by another identity", indexFixture{good, digestOf(good), realPublicKeyPEM}, "expected Fulcio certificate but entry has raw key"},
 		{"index not in Rekor", indexFixture{good, digestOf(good), ""}, "no Rekor entries"},
