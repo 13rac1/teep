@@ -58,6 +58,9 @@ func (c *RegistryClient) FindIndex(ctx context.Context, repo, manifest string, s
 	if !dockerHubRepoRe.MatchString(repo) {
 		return "", fmt.Errorf("image index lookup supports Docker Hub repositories only, not %q", repo)
 	}
+	if !hex64RE.MatchString(manifest) {
+		return "", fmt.Errorf("manifest digest %q is not 64 lower-case hex characters", manifest)
+	}
 	candidates, err := c.hubCandidates(ctx, repo, manifest)
 	if err != nil {
 		return "", err
@@ -79,18 +82,23 @@ func (c *RegistryClient) FindIndex(ctx context.Context, repo, manifest string, s
 	return "", errors.Join(errs...)
 }
 
+type hubTagImage struct {
+	Digest string `json:"digest"`
+}
+
 type hubTagPage struct {
 	Next    *string `json:"next"`
 	Results []struct {
-		Digest string `json:"digest"`
-		Images []struct {
-			Digest string `json:"digest"`
-		} `json:"images"`
+		Digest string        `json:"digest"`
+		Images []hubTagImage `json:"images"`
 	} `json:"results"`
 }
 
 // hubCandidates returns the digests that Docker Hub's tags of repo name and
 // that Docker Hub reports as listing manifest.
+// A tag that lists manifest must name its own digest as "sha256:" and 64
+// lower-case hex characters; any other form fails the lookup, because that
+// digest goes into a registry URL and into error messages.
 func (c *RegistryClient) hubCandidates(ctx context.Context, repo, manifest string) ([]string, error) {
 	next := c.hubURL + "/v2/repositories/" + repo + "/tags?page_size=100"
 	seen := map[string]bool{}
@@ -113,17 +121,18 @@ func (c *RegistryClient) hubCandidates(ctx context.Context, repo, manifest strin
 			return nil, fmt.Errorf("docker hub tags: %w", err)
 		}
 		for _, t := range p.Results {
-			d, ok := strings.CutPrefix(t.Digest, "sha256:")
-			if !ok || sameDigest(d, manifest) || seen[d] {
+			if !listsImage(t.Images, manifest) {
 				continue
 			}
-			for _, im := range t.Images {
-				if sameDigest(im.Digest, "sha256:"+manifest) {
-					seen[d] = true
-					out = append(out, d)
-					break
-				}
+			d, ok := strings.CutPrefix(t.Digest, "sha256:")
+			if !ok || !hex64RE.MatchString(d) {
+				return nil, fmt.Errorf("docker hub tags: a tag that lists sha256:%s names the malformed digest %q", manifest[:16], t.Digest)
 			}
+			if sameDigest(d, manifest) || seen[d] {
+				continue
+			}
+			seen[d] = true
+			out = append(out, d)
 		}
 		next = ""
 		if p.Next != nil {
@@ -131,6 +140,16 @@ func (c *RegistryClient) hubCandidates(ctx context.Context, repo, manifest strin
 		}
 	}
 	return out, nil
+}
+
+// listsImage reports whether images names the digest sha256:manifest.
+func listsImage(images []hubTagImage, manifest string) bool {
+	for _, im := range images {
+		if sameDigest(im.Digest, "sha256:"+manifest) {
+			return true
+		}
+	}
+	return false
 }
 
 type ociPlatform struct {

@@ -102,6 +102,8 @@ func TestResolveSignedIndexes(t *testing.T) {
 		{"index bytes do not hash to the tag digest", indexFixture{good, strings.Repeat("ab", 32), realFulcioCertPEM}, "registry returned bytes with digest"},
 		{"index signed by another identity", indexFixture{good, digestOf(good), realPublicKeyPEM}, "expected Fulcio certificate but entry has raw key"},
 		{"index not in Rekor", indexFixture{good, digestOf(good), ""}, "no Rekor entries"},
+		{"tag names a digest shorter than 64 characters", indexFixture{good, "abc", realFulcioCertPEM}, "names the malformed digest"},
+		{"tag names a digest with upper-case characters", indexFixture{good, strings.ToUpper(digestOf(good)), realFulcioCertPEM}, "names the malformed digest"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			rc, reg := tc.fix.serve(t)
@@ -141,6 +143,18 @@ func TestResolveSignedIndexesNeedsSignerPolicy(t *testing.T) {
 	got := NewSupplyChainMemo().ResolveSignedIndexes(t.Context(), rc, reg, results, map[string]string{launcherManifest: "example/other"}, &launcherPolicy)
 	if got[0].OK || got[0].Err != nil || got[0].Index != "" {
 		t.Fatalf("result = %+v, want the unchanged Rekor miss", got[0])
+	}
+}
+
+// FindIndex refuses a manifest digest that is not 64 lower-case hex
+// characters before it sends a request.
+func TestFindIndexRejectsMalformedManifest(t *testing.T) {
+	reg := NewRegistryClient(http.DefaultClient)
+	for _, m := range []string{"", "abc", strings.ToUpper(launcherManifest), launcherManifest + "0"} {
+		_, err := reg.FindIndex(t.Context(), launcherRepo, m, func(string) error { return nil })
+		if err == nil || !strings.Contains(err.Error(), "not 64 lower-case hex characters") {
+			t.Fatalf("manifest %q: err = %v", m, err)
+		}
 	}
 }
 
