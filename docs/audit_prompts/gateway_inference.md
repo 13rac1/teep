@@ -808,7 +808,7 @@ The gateway inference model introduces a trust delegation that does not exist in
 
 The audit MUST evaluate the security properties that survive a gateway compromise:
 - **E2EE key integrity**: Because the model backend's signing key is bound to the model's TDX quote via REPORTDATA (not to the gateway's quote), a compromised gateway cannot substitute the E2EE key without also compromising the model backend's TDX quote.
-- **Request/response confidentiality**: If E2EE is active, the gateway sees only encrypted content. A compromised gateway cannot read or modify encrypted message content.
+- **Request/response confidentiality**: If E2EE is active, the gateway sees only encrypted content. A compromised gateway cannot read encrypted message content. Under NEAR E2EE version 3 it can replace an encrypted response field with its own text encrypted to the client key ([API support](../api_support.md)).
 - **Metadata visibility**: A compromised gateway can observe HTTP headers, request timing, model selection, and response sizes — even with E2EE enabled. This is a residual risk inherent to the gateway architecture.
 - **Attestation relay integrity**: A compromised gateway could attempt to relay a different model backend's attestation (pointing to a compromised machine). The pinning of the gateway's own TLS certificate via its TDX quote limits this — but the model backend's TLS fingerprint is not directly verified against a live connection (since the proxy connects to the gateway). The audit MUST document whether there is a binding between the gateway and the specific model backend that prevents the gateway from routing to an unattested machine.
 

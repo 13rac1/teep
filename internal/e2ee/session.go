@@ -82,7 +82,11 @@ const (
 	// "text" as a policy path (chat uses content[].text, rerank
 	// results[].document.text).
 	EncFieldCompletionText = "text"
-	EncFieldScore          = "score"
+	// EncFieldScore is the top-level score of a response. EncFieldScoreData
+	// is data[].score of a /v1/score response; the two need separate paths
+	// because NEAR encrypts the first and sends the second as plaintext.
+	EncFieldScore     = "score"
+	EncFieldScoreData = "data[].score"
 )
 
 // Decryptor is implemented by field-level E2EE sessions used by relay

@@ -139,7 +139,7 @@ With E2EE enabled, an endpoint outside the provider's E2EE coverage is refused. 
 **Refused when E2EE is enabled** = the provider's E2EE does not cover the endpoint, so with E2EE enabled teep refuses it with HTTP 403 and sends nothing. With `e2ee = false` for the provider, teep sends it over the attested, pinned TLS connection.
 **Fail closed** = Proxy rejects the request with an error because E2EE is not supported for this endpoint in the end-to-end path, either because the proxy does not implement E2EE field dispatch for that request type or because the upstream TEE cannot decrypt it.
 **Plaintext (pinned)** = Request and response transit in plaintext, but the connection is TLS-pinned to the attested TEE (no E2EE field encryption).
-**Request encrypted; response plaintext (pinned)** = Request fields are encrypted end-to-end, but upstream currently returns plaintext response fields for this endpoint. This is a known upstream NearAI limitation (inference-proxy/cloud-api score response path), not a teep policy preference. Responses still transit on pinned TLS to attested TEEs.
+**Request encrypted; response plaintext (pinned)** = Request fields are encrypted end-to-end, but upstream currently returns `data[].score` of the response as plaintext. A top-level `score` must be encrypted. This is a known upstream NearAI limitation (inference-proxy/cloud-api score response path), not a teep policy preference. Responses still transit on pinned TLS to attested TEEs.
 **Encrypted (ACI/1 models)** = E2EE v2 of the private-ai-gateway encrypts the request and response content fields when the model answers with the gateway's ACI/1 attestation. A model that answers with another attestation format fails closed when E2EE is enabled.
 **—** = Endpoint not available for this provider.
 
@@ -252,9 +252,17 @@ Version 3 leaves two limits, which version 4 of the NEAR protocol closes. Teep d
 | `data[].revised_prompt` | Yes | Images |
 | `data[].embedding` | Yes | Embeddings |
 | `results[].document.text` | Yes | Reranking; other object metadata remains plaintext |
-| `results[].relevance_score` | Yes | Reranking. E2EE version 3 encrypts the score as a JSON number, and the backend sorts the results by score; a plaintext, null or missing score fails |
+| `results[].relevance_score` | Yes | Reranking. E2EE version 3 encrypts the score as a JSON number, and the backend sorts the results by score; a plaintext, null, empty or missing score fails |
 | `data[].score` | No | Score response is currently plaintext from upstream (known upstream NearAI limitation) |
+| `score` (top level) | Yes | Score. NEAR encrypts it as a JSON value ([inference-proxy `encrypt_response_fields`](https://github.com/nearai/inference-proxy/blob/71ab6d13564af960efd860eee5af53e2d7fb8e3f/src/encryption.rs#L952-L960)); a plaintext or empty score fails, and a missing or null score passes as absent |
 | `choices[].text` | Yes | Completions (NearDirect), JSON and streaming. Each choice must carry `text`; besides it only `index`, `finish_reason`, `stop_reason` and `matched_stop`, and `logprobs`, `prompt_logprobs`, `token_ids` and `prompt_token_ids` only as `null`. A NEAR completions stream must end with `[DONE]` |
+
+NEAR serializes `data[].embedding`, `results[].relevance_score`, the logprobs
+`bytes` arrays and a top-level `score` to JSON before it encrypts them, so
+their ciphertext is never an empty string. teep refuses an empty string in
+one of these fields when the session requires it encrypted. NEAR sends an
+empty string field, such as an empty `results[].document.text`, as an
+unencrypted empty string, and teep accepts it.
 
 #### Tool calls under E2EE
 
@@ -510,7 +518,7 @@ Venice only exposes chat completions. No other endpoints are available.
 | E2EE headers | `X-Signing-Algo`, `X-Client-Pub-Key`, `X-Encryption-Version`, `X-Encrypt-All-Fields` | `X-Venice-TEE-Client-Pub-Key`, `X-Venice-TEE-Model-Pub-Key`, `X-Venice-TEE-Signing-Algo` | None (body-level AEAD) | `Ehbp-Encapsulated-Key` (request), `Ehbp-Response-Nonce` (response) |
 | Request encryption | All sensitive JSON fields | `messages[].content` | Entire body (gzipped) | Entire body (chunked EHBP frames) |
 | Response encryption | Selected sensitive fields encrypted (chat text/tool-call payloads/logprobs tokens, embeddings vectors, rerank document text and `results[].relevance_score`, image `b64_json`/`revised_prompt`); structural and numeric metadata plaintext; score `data[].score` currently plaintext (known upstream NearAI limitation) | `choices[].delta.content` in SSE chunks | Entire SSE chunks | Entire body (chunked EHBP frames) |
-| Field coverage | Broad sensitive-field coverage with `X-Encrypt-All-Fields: true`; metadata fields (IDs, indexes, roles, finish reasons, usage counters, `/v1/score` scores) remain plaintext | `messages[].content` (request); `choices[].delta.content` (response) | Complete — all fields encrypted by construction | Complete — all fields encrypted by construction |
+| Field coverage | Broad sensitive-field coverage with `X-Encrypt-All-Fields: true`; metadata fields (IDs, indexes, roles, finish reasons, usage counters, `/v1/score` `data[].score`) remain plaintext | `messages[].content` (request); `choices[].delta.content` (response) | Complete — all fields encrypted by construction | Complete — all fields encrypted by construction |
 | New field coverage | Requires explicit code change per field | Requires explicit code change per field | Automatic — new fields covered by construction | Automatic — new fields covered by construction |
 | Streaming | `stream=true` forced; relay decrypts SSE | `stream=true` forced; relay decrypts SSE | `e2e_init` + `e2e` SSE events; relay decrypts chunks | EHBP decrypts body to plaintext SSE; relay forwards decrypted stream |
 | Post-quantum | No | No | Yes (ML-KEM-768) | No |

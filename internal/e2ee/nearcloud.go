@@ -167,7 +167,7 @@ func (s *NearCloudSession) IsResponseFieldEncrypted(fieldPath string, endpoint E
 	// Special case: score endpoint response data[].score is plaintext per api_support.md
 	// "Score: data[].score plaintext numeric response (known upstream NearAI limitation)"
 	// Upstream path: /v1/score
-	if endpoint == EndpointScore && fieldPath == EncFieldScore {
+	if endpoint == EndpointScore && fieldPath == EncFieldScoreData {
 		return false
 	}
 
@@ -253,7 +253,9 @@ func EncryptXChaCha20WithAAD(plaintext []byte, recipientX25519Pub *ecdh.PublicKe
 		return "", fmt.Errorf("x25519 ecdh: %w", err)
 	}
 
+	defer clear(shared)
 	key := deriveKeyEd25519(shared)
+	defer clear(key)
 
 	aead, err := chacha20poly1305.NewX(key)
 	if err != nil {
@@ -309,7 +311,9 @@ func DecryptXChaCha20WithAAD(ciphertextHex string, x25519Priv *ecdh.PrivateKey, 
 		return nil, fmt.Errorf("x25519 ecdh: %w", err)
 	}
 
+	defer clear(shared)
 	key := deriveKeyEd25519(shared)
+	defer clear(key)
 
 	aead, err := chacha20poly1305.NewX(key)
 	if err != nil {
