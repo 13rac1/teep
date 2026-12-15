@@ -104,11 +104,14 @@ logs, create commit noise, or conflict during boundary squashes:
   superseded next actions from `#### Open findings and next action` once
   verified. Keep concise review dispositions, root causes, and commit references
   in the checkpoint row or a short review summary section.
-- **Keep raw evidence out of Git:** Do not commit verbose test logs, temporary
-  captures, or unredacted provider responses. Record only a brief outcome
-  summary and any local path in the checkpoint row. Unavailable checks (such as
-  `make integration` or `make reports` without API keys) count as missing
-  coverage, never passes.
+- **Keep temporary logs and secrets out of Git; allow supporting plan material:**
+  Do not commit verbose test logs, scratch outputs, or unredacted provider
+  responses. Record only a brief outcome summary and any local path in the
+  checkpoint row. Plan pull requests may include redacted supporting evidence
+  (such as captures or fixtures), documentation corrections, and other non-code
+  material that supports the plan so current provider behavior can be cited and
+  verified. Unavailable checks (such as `make integration` or `make reports`
+  without API keys) count as missing coverage, never passes.
 - **Keep plan history accurate until cleanup:**
   - Later edits to reviewed work invalidate prior review evidence; reopen
     matching checkpoint rows and revalidate affected checks.

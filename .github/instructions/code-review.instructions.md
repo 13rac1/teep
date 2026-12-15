@@ -65,6 +65,7 @@ Flag any code that:
 - Accepts unknown, ambiguous, or semantically invalid configuration that should have been rejected at startup.
 - Uses special cases to handle the tests or test environment, including bypassing factor validation.
 - Adds exemptions to teeplint for new code.
+- Passes or silently ignores an unverified evidence type published for a served route, or adds partial handling for an evidence type without implementing full verification (leaving an enforced factor failing instead of verifying it or tracking an existing missing verifier in an issue).
 
 Error paths MUST fail closed. They may also log, clean up, zero key material,
 invalidate caches, and record metrics, but must never silently continue or
@@ -360,11 +361,12 @@ constraint, rather than requesting documentation without saying what is needed.
   a document without these source checks is not a review; check style last.
 - For a change to `docs/plans/`, check each statement about what teep does
   today against the code, and each statement about another plan or document
-  at the commit that the plan cites, and report findings the same way. For
-  live provider behavior, a plan cites committed fixtures where available and
-  labels new live observations to be captured during implementation; do not
-  require committing raw or temporary captures in a plan pull request (see
-  [planning workflow](../../docs/workflows/planning.md)).
+  at the commit that the plan cites, and report findings the same way. A plan
+  pull request may include supporting evidence (such as redacted captures or
+  fixtures), documentation corrections, and other non-code material so current
+  provider behavior can be cited and verified; for live observations without a
+  committed capture yet, date the observation and note when its capture will be
+  added (see [planning workflow](../../docs/workflows/planning.md)).
 
 ## Writing Style Review
 
@@ -394,14 +396,22 @@ commit messages, and user-visible strings, and to your own review comments.
 - Flag any weakening of existing validation, even if "temporary".
 - Each bug fix is its own commit with a regression test that fails without the
   fix and any documentation it corrects, without unrelated refactors or feature
-  changes mixed into that commit. Related bug fixes, hardening, and multi-phase
-  plan work may share a pull request when each bug fix and each phase is its
-  own commit; ask for anything that preserves known wrong behavior to be
-  removed.
+  changes mixed into that commit. Related bug fixes, bugs found during other
+  work, hardening, and multi-phase plan work may share a pull request when each
+  bug fix and each phase is its own commit; changing a factor from allowed to
+  enforced keeps its own pull request (see
+  [AGENTS.md](../../AGENTS.md#enforcement-and-allow_fail)). Ask for anything
+  that preserves known wrong behavior to be removed.
 - Ground findings in a concrete input, execution path, or concurrency
-  interleaving and the violated contract. Before claiming a missing check or
-  requesting per-consumer tests on a struct field or config option, verify an
-  actual read site in the code. Separate demonstrated defects from
+  interleaving and the violated contract. Before claiming that a consumer lacks
+  a check, or asking for per-consumer tests on a struct field or config option,
+  name the read site. When no code reads a field or an option, say so: a parsed
+  member that carries evidence and is never verified, or a config option that no
+  code reads, is itself the finding. When a finding cites a repository policy
+  or workflow requirement — especially when requesting a change that would
+  accept an input teep currently refuses — name the governing rule (document
+  and section) so the author and maintainers can verify whether the rule
+  applies as intended. Separate demonstrated defects from
   uncertainty or optional simplification; do not propose a bypass for a provider
   that correctly fails verification.
 - A commit message explains the problem, the reason for the change, its effect, and what to verify. Ask for reasoning about how the code works to move to a comment at the decision point, and for a contract to move to the document that holds it.

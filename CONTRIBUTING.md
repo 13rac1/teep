@@ -27,9 +27,10 @@ plan.
 4. Put each bug fix in its own commit, named as a fix in the subject, with a
    regression test that fails without the fix and the documentation that
    described the old behavior. Do not mix unrelated refactors or feature
-   changes into a bug-fix commit. Related bug fixes, hardening, and multi-phase
-   plan work may share a pull request when each bug fix and each phase stays in
-   its own commit.
+   changes into a bug-fix commit. Related bug fixes, bugs found during other
+   work, hardening, and multi-phase plan work may share a pull request when
+   each bug fix and each phase stays in its own commit. Changing a factor from
+   allowed to enforced keeps its own pull request (see [AGENTS.md](AGENTS.md#enforcement-and-allow_fail)).
 5. Update the documentation in the same change that alters behavior. AGENTS.md
    lists which document holds which subject.
 6. Stage only the files that you changed. Do not use `git add .` or
@@ -52,6 +53,14 @@ Technical English (ASD-STE100): active voice, one meaning per word, the plain
 word for the thing. [AGENTS.md](AGENTS.md#writing-style) gives the rule for
 metaphors, and [docs/writing_style.md](docs/writing_style.md) lists the
 approved terms.
+
+## Maintainer edits
+
+When a pull request allows maintainer edits, a maintainer may add a commit to
+finish small items named in review (such as documentation wording, a rebase
+conflict, or a test rename), notes the addition in a comment, and does not
+rewrite the author's commits. Design decisions stay with the author or are
+decided openly on the pull request.
 
 ## Licensing of contributions
 
