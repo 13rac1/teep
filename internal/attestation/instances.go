@@ -86,18 +86,27 @@ func memoJSON(v any) string {
 // A failed lookup (a transient Rekor error or a cancelled context) is reused
 // for the other instances too: the verdict stays the same for every
 // instance, and no request repeats.
-// A result depends only on the digest and, for provenance, on its
-// repository and the supply chain policy, which one verification does not
-// change. It is not safe for concurrent use: one verification uses it in
-// sequence.
+// A Rekor search result depends only on the digest. A signed image index
+// result and a provenance result also depend on the digest's repository and
+// the supply chain policy, which one verification does not change, so they
+// are kept by digest and repository. It is not safe for concurrent use: one
+// verification uses it in sequence.
 type SupplyChainMemo struct {
 	sigstore map[string]SigstoreResult
+	index    map[string]SigstoreResult
 	rekor    map[string]RekorProvenance
 }
 
+// repoKey returns the memo key of digest d in repository repo.
+func repoKey(d, repo string) string { return d + "\x00" + repo }
+
 // NewSupplyChainMemo returns an empty memo.
 func NewSupplyChainMemo() *SupplyChainMemo {
-	return &SupplyChainMemo{sigstore: make(map[string]SigstoreResult), rekor: make(map[string]RekorProvenance)}
+	return &SupplyChainMemo{
+		sigstore: make(map[string]SigstoreResult),
+		index:    make(map[string]SigstoreResult),
+		rekor:    make(map[string]RekorProvenance),
+	}
 }
 
 // CheckSigstoreDigests returns rc.CheckSigstoreDigests(digests), and sends
@@ -138,10 +147,15 @@ func (m *SupplyChainMemo) ResolveSignedIndexes(ctx context.Context, rc *RekorCli
 		if r.OK || r.Err != nil || !hasComponentSignaturePolicy(img) {
 			continue
 		}
-		out[i] = rc.resolveSignedIndex(ctx, reg, r, repo, img)
-		if m != nil {
-			m.sigstore[r.Digest] = out[i]
+		if m == nil {
+			out[i] = rc.resolveSignedIndex(ctx, reg, r, repo, img)
+			continue
 		}
+		key := repoKey(r.Digest, repo)
+		if _, ok := m.index[key]; !ok {
+			m.index[key] = rc.resolveSignedIndex(ctx, reg, r, repo, img)
+		}
+		out[i] = m.index[key]
 	}
 	return out
 }
@@ -185,7 +199,7 @@ func (m *SupplyChainMemo) FetchRekorProvenancesForPolicy(ctx context.Context, rc
 	if m == nil {
 		return rc.FetchRekorProvenancesForPolicy(ctx, digests, digestToRepo, policy)
 	}
-	key := func(d string) string { return d + "\x00" + digestToRepo[d] }
+	key := func(d string) string { return repoKey(d, digestToRepo[d]) }
 	var missing []string
 	for _, d := range digests {
 		if _, ok := m.rekor[key(d)]; !ok && !slices.Contains(missing, d) {

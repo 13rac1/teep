@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 )
 
@@ -164,4 +165,49 @@ func TestFindIndexRejectsOtherRegistries(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "Docker Hub repositories only") {
 		t.Fatalf("err = %v", err)
 	}
+}
+
+// Two instances of one verification name the same digest under different
+// repositories. The index found for one repository must not pass the other:
+// its tags list no index, so its lookup fails.
+func TestResolveSignedIndexesMemoKeysByRepository(t *testing.T) {
+	good := indexJSON(launcherManifest, "amd64")
+	rc, reg := indexFixture{good, digestOf(good), realFulcioCertPEM}.serve(t)
+	const otherRepo = "example/other"
+	other := launcherPolicy.Images[0]
+	other.Repo = otherRepo
+	policy := SupplyChainPolicy{Images: []ImageProvenance{launcherPolicy.Images[0], other}}
+	var registryRequests atomic.Int32
+	reg.httpClient = &http.Client{Transport: countingTransport{reg.httpClient.Transport, &registryRequests}}
+	memo := NewSupplyChainMemo()
+	resolve := func(repo string) SigstoreResult {
+		t.Helper()
+		digestToRepo := map[string]string{launcherManifest: repo}
+		results := memo.CheckSigstoreDigests(t.Context(), rc, []string{launcherManifest})
+		return memo.ResolveSignedIndexes(t.Context(), rc, reg, results, digestToRepo, &policy)[0]
+	}
+	if r := resolve(launcherRepo); !r.OK || r.Index != digestOf(good) {
+		t.Fatalf("%s: result = %+v, want OK through the index", launcherRepo, r)
+	}
+	if r := resolve(otherRepo); r.OK || r.Err == nil || !strings.Contains(r.Err.Error(), "docker hub tags") {
+		t.Fatalf("%s: result = %+v, want the failed lookup of its own tags", otherRepo, r)
+	}
+	before := registryRequests.Load()
+	if r := resolve(launcherRepo); !r.OK || r.Index != digestOf(good) {
+		t.Fatalf("%s again: result = %+v, want the memo result", launcherRepo, r)
+	}
+	if n := registryRequests.Load() - before; n != 0 {
+		t.Fatalf("%s again: %d registry requests, want 0 from the memo", launcherRepo, n)
+	}
+}
+
+// countingTransport counts the requests that it sends.
+type countingTransport struct {
+	rt http.RoundTripper
+	n  *atomic.Int32
+}
+
+func (c countingTransport) RoundTrip(r *http.Request) (*http.Response, error) {
+	c.n.Add(1)
+	return c.rt.RoundTrip(r)
 }
