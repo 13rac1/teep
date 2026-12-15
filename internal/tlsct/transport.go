@@ -3,14 +3,19 @@ package tlsct
 import (
 	"crypto/tls"
 	"log/slog"
+	"mime"
 	"net"
 	"net/http"
+	"strings"
 	"sync"
 	"time"
 )
 
 // loggingTransport logs every outgoing HTTP request at DEBUG level.
-type loggingTransport struct{ base http.RoundTripper }
+type loggingTransport struct {
+	base   http.RoundTripper
+	logger *slog.Logger
+}
 
 // WrapLogging wraps a transport with DEBUG-level request/response logging.
 // Logs method, host, path, status, content-type, content-length, and elapsed
@@ -39,7 +44,7 @@ func (t *loggingTransport) RoundTrip(req *http.Request) (*http.Response, error) 
 		if resp != nil && resp.Body != nil {
 			resp.Body.Close()
 		}
-		slog.DebugContext(req.Context(), "http request failed",
+		t.log().DebugContext(req.Context(), "http request failed",
 			"method", req.Method,
 			"host", host,
 			"path", path,
@@ -49,16 +54,38 @@ func (t *loggingTransport) RoundTrip(req *http.Request) (*http.Response, error) 
 		return nil, err
 	}
 
-	slog.DebugContext(req.Context(), "http request",
+	t.log().DebugContext(req.Context(), "http request",
 		"method", req.Method,
 		"host", host,
 		"path", path,
 		"status", resp.StatusCode,
-		"content_type", resp.Header.Get("Content-Type"),
+		"content_type", mediaTypeForLog(resp.Header.Get("Content-Type")),
 		"content_length", resp.ContentLength,
 		"elapsed", elapsed,
 	)
 	return resp, nil
+}
+
+func (t *loggingTransport) log() *slog.Logger {
+	if t.logger != nil {
+		return t.logger
+	}
+	return slog.Default()
+}
+
+// mediaTypeForLog returns the type/subtype media type of a Content-Type value,
+// without its parameters, when it parses as a media type and is at most 64
+// bytes; "" for an empty value; and "other" for any other value. The upstream
+// chooses the header, so the log names only the media type.
+func mediaTypeForLog(contentType string) string {
+	if contentType == "" {
+		return ""
+	}
+	mediaType, _, err := mime.ParseMediaType(contentType)
+	if err != nil || !strings.Contains(mediaType, "/") || len(mediaType) > 64 {
+		return "other"
+	}
+	return mediaType
 }
 
 // countingTransport wraps a transport to count requests and errors.
