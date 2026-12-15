@@ -111,28 +111,9 @@ Failing closed is a FEATURE, not a BUG. It is more important to protect confiden
 - Provider and model routing MUST ensure uniqueness and determinism.
 - Resolve an immutable route before verification or encryption. Do not change a shared provider's endpoint for an individual request.
 - Every inference TLS handshake must use TLS-1.3, pass WebPKI, and CT validation must remain enforced, before sending the request.
-- Authenticate each new connection during its TLS handshake. Every request MUST acquire valid authorization for the connection's identity. Reusing an authenticated connection does not require another handshake for each request.
-- Connection reuse MUST remain within the currently valid attestation scope:
-  - Key any TLS connection pools by provider, authority, and applicable attestation scope.
-  - Apply both TLS-SPKI and E2EE requirements when a provider uses both mechanisms.
-  - **TLS-SPKI providers:**
-    - TLS reuse attestation scope is the SPKI pin.
-    - Perform the currently attested SPKI fingerprint check *before* any request bytes are sent.
-    - Disable TLS session resumption for TLS-SPKI pools. Elsewhere, resumption MUST NOT bypass attestation-bound identity checks.
-  - **E2EE/router providers:**
-    - Attestation scope is the attested backend model endpoint and E2EE key.
-    - Relay TLS reuse may be independent of the backend key epoch. It MUST still satisfy any attested gateway or relay SPKI requirement. Every request must use a currently attested model or route E2EE key.
-    - Invalidate only on the precise trust and key failure classifications in the [retry contracts](docs/transport/retries.md). Missing authorization for a new backend requires full verification.
-  - Attestation or key cache eviction MUST prevent subsequent acquisition of the evicted authorization. Attempts that already acquired authorization may continue within their caller deadlines. Eviction does not require cancellation of other HTTP/2 streams. Rotate only connection pools whose trust depends on the affected epoch.
-  - We prefer HTTP/2 usage and associated request multiplexing where possible, within these constraints.
-  - `Connection: close` is a last-resort HTTP/1.1 boundary mechanism, never a per-request default; HTTP/2 forbids it.
 - An attestation cache miss MUST initiate or join full re-attestation; never pass through unverified.
-- Publish the report, authenticated encryption key, transport identity as one authorization. Do not maintain an independent pin cache with a different lifetime.
-- For TLS-binding providers, fully verify an uncached authorization. Reuse it while its attested identity and required encryption keys remain usable, until explicit invalidation, eviction, or process exit. Evidence expiration and loss of all connections alone do not trigger renewal. Normal and `--offline` reuse follow the same rule; preserve their distinct admission checks.
-- An ACI/1 workload keyset `not_after` is the lifetime of its keys, not an expiry of the evidence: send no new request under the keyset from its `not_after` on, and verify again for the next request.
-- Recheck successfully verified NRAS time eligibility immediately before initial publication. Do not retain evidence deadlines in cached authorization or apply them to requests. Caller deadlines still bound connection waiting, response processing, and downstream writes.
-- Approval withdrawal requires delivery of an updated package or admission policy and restart of every affected instance, as described in the [transport reference](docs/transport/README.md#approval-withdrawal).
-- Re-attestation does not itself authorize replay. Follow the [retry contracts](docs/transport/retries.md) for retry eligibility and authorization invalidation.
+- Publish the report, authenticated encryption key, and transport identity as one authorization; do not maintain an independent pin cache with a different lifetime.
+- All connection reuse, TLS-SPKI / E2EE pool scoping, HTTP/2 multiplexing, `Connection: close` restrictions, cache eviction, ACI/1 keyset `not_after` lifetimes, NRAS admission rechecks, approval withdrawal, and retry/invalidation rules are normative and maintained in [docs/transport/README.md](docs/transport/README.md) and [docs/transport/retries.md](docs/transport/retries.md). Read and enforce both documents for any transport, caching, or provider change.
 
 ### Always Ensure Cryptographic Safety
 

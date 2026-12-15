@@ -39,7 +39,9 @@ bytes. For TLS-SPKI binding, the client must also compare the peer's SPKI with
 the attested fingerprint during the handshake. A comparison after receiving
 the response is too late to protect request data. SPKI comparisons use
 constant-time operations. TLS-SPKI pools disable session resumption to ensure
-that each handshake checks the attested peer identity.
+that each handshake checks the attested peer identity. Elsewhere, TLS session
+resumption must not bypass attestation-bound identity checks. When a provider
+uses both TLS-SPKI and E2EE mechanisms, apply both requirements.
 
 CT verification obtains log public keys from Google's
 [all-logs list](https://www.gstatic.com/ct/log_list/v3/all_logs_list.json),
@@ -112,7 +114,10 @@ different lifetimes. This policy applies to TLS-binding providers in both normal
 and `--offline` operation.
 
 Phala Cloud uses the authorization store: the canonical ACI/1 report binds
-the TLS key of the base URL host, and its pool is keyed by that key. Each
+the TLS key of the base URL host, and its pool is keyed by that key. An ACI/1
+workload keyset `not_after` is the lifetime of its keys, not an expiry of the
+evidence: send no new request under the keyset from its `not_after` on, and
+verify again for the next request. Each
 request also uses a fresh E2EE v2 session to the authorized gateway key and
 pins the attested sessions that the authorization verified; a refusal of
 the pinned sessions (`session_not_accepted`) ends the generation.
@@ -281,6 +286,10 @@ successful requests do not renew its lifetime or require full attestation.
 Avoid full attestation when an existing authorization still covers the request.
 At capacity, the cache evicts the least recently used authorization. Cache age
 and evidence expiration do not cause eviction or background refresh.
+Attestation or key cache eviction prevents subsequent acquisition of the
+evicted authorization; attempts that already acquired authorization may
+continue within their caller deadlines without cancelling other HTTP/2 streams.
+Rotate only connection pools whose trust depends on the affected epoch.
 
 | Event | Effect on attestation reuse |
 |---|---|
@@ -329,11 +338,12 @@ live policy reload, or administrative authorization-withdrawal API.
 ## Connection reuse and resource limits
 
 Prefer HTTP/2 multiplexing. HTTP/1.1 peers may reuse connections sequentially
-under the same trust constraints. Do not set `Connection: close` per request;
-HTTP/2 forbids the header. Closing one response stream must not terminate
-other requests on its connection.
+under the same trust constraints. `Connection: close` is a last-resort HTTP/1.1
+boundary mechanism, never a per-request default; HTTP/2 forbids the header.
+Closing one response stream must not terminate other requests on its connection.
 
-The pool registry selects pinned pools by provider, authority, and attested
+Key any TLS connection pools by provider, authority, and applicable attestation
+scope. The pool registry selects pinned pools by provider, authority, and attested
 SPKI. Models may share a pool only when that transport identity is the same;
 each request still needs its own applicable authorization. A pool identified
 only by hostname cannot distinguish attestation epochs. Keep mutable TLS
