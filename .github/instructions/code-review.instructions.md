@@ -128,8 +128,22 @@ behavior.
 
 ## Sensitive Data Handling
 
-- Check logs, errors, and metrics for API keys and inference request or response
-  data, including headers and URLs; protecting only bodies is insufficient.
+- Check logs, errors, and metrics, including headers and URLs, against this
+  rule from `AGENTS.md`: NEVER log or print API keys or inference content.
+  Inference content is every value that a client sends to a model or that the
+  model returns, in a body, header or URL, other than the protocol metadata
+  listed below. It includes prompts and messages, completion, delta and
+  reasoning text, embeddings, tool definitions, tool-call names and arguments,
+  audio and image bytes, and the message and param of an upstream error
+  object. The rule also holds for the requests that `teep verify` sends.
+- Only this protocol metadata may be logged: the endpoint, the provider, the
+  model name that routes the request, the HTTP status, the response media
+  type, a standard request method or "other", whether the request streams, the
+  boolean flags and message indexes that teep reads from a request's
+  structure, timings, byte lengths and counts, message role names from a fixed
+  set, and the type and code of an upstream error object when each is a string
+  of 1 to 64 characters from `[a-z0-9_.-]`. The code checks that limit before
+  it logs them, and a test covers the check.
 - API keys in logs must be redacted (first few characters only).
 - Verify ephemeral key material is zeroed on success, failure, cancellation,
   and retry paths.

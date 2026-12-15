@@ -425,8 +425,9 @@ clears ephemeral session material on every exit path. A decryption reader has
 its own cleanup; it must not replace the owned HTTP body. A parser that
 consumes and closes a response body must install the replacement body before
 returning, including on errors. Authenticate encrypted error responses before
-interpreting their content. Never log request bodies, response bodies, or
-encryption keys.
+interpreting their content. Never log inference content or encryption keys; the
+protocol metadata that may be logged is listed in `AGENTS.md` ("Always Protect
+Sensitive Data").
 
 EHBP response EOF is valid only at a frame boundary after at least one
 authenticated frame. Empty encrypted responses and partial frame headers fail
