@@ -191,6 +191,8 @@ app_compose, fails):
   commit on the default branch after the minimum passes, including each
   intermediate commit of a pull request merged with a merge commit.
   teep sends these requests only when every check above passed.
+  Concurrent checks of one repository, minimum commit and commit share one
+  pair of requests.
   A confirmed commit is kept for one hour; a refusal that GitHub answered is
   kept for one minute; after a rate limit answer (HTTP 403 or 429), teep sends
   no request until `Retry-After` or `x-ratelimit-reset`, at most one hour.

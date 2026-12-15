@@ -518,7 +518,7 @@ func New(cfg *config.Config) (*Server, error) {
 		})
 	attestClient := attestFactory.NewClient()
 	s.attestClient = attestClient
-	s.gatewaySources = attestation.NewGatewaySources(attestClient, cfg.Offline)
+	s.gatewaySources = attestation.NewGatewaySources(s.authorizations.lifecycle.Done(), attestClient, cfg.Offline)
 
 	upstreamTransport := newUpstreamTransport()
 	upstreamClient := tlsct.NewHTTPClientWithTransport(0, upstreamTransport, !cfg.Offline)
