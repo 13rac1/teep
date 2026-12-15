@@ -199,8 +199,12 @@ app_compose, fails):
   Concurrent checks of one repository, minimum commit and commit share one
   pair of requests.
   A confirmed commit is kept for one hour; a refusal that GitHub answered is
-  kept for one minute; after a rate limit answer (HTTP 403 or 429), teep sends
-  no request until `Retry-After` or `x-ratelimit-reset`, at most one hour.
+  kept for one minute. A rate limit answer is an HTTP 429, or an HTTP 403
+  with `Retry-After`, with `x-ratelimit-remaining: 0`, or with a message that
+  contains "rate limit". After one, teep sends no request
+  for any commit until the time that `Retry-After` gives (seconds or an HTTP
+  date) or `x-ratelimit-reset` gives, else for one minute, at most one hour.
+  Another HTTP 403 refuses only its own commit.
   Offline, or with GitHub unreachable, an unconfirmed commit fails. The
   request is unauthenticated, so the quota is 60 requests an hour for each
   address.

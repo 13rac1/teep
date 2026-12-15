@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"regexp"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -380,7 +381,7 @@ func (g *GatewaySources) compare(ctx context.Context, repo, base, head, want str
 	}
 	if resp.StatusCode != http.StatusOK {
 		return &githubAnswerError{err: fmt.Errorf("GitHub compare %s...%s in github.com/%s: HTTP %d", base, head, repo, resp.StatusCode),
-			retryAt: rateLimitRetryAt(resp, g.now())}
+			retryAt: rateLimitRetryAt(resp, body, g.now())}
 	}
 	if len(body) > maxGitHubCompareBytes {
 		return &githubAnswerError{err: fmt.Errorf("GitHub compare for github.com/%s: more than %d bytes", repo, maxGitHubCompareBytes)}
@@ -404,23 +405,69 @@ func (g *GatewaySources) compare(ctx context.Context, repo, base, head, want str
 }
 
 // rateLimitRetryAt returns when GitHub allows the next request after a rate
-// limit answer (HTTP 403 or 429), or zero for another answer. A secondary
-// rate limit sends Retry-After in seconds; the primary limit sends
-// x-ratelimit-remaining 0 and x-ratelimit-reset in Unix seconds. Without
-// either, or with a reset time that has passed, teep waits
-// gatewaySourceFailureTTL. Retry-After is capped at gatewaySourceMaxBackoff
-// before it becomes a duration, so a large value cannot overflow.
-func rateLimitRetryAt(resp *http.Response, now time.Time) time.Time {
-	if resp.StatusCode != http.StatusForbidden && resp.StatusCode != http.StatusTooManyRequests {
+// limit answer, or zero for another answer. GitHub answers a rate limit with
+// HTTP 403 or 429 (docs.github.com, "Rate limits for the REST API"). An
+// HTTP 429 is always a rate limit. An HTTP 403 is one when it has
+// Retry-After, when x-ratelimit-remaining is 0, or when the message of its
+// body names a rate limit (messageNamesRateLimit); any other 403 refuses
+// only its own commit. A secondary rate limit sends Retry-After; the primary
+// limit sends x-ratelimit-remaining 0 and x-ratelimit-reset in Unix seconds.
+// Without either, or with a reset time that has passed, teep waits
+// gatewaySourceFailureTTL, as GitHub asks ("at least one minute").
+func rateLimitRetryAt(resp *http.Response, body []byte, now time.Time) time.Time {
+	wait, hasRetryAfter := retryAfterWait(resp.Header.Get("Retry-After"), now)
+	exhausted := resp.Header.Get("X-Ratelimit-Remaining") == "0"
+	switch resp.StatusCode {
+	case http.StatusTooManyRequests:
+		// Always a rate limit; the wait is chosen below.
+	case http.StatusForbidden:
+		if !hasRetryAfter && !exhausted && !messageNamesRateLimit(body) {
+			return time.Time{}
+		}
+	default:
 		return time.Time{}
 	}
-	if secs, err := strconv.Atoi(resp.Header.Get("Retry-After")); err == nil && secs >= 0 {
-		return now.Add(time.Duration(min(secs, int(gatewaySourceMaxBackoff/time.Second))) * time.Second)
+	if hasRetryAfter {
+		return now.Add(wait)
 	}
-	if resp.Header.Get("X-Ratelimit-Remaining") == "0" {
+	if exhausted {
 		if reset, err := strconv.ParseInt(resp.Header.Get("X-Ratelimit-Reset"), 10, 64); err == nil && time.Unix(reset, 0).After(now) {
 			return time.Unix(reset, 0)
 		}
 	}
 	return now.Add(gatewaySourceFailureTTL)
+}
+
+// retryAfterWait parses a Retry-After value, either seconds or an HTTP date
+// (RFC 9110, section 10.2.3), into a wait from now. It reports false for a
+// missing or unreadable value, or for negative seconds. A date that has
+// passed gives a wait of zero. The wait is capped at gatewaySourceMaxBackoff
+// before seconds become a duration, so a large value cannot overflow.
+func retryAfterWait(value string, now time.Time) (time.Duration, bool) {
+	if seconds, err := strconv.Atoi(value); err == nil {
+		if seconds < 0 {
+			return 0, false
+		}
+		return time.Duration(min(seconds, int(gatewaySourceMaxBackoff/time.Second))) * time.Second, true
+	}
+	date, err := http.ParseTime(value)
+	if err != nil {
+		return 0, false
+	}
+	return min(max(date.Sub(now), 0), gatewaySourceMaxBackoff), true
+}
+
+// messageNamesRateLimit reports whether body is a GitHub error object whose
+// message contains "rate limit", in any letter case. A body that is not a
+// JSON object with a string message does not.
+func messageNamesRateLimit(body []byte) bool {
+	// GitHub's error object has other members (documentation_url, status),
+	// which teep does not read.
+	var answer struct {
+		Message string `json:"message"`
+	}
+	if _, _, err := jsonstrict.Unmarshal(body, &answer); err != nil {
+		return false
+	}
+	return strings.Contains(strings.ToLower(answer.Message), "rate limit")
 }
