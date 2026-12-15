@@ -34,8 +34,9 @@ plan.
    split a change into its own pull request when it promotes a factor from
    allowed to enforced (see
    [AGENTS.md](AGENTS.md#enforcement-and-allow_fail)), requires its own
-   multi-phase plan, changes repository rules or policy, or raises a design
-   question (`Point of discussion`) that would delay merging unrelated work.
+   multi-phase plan, changes repository rules (`AGENTS.md`, `CONTRIBUTING.md`,
+   `docs/workflows/`, `.github/instructions/`), or raises a design question
+   (`Point of discussion`) that would delay merging unrelated work.
 5. Update the documentation in the same change that alters behavior. AGENTS.md
    lists which document holds which subject.
 6. Stage only the files that you changed. Do not use `git add .` or

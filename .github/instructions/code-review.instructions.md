@@ -68,7 +68,7 @@ Flag any code that:
 - Accepts unknown, ambiguous, or semantically invalid configuration that should have been rejected at startup.
 - Uses special cases to handle the tests or test environment, including bypassing factor validation.
 - Adds exemptions to teeplint for new code.
-- Passes or silently ignores an unverified evidence type published for a served route, or adds partial handling for an evidence type without implementing full verification (leaving an enforced factor failing instead of verifying it or tracking an existing missing verifier in an issue).
+- Passes or silently ignores an unverified evidence type published for a served route, or adds handling for an evidence type without implementing full verification (ask for the verifier to be added to the PR when the PR introduces that gap). When a refusal is solely because teep has no verifier for an existing route's published evidence type, that is a missing verifier in teep rather than a provider verification failure — ask for a bug to be filed rather than proposing a bypass.
 
 Error paths MUST fail closed. They may also log, clean up, zero key material,
 invalidate caches, and record metrics, but must never silently continue or
@@ -405,8 +405,9 @@ commit messages, and user-visible strings, and to your own review comments.
   delaying uncontroversial work behind open decisions, split a change into its
   own pull request when it promotes a factor from allowed to enforced (see
   [AGENTS.md](../../AGENTS.md#enforcement-and-allow_fail)), requires its own
-  multi-phase plan, changes repository rules or policy, or raises a design
-  question (`Point of discussion`) that would delay merging unrelated work. Ask
+  multi-phase plan, changes repository rules (`AGENTS.md`, `CONTRIBUTING.md`,
+  `docs/workflows/`, `.github/instructions/`), or raises a design question
+  (`Point of discussion`) that would delay merging unrelated work. Ask
   for anything that preserves known wrong behavior to be removed.
 - Ground findings in a concrete input, execution path, or concurrency
   interleaving and the violated contract. Before claiming that a consumer lacks
@@ -414,12 +415,12 @@ commit messages, and user-visible strings, and to your own review comments.
   name the read site. When no code reads a field or an option, say so: a parsed
   member that carries evidence and is never verified, or a config option that no
   code reads, is itself the finding. When a finding cites a repository policy
-  or workflow requirement — especially when requesting a change that would
-  accept an input teep currently refuses — name the governing rule (document
-  and section) so the author and maintainers can verify whether the rule
-  applies as intended. Separate demonstrated defects from
-  uncertainty or optional simplification; do not propose a bypass for a provider
-  that correctly fails verification.
+  or workflow requirement, name the governing rule (document and section) so the
+  author and maintainers can verify whether the rule applies as intended. A
+  finding that asks teep to accept an input it currently refuses must name the
+  governing rule that requires the change, or be posed as a question. Separate
+  demonstrated defects from uncertainty or optional simplification; do not
+  propose a bypass for a provider that correctly fails verification.
 - A commit message explains the problem, the reason for the change, its effect, and what to verify. Ask for reasoning about how the code works to move to a comment at the decision point, and for a contract to move to the document that holds it.
 - A pull request body follows `.github/PULL_REQUEST_TEMPLATE.md`: Problem, Change, Effect and To verify, and a Point of discussion only for a design question that the reviewer must decide. A change to `docs/attestation_gaps/` or `docs/providers/` follows `.github/PULL_REQUEST_TEMPLATE/document.md`, and a change to `docs/plans/` follows `.github/PULL_REQUEST_TEMPLATE/plan.md`; the checklist of each holds its source checks.
 - After an amendment round, review the final change as a whole against this

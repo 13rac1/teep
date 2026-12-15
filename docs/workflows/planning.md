@@ -110,8 +110,12 @@ logs, create commit noise, or conflict during boundary squashes:
   checkpoint row. Plan pull requests may include redacted supporting evidence
   (such as captures or fixtures), documentation corrections, and other non-code
   material that supports the plan so current provider behavior can be cited and
-  verified. Unavailable checks (such as `make integration` or `make reports`
-  without API keys) count as missing coverage, never passes.
+  verified. Redaction removes API keys, account identifiers, and inference
+  content while leaving attestation evidence and signed bytes intact so `teep`
+  can verify the capture. A live observation without a committed capture states
+  its date and when its capture will be added; a review notes it as unverified
+  until the capture is committed. Unavailable checks (such as `make integration`
+  or `make reports` without API keys) count as missing coverage, never passes.
 - **Keep plan history accurate until cleanup:**
   - Later edits to reviewed work invalidate prior review evidence; reopen
     matching checkpoint rows and revalidate affected checks.

@@ -138,10 +138,11 @@ these rules.
   field or config option, name the read site. When no code reads a field or an
   option, say so: a parsed member that carries evidence and is never verified,
   or a config option that no code reads, is itself the finding. When a finding
-  cites a repository policy or workflow requirement — especially when requesting
-  a change that would accept an input teep currently refuses — name the
-  governing rule (document and section) so the author and maintainers can verify
-  whether the rule applies as intended.
+  cites a repository policy or workflow requirement, name the governing rule
+  (document and section) so the author and maintainers can verify whether the
+  rule applies as intended. A finding that asks teep to accept an input it
+  currently refuses must name the governing rule that requires the change, or
+  be posed as a question.
 - **Audit planned work against the plan:** When reviewing planned work, check
   intended scope, acceptance evidence, documented deviations, missing portions,
   unsupported completion claims, and unexplained departures. Agreement with the
