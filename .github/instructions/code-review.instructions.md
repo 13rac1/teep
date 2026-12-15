@@ -55,8 +55,11 @@ Flag any code that:
 - Converts an error into success or less strictly validated behavior (error fallback).
 - Uses a fallback, default, or degraded mode when a security check fails.
 - Introduces a "best-effort", "soft-fail", or "skip-on-error" code path.
-- Adds backwards-compatibility code for previous code revisions, provider API
-  versions, config formats, CLI commands, or internal API behaviors.
+- Adds backwards-compatibility code for retired code revisions, retired
+  provider API versions, old config formats, old CLI commands, or previous
+  internal API behaviors (supporting distinct formats that a provider actively
+  serves in production is permitted only when each format is strictly verified
+  with no silent downgrade between them).
 - Silently drops malformed elements instead of rejecting the whole input.
 - Forwards a request without authorization that satisfies the configured factor policy.
 - Uses an invalidated or failed authorization to avoid required
@@ -202,7 +205,7 @@ on every attempt and that transport wrappers preserve idle-connection cleanup.
 - JSON unmarshalling MUST use the internal/jsonstrict parser.
 - All low-level parsers MUST return unknown field names to callers instead of logging or deduplicating them internally. Callers own the policy decision to fail, warn once per logical operation, or use lower-severity logging in hot paths.
 - Use `jsonstrict.Unmarshal` in low-level parsers. `jsonstrict.UnmarshalWarn` is appropriate only where the caller owns the diagnostic policy. Architectural checks must recognize nonlogging strict decoding; they must not require parsers to log.
-- Keep one commit per implementation phase after squashing phase fixups. The commit message explains the problem, why this change, its user-visible effect, and what a reviewer needs to verify it. The code and its comments explain how the code works. The owning reference document holds the contract. Review history and check output stay in the review and the check.
+- The commit message explains the problem, why this change, its user-visible effect, and what a reviewer needs to verify it. The code and its comments explain how the code works. The owning reference document holds the contract. Review history and check output stay in the review and the check.
 - Malformed attestation data MUST fail the entire response, not skip elements.
 - **Do not request fallback-based nil handling for internal objects and required
   arguments after validated construction**. A panic is acceptable for a
@@ -398,10 +401,13 @@ commit messages, and user-visible strings, and to your own review comments.
   fix and any documentation it corrects, without unrelated refactors or feature
   changes mixed into that commit. Related bug fixes, bugs found during other
   work, hardening, and multi-phase plan work may share a pull request when each
-  bug fix and each phase is its own commit; changing a factor from allowed to
-  enforced keeps its own pull request (see
-  [AGENTS.md](../../AGENTS.md#enforcement-and-allow_fail)). Ask for anything
-  that preserves known wrong behavior to be removed.
+  bug fix and logical change is its own commit. To reduce review friction and avoid
+  delaying uncontroversial work behind open decisions, split a change into its
+  own pull request when it promotes a factor from allowed to enforced (see
+  [AGENTS.md](../../AGENTS.md#enforcement-and-allow_fail)), requires its own
+  multi-phase plan, changes repository rules or policy, or raises a design
+  question (`Point of discussion`) that would delay merging unrelated work. Ask
+  for anything that preserves known wrong behavior to be removed.
 - Ground findings in a concrete input, execution path, or concurrency
   interleaving and the violated contract. Before claiming that a consumer lacks
   a check, or asking for per-consumer tests on a struct field or config option,

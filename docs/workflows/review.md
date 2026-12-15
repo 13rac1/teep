@@ -90,9 +90,9 @@ these rules.
       the coordinator declines a proposed alternate design, record why the
       current design is necessary.
   - Once the integration-boundary review converges, if any `--fixup` commits
-    exist in the boundary, squash them into their introducing phase commits
-    (preserving one commit per phase and leaving standalone pre-existing
-    bug-fix commits intact), verify tree parity
+    exist in the boundary, squash them into their introducing commits (keeping
+    logical implementation commits and standalone pre-existing bug-fix commits
+    clean and intact), verify tree parity
     (`git diff <pre-squash-HEAD> HEAD` is empty), rerun invalidated checks
     (`make check`), and run a fresh independent **post-squash review** on the
     resulting squashed commits. If a post-squash review finds a material

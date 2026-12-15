@@ -29,8 +29,13 @@ plan.
    described the old behavior. Do not mix unrelated refactors or feature
    changes into a bug-fix commit. Related bug fixes, bugs found during other
    work, hardening, and multi-phase plan work may share a pull request when
-   each bug fix and each phase stays in its own commit. Changing a factor from
-   allowed to enforced keeps its own pull request (see [AGENTS.md](AGENTS.md#enforcement-and-allow_fail)).
+   each bug fix and logical change stays in its own commit. To reduce review
+   friction and avoid delaying uncontroversial work behind open decisions,
+   split a change into its own pull request when it promotes a factor from
+   allowed to enforced (see
+   [AGENTS.md](AGENTS.md#enforcement-and-allow_fail)), requires its own
+   multi-phase plan, changes repository rules or policy, or raises a design
+   question (`Point of discussion`) that would delay merging unrelated work.
 5. Update the documentation in the same change that alters behavior. AGENTS.md
    lists which document holds which subject.
 6. Stage only the files that you changed. Do not use `git add .` or
@@ -38,7 +43,9 @@ plan.
 
 ## Commits
 
-- Use one commit for each phase of a multi-phase change.
+- Organize multi-phase changes into clean, coherent commits (one commit per
+  logical change or isolated bug fix) to keep history reviewable and
+  bisectable.
 - Write the commit subject in the imperative, for example
   "Reject unknown fields in the Tinfoil report".
 - In the commit message, state the problem, why this change, its effect for

@@ -128,9 +128,10 @@ logs, create commit noise, or conflict during boundary squashes:
   phase SHAs and boundary review outcome **after** the boundary squash
   completes — either in the first phase commit of the next group, or in a
   standalone checkpoint commit when pausing mid-phase or handing off.
-  "One commit per phase" governs implementation commits; distinct plan creation,
-  pause/handoff checkpoint, and cleanup commits remain on the branch so Git
-  history preserves the plan and review record.
+  Clean, coherent implementation commits keep history reviewable and
+  bisectable; distinct plan creation, pause/handoff checkpoint, and cleanup
+  commits remain on the branch so Git history preserves the plan and review
+  record.
 
 ### Planned pauses and multi-stage transitions
 
