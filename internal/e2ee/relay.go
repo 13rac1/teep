@@ -420,16 +420,6 @@ func refuseEmptyEncryptedValue(raw json.RawMessage, requiresEncrypted bool, ctx 
 	return nil
 }
 
-// missingFieldError reports a field that the response lacks. When the session
-// requires the field encrypted, the error wraps ErrDecryptionFailed, so the
-// caller treats it as an encryption-policy failure.
-func missingFieldError(requiresEncrypted bool, msg string) error {
-	if requiresEncrypted {
-		return fmt.Errorf("%w: %s", ErrDecryptionFailed, msg)
-	}
-	return errors.New(msg)
-}
-
 func decryptChatObject(fields map[string]json.RawMessage, session Decryptor, ctx string, endpoint EndpointType) (bool, error) {
 	changed := false
 	for key := range fields {
@@ -1106,7 +1096,7 @@ func decryptResponseDataArrayField(dataRaw json.RawMessage, fieldName, parseCont
 	out, changed, err := decryptJSONArrayObjects(dataRaw, true, parseContext, func(i int, item map[string]json.RawMessage) (bool, error) {
 		raw, ok := item[fieldName]
 		if !ok {
-			return false, missingFieldError(requiresEncrypted, fmt.Sprintf("data[%d].%s: missing", i, fieldName))
+			return false, fmt.Errorf("data[%d].%s: missing", i, fieldName)
 		}
 		sawField = true
 		if IsJSONNull(raw) {
@@ -1198,7 +1188,7 @@ func decryptRerankScore(item map[string]json.RawMessage, i int, session Decrypto
 func decryptRerankDocument(item map[string]json.RawMessage, i int, requiresEncrypted bool, session Decryptor, endpoint EndpointType) (bool, error) {
 	docRaw, ok := item["document"]
 	if !ok {
-		return false, missingFieldError(requiresEncrypted, fmt.Sprintf("results[%d].document: missing", i))
+		return false, fmt.Errorf("results[%d].document: missing", i)
 	}
 	if IsJSONNull(docRaw) {
 		// NearAI only encrypts document.text when document is an object.
@@ -1207,7 +1197,7 @@ func decryptRerankDocument(item map[string]json.RawMessage, i int, requiresEncry
 	}
 	if !jsonRawStartsWithToken(docRaw, '{') {
 		if requiresEncrypted {
-			return false, fmt.Errorf("%w: results[%d].document: expected object", ErrDecryptionFailed, i)
+			return false, fmt.Errorf("results[%d].document: expected object", i)
 		}
 		return false, nil
 	}
@@ -1217,7 +1207,7 @@ func decryptRerankDocument(item map[string]json.RawMessage, i int, requiresEncry
 	}
 	if _, ok := doc["text"]; !ok {
 		if requiresEncrypted {
-			return false, fmt.Errorf("%w: results[%d].document.text: missing", ErrDecryptionFailed, i)
+			return false, fmt.Errorf("results[%d].document.text: missing", i)
 		}
 		return false, nil
 	}

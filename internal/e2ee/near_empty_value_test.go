@@ -168,9 +168,11 @@ func TestNearScoreEndpointTopLevelScoreRequiresEncryption(t *testing.T) {
 	}
 }
 
-// A field that the session requires encrypted but the response lacks is an
-// encryption-policy failure: the error wraps ErrDecryptionFailed.
-func TestNearMissingEncryptedFieldWrapsDecryptionFailure(t *testing.T) {
+// A missing structural field or wrong-type document container fails the
+// request closed as a response schema error without wrapping
+// ErrDecryptionFailed, so the proxy keeps the shared authorization and does
+// not start a negative-cache cooldown for other clients.
+func TestNearMissingStructuralFieldIsSchemaError(t *testing.T) {
 	session, encrypt := newNearTestSession(t)
 	score := encrypt("0.5")
 	for _, tc := range []struct {
@@ -194,8 +196,8 @@ func TestNearMissingEncryptedFieldWrapsDecryptionFailure(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			_, err := DecryptNonStreamResponseForEndpoint(marshalBody(t, tc.body), session, tc.endpoint)
-			if !errors.Is(err, ErrDecryptionFailed) || !strings.Contains(err.Error(), tc.want) {
-				t.Fatalf("error %v; want an ErrDecryptionFailed error containing %q", err, tc.want)
+			if err == nil || errors.Is(err, ErrDecryptionFailed) || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("error %v; want an error containing %q that does not wrap ErrDecryptionFailed", err, tc.want)
 			}
 		})
 	}
