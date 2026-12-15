@@ -49,8 +49,8 @@ func handleChutesChunk(encB64 json.RawMessage, streamKey []byte) ([]byte, error)
 //
 // Decryption errors that occur before response headers are written do NOT
 // write an HTTP error response, allowing callers to retry with a different
-// instance.
-func RelayStreamChutes(ctx context.Context, w http.ResponseWriter, body io.Reader, session *ChutesSession) (StreamStats, error) {
+// instance. log receives the relay's diagnostics; it must not be nil.
+func RelayStreamChutes(ctx context.Context, log *slog.Logger, w http.ResponseWriter, body io.Reader, session *ChutesSession) (StreamStats, error) {
 	flusher, ok := w.(http.Flusher)
 	if !ok {
 		http.Error(w, "streaming not supported", http.StatusInternalServerError)
@@ -85,7 +85,7 @@ func RelayStreamChutes(ctx context.Context, w http.ResponseWriter, body io.Reade
 		// or "e2e_error" keys in the data field.
 		var event map[string]json.RawMessage
 		if err := json.Unmarshal([]byte(data), &event); err != nil {
-			slog.ErrorContext(ctx, "chutes stream: parse event JSON", "err", err, "data_len", len(data))
+			log.ErrorContext(ctx, "chutes stream: parse event JSON", "err", err, "data_len", len(data))
 			if headerWritten {
 				WriteSSEError(w, flusher, "chutes stream: unparseable event")
 			}
@@ -96,17 +96,17 @@ func RelayStreamChutes(ctx context.Context, w http.ResponseWriter, body io.Reade
 			var err error
 			streamKey, err = handleChutesInit(initB64, session)
 			if err != nil {
-				slog.ErrorContext(ctx, "chutes stream: init failed", "err", err)
+				log.ErrorContext(ctx, "chutes stream: init failed", "err", err)
 				return stats, fmt.Errorf("%w: init: %w", ErrDecryptionFailed, err)
 			}
 		} else if encB64, ok := event["e2e"]; ok {
 			if streamKey == nil {
-				slog.ErrorContext(ctx, "chutes stream: e2e event before e2e_init")
+				log.ErrorContext(ctx, "chutes stream: e2e event before e2e_init")
 				return stats, fmt.Errorf("%w: e2e event before e2e_init", ErrDecryptionFailed)
 			}
 			plaintext, err := handleChutesChunk(encB64, streamKey)
 			if err != nil {
-				slog.ErrorContext(ctx, "chutes stream: chunk failed", "err", err)
+				log.ErrorContext(ctx, "chutes stream: chunk failed", "err", err)
 				if headerWritten {
 					WriteSSEError(w, flusher, "chutes stream decryption failed")
 				}
@@ -141,7 +141,9 @@ func RelayStreamChutes(ctx context.Context, w http.ResponseWriter, body io.Reade
 				stats.Tokens = u.CompletionTokens
 			}
 		} else if errMsg, ok := event["e2e_error"]; ok {
-			slog.ErrorContext(ctx, "chutes stream: server-side E2E error", "error", string(errMsg))
+			// The e2e_error value is an upstream error message, which is
+			// inference content: log only its length.
+			log.ErrorContext(ctx, "chutes stream: server-side E2E error", "error_bytes", len(errMsg))
 			if headerWritten {
 				WriteSSEError(w, flusher, "chutes server-side E2E error")
 			}

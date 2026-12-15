@@ -1,11 +1,13 @@
 package e2ee
 
 import (
+	"bytes"
 	"context"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -88,7 +90,7 @@ func TestRelayStreamChutes(t *testing.T) {
 	t.Logf("SSE input length: %d bytes", len(sseInput))
 
 	rec := httptest.NewRecorder()
-	_, err = RelayStreamChutes(context.Background(), rec, strings.NewReader(sseInput), session)
+	_, err = RelayStreamChutes(context.Background(), slog.Default(), rec, strings.NewReader(sseInput), session)
 	if err != nil {
 		t.Fatalf("RelayStreamChutes: %v", err)
 	}
@@ -124,7 +126,7 @@ func TestRelayStreamChutes_MissingInit(t *testing.T) {
 	input := `data: {"e2e":"dGVzdA=="}` + "\n\n"
 
 	rec := httptest.NewRecorder()
-	_, err = RelayStreamChutes(context.Background(), rec, strings.NewReader(input), session)
+	_, err = RelayStreamChutes(context.Background(), slog.Default(), rec, strings.NewReader(input), session)
 	if err == nil {
 		t.Fatal("expected error from RelayStreamChutes")
 	}
@@ -154,7 +156,17 @@ func TestRelayStreamChutes_E2EError(t *testing.T) {
 	input := fmt.Sprintf("data: %s\n\ndata: %s\n\n", initJSON, errJSON)
 
 	rec := httptest.NewRecorder()
-	_, err = RelayStreamChutes(context.Background(), rec, strings.NewReader(input), session)
+	var logs bytes.Buffer
+	log := slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelDebug}))
+	_, err = RelayStreamChutes(context.Background(), log, rec, strings.NewReader(input), session)
+	// The e2e_error value is an upstream error message: the log names the
+	// length of its raw JSON (17 bytes with the quotes), never its text.
+	if strings.Contains(logs.String(), "exploded") {
+		t.Errorf("log holds the e2e_error text:\n%s", logs.String())
+	}
+	if !strings.Contains(logs.String(), "error_bytes=17") {
+		t.Errorf("log does not hold error_bytes=17:\n%s", logs.String())
+	}
 	if err == nil {
 		t.Fatal("expected error from RelayStreamChutes")
 	}
@@ -208,7 +220,7 @@ func TestRelayStreamChutes_UnparseableEvent(t *testing.T) {
 	input := "data: not-valid-json!!!\n\ndata: [DONE]\n\n"
 
 	rec := httptest.NewRecorder()
-	stats, err := RelayStreamChutes(context.Background(), rec, strings.NewReader(input), session)
+	stats, err := RelayStreamChutes(context.Background(), slog.Default(), rec, strings.NewReader(input), session)
 	if err == nil {
 		t.Fatal("expected error from RelayStreamChutes")
 	}
@@ -239,7 +251,7 @@ func TestRelayStreamChutes_DoneWithoutChunks(t *testing.T) {
 	input := fmt.Sprintf("data: %s\n\ndata: [DONE]\n\n", initJSON)
 
 	rec := httptest.NewRecorder()
-	_, _ = RelayStreamChutes(context.Background(), rec, strings.NewReader(input), session)
+	_, _ = RelayStreamChutes(context.Background(), slog.Default(), rec, strings.NewReader(input), session)
 
 	// [DONE] without header written: should not write [DONE] to output.
 	body := rec.Body.String()
@@ -275,7 +287,7 @@ func TestRelayStreamChutes_ScannerError_ReturnsRelayFailed(t *testing.T) {
 	}
 
 	rec := httptest.NewRecorder()
-	_, err = RelayStreamChutes(context.Background(), rec, &failReader{}, session)
+	_, err = RelayStreamChutes(context.Background(), slog.Default(), rec, &failReader{}, session)
 	if err == nil {
 		t.Fatal("expected non-nil error on scanner failure")
 	}
@@ -384,7 +396,7 @@ func TestRelayStreamChutes_NoFlusher(t *testing.T) {
 		t.Fatalf("NewChutesSession: %v", err)
 	}
 	body := strings.NewReader("data: [DONE]\n\n")
-	_, err = RelayStreamChutes(context.Background(), &noFlusherWriter{httptest.NewRecorder()}, body, session)
+	_, err = RelayStreamChutes(context.Background(), slog.Default(), &noFlusherWriter{httptest.NewRecorder()}, body, session)
 	t.Logf("NoFlusher error: %v", err)
 	if !errors.Is(err, ErrRelayFailed) {
 		t.Errorf("expected ErrRelayFailed, got: %v", err)
@@ -401,7 +413,7 @@ func TestRelayStreamChutes_InitError(t *testing.T) {
 	initEvent, _ := json.Marshal(map[string]string{"e2e_init": badKEM})
 	body := strings.NewReader("data: " + string(initEvent) + "\n\n")
 	rec := httptest.NewRecorder()
-	_, err = RelayStreamChutes(context.Background(), rec, body, session)
+	_, err = RelayStreamChutes(context.Background(), slog.Default(), rec, body, session)
 	t.Logf("InitError: %v", err)
 	if !errors.Is(err, ErrDecryptionFailed) {
 		t.Errorf("expected ErrDecryptionFailed, got: %v", err)
@@ -419,7 +431,7 @@ func TestRelayStreamChutes_ChunkError(t *testing.T) {
 	badChunk, _ := json.Marshal(map[string]string{"e2e": base64.StdEncoding.EncodeToString([]byte("tooshort"))})
 	body := strings.NewReader("data: " + string(initEvent) + "\n\ndata: " + string(badChunk) + "\n\n")
 	rec := httptest.NewRecorder()
-	_, err = RelayStreamChutes(context.Background(), rec, body, session)
+	_, err = RelayStreamChutes(context.Background(), slog.Default(), rec, body, session)
 	t.Logf("ChunkError: %v", err)
 	if !errors.Is(err, ErrDecryptionFailed) {
 		t.Errorf("expected ErrDecryptionFailed, got: %v", err)
@@ -438,7 +450,7 @@ func TestRelayStreamChutes_UsageWithTokens(t *testing.T) {
 	sse = strings.Replace(sse, "data: [DONE]\n\n", "data: "+string(usageEvent)+"\n\ndata: [DONE]\n\n", 1)
 
 	rec := httptest.NewRecorder()
-	stats, err := RelayStreamChutes(context.Background(), rec, strings.NewReader(sse), session)
+	stats, err := RelayStreamChutes(context.Background(), slog.Default(), rec, strings.NewReader(sse), session)
 	t.Logf("UsageWithTokens: err=%v stats=%+v", err, stats)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)

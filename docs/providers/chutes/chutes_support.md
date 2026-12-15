@@ -359,7 +359,8 @@ Instance deprioritization (`MarkFailed`), response-header withholding in
     `nonce(12) || ciphertext || tag(16)` decrypted with ChaCha20-Poly1305
     (stream chunks are not gzipped) and written as plaintext SSE to the client.
     An `e2e` event before `e2e_init`, an unparseable event, or an `e2e_error`
-    event fails with `e2ee.ErrDecryptionFailed`. Plaintext `usage` events are
+    event fails with `e2ee.ErrDecryptionFailed`; teep logs the length of the
+    raw JSON `e2e_error` value, not its text. Plaintext `usage` events are
     parsed only for `completion_tokens` throughput stats.
   - **Non-streaming response decryption (`RelayNonStreamChutes` /
     `DecryptResponseBlobChutes`):** Reads up to 10 MiB of
