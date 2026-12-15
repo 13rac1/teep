@@ -3,6 +3,7 @@ package tlsct
 import (
 	"crypto/tls"
 	"log/slog"
+	"mime"
 	"net"
 	"net/http"
 	"sync"
@@ -54,11 +55,26 @@ func (t *loggingTransport) RoundTrip(req *http.Request) (*http.Response, error) 
 		"host", host,
 		"path", path,
 		"status", resp.StatusCode,
-		"content_type", resp.Header.Get("Content-Type"),
+		"content_type", mediaTypeForLog(resp.Header.Get("Content-Type")),
 		"content_length", resp.ContentLength,
 		"elapsed", elapsed,
 	)
 	return resp, nil
+}
+
+// mediaTypeForLog returns the media type of a Content-Type value, without its
+// parameters, when it parses and is at most 64 bytes; "" for an empty value;
+// and "other" for any other value. The upstream chooses the header, so the
+// log names only the media type.
+func mediaTypeForLog(contentType string) string {
+	if contentType == "" {
+		return ""
+	}
+	mediaType, _, err := mime.ParseMediaType(contentType)
+	if err != nil || len(mediaType) > 64 {
+		return "other"
+	}
+	return mediaType
 }
 
 // countingTransport wraps a transport to count requests and errors.
