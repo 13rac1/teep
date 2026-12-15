@@ -90,9 +90,9 @@ these rules.
       the coordinator declines a proposed alternate design, record why the
       current design is necessary.
   - Once the integration-boundary review converges, if any `--fixup` commits
-    exist in the boundary, squash them into their introducing phase commits
-    (preserving one commit per phase and leaving standalone pre-existing
-    bug-fix commits intact), verify tree parity
+    exist in the boundary, squash them into their introducing commits (keeping
+    logical implementation commits and standalone pre-existing bug-fix commits
+    clean and intact), verify tree parity
     (`git diff <pre-squash-HEAD> HEAD` is empty), rerun invalidated checks
     (`make check`), and run a fresh independent **post-squash review** on the
     resulting squashed commits. If a post-squash review finds a material
@@ -133,7 +133,16 @@ these rules.
   rationale, documentation statements, and prior approvals as claims to verify
   against the diff and codebase rather than evidence of correctness. Trace
   surrounding callers, complete call chains, failure paths, concurrency
-  interactions, cited captures, and test coverage directly.
+  interactions, cited captures, and test coverage directly. Before claiming
+  that a consumer lacks a check, or asking for per-consumer tests on a struct
+  field or config option, name the read site. When no code reads a field or an
+  option, say so: a parsed member that carries evidence and is never verified,
+  or a config option that no code reads, is itself the finding. When a finding
+  cites a repository policy or workflow requirement, name the governing rule
+  (document and section) so the author and maintainers can verify whether the
+  rule applies as intended. A finding that asks teep to accept an input it
+  currently refuses must name the governing rule that requires the change, or
+  be posed as a question.
 - **Audit planned work against the plan:** When reviewing planned work, check
   intended scope, acceptance evidence, documented deviations, missing portions,
   unsupported completion claims, and unexplained departures. Agreement with the

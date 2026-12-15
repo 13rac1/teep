@@ -41,9 +41,9 @@ The proxy receives concurrent API inference requests to multiple models from mul
 
 This repository is managed by Git and hosted on GitHub.
 
-- For multi-phase plans, use one commit per phase (track review fixes with `git commit --fixup=<introducing-SHA>` and squash them into their introducing phase commits after the next integration-boundary review converges; see [docs/workflows/planning.md](docs/workflows/planning.md)).
-- A pull request whose purpose is a bug fix changes only what the bug requires: the defect, a regression test that fails without the fix, and the documentation that described the old behavior. Improvements, refactors, and hardening go in their own pull requests.
-- A bug found during other work is fixed in that work as its own commit, named as a fix in the subject, with its regression test. Never add code that preserves known wrong behavior so that other work can proceed; fix the bug or record it in an issue.
+- To keep Git history reviewable and bisectable without WIP or unsquashed `fixup!` noise, organize multi-phase work into clean, coherent commits (for example, one commit per logical change or isolated bug fix; track review fixes with `git commit --fixup=<introducing-SHA>` and squash them into their introducing commits after the next integration-boundary review converges; see [docs/workflows/planning.md](docs/workflows/planning.md)).
+- Put each bug fix in its own commit, named as a fix in the subject, with a regression test that fails without the fix and the documentation that described the old behavior. Do not mix unrelated refactors or feature changes into a bug-fix commit.
+- Related bug fixes, bugs found during other work, hardening, and multi-phase plan work may share a pull request when each bug fix and logical change stays in its own commit. To reduce review friction and avoid delaying uncontroversial work behind open decisions, split a change into its own pull request when it promotes a factor from allowed to enforced (see [Enforcement and allow_fail](#enforcement-and-allow_fail)), requires its own multi-phase plan, changes repository rules (`AGENTS.md`, `CONTRIBUTING.md`, `docs/workflows/`, `.github/instructions/`), or raises a design question (`Point of discussion`) that would delay merging unrelated work. Never add code that preserves known wrong behavior so that other work can proceed; fix the bug or record it in an issue.
 - Ensure new code has unit test coverage before committing.
   - Run `make check` before each code commit (for doc-only commits, check links and `git diff --check`).
   - Stage only specific files you modified. Do not use `git add .` or `git add -A`. Preserve unrelated tracked, untracked, and ignored files.
@@ -58,6 +58,7 @@ This repository is managed by Git and hosted on GitHub.
 Use independent subagents for design challenge, audits, and implementation review as a normal part of engineering work, without waiting for a separate delegation request.
 
 - **Independent subagent review:** Before substantive design work and for every non-trivial code, attestation, cryptography, transport, configuration, or documentation change (including standalone fixes), follow [docs/workflows/review.md](docs/workflows/review.md).
+- **Verify read sites:** Before claiming that a consumer lacks a check, or asking for per-consumer tests on a struct field or config option, name the read site. When no code reads a field or an option, say so: a parsed member that carries evidence and is never verified, or a config option that no code reads, is itself the finding.
 - **Multi-phase plans:** Use a committed plan under `docs/plans/` when the user requests one, when continuing an existing plan, or when staged work spans multiple dependent phases with distinct design decisions, commit boundaries, and review checkpoints. Routine standalone changes use the independent review workflow above without a plan file. Before creating, revising, executing, or completing a plan, follow [docs/workflows/planning.md](docs/workflows/planning.md).
 
 ## Repository Rules
@@ -83,6 +84,7 @@ Failing closed is a FEATURE, not a BUG. It is more important to protect confiden
 - Fail loudly, not silently: when an expected factor or verification step is skipped or fails because prerequisites are missing, malformed, or unexpectedly unavailable, emit a clear non-secret diagnostic at warn level or stronger.
 - Failed factor validation MUST block requests unless specifically whitelisted by `allow_fail`, by `--force` (debug builds only: bypasses all enforced factors), or by `--offline` (skips network-dependent checks such as Intel PCS, NRAS, sigstore, and Proof of Cloud).
 - Positive-path integration tests MUST use the same factor enforcement as `teep verify` and `teep serve`. Unit and negative-path tests may select an explicit policy only when that policy behavior is itself under test.
+- When a provider publishes attestation evidence for a route teep serves and teep has no verifier for that evidence type, teep MUST still fail closed (never pass or silently ignore it). A pull request that adds support for handling an evidence type MUST implement full verification of that evidence rather than leaving an enforced factor failing. A refusal solely because teep has no verifier for an existing route's published evidence type is a missing verifier in teep, not a provider verification failure — file an issue recording the missing verifier and the design decision it requires rather than bypassing it.
 - If you can't make development progress due to a failing factor or other validation, STOP and ask for advice.
 
 ### Enforcement and allow_fail
@@ -109,28 +111,9 @@ Failing closed is a FEATURE, not a BUG. It is more important to protect confiden
 - Provider and model routing MUST ensure uniqueness and determinism.
 - Resolve an immutable route before verification or encryption. Do not change a shared provider's endpoint for an individual request.
 - Every inference TLS handshake must use TLS-1.3, pass WebPKI, and CT validation must remain enforced, before sending the request.
-- Authenticate each new connection during its TLS handshake. Every request MUST acquire valid authorization for the connection's identity. Reusing an authenticated connection does not require another handshake for each request.
-- Connection reuse MUST remain within the currently valid attestation scope:
-  - Key any TLS connection pools by provider, authority, and applicable attestation scope.
-  - Apply both TLS-SPKI and E2EE requirements when a provider uses both mechanisms.
-  - **TLS-SPKI providers:**
-    - TLS reuse attestation scope is the SPKI pin.
-    - Perform the currently attested SPKI fingerprint check *before* any request bytes are sent.
-    - Disable TLS session resumption for TLS-SPKI pools. Elsewhere, resumption MUST NOT bypass attestation-bound identity checks.
-  - **E2EE/router providers:**
-    - Attestation scope is the attested backend model endpoint and E2EE key.
-    - Relay TLS reuse may be independent of the backend key epoch. It MUST still satisfy any attested gateway or relay SPKI requirement. Every request must use a currently attested model or route E2EE key.
-    - Invalidate only on the precise trust and key failure classifications in the [retry contracts](docs/transport/retries.md). Missing authorization for a new backend requires full verification.
-  - Attestation or key cache eviction MUST prevent subsequent acquisition of the evicted authorization. Attempts that already acquired authorization may continue within their caller deadlines. Eviction does not require cancellation of other HTTP/2 streams. Rotate only connection pools whose trust depends on the affected epoch.
-  - We prefer HTTP/2 usage and associated request multiplexing where possible, within these constraints.
-  - `Connection: close` is a last-resort HTTP/1.1 boundary mechanism, never a per-request default; HTTP/2 forbids it.
 - An attestation cache miss MUST initiate or join full re-attestation; never pass through unverified.
-- Publish the report, authenticated encryption key, transport identity as one authorization. Do not maintain an independent pin cache with a different lifetime.
-- For TLS-binding providers, fully verify an uncached authorization. Reuse it while its attested identity and required encryption keys remain usable, until explicit invalidation, eviction, or process exit. Evidence expiration and loss of all connections alone do not trigger renewal. Normal and `--offline` reuse follow the same rule; preserve their distinct admission checks.
-- An ACI/1 workload keyset `not_after` is the lifetime of its keys, not an expiry of the evidence: send no new request under the keyset from its `not_after` on, and verify again for the next request.
-- Recheck successfully verified NRAS time eligibility immediately before initial publication. Do not retain evidence deadlines in cached authorization or apply them to requests. Caller deadlines still bound connection waiting, response processing, and downstream writes.
-- Approval withdrawal requires delivery of an updated package or admission policy and restart of every affected instance, as described in the [transport reference](docs/transport/README.md#approval-withdrawal).
-- Re-attestation does not itself authorize replay. Follow the [retry contracts](docs/transport/retries.md) for retry eligibility and authorization invalidation.
+- Publish the report, authenticated encryption key, and transport identity as one authorization; do not maintain an independent pin cache with a different lifetime.
+- All connection reuse, TLS-SPKI / E2EE pool scoping, HTTP/2 multiplexing, `Connection: close` restrictions, cache eviction, ACI/1 keyset `not_after` lifetimes, NRAS admission rechecks, approval withdrawal, and retry/invalidation rules are normative and maintained in [docs/transport/README.md](docs/transport/README.md) and [docs/transport/retries.md](docs/transport/retries.md). Read and enforce both documents for any transport, caching, or provider change.
 
 ### Always Ensure Cryptographic Safety
 
@@ -204,34 +187,17 @@ Reference implementations to mirror when adding providers or verification logic:
 - Keep shared HTTP and TLS behavior in [the transport reference](docs/transport/README.md), including its retry, redirect, and testing documents. Update linked regression tests and test names when behavior or coverage changes. Provider documents should link to these shared contracts rather than duplicate them.
 - Expand [provider documentation](docs/providers/) to cover every supported provider, using [Tinfoil provider support](docs/providers/tinfoil/tinfoil_support.md) as the reference for structure and depth. When adding or changing a provider, add or update its documentation for configuration, supported endpoints, routing, trust boundaries, attestation evidence and binding, TLS and E2EE behavior, supply-chain verification, factor enforcement, known limitations, and test coverage. Describe each provider's actual guarantees, including differences between direct and gateway modes.
 - Keep [measurement allowlists](docs/measurement_allowlists.md) and [attestation gaps](docs/attestation_gaps/README.md) consistent with validation and known limitations. Distinguish what teep independently verifies from provider assertions and verification delegated to a gateway.
-- A document in `docs/attestation_gaps/` or `docs/providers/` states security facts, so its review is a technical review, not a style review. Before approval, check each statement about what teep verifies, allows, retries or pins in the code, with file and function; check each statement about a provider's code or service at the commit or dated capture that the document cites; and have an adversarial reader check the attacker, the gain and the control of each Impact item. A finding names the source line that contradicts the text. Check style last. A plan in `docs/plans/` gets the same review: check each statement about what teep does today in the code, and each statement about another plan or document at the commit that the plan cites.
+- A document in `docs/attestation_gaps/` or `docs/providers/` states security facts, so its review is a technical review, not a style review. Before approval, check each statement about what teep verifies, allows, retries or pins in the code, with file and function; check each statement about a provider's code or service at the commit or dated capture that the document cites; and have an adversarial reader check the attacker, the gain and the control of each Impact item. A finding names the source line that contradicts the text. Check style last. A plan in `docs/plans/` gets the same review: check each statement about what teep does today in the code, and each statement about another plan or document at the commit that the plan cites. A plan pull request may include supporting evidence (such as redacted captures or fixtures), documentation corrections, and other non-code material so current provider behavior can be cited and verified; for live observations without a committed capture yet, date the observation and note when its capture will be added (see [docs/workflows/planning.md](docs/workflows/planning.md)).
 - Active implementation plans live in `docs/plans/` and follow [docs/workflows/planning.md](docs/workflows/planning.md). Before completing a plan, move all enduring rules, contracts, and limitations into their owning maintained documentation, update inbound links, and delete the completed plan from the working tree (Git history preserves it; do not create a completed-plan archive).
-- Keep one commit per implementation phase after squashing phase fixups. The commit message explains the problem, why this change, its user-visible effect, and what a reviewer needs to verify it. The code and its comments explain how the code works. The owning reference document holds the contract. Review history and check output stay in the review and the check.
+- The commit message explains the problem, why this change, its user-visible effect, and what a reviewer needs to verify it. The code and its comments explain how the code works. The owning reference document holds the contract. Review history and check output stay in the review and the check.
 - Keep the code-review instructions in [.github/instructions](.github/instructions/) in sync with `AGENTS.md` and its security rules. When these rules change, update the affected review instructions in the same change; do not retain conflicting or weaker security requirements.
 - Check documentation links, code references, and examples for accuracy. Prefer one maintained explanation with links from related documents over repeated descriptions that can diverge.
 
 ### Writing Style
 
-Use ASD-STE100 (Simplified Technical English) as the basis for style decisions in comments, commit messages, and user-visible strings: active voice, one meaning per word, no metaphors or idioms, no invented compound words.
+Use ASD-STE100 (Simplified Technical English) as the basis for style decisions in comments, commit messages, and user-visible strings so security claims, code comments, and user-facing diagnostics have one unambiguous meaning: active voice, one meaning per word, no metaphors or idioms, no invented compound words.
 
-#### Allowed metaphors
-
-A metaphor is allowed when it is the name of the thing. It is not allowed when it decorates a name that already exists.
-
-A metaphor is a name when it has a definition that people outside this project share, and a reader who does not know it can look it up and find that definition. Test: could it be the title of a section in a reference book about the subject?
-
-Replace a metaphor when any of these is true:
-
-1. A plain word has the same meaning. A `gate` is a check. Code is not `wired`, it is connected, invoked, enabled, or configured — use the one that states what happened. You do not `hit` an endpoint, you send a request to it.
-2. The word rates the code instead of describing it. A `sanity check` says how much the author trusts the check, not what the check does. `quick`, `simple`, and `best` fail the same way.
-3. The word is less exact than the thing it names. `byte-level surgery` does not say which bytes change. A `generous` timeout does not say how long.
-4. The word is borrowed from another field and a common word means the same thing. A `gloss` is a definition. A `corpus` is a set of files.
-
-A term that is a name can still be wrong in one place. Use it only where its definition holds.
-
-SEE: `docs/writing_style.md` for the approved terms. Check that list before you replace a word.
-
-The word "gate" refers only to a physical fence. Do not use it for checks, conditions, or enforcement.
+A metaphor is allowed only when it is the externally defined name of the thing, not when it decorates a name that already exists. The word "gate" refers only to a physical fence; do not use it for checks, conditions, or enforcement. See [docs/writing_style.md](docs/writing_style.md) for the metaphor rules and approved terms.
 
 ### No Fallbacks or Backwards Compatibility
 
@@ -240,4 +206,4 @@ The word "gate" refers only to a physical fence. Do not use it for checks, condi
 - NEVER convert an error into successful or less strictly validated behavior through a fallback path.
 - NEVER add exemptions to teeplint for new code.
 - Tests MUST NOT special-case production code to bypass security behavior.
-- Teep does NOT preserve compatibility with previous code revisions, prior provider API versions, prior config file formats, prior cli commands, or previous internal API behaviors. Do NOT add backwards compatibility code in these or any similar scenarios.
+- To avoid carrying dead code, compatibility wrappers, or unverified downgrade paths, teep does NOT preserve backwards compatibility with retired code revisions, retired provider API versions, old config file formats, old CLI commands, or previous internal API behaviors. Supporting distinct formats that a provider actively serves in production is permitted only when each format is strictly verified with no silent downgrade between them.
