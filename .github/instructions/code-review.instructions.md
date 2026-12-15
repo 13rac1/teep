@@ -399,7 +399,9 @@ commit messages, and user-visible strings, and to your own review comments.
   own commit; ask for anything that preserves known wrong behavior to be
   removed.
 - Ground findings in a concrete input, execution path, or concurrency
-  interleaving and the violated contract. Separate demonstrated defects from
+  interleaving and the violated contract. Before claiming a missing check or
+  requesting per-consumer tests on a struct field or config option, verify an
+  actual read site in the code. Separate demonstrated defects from
   uncertainty or optional simplification; do not propose a bypass for a provider
   that correctly fails verification.
 - A commit message explains the problem, the reason for the change, its effect, and what to verify. Ask for reasoning about how the code works to move to a comment at the decision point, and for a contract to move to the document that holds it.
