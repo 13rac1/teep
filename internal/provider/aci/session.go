@@ -416,8 +416,17 @@ func RebuildSession(entry, full *Session) (*Session, error) {
 	if subtle.ConstantTimeCompare([]byte(entry.EvidenceDigest), []byte(full.EvidenceDigest)) != 1 {
 		return nil, fmt.Errorf("session %s has another evidence digest than session %s", entry.ID, full.ID)
 	}
+	// A list entry is the record without evidence.data (ACI/1 §8.1), so
+	// the rebuilt evidence keeps every other member of the entry's
+	// evidence, such as a member that teep does not define.
+	evidence, ok := entry.value["evidence"].(map[string]any)
+	if !ok {
+		return nil, fmt.Errorf("session %s has no evidence object", entry.ID)
+	}
+	evidence = maps.Clone(evidence)
+	evidence["data"] = full.Evidence.uri
 	value := maps.Clone(entry.value)
-	value["evidence"] = map[string]any{"digest": entry.EvidenceDigest, "data": full.Evidence.uri}
+	value["evidence"] = evidence
 	record, err := canonicalize(value)
 	if err != nil {
 		return nil, fmt.Errorf("rebuild session %s: %w", entry.ID, err)
