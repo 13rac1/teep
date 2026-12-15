@@ -24,9 +24,12 @@ plan.
 3. For a major feature, also run `make integration` and `make reports`. The live
    tests need provider API keys or a config file (see
    [README.md](README.md#environment-variables)).
-4. In a pull request for a bug fix, change only the defect, its regression test
-   and the documentation that described the old behavior. Put other
-   improvements in their own pull requests.
+4. Put each bug fix in its own commit, named as a fix in the subject, with a
+   regression test that fails without the fix and the documentation that
+   described the old behavior. Do not mix unrelated refactors or feature
+   changes into a bug-fix commit. Related bug fixes, hardening, and multi-phase
+   plan work may share a pull request when each bug fix and each phase stays in
+   its own commit.
 5. Update the documentation in the same change that alters behavior. AGENTS.md
    lists which document holds which subject.
 6. Stage only the files that you changed. Do not use `git add .` or

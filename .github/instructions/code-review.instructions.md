@@ -360,7 +360,11 @@ constraint, rather than requesting documentation without saying what is needed.
   a document without these source checks is not a review; check style last.
 - For a change to `docs/plans/`, check each statement about what teep does
   today against the code, and each statement about another plan or document
-  at the commit that the plan cites, and report findings the same way.
+  at the commit that the plan cites, and report findings the same way. For
+  live provider behavior, a plan cites committed fixtures where available and
+  labels new live observations to be captured during implementation; do not
+  require committing raw or temporary captures in a plan pull request (see
+  [planning workflow](../../docs/workflows/planning.md)).
 
 ## Writing Style Review
 
@@ -388,9 +392,12 @@ commit messages, and user-visible strings, and to your own review comments.
 - Be specific: cite the code location and explain the risk.
 - Prioritize fail-open and fallback defects above all other issues.
 - Flag any weakening of existing validation, even if "temporary".
-- A bug-fix pull request contains only the fix, its regression test, and the
-  documentation it corrects. In other work, a bug fix is its own commit with its own
-  test; ask for anything that preserves known wrong behavior to be removed.
+- Each bug fix is its own commit with a regression test that fails without the
+  fix and any documentation it corrects, without unrelated refactors or feature
+  changes mixed into that commit. Related bug fixes, hardening, and multi-phase
+  plan work may share a pull request when each bug fix and each phase is its
+  own commit; ask for anything that preserves known wrong behavior to be
+  removed.
 - Ground findings in a concrete input, execution path, or concurrency
   interleaving and the violated contract. Separate demonstrated defects from
   uncertainty or optional simplification; do not propose a bypass for a provider
