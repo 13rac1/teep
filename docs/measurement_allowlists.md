@@ -56,6 +56,10 @@ To write to a different file instead of `$TEEP_CONFIG`:
 teep verify venice --model e2ee-qwen3-32b --config-out ./teep.toml
 ```
 
+Both commands preserve an explicit `allow_fail = []` at the top level, in
+`[policy]`, or in a provider section. The empty list enforces all factors
+at that scope.
+
 ### 2. Cross-check values
 
 Before deploying, verify that the observed values match canonical sources (see

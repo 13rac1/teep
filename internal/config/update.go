@@ -75,13 +75,15 @@ func UpdateConfig(path, providerName string, observed *ObservedMeasurements) err
 }
 
 // updateFile mirrors the TOML config structure for update editing.
+// The encoder omits nil slices. Preserve an explicit empty allow_fail at
+// each scope because it requires enforcement of every factor.
 // Note: toml.Decode into a struct drops unknown keys and all comments;
 // the .bak backup preserves the original file for manual recovery.
 type updateFile struct {
 	Providers map[string]updateProvider `toml:"providers,omitempty"`
 	MaxConns  int                       `toml:"max_conns,omitempty"`
-	AllowFail []string                  `toml:"allow_fail,omitempty"`
-	Policy    updatePolicy              `toml:"policy,omitempty"`
+	AllowFail []string                  `toml:"allow_fail"`
+	Policy    *updatePolicy             `toml:"policy,omitempty"`
 }
 
 type updateProvider struct {
@@ -89,12 +91,12 @@ type updateProvider struct {
 	APIKeyEnv string       `toml:"api_key_env,omitempty"`
 	BaseURL   string       `toml:"base_url,omitempty"`
 	E2EE      bool         `toml:"e2ee,omitempty"`
-	AllowFail []string     `toml:"allow_fail,omitempty"`
+	AllowFail []string     `toml:"allow_fail"`
 	Policy    updatePolicy `toml:"policy,omitempty"`
 }
 
 type updatePolicy struct {
-	AllowFail   []string `toml:"allow_fail,omitempty"`
+	AllowFail   []string `toml:"allow_fail"`
 	MRTDAllow   []string `toml:"mrtd_allow,omitempty"`
 	MRSEAMAllow []string `toml:"mrseam_allow,omitempty"`
 	RTMR0Allow  []string `toml:"rtmr0_allow,omitempty"`

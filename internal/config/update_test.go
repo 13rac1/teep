@@ -219,6 +219,41 @@ func TestUpdateConfigOmitsRTMR3(t *testing.T) {
 	}
 }
 
+func loadUpdatedConfig(t *testing.T, path string) *Config {
+	t.Helper()
+	clearProviderEnv(t)
+	unsetenv(t, "TEEP_MAX_CONNS")
+	unsetenv(t, "TEEP_API_KEY")
+	unsetenv(t, "TEEP_ALLOWED_HOSTS")
+	t.Setenv("TEEP_CONFIG", path)
+	cfg, err := Load()
+	if err != nil {
+		t.Fatalf("load updated configuration: %v", err)
+	}
+	return cfg
+}
+
+func TestUpdateConfigPreservesEmptyAllowFail(t *testing.T) {
+	for _, tc := range []struct {
+		name, settings string
+	}{
+		{"root", "allow_fail = []"},
+		{"policy", "[policy]\nallow_fail = []"},
+		{"provider", "allow_fail = [\"tee_boot_config\"]\n[providers.venice]\nbase_url = \"https://api.venice.ai\"\nallow_fail = []"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			path := writeConfigFile(t, "max_conns = 100\n"+tc.settings, 0o600)
+			if err := UpdateConfig(path, "venice", &ObservedMeasurements{}); err != nil {
+				t.Fatal(err)
+			}
+			cfg := loadUpdatedConfig(t, path)
+			if got := MergedAllowFail("venice", "", cfg, false); len(got) != 0 {
+				t.Errorf("updated configuration allows %v to fail, want all factors enforced", got)
+			}
+		})
+	}
+}
+
 func TestUpdateConfigPreservesTopLevelAllowFail(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "teep.toml")
