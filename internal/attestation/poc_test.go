@@ -6,15 +6,21 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/13rac1/teep/internal/tlsct"
 )
 
 // testHexQuote is the canonical hex-encoded quote used by unit tests.
@@ -968,5 +974,203 @@ func TestBuildReportWithPPIDOffline(t *testing.T) {
 	}
 	if !strings.Contains(f.Detail, "aabbccdd") {
 		t.Errorf("detail should contain PPID prefix: %s", f.Detail)
+	}
+}
+
+// pocNoncePeer answers stage 1 with a nonce. A shortfall test ends before
+// stage 2. Every httptest TLS server has the same certificate, so the
+// client of one server trusts all of them.
+func pocNoncePeer(t *testing.T, moniker string) *httptest.Server {
+	t.Helper()
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		json.NewEncoder(w).Encode(map[string]string{"machineId": "deadbeef", "moniker": moniker, "nonce": "nonce_" + moniker})
+	}))
+	t.Cleanup(srv.Close)
+	return srv
+}
+
+// pocClosedPeer returns the URL of a TLS server that no longer accepts
+// connections.
+func pocClosedPeer(t *testing.T) string {
+	t.Helper()
+	srv := httptest.NewTLSServer(http.NotFoundHandler())
+	srv.Close()
+	return srv.URL
+}
+
+// Two peers return a nonce and one answers HTTP 500 with a control
+// character in its body. The result is a shortfall that gives the counts
+// first and names the failed peer, the body is quoted, and the report says
+// that registration was not checked.
+func TestCheckQuote_ShortfallOnePeerFails(t *testing.T) {
+	alice, bob := pocNoncePeer(t, "alice"), pocNoncePeer(t, "bob")
+	bad := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Error(w, "down\x1b[31m", http.StatusInternalServerError)
+	}))
+	t.Cleanup(bad.Close)
+	peers := []string{alice.URL, bob.URL, bad.URL}
+
+	result := NewPoCClient(peers, PoCQuorum, alice.Client()).CheckQuote(t.Context(), testHexQuote)
+
+	if result.Registered {
+		t.Fatal("Registered = true, want false")
+	}
+	s, ok := errors.AsType[*pocShortfallError](result.Err)
+	if !ok {
+		t.Fatalf("Err = %v, want a shortfall", result.Err)
+	}
+	if s.Contacted != 3 || s.Responded != 2 || s.Quorum != 3 {
+		t.Errorf("shortfall counts = %d contacted, %d responded, quorum %d; want 3, 2, 3", s.Contacted, s.Responded, s.Quorum)
+	}
+	if len(s.Failures) != 1 || s.Failures[0].Peer != bad.URL {
+		t.Fatalf("failures = %+v, want one from %s", s.Failures, bad.URL)
+	}
+	msg := result.Err.Error()
+	if !strings.HasPrefix(msg, "2 of 3 peers responded, need 3; registration not checked; ") || !strings.Contains(msg, bad.URL) {
+		t.Errorf("Err = %q, want the counts first and the failed peer", msg)
+	}
+	if strings.Contains(msg, "\x1b") || !strings.Contains(msg, `\x1b[31m`) {
+		t.Errorf("Err = %q, want the peer's body quoted", msg)
+	}
+
+	nonce := NewNonce()
+	report := BuildReport(&ReportInput{Provider: "venice", Model: "m", Raw: buildMinimalRaw(nonce, validSigningKey(t)), Nonce: nonce, PoC: result, AllowFail: DefaultAllowFail})
+	f := findFactor(t, report, "cpu_id_registry")
+	if f.Status != Skip || !strings.HasPrefix(f.Detail, "Proof of Cloud: 2 of 3 peers responded, need 3; registration not checked; ") {
+		t.Errorf("cpu_id_registry = %s %q, want SKIP with the counts first", f.Status, f.Detail)
+	}
+	gwReport := BuildReport(&ReportInput{Provider: "venice", Model: "m", Raw: buildMinimalRaw(nonce, validSigningKey(t)), Nonce: nonce, GatewayTDX: &TDXVerifyResult{}, GatewayPoC: result, AllowFail: DefaultAllowFail})
+	gf := findFactor(t, gwReport, "gateway_cpu_id_registry")
+	if gf.Status != Skip || !strings.HasPrefix(gf.Detail, "gateway Proof of Cloud: 2 of 3 peers responded, need 3; registration not checked; ") {
+		t.Errorf("gateway_cpu_id_registry = %s %q, want SKIP with the counts first", gf.Status, gf.Detail)
+	}
+}
+
+// When every peer fails, the shortfall names each of them, in peer order,
+// and keeps each peer's error for errors.As.
+func TestCheckQuote_ShortfallAllPeersFail(t *testing.T) {
+	peers := []string{pocClosedPeer(t), pocClosedPeer(t), pocClosedPeer(t)}
+	sorted := slices.Sorted(slices.Values(peers))
+
+	result := NewPoCClient(peers, PoCQuorum, &http.Client{}).CheckQuote(t.Context(), testHexQuote)
+
+	s, ok := errors.AsType[*pocShortfallError](result.Err)
+	if !ok {
+		t.Fatalf("Err = %v, want a shortfall", result.Err)
+	}
+	if s.Responded != 0 || len(s.Failures) != 3 {
+		t.Fatalf("shortfall = %d responded, %d failures; want 0 and 3", s.Responded, len(s.Failures))
+	}
+	if _, ok := errors.AsType[*net.OpError](result.Err); !ok {
+		t.Errorf("errors.As(Err, *net.OpError) = false; the shortfall must keep each peer's error: %v", result.Err)
+	}
+	msg := result.Err.Error()
+	if !strings.HasPrefix(msg, "0 of 3 peers responded, need 3; ") {
+		t.Errorf("Err = %q, want the counts first", msg)
+	}
+	for i, f := range s.Failures {
+		if f.Peer != sorted[i] {
+			t.Errorf("failure %d from %s, want %s", i, f.Peer, sorted[i])
+		}
+		if !strings.Contains(msg, f.Peer) {
+			t.Errorf("Err = %q, want it to name %s", msg, f.Peer)
+		}
+	}
+}
+
+// peerErrTransport fails the request to each host in errs with its error and
+// sends every other request with next.
+type peerErrTransport struct {
+	errs map[string]error
+	next http.RoundTripper
+}
+
+func (p peerErrTransport) RoundTrip(r *http.Request) (*http.Response, error) {
+	if err, ok := p.errs[r.URL.Host]; ok {
+		return nil, err
+	}
+	return p.next.RoundTrip(r)
+}
+
+// When peers fail with different errors, errors.Is finds the cause of each
+// failure, both in the result and in the errors that the proxy reads from
+// the report input.
+func TestCheckQuote_ShortfallKeepsEachPeerCause(t *testing.T) {
+	alice := pocNoncePeer(t, "alice")
+	errOther := errors.New("test: second peer failure")
+	client := alice.Client()
+	client.Transport = peerErrTransport{
+		errs: map[string]error{"capacity.invalid": tlsct.ErrConnectionCapacity, "other.invalid": errOther},
+		next: client.Transport,
+	}
+	peers := []string{alice.URL, "https://capacity.invalid", "https://other.invalid"}
+
+	result := NewPoCClient(peers, PoCQuorum, client).CheckQuote(t.Context(), testHexQuote)
+
+	s, ok := errors.AsType[*pocShortfallError](result.Err)
+	if !ok || len(s.Failures) != 2 {
+		t.Fatalf("Err = %v, want a shortfall with two failures", result.Err)
+	}
+	for name, err := range map[string]error{
+		"result.Err":         result.Err,
+		"VerificationErrors": (&ReportInput{PoC: result}).VerificationErrors(),
+	} {
+		for _, cause := range []error{tlsct.ErrConnectionCapacity, errOther} {
+			if !errors.Is(err, cause) {
+				t.Errorf("errors.Is(%s, %v) = false: %v", name, cause, err)
+			}
+		}
+	}
+}
+
+// A 403 from one peer is the answer "not registered", not a shortfall,
+// when the other peers return a nonce.
+func TestCheckQuote_ForbiddenAmongPeersIsNotShortfall(t *testing.T) {
+	alice, bob := pocNoncePeer(t, "alice"), pocNoncePeer(t, "bob")
+	forbidden := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusForbidden)
+	}))
+	t.Cleanup(forbidden.Close)
+	peers := []string{alice.URL, bob.URL, forbidden.URL}
+
+	result := NewPoCClient(peers, PoCQuorum, alice.Client()).CheckQuote(t.Context(), testHexQuote)
+
+	if result.Registered || result.Err != nil {
+		t.Fatalf("result = %+v, want not registered with no error", result)
+	}
+}
+
+// Peers that answer stage 2 with an error status and a control character
+// in the body: the error quotes the body.
+func TestCheckQuote_Stage2ErrorBodyQuoted(t *testing.T) {
+	monikers := []string{"alice", "bob", "carol"}
+	peers := make([]string, 0, len(monikers))
+	var client *http.Client
+	for _, moniker := range monikers {
+		srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			var body map[string]json.RawMessage
+			if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&body); err != nil {
+				t.Error(err)
+				return
+			}
+			if _, stage2 := body["nonces"]; stage2 {
+				http.Error(w, "down\x1b[31m", http.StatusInternalServerError)
+				return
+			}
+			json.NewEncoder(w).Encode(map[string]string{"machineId": "deadbeef", "moniker": moniker, "nonce": "nonce_" + moniker})
+		}))
+		t.Cleanup(srv.Close)
+		peers = append(peers, srv.URL)
+		client = srv.Client()
+	}
+
+	result := NewPoCClient(peers, PoCQuorum, client).CheckQuote(t.Context(), testHexQuote)
+
+	if result.Err == nil {
+		t.Fatal("Err = nil, want the stage 2 error")
+	}
+	msg := result.Err.Error()
+	if !strings.Contains(msg, "stage 2") || !strings.Contains(msg, "returned HTTP 500") || strings.Contains(msg, "\x1b") || !strings.Contains(msg, `\x1b[31m`) {
+		t.Errorf("Err = %q, want the stage 2 body quoted", msg)
 	}
 }
