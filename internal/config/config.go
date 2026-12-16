@@ -354,6 +354,9 @@ func validateTOMLKeys(meta *toml.MetaData) error {
 	if undecoded := meta.Undecoded(); len(undecoded) > 0 {
 		return fmt.Errorf("unknown config keys: %v", undecoded)
 	}
+	if meta.IsDefined("allow_fail") && meta.IsDefined("policy", "allow_fail") {
+		return errors.New("define global allow_fail only once, at the top level or in [policy]")
+	}
 	for _, key := range meta.Keys() {
 		for i, name := range key {
 			if i == 1 && key[0] == "providers" {
@@ -453,7 +456,7 @@ func loadTOML(cfg *Config, path string) error {
 	// (allow_fail = []), which means "enforce all factors".
 	topLevelAF := f.AllowFail
 	topLevelDefined := meta.IsDefined("allow_fail")
-	if !topLevelDefined && meta.IsDefined("policy", "allow_fail") {
+	if meta.IsDefined("policy", "allow_fail") {
 		topLevelAF = f.Policy.AllowFail
 		topLevelDefined = true
 	}

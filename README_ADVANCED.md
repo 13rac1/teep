@@ -376,7 +376,8 @@ api_key_env = "TINFOIL_API_KEY"
 e2ee = true
 ```
 
-Set `allow_fail` at the top level or in `[policy]` for a global policy.
+Set global `allow_fail` either at the top level or in `[policy]`.
+Teep rejects files that define it in both places, even if one list is empty.
 To override it for one provider, put `allow_fail` in `[providers.NAME]`.
 Teep rejects it in `[providers.NAME.policy]`. An explicit empty list
 requires all factors to pass at that scope.

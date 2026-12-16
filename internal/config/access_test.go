@@ -272,6 +272,8 @@ func TestRejectInvalidTOMLSettings(t *testing.T) {
 		{"invalid hosts", `allowed_hosts = ["http://localhost"]`},
 		{"conflict", "api_key = \"first\"\napi_key_env = \"TEST_LOCAL_KEY\""},
 		{"policy case", "[policy]\nALLOW_FAIL = []"},
+		{"duplicate global policy", "allow_fail = [\"tee_boot_config\"]\n[policy]\nallow_fail = []"},
+		{"invalid second policy", "allow_fail = []\n[policy]\nallow_fail = [\"unknown\"]"},
 		{"provider case", "[providers.venice]\nAllow_Fail = []"},
 		{"provider duplicate", "[providers.venice]\nallow_fail = []\nALLOW_FAIL = [\"tee_boot_config\"]"},
 		{"provider policy", "[providers.venice.policy]\nallow_fail = []"},

@@ -13,6 +13,12 @@
 #   neardirect:Qwen/Qwen3-VL-30B, nearcloud:black-forest-labs/FLUX.2-klein-4B).
 #   Query GET /v1/models to see all available provider:model combinations.
 
+# Define global allow_fail here or under [policy]. Teep rejects both together.
+# A list in [providers.NAME] overrides the global setting for that provider.
+# Without either setting, Teep uses the built-in defaults for the provider
+# and attestation format. Uncomment the next line to enforce every factor.
+# allow_fail = []
+
 # ---------------------------------------------------------------------------
 # Provider Definitions
 # ---------------------------------------------------------------------------
@@ -40,49 +46,11 @@ base_url = "https://inference.tinfoil.sh"
 api_key_env = "TINFOIL_API_KEY"
 e2ee = true
 
-[providers.tinfoil_v3_direct]
-# base_url is not used for tinfoil_v3_direct; model discovery is automatic
-api_key_env = "TINFOIL_API_KEY"
-e2ee = true
-
 # ---------------------------------------------------------------------------
 # Global Policy
 # ---------------------------------------------------------------------------
 # Measurement allowlists go under [policy] and can be overridden per-provider
 # in [providers.X.policy].
-#
-# allow_fail precedence (first defined wins):
-#   1. Per-provider: [providers.X].allow_fail
-#   2. Top-level:    allow_fail (outside [policy], recommended)
-#   3. Legacy:       [policy].allow_fail
-#   4. Go defaults:  DefaultAllowFail (see internal/attestation/report.go)
-
-# Allow-fail factors: these are allowed to fail without blocking the proxy.
-# Every factor NOT in this list is enforced (blocks the proxy on failure).
-# See internal/attestation/report.go DefaultAllowFail for the full default list.
-# Defaults allow failure for: tdx_quote_present, tdx_quote_structure,
-# tdx_hardware_config, tdx_boot_config, intel_pcs_collateral, tdx_tcb_current,
-# nvidia_payload_present, nvidia_claims, nvidia_nras_verified, e2ee_capable,
-# e2ee_usable, tls_key_binding, cpu_gpu_chain, measured_model_weights,
-# cpu_id_registry, plus gateway equivalents for nearcloud.
-# Uncomment to override:
-# allow_fail = [
-#   "tdx_quote_present",
-#   "tdx_quote_structure",
-#   "tdx_hardware_config",
-#   "tdx_boot_config",
-#   "intel_pcs_collateral",
-#   "tdx_tcb_current",
-#   "nvidia_payload_present",
-#   "nvidia_claims",
-#   "nvidia_nras_verified",
-#   "e2ee_capable",
-#   "e2ee_usable",
-#   "tls_key_binding",
-#   "cpu_gpu_chain",
-#   "measured_model_weights",
-#   "cpu_id_registry",
-# ]
 
 [policy]
 
@@ -103,9 +71,7 @@ e2ee = true
 
 # RTMR0-2: Boot chain measurements. Vary per deployment class.
 # Use 'teep verify --update-config' to populate from observed values.
-# rtmr0_allow = []
-# rtmr1_allow = []
-# rtmr2_allow = []
+# Omit measurement lists that you do not set. Teep rejects empty lists.
 
 # ---------------------------------------------------------------------------
 # Per-Provider Policy Overrides
@@ -113,12 +79,6 @@ e2ee = true
 # Each [providers.X.policy] section overrides the global [policy] measurement
 # allowlists. Each allowlist field is resolved independently:
 #   per-provider TOML > global TOML > Go-coded defaults
-#
-# Per-provider allow_fail overrides go directly under [providers.X], NOT
-# inside [providers.X.policy]:
-#
-# [providers.venice]
-# allow_fail = ["cpu_gpu_chain", "measured_model_weights"]
 
 # Example: set measurement allowlists for venice only
 # [providers.venice.policy]
