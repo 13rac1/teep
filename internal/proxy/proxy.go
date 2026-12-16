@@ -2042,8 +2042,8 @@ func (s *Server) endpointHandler(ep *endpointConfig, observe func(*attestation.V
 				contentType = r.Header.Get("Content-Type")
 			}
 			outcome := s.handleAuthorizedEndpoint(ctx, w, &authorizedRequest{provider: prov, route: route, key: key, body: body, model: upstreamModel, stream: stream, path: endpointPath, endpoint: ep.endpointType, contentType: contentType})
-			if observe != nil && outcome.report != nil {
-				observe(outcome.report, prov.E2EE)
+			if observe != nil {
+				observe(outcome.report, outcome.e2eeConfirmed)
 			}
 			status, attestDur, e2eeDur, upstreamDur = outcome.status, outcome.attestDur, outcome.e2eeDur, outcome.upstreamDur
 			completionDiagnostics = outcome.summary

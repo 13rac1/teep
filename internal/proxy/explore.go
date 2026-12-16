@@ -204,9 +204,6 @@ func (s *Server) loopbackInfer(ctx context.Context, model string, body []byte) e
 	var usedE2EE bool
 	s.endpointHandler(&chatEndpoint, func(report *attestation.VerificationReport, encrypted bool) {
 		usedReport, usedE2EE = report, encrypted
-		if report != nil {
-			usedE2EE = encrypted && report.ReportDataBindingPassed()
-		}
 	})(rec, inner)
 
 	result := rec.Result()

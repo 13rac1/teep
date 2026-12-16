@@ -31,10 +31,12 @@ const authorizedSessionID = "4d849e211f7078bd8d27a748a7ac0ddfe164d2ef5c0e29e6e30
 
 // phalaCase is one exchange of TestAuthorizedPhalaCloudACIv2.
 type phalaCase struct {
-	name   string
-	served string // X-ACI-Keyset-Digest; "" for none
-	refuse bool   // answer session_not_accepted
-	plain  bool   // the client asks for a non-stream response
+	name     string
+	served   string // X-ACI-Keyset-Digest; "" for none
+	refuse   bool   // answer session_not_accepted
+	plain    bool   // the client asks for a non-stream response
+	explore  bool   // exercise the Explore handler with a non-stream request
+	roleOnly bool   // no encrypted response fields
 	// receipt changes the receipt that the gateway signs; noReceiptID
 	// leaves out X-Receipt-Id, and receiptMissing answers HTTP 404 on
 	// every receipt GET.
@@ -327,7 +329,12 @@ func phalaTestGateway(t *testing.T, gw *aciv2test.Gateway, tc *phalaCase, receip
 		if got, err := gw.DecryptRequestField(req, "messages.0.content", b.Messages[0].Content); err != nil || got != "test" {
 			t.Errorf("messages.0.content = %q, %v", got, err)
 		}
-		stream := gw.Stream(req, "chatcmpl-1", []string{"Hel", "lo"}, true)
+		var stream string
+		if tc.roleOnly {
+			stream = `data: {"id":"chatcmpl-1","object":"chat.completion.chunk","choices":[{"index":0,"delta":{"role":"assistant"},"finish_reason":"stop"}]}` + "\n\ndata: [DONE]\n\n"
+		} else {
+			stream = gw.Stream(req, "chatcmpl-1", []string{"Hel", "lo"}, true)
+		}
 		// The gateway hashes the request with the plaintext restored in
 		// place of the ciphertext (E2EE v2 §8).
 		restored := strings.Replace(string(body), `"`+b.Messages[0].Content+`"`, `"test"`, 1)
@@ -506,6 +513,15 @@ var largeSignedTail = strings.Repeat(": "+strings.Repeat("a", 98)+"\n\n", 2000) 
 // authorizedSessionExpires is the expires_at of the authorized session.
 const authorizedSessionExpires = 1893456000
 
+func TestExplorePhalaCloudE2EE(t *testing.T) {
+	testtls.RunWithFallbackRoot(t, func(t *testing.T, authority *testtls.Authority) {
+		t.Helper()
+		for _, roleOnly := range []bool{false, true} {
+			testAuthorizedPhalaCloud(t, authority, &phalaCase{served: testKeysetA, plain: true, explore: true, roleOnly: roleOnly})
+		}
+	})
+}
+
 func testAuthorizedPhalaCloud(t *testing.T, authority *testtls.Authority, tc *phalaCase) {
 	t.Helper()
 	if tc.hangUpBeforeLaterTail || tc.hangUpBeforeTailClaim {
@@ -559,6 +575,19 @@ func testAuthorizedPhalaCloud(t *testing.T, authority *testtls.Authority, tc *ph
 		t.Fatal(err)
 	}
 	value := loadTestAuthorization(t, server.authorizations, key, candidate)
+	if tc.explore {
+		prov.ChatPath = "/v1/chat/completions"
+		server.providers = map[string]*provider.Provider{prov.Name: prov}
+		body := []byte(`{"model":"phalacloud:model","messages":[{"role":"user","content":"test"}]}`)
+		resp := server.loopbackInfer(t.Context(), "phalacloud:model", body)
+		if resp.Error != "" || resp.Blocked || resp.Report == nil || receiptGETs.Load() == 0 {
+			t.Fatal("expected a successful Explore request with a verified receipt")
+		}
+		if resp.E2EE == tc.roleOnly {
+			t.Errorf("role-only response = %t, Explore E2EE = %t", tc.roleOnly, resp.E2EE)
+		}
+		return
+	}
 	body := `{"model":"model","stream":true,"messages":[{"role":"user","content":"test"}]}`
 	if tc.duplicateMember {
 		body = `{"model":"model","stream":true,"metadata":{"k":1,"k":2},"messages":[{"role":"user","content":"test"}]}`
