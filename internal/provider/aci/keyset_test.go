@@ -318,7 +318,7 @@ func TestKeysetNotExpiredBound(t *testing.T) {
 // run verifies the fixture with its own root and app-id allowlists.
 func (fx *aciTestFixture) run() *attestation.ACIKeysetResult {
 	return verifyKeyset(fx.keyset, fx.custody, fx.digest, fx.signingKey, fx.appID,
-		fixtureNow, []string{fx.rootHex}, []string{fx.appIDHex})
+		fixtureNow, []GatewayIdentity{{KMSRoot: fx.rootHex, AppID: fx.appIDHex}})
 }
 
 // keysetFixture builds a self-consistent keyset + custody + digest around a
@@ -388,7 +388,7 @@ func TestVerifyKeyset_HappyPath(t *testing.T) {
 func TestVerifyKeyset_Failures(t *testing.T) {
 	t.Run("digest mismatch", func(t *testing.T) {
 		fx := keysetFixture(t)
-		result := verifyKeyset(fx.keyset, fx.custody, "sha256:0000", fx.signingKey, fx.appID, fixtureNow, []string{fx.rootHex}, []string{fx.appIDHex})
+		result := verifyKeyset(fx.keyset, fx.custody, "sha256:0000", fx.signingKey, fx.appID, fixtureNow, []GatewayIdentity{{KMSRoot: fx.rootHex, AppID: fx.appIDHex}})
 		if result.KeysetDigestMatch {
 			t.Error("KeysetDigestMatch = true for a wrong declared digest")
 		}
@@ -405,12 +405,12 @@ func TestVerifyKeyset_Failures(t *testing.T) {
 			other = '1'
 		}
 		for _, declared := range []string{fx.digest[:len(fx.digest)-1] + string(other), strings.ToUpper(fx.digest)} {
-			result := verifyKeyset(fx.keyset, fx.custody, declared, fx.signingKey, fx.appID, fixtureNow, []string{fx.rootHex}, []string{fx.appIDHex})
+			result := verifyKeyset(fx.keyset, fx.custody, declared, fx.signingKey, fx.appID, fixtureNow, []GatewayIdentity{{KMSRoot: fx.rootHex, AppID: fx.appIDHex}})
 			if result.KeysetDigestMatch {
 				t.Errorf("KeysetDigestMatch = true for declared digest %s", declared)
 			}
 		}
-		if !verifyKeyset(fx.keyset, fx.custody, fx.digest, fx.signingKey, fx.appID, fixtureNow, []string{fx.rootHex}, []string{fx.appIDHex}).KeysetDigestMatch {
+		if !verifyKeyset(fx.keyset, fx.custody, fx.digest, fx.signingKey, fx.appID, fixtureNow, []GatewayIdentity{{KMSRoot: fx.rootHex, AppID: fx.appIDHex}}).KeysetDigestMatch {
 			t.Error("KeysetDigestMatch = false for the computed digest")
 		}
 	})
@@ -427,7 +427,7 @@ func TestVerifyKeyset_Failures(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		result := verifyKeyset(fx.keyset, fx.custody, digest, fx.signingKey, fx.appID, fixtureNow, []string{fx.rootHex}, []string{fx.appIDHex})
+		result := verifyKeyset(fx.keyset, fx.custody, digest, fx.signingKey, fx.appID, fixtureNow, []GatewayIdentity{{KMSRoot: fx.rootHex, AppID: fx.appIDHex}})
 		if result.SigningKeyInKeyset {
 			t.Error("SigningKeyInKeyset = true for a signing key absent from e2ee_public_keys")
 		}
@@ -435,16 +435,31 @@ func TestVerifyKeyset_Failures(t *testing.T) {
 
 	t.Run("root not accepted", func(t *testing.T) {
 		fx := keysetFixture(t)
-		result := verifyKeyset(fx.keyset, fx.custody, fx.digest, fx.signingKey, fx.appID, fixtureNow, []string{"03" + strings.Repeat("00", 32)}, []string{fx.appIDHex})
+		result := verifyKeyset(fx.keyset, fx.custody, fx.digest, fx.signingKey, fx.appID, fixtureNow, []GatewayIdentity{{KMSRoot: "03" + strings.Repeat("00", 32), AppID: fx.appIDHex}})
 		if result.CustodyChainValid {
 			t.Error("CustodyChainValid = true for a root outside the allowlist")
+		}
+	})
+
+	// The root and the app id are each listed, but not as one pair: the
+	// root is listed with another app id, and the app id with another root.
+	t.Run("root listed with another app id", func(t *testing.T) {
+		fx := keysetFixture(t)
+		otherRoot := "03" + strings.Repeat("00", 32)
+		otherApp := strings.Repeat("22", 20)
+		result := verifyKeyset(fx.keyset, fx.custody, fx.digest, fx.signingKey, fx.appID, fixtureNow, []GatewayIdentity{
+			{KMSRoot: fx.rootHex, AppID: otherApp},
+			{KMSRoot: otherRoot, AppID: fx.appIDHex},
+		})
+		if result.CustodyChainValid || !strings.Contains(result.Detail, "is not an accepted dstack-KMS root for gateway app id") {
+			t.Errorf("CustodyChainValid = %v (%s) for a root and app id of different pairs", result.CustodyChainValid, result.Detail)
 		}
 	})
 
 	t.Run("wrong app id", func(t *testing.T) {
 		fx := keysetFixture(t)
 		wrong := []byte("wrong-app-id-bytes--")
-		result := verifyKeyset(fx.keyset, fx.custody, fx.digest, fx.signingKey, wrong, fixtureNow, []string{fx.rootHex}, []string{hex.EncodeToString(wrong)})
+		result := verifyKeyset(fx.keyset, fx.custody, fx.digest, fx.signingKey, wrong, fixtureNow, []GatewayIdentity{{KMSRoot: fx.rootHex, AppID: hex.EncodeToString(wrong)}})
 		if result.CustodyChainValid {
 			t.Error("CustodyChainValid = true when the quote-bound app id differs from the endorsed one")
 		}
@@ -452,7 +467,7 @@ func TestVerifyKeyset_Failures(t *testing.T) {
 
 	t.Run("missing app id", func(t *testing.T) {
 		fx := keysetFixture(t)
-		result := verifyKeyset(fx.keyset, fx.custody, fx.digest, fx.signingKey, nil, fixtureNow, []string{fx.rootHex}, []string{fx.appIDHex})
+		result := verifyKeyset(fx.keyset, fx.custody, fx.digest, fx.signingKey, nil, fixtureNow, []GatewayIdentity{{KMSRoot: fx.rootHex, AppID: fx.appIDHex}})
 		if result.CustodyChainValid {
 			t.Error("CustodyChainValid = true with no app-id event")
 		}
@@ -460,7 +475,7 @@ func TestVerifyKeyset_Failures(t *testing.T) {
 
 	t.Run("app id not accepted", func(t *testing.T) {
 		fx := keysetFixture(t)
-		result := verifyKeyset(fx.keyset, fx.custody, fx.digest, fx.signingKey, fx.appID, fixtureNow, []string{fx.rootHex}, nil)
+		result := verifyKeyset(fx.keyset, fx.custody, fx.digest, fx.signingKey, fx.appID, fixtureNow, []GatewayIdentity{{KMSRoot: fx.rootHex, AppID: strings.Repeat("22", 20)}})
 		if result.CustodyChainValid {
 			t.Error("CustodyChainValid = true for an app id outside the accepted list — any KMS tenant would be accepted")
 		}
@@ -479,7 +494,7 @@ func TestVerifyKeyset_Failures(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		result := verifyKeyset(fx.keyset, fx.custody, digest, fx.signingKey, fx.appID, fixtureNow, []string{fx.rootHex}, []string{fx.appIDHex})
+		result := verifyKeyset(fx.keyset, fx.custody, digest, fx.signingKey, fx.appID, fixtureNow, []GatewayIdentity{{KMSRoot: fx.rootHex, AppID: fx.appIDHex}})
 		if result.GatewayIdentityValid {
 			t.Error("GatewayIdentityValid = true when the keyset subject names a different app")
 		}
@@ -497,7 +512,7 @@ func TestVerifyKeyset_Failures(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		result := verifyKeyset(fx.keyset, fx.custody, digest, fx.signingKey, fx.appID, fixtureNow, []string{fx.rootHex}, []string{fx.appIDHex})
+		result := verifyKeyset(fx.keyset, fx.custody, digest, fx.signingKey, fx.appID, fixtureNow, []GatewayIdentity{{KMSRoot: fx.rootHex, AppID: fx.appIDHex}})
 		if result.KeysetNotExpired {
 			t.Error("KeysetNotExpired = true for a keyset whose not_after is in the past")
 		}
@@ -510,7 +525,7 @@ func TestVerifyKeyset_Failures(t *testing.T) {
 			t.Fatal(err)
 		}
 		fx.custody.Keys[0].PublicKey = hex.EncodeToString(other.PubKey().SerializeUncompressed())
-		result := verifyKeyset(fx.keyset, fx.custody, fx.digest, fx.signingKey, fx.appID, fixtureNow, []string{fx.rootHex}, []string{fx.appIDHex})
+		result := verifyKeyset(fx.keyset, fx.custody, fx.digest, fx.signingKey, fx.appID, fixtureNow, []GatewayIdentity{{KMSRoot: fx.rootHex, AppID: fx.appIDHex}})
 		if result.CustodyChainValid {
 			t.Error("CustodyChainValid = true when the custody entry describes a different key")
 		}
@@ -524,7 +539,7 @@ func TestVerifyKeyset_Failures(t *testing.T) {
 		}
 		sig[10] ^= 0xff
 		fx.custody.Keys[0].SignatureChain[0] = hex.EncodeToString(sig)
-		result := verifyKeyset(fx.keyset, fx.custody, fx.digest, fx.signingKey, fx.appID, fixtureNow, []string{fx.rootHex}, []string{fx.appIDHex})
+		result := verifyKeyset(fx.keyset, fx.custody, fx.digest, fx.signingKey, fx.appID, fixtureNow, []GatewayIdentity{{KMSRoot: fx.rootHex, AppID: fx.appIDHex}})
 		if result.CustodyChainValid {
 			t.Error("CustodyChainValid = true for a tampered purpose signature")
 		}
@@ -533,7 +548,7 @@ func TestVerifyKeyset_Failures(t *testing.T) {
 	t.Run("wrong custody provider", func(t *testing.T) {
 		fx := keysetFixture(t)
 		fx.custody.Provider = "other-kms"
-		result := verifyKeyset(fx.keyset, fx.custody, fx.digest, fx.signingKey, fx.appID, fixtureNow, []string{fx.rootHex}, []string{fx.appIDHex})
+		result := verifyKeyset(fx.keyset, fx.custody, fx.digest, fx.signingKey, fx.appID, fixtureNow, []GatewayIdentity{{KMSRoot: fx.rootHex, AppID: fx.appIDHex}})
 		if result.CustodyChainValid {
 			t.Error("CustodyChainValid = true for an unsupported custody provider")
 		}
@@ -542,7 +557,7 @@ func TestVerifyKeyset_Failures(t *testing.T) {
 	t.Run("no e2ee custody entry", func(t *testing.T) {
 		fx := keysetFixture(t)
 		fx.custody.Keys[0].Purpose = "aci.receipt.v1"
-		result := verifyKeyset(fx.keyset, fx.custody, fx.digest, fx.signingKey, fx.appID, fixtureNow, []string{fx.rootHex}, []string{fx.appIDHex})
+		result := verifyKeyset(fx.keyset, fx.custody, fx.digest, fx.signingKey, fx.appID, fixtureNow, []GatewayIdentity{{KMSRoot: fx.rootHex, AppID: fx.appIDHex}})
 		if result.CustodyChainValid {
 			t.Error("CustodyChainValid = true with no entry for the e2ee purpose")
 		}
@@ -591,7 +606,7 @@ func TestVerifyKeysetRaw_HappyPath(t *testing.T) {
 	}
 
 	// ...and the full chain must verify against the matching allowlist.
-	direct := verifyKeyset(fx.keyset, fx.custody, fx.digest, fx.signingKey, fx.appID, fixtureNow, []string{fx.rootHex}, []string{fx.appIDHex})
+	direct := verifyKeyset(fx.keyset, fx.custody, fx.digest, fx.signingKey, fx.appID, fixtureNow, []GatewayIdentity{{KMSRoot: fx.rootHex, AppID: fx.appIDHex}})
 	if !direct.CustodyChainValid {
 		t.Errorf("CustodyChainValid = false with the correct root allowed: %s", direct.Detail)
 	}
@@ -626,7 +641,7 @@ func TestVerifyKeysetRaw_LiveSample(t *testing.T) {
 	fx.WorkloadKeyset.served, fx.WorkloadKeyset.servedErr = servedKeyset(append(append([]byte(`{"attestation":{"workload_keyset":`), mustRawMember(t, data, "workload_keyset")...), `}}`...))
 
 	result := verifyKeyset(&fx.WorkloadKeyset, &fx.KeyCustody, fx.WorkloadKeysetDigest,
-		fx.SigningPublicKey, appID, fixtureNow, gatewayKMSRootAllow, gatewayAppIDAllow)
+		fx.SigningPublicKey, appID, fixtureNow, gatewayIdentityAllow)
 	if result.Err != nil {
 		t.Fatalf("verifyKeyset(live sample): %v", result.Err)
 	}

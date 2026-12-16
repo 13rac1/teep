@@ -156,8 +156,14 @@ func TestPhalaCloudCanonical_PinsDecideCustody(t *testing.T) {
 		t.Fatalf("custody with the gateway pins: %+v", r)
 	}
 	pins := aci.GatewayPins()
-	other := aci.Pins{KMSRoots: []string{"03" + strings.Repeat("11", 32)}, GatewayAppIDs: pins.GatewayAppIDs}
+	other := withIdentities(pins, func(id aci.GatewayIdentity) aci.GatewayIdentity {
+		id.KMSRoot = "03" + strings.Repeat("11", 32)
+		return id
+	})
 	if r := aci.VerifyKeyset(raw, at, other); r == nil || r.CustodyChainValid {
 		t.Fatalf("custody with another KMS root passed: %+v", r)
+	}
+	if r := aci.VerifyKeyset(raw, at, crossPairs(pins)); r == nil || r.CustodyChainValid {
+		t.Fatalf("custody with the root of another pair passed: %+v", r)
 	}
 }

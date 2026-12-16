@@ -82,40 +82,47 @@ func TestLogEventLog(t *testing.T) {
 // accepted identities of other callers.
 func TestGatewayPinsAreCopies(t *testing.T) {
 	pins := GatewayPins()
-	if len(pins.KMSRoots) != 2 || len(pins.GatewayAppIDs) != 2 {
-		t.Fatalf("pins = %+v, want two KMS roots and two app ids", pins)
+	if len(pins.Identities) != 2 {
+		t.Fatalf("pins = %+v, want two identities", pins)
 	}
-	pins.KMSRoots[0] = "changed"
-	pins.GatewayAppIDs[0] = "changed"
-	pins.GatewayAppIDs = append(pins.GatewayAppIDs, "added")
+	pins.Identities[0].KMSRoot = "changed"
+	pins.Identities = append(pins.Identities, GatewayIdentity{KMSRoot: "added", AppID: "added"})
 	again := GatewayPins()
-	if again.KMSRoots[0] == "changed" || again.GatewayAppIDs[0] == "changed" || len(again.GatewayAppIDs) != 2 {
+	if again.Identities[0].KMSRoot == "changed" || len(again.Identities) != 2 {
 		t.Fatalf("a caller changed the shared pins: %+v", again)
 	}
 }
 
-// Both deployments of the private-ai-gateway are accepted: the app id and
-// KMS root of 2026-08-25 and those of 2026-11-12. A value that differs in
-// its last digit is not.
+// The KMS roots and app ids of the private-ai-gateway deployments.
+const (
+	rootAug25   = "0334c76e0c3f52ec64cbf9bbf5c910c272330166fd656c0a86bb330963e46910e1"
+	appAug25    = "fdb7a14e5a6675f752e2cb69c9067a98ca402918"
+	rootBase    = "02a335aea3df11d46ae0a373d3f26fbd1d208572ecc87e630e618dac693b7af721"
+	appBaseNov  = "89c51ab856bee41efe78c40309a4deb277a02a0f"
+	lastDigitOf = "e"
+)
+
+// Each deployment of the private-ai-gateway is accepted with its own KMS
+// root. A root with the app id of another deployment, and a value that
+// differs in its last digit, are not.
 func TestGatewayPinsAccepted(t *testing.T) {
 	pins := GatewayPins()
-	for _, id := range []string{"fdb7a14e5a6675f752e2cb69c9067a98ca402918", "89c51ab856bee41efe78c40309a4deb277a02a0f"} {
-		if !hexInAllowlist(id, pins.GatewayAppIDs) {
-			t.Errorf("app id %s is not accepted", id)
-		}
-	}
-	if hexInAllowlist("89c51ab856bee41efe78c40309a4deb277a02a0e", pins.GatewayAppIDs) {
-		t.Error("an app id that differs in its last digit is accepted")
-	}
-	for _, root := range []string{
-		"0334c76e0c3f52ec64cbf9bbf5c910c272330166fd656c0a86bb330963e46910e1",
-		"02a335aea3df11d46ae0a373d3f26fbd1d208572ecc87e630e618dac693b7af721",
+	for _, tc := range []struct {
+		name      string
+		root, app string
+		want      bool
+	}{
+		{"2026-08-25 pair", rootAug25, appAug25, true},
+		{"Base pair", rootBase, appBaseNov, true},
+		{"2026-08-25 root with the Base app", rootAug25, appBaseNov, false},
+		{"Base root with the 2026-08-25 app", rootBase, appAug25, false},
+		{"app id that differs in its last digit", rootBase, appBaseNov[:len(appBaseNov)-1] + lastDigitOf, false},
+		{"KMS root that differs in its last digit", rootBase[:len(rootBase)-1] + "0", appBaseNov, false},
 	} {
-		if !hexInAllowlist(root, pins.KMSRoots) {
-			t.Errorf("KMS root %s is not accepted", root)
-		}
-	}
-	if hexInAllowlist("02a335aea3df11d46ae0a373d3f26fbd1d208572ecc87e630e618dac693b7af720", pins.KMSRoots) {
-		t.Error("a KMS root that differs in its last digit is accepted")
+		t.Run(tc.name, func(t *testing.T) {
+			if got := identityAccepted(GatewayIdentity{KMSRoot: tc.root, AppID: tc.app}, pins.Identities); got != tc.want {
+				t.Errorf("identityAccepted = %v, want %v", got, tc.want)
+			}
+		})
 	}
 }
