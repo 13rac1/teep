@@ -108,7 +108,7 @@ func TestE2EEConfirmedRequiresDecryptedField(t *testing.T) {
 	}
 	session := result.Session.(*e2ee.ACIv2Session)
 	defer session.Zero()
-	if e2eeConfirmed(session) {
+	if e2eeConfirmed(session, e2ee.EndpointChat) {
 		t.Fatal("E2EE v2 session without a decrypted field is confirmed")
 	}
 	h := http.Header{}
@@ -120,16 +120,46 @@ func TestE2EEConfirmedRequiresDecryptedField(t *testing.T) {
 	if _, err := e2ee.RelayStream(t.Context(), httptest.NewRecorder(), strings.NewReader(stream), session, e2ee.EndpointChat); err != nil {
 		t.Fatal(err)
 	}
-	if !e2eeConfirmed(session) {
+	if !e2eeConfirmed(session, e2ee.EndpointChat) {
 		t.Fatal("E2EE v2 session with a decrypted field is not confirmed")
 	}
+}
+
+func TestChatConfirmationRequiresDecryptedField(t *testing.T) {
 	venice, err := e2ee.NewVeniceSession()
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer venice.Zero()
-	if !e2eeConfirmed(venice) || !e2eeConfirmed(nil) {
-		t.Error("sessions whose relay enforces encrypted fields must be confirmed")
+	near, err := e2ee.NewNearCloudSession()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer near.Zero()
+
+	const roleOnly = `data: {"id":"chat","choices":[{"index":0,"delta":{"role":"assistant"},"finish_reason":"stop"}]}` + "\n\ndata: [DONE]\n\n"
+	for _, session := range []e2ee.Decryptor{near, venice} {
+		if _, err := e2ee.RelayReassembledNonStream(t.Context(), httptest.NewRecorder(), strings.NewReader(roleOnly), session, e2ee.EndpointChat); err != nil {
+			t.Fatal(err)
+		}
+		if e2eeConfirmed(session, e2ee.EndpointChat) {
+			t.Errorf("%T confirmed E2EE without encrypted content", session)
+		}
+	}
+	if !e2eeConfirmed(near, e2ee.EndpointScore) || !e2eeConfirmed(nil, e2ee.EndpointChat) {
+		t.Error("unexpected change to score or whole-response confirmation")
+	}
+
+	ciphertext, err := e2ee.EncryptVenice([]byte("reply"), venice.ClientPubKey())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := venice.Decrypt(ciphertext); err != nil {
+		t.Fatal(err)
+	}
+	venice.Zero()
+	if !e2eeConfirmed(venice, e2ee.EndpointChat) {
+		t.Error("Venice decryption evidence lost during session cleanup")
 	}
 }
 

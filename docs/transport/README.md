@@ -469,6 +469,8 @@ Metrics and reports must describe the route and authorization the request
 used. Explore uses the same endpoint handler for request normalization, guards,
 request counters, and active request gauges. Explore reports the E2EE outcome
 of the request even if the cache evicts or replaces its report during inference.
+For NEAR and Venice chat, a successful relay must decrypt at least one
+response field to confirm E2EE. A role alone cannot confirm it.
 For ACI/1 E2EE v2, Explore reports active encryption only when the relay
 decrypted a response field and all required receipt checks passed.
 Accumulate phase durations across
