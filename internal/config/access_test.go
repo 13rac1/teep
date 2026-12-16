@@ -30,14 +30,16 @@ func TestNormalizeHost_Valid(t *testing.T) {
 		{"example.com:65535", "example.com:65535"},
 	}
 	for _, tc := range cases {
-		got, err := NormalizeHost(tc.in)
-		if err != nil {
-			t.Errorf("NormalizeHost(%q): unexpected error: %v", tc.in, err)
-			continue
-		}
-		if got != tc.want {
-			t.Errorf("NormalizeHost(%q) = %q, want %q", tc.in, got, tc.want)
-		}
+		t.Run(tc.in, func(t *testing.T) {
+			t.Parallel()
+			got, err := NormalizeHost(tc.in)
+			if err != nil {
+				t.Fatalf("NormalizeHost(%q): unexpected error: %v", tc.in, err)
+			}
+			if got != tc.want {
+				t.Errorf("NormalizeHost(%q) = %q, want %q", tc.in, got, tc.want)
+			}
+		})
 	}
 }
 
@@ -80,18 +82,25 @@ func TestNormalizeHost_Invalid(t *testing.T) {
 		"bad-.example.com",
 		"exämple.com",
 		"host_name.internal",
+		"1.2.3",
+		"999.1.1.1",
+		"127.0.0.01",
+		"12345",
 	}
 	for _, in := range cases {
-		if got, err := NormalizeHost(in); err == nil {
-			t.Errorf("NormalizeHost(%q) succeeded with %q, want error", in, got)
-		}
+		t.Run(in, func(t *testing.T) {
+			t.Parallel()
+			if got, err := NormalizeHost(in); err == nil {
+				t.Errorf("NormalizeHost(%q) succeeded with %q, want error", in, got)
+			}
+		})
 	}
 }
 
 func TestValidateAPIKey(t *testing.T) {
 	t.Parallel()
 	if err := ValidateAPIKey("sk-local-secret-123!", "api_key"); err != nil {
-		t.Fatalf("unexpected error for valid key: %v", err)
+		t.Fatal("valid key rejected")
 	}
 	badKeys := []string{
 		"",
@@ -104,14 +113,14 @@ func TestValidateAPIKey(t *testing.T) {
 		"super\rsecret",
 		"supersecret-\xc3\xa9",
 	}
-	for _, k := range badKeys {
+	for i, k := range badKeys {
 		err := ValidateAPIKey(k, "api_key")
 		if err == nil {
-			t.Errorf("ValidateAPIKey(%q) succeeded, want error", k)
+			t.Errorf("case %d: invalid key accepted", i)
 			continue
 		}
 		if strings.Contains(err.Error(), "supersecret") {
-			t.Errorf("ValidateAPIKey error leaked secret value: %q", err.Error())
+			t.Errorf("case %d: error included the key", i)
 		}
 	}
 }

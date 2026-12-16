@@ -183,7 +183,6 @@ func TestAPIKey_InferenceEndpointsProtectedAndOthersOpen(t *testing.T) {
 		{"missing", nil},
 		{"empty", []string{""}},
 		{"no scheme", []string{localKey}},
-		{"lowercase bearer", []string{"bearer " + localKey}},
 		{"basic scheme", []string{"Basic " + localKey}},
 		{"wrong key", []string{"Bearer wrong-key"}},
 		{"trailing space", []string{"Bearer " + localKey + " "}},
@@ -207,13 +206,16 @@ func TestAPIKey_InferenceEndpointsProtectedAndOthersOpen(t *testing.T) {
 			}
 		}
 
-		// Valid key passes authentication (handler rejects empty body with 400, not 401).
-		req := httptest.NewRequest(http.MethodPost, path, strings.NewReader("{bad"))
-		req.Header.Set("Authorization", "Bearer "+localKey)
-		rec := httptest.NewRecorder()
-		s.ServeHTTP(rec, req)
-		if rec.Code == http.StatusUnauthorized {
-			t.Errorf("POST %s with valid Bearer key returned 401", path)
+		// Valid key with any Bearer scheme casing (RFC 7235 §2.1) passes
+		// authentication (handler rejects malformed body with 400, not 401).
+		for _, scheme := range []string{"Bearer", "bearer", "BEARER"} {
+			req := httptest.NewRequest(http.MethodPost, path, strings.NewReader("{bad"))
+			req.Header.Set("Authorization", scheme+" "+localKey)
+			rec := httptest.NewRecorder()
+			s.ServeHTTP(rec, req)
+			if rec.Code == http.StatusUnauthorized {
+				t.Errorf("POST %s with valid %s key returned 401", path, scheme)
+			}
 		}
 	}
 
@@ -354,6 +356,114 @@ func TestAccessControls_ExploreInferLoopback(t *testing.T) {
 	if resp.Error != `HTTP 500: provider "venice" has no path configured for chat` {
 		t.Fatal("expected the chat handler to report a missing endpoint path")
 	}
+}
+
+func TestCrossOriginProtectionZeroValue(t *testing.T) {
+	t.Parallel()
+	var s Server
+	req := httptest.NewRequest(http.MethodPost, "/explore/attest", http.NoBody)
+	req.Header.Set("Sec-Fetch-Site", "cross-site")
+	rec := httptest.NewRecorder()
+	if s.checkCrossOrigin(rec, req) || rec.Code != http.StatusForbidden {
+		t.Fatal("expected cross-site POST rejection without server initialization")
+	}
+}
+
+func TestCrossOriginProtection(t *testing.T) {
+	t.Parallel()
+
+	// Even without api_key, cross-site browser POSTs are blocked on inference
+	// and /explore/attest, while same-origin, non-browser, and GET requests pass.
+	cfg := newAccessTestConfig("", []string{"127.0.0.1:8337", "localhost:8337"})
+	s, err := New(cfg)
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	t.Cleanup(s.Close)
+
+	blockedCases := []struct {
+		name    string
+		path    string
+		headers map[string]string
+	}{
+		{
+			name: "cross-site text/plain POST to chat/completions",
+			path: "/v1/chat/completions",
+			headers: map[string]string{
+				"Content-Type":   "text/plain",
+				"Origin":         "https://attacker.example",
+				"Sec-Fetch-Site": "cross-site",
+			},
+		},
+		{
+			name: "cross-site text/plain POST to explore/attest",
+			path: "/explore/attest",
+			headers: map[string]string{
+				"Content-Type":   "text/plain",
+				"Origin":         "https://attacker.example",
+				"Sec-Fetch-Site": "cross-site",
+			},
+		},
+		{
+			name: "foreign Origin without Sec-Fetch-Site (older browser)",
+			path: "/explore/attest",
+			headers: map[string]string{
+				"Content-Type": "text/plain",
+				"Origin":       "https://attacker.example",
+			},
+		},
+	}
+	for _, tc := range blockedCases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			req := httptest.NewRequest(http.MethodPost, tc.path, strings.NewReader(`{"model":"venice:test"}`))
+			req.Host = "127.0.0.1:8337"
+			for k, v := range tc.headers {
+				req.Header.Set(k, v)
+			}
+			rec := httptest.NewRecorder()
+			s.ServeHTTP(rec, req)
+			if rec.Code != http.StatusForbidden {
+				t.Errorf("status = %d, want 403", rec.Code)
+			}
+		})
+	}
+
+	t.Run("same-origin POST to explore/attest allowed past CSRF check", func(t *testing.T) {
+		t.Parallel()
+		req := httptest.NewRequest(http.MethodPost, "/explore/attest", strings.NewReader("{bad"))
+		req.Host = "127.0.0.1:8337"
+		req.Header.Set("Origin", "http://127.0.0.1:8337")
+		req.Header.Set("Sec-Fetch-Site", "same-origin")
+		rec := httptest.NewRecorder()
+		s.ServeHTTP(rec, req)
+		if rec.Code != http.StatusBadRequest {
+			t.Errorf("status = %d, want 400 (reaches handler)", rec.Code)
+		}
+	})
+
+	t.Run("non-browser POST without browser headers allowed past CSRF check", func(t *testing.T) {
+		t.Parallel()
+		req := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", strings.NewReader("{bad"))
+		req.Host = "127.0.0.1:8337"
+		rec := httptest.NewRecorder()
+		s.ServeHTTP(rec, req)
+		if rec.Code != http.StatusBadRequest {
+			t.Errorf("status = %d, want 400 (reaches handler)", rec.Code)
+		}
+	})
+
+	t.Run("cross-site GET /health allowed", func(t *testing.T) {
+		t.Parallel()
+		req := httptest.NewRequest(http.MethodGet, "/health", http.NoBody)
+		req.Host = "127.0.0.1:8337"
+		req.Header.Set("Sec-Fetch-Site", "cross-site")
+		rec := httptest.NewRecorder()
+		s.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Errorf("status = %d, want 200", rec.Code)
+		}
+	})
 }
 
 func TestAccessControls_Concurrent(t *testing.T) {

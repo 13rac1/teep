@@ -368,11 +368,29 @@ func runServe(ctx context.Context, offline, force bool) error {
 	return nil
 }
 
-// warnUnprotectedServe logs a warning when teep serve starts with neither a
-// local API key nor a Host allowlist configured.
+// warnUnprotectedServe logs a warning when teep serve starts with insufficient
+// local access controls for its configured listen address:
+//   - On non-loopback addresses (e.g. 0.0.0.0:8337), warn unless both api_key
+//     and allowed_hosts are configured.
+//   - On loopback addresses, warn when neither api_key nor allowed_hosts is
+//     configured (built-in cross-origin protection blocks cross-site browser
+//     POSTs, while allowed_hosts blocks DNS rebinding and api_key restricts
+//     inference to authenticated callers).
 func warnUnprotectedServe(logger *slog.Logger, cfg *config.Config) {
+	isLoopback, err := config.IsLoopbackAddr(cfg.ListenAddr)
+	if err != nil {
+		logger.Warn("cannot parse listen address", "addr", cfg.ListenAddr, "err", err)
+		return
+	}
+	if !isLoopback {
+		if cfg.APIKey == "" || len(cfg.AllowedHosts) == 0 {
+			logger.Warn("listen address is not loopback without both api_key and allowed_hosts; set api_key (TEEP_API_KEY) to require authentication on inference endpoints and allowed_hosts (TEEP_ALLOWED_HOSTS) to restrict accepted Host headers",
+				"addr", cfg.ListenAddr)
+		}
+		return
+	}
 	if cfg.APIKey == "" && len(cfg.AllowedHosts) == 0 {
-		logger.Warn("no local access controls configured; set api_key (TEEP_API_KEY) or allowed_hosts (TEEP_ALLOWED_HOSTS) to protect the proxy")
+		logger.Warn("no local access controls configured; set api_key (TEEP_API_KEY) to require authentication on inference endpoints or allowed_hosts (TEEP_ALLOWED_HOSTS) to block DNS rebinding across all routes")
 	}
 }
 

@@ -11,13 +11,6 @@ import (
 	"github.com/BurntSushi/toml"
 )
 
-// tomlAccessConfig holds raw TOML local-access fields validated during
-// loadTOML and resolved after environment overrides in Load.
-type tomlAccessConfig struct {
-	apiKey    string
-	apiKeyEnv string
-}
-
 // tomlLocalAccess is shared by Load and UpdateConfig. Only Load resolves
 // environment references. Updates preserve the settings in the output file.
 type tomlLocalAccess struct {
@@ -174,6 +167,9 @@ func validateHostnameOrIPv4(host string) error {
 		}
 		return nil
 	}
+	if isAllDigitsAndDots(host) {
+		return errors.New("invalid IPv4 address")
+	}
 	if len(host) > 253 {
 		return errors.New("hostname exceeds 253 characters")
 	}
@@ -196,6 +192,18 @@ func validateHostnameOrIPv4(host string) error {
 		}
 	}
 	return nil
+}
+
+// isAllDigitsAndDots reports whether host consists exclusively of ASCII digits
+// and dots (for example mistyped IPv4 literals like "1.2.3" or "999.1.1.1").
+func isAllDigitsAndDots(host string) bool {
+	for i := range len(host) {
+		b := host[i]
+		if b != '.' && (b < '0' || b > '9') {
+			return false
+		}
+	}
+	return true
 }
 
 // NormalizeAllowedHosts validates, normalizes, and deduplicates an allowed_hosts
@@ -242,23 +250,23 @@ func parseAllowedHostsEnv(raw string) ([]string, error) {
 
 // resolveLocalAccess resolves the effective local API key and allowed_hosts
 // from TOML settings and environment overrides.
-func resolveLocalAccess(cfg *Config, access tomlAccessConfig) error {
+func resolveLocalAccess(cfg *Config) error {
 	if envKey, ok := os.LookupEnv("TEEP_API_KEY"); ok {
 		if err := ValidateAPIKey(envKey, "TEEP_API_KEY"); err != nil {
 			return err
 		}
 		cfg.APIKey = envKey
-	} else if access.apiKeyEnv != "" {
-		v, ok := os.LookupEnv(access.apiKeyEnv)
+	} else if cfg.tomlAPIKeyEnv != "" {
+		v, ok := os.LookupEnv(cfg.tomlAPIKeyEnv)
 		if !ok || v == "" {
-			return fmt.Errorf("api_key_env %q is not set or empty", access.apiKeyEnv)
+			return fmt.Errorf("api_key_env %q is not set or empty", cfg.tomlAPIKeyEnv)
 		}
-		if err := ValidateAPIKey(v, fmt.Sprintf("api_key_env (%s)", access.apiKeyEnv)); err != nil {
+		if err := ValidateAPIKey(v, fmt.Sprintf("api_key_env (%s)", cfg.tomlAPIKeyEnv)); err != nil {
 			return err
 		}
 		cfg.APIKey = v
-	} else if access.apiKey != "" {
-		cfg.APIKey = access.apiKey
+	} else if cfg.tomlAPIKey != "" {
+		cfg.APIKey = cfg.tomlAPIKey
 	}
 
 	if envHosts, ok := os.LookupEnv("TEEP_ALLOWED_HOSTS"); ok {

@@ -337,6 +337,37 @@ base_url = "https://api.venice.ai"
 	}
 }
 
+func TestUpdateConfigPreservesTopLevelAPIKeyAndMode(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "teep.toml")
+	existing := `api_key = "local-secret-value"
+
+[providers.venice]
+base_url = "https://api.venice.ai"
+`
+	if err := os.WriteFile(path, []byte(existing), 0o600); err != nil {
+		t.Fatalf("write config: %v", err)
+	}
+
+	obs := ObservedMeasurements{MRSeam: strings.Repeat("ab", 48)}
+	if err := UpdateConfig(path, "venice", &obs); err != nil {
+		t.Fatalf("UpdateConfig: %v", err)
+	}
+
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatalf("stat updated config: %v", err)
+	}
+	if mode := info.Mode().Perm(); mode != 0o600 {
+		t.Errorf("updated config mode = %04o, want 0600", mode)
+	}
+
+	cfg := loadUpdatedConfig(t, path)
+	if subtle.ConstantTimeCompare([]byte(cfg.APIKey), []byte("local-secret-value")) != 1 {
+		t.Error("updated configuration lost the local key")
+	}
+}
+
 func TestUpdateConfigPreservesPerProviderAllowFail(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "teep.toml")

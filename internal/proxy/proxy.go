@@ -450,7 +450,7 @@ type Server struct {
 	cfg                *config.Config
 	apiKey             []byte                        // optional local API key for inference endpoints (immutable after New)
 	allowedHosts       map[string]struct{}           // optional normalized Host allowlist for all routes (immutable after New)
-	loopbackHandler    http.HandlerFunc              // test hook replacing chat endpoint in loopbackInfer; nil outside tests
+	crossOrigin        http.CrossOriginProtection    // always-on CSRF protection for state-changing requests (immutable after New)
 	providers          map[string]*provider.Provider // provider name → Provider
 	cache              *attestation.Cache
 	negCache           *attestation.NegativeCache
@@ -714,6 +714,9 @@ func (c *monitoredConn) Close() error {
 // that handler's own response and is not logged here.
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if !s.checkHost(w, r) {
+		return
+	}
+	if !s.checkCrossOrigin(w, r) {
 		return
 	}
 	rec := &statusRecorder{ResponseWriter: w}

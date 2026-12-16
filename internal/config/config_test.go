@@ -887,27 +887,32 @@ func TestNewAttestationClientOfflineDisablesCT(t *testing.T) {
 	}
 }
 
-// --- Non-loopback warning ---
+// --- Loopback listen-address detection ---
 
-// TestWarnNonLoopbackLoopback verifies that loopback addresses do not produce
-// a warning. We call warnNonLoopback directly; the warning goes to log.Print
-// which writes to os.Stderr — hard to capture without redirecting. We verify
-// the function does not panic on valid inputs.
-func TestWarnNonLoopbackLoopback(t *testing.T) {
-	// These must not panic or cause issues.
-	warnNonLoopback("127.0.0.1:8337")
-	warnNonLoopback("[::1]:8337")
-}
-
-func TestWarnNonLoopbackNonLoopback(t *testing.T) {
-	// Non-loopback should not panic, just log.
-	warnNonLoopback("0.0.0.0:8337")
-	warnNonLoopback("192.168.1.1:8337")
-}
-
-func TestWarnNonLoopbackUnparseable(t *testing.T) {
-	// Unparseable address should not panic, just log.
-	warnNonLoopback("not-an-address")
+func TestIsLoopbackAddr(t *testing.T) {
+	cases := []struct {
+		addr     string
+		loopback bool
+		wantErr  bool
+	}{
+		{"127.0.0.1:8337", true, false},
+		{"[::1]:8337", true, false},
+		{"0.0.0.0:8337", false, false},
+		{"192.168.1.1:8337", false, false},
+		{":8337", false, false},
+		{"not-an-address", false, true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.addr, func(t *testing.T) {
+			got, err := IsLoopbackAddr(tc.addr)
+			if (err != nil) != tc.wantErr {
+				t.Fatalf("IsLoopbackAddr(%q) err=%v, wantErr=%v", tc.addr, err, tc.wantErr)
+			}
+			if got != tc.loopback {
+				t.Errorf("IsLoopbackAddr(%q) = %v, want %v", tc.addr, got, tc.loopback)
+			}
+		})
+	}
 }
 
 // rtFunc adapts a function to http.RoundTripper for RetryTransport tests.
@@ -1090,7 +1095,7 @@ func TestRetryTransport_ResetsBodyBetweenRetries(t *testing.T) {
 }
 
 // TestLoadNonLoopbackEnvAddrLoads verifies Load succeeds even when the listen
-// addr is non-loopback (the warning is logged but Load still returns a config).
+// address is non-loopback. The serve command owns the startup warning.
 func TestLoadNonLoopbackEnvAddrLoads(t *testing.T) {
 	unsetenv(t, "TEEP_CONFIG")
 	setenv(t, "TEEP_LISTEN_ADDR", "0.0.0.0:8337")

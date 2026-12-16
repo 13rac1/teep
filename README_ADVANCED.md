@@ -316,11 +316,17 @@ Config file path is set via `TEEP_CONFIG`. File should have `0600` permissions �
 
 ### Local Access Controls
 
+Teep listens for HTTP on loopback by default. For remote clients, use a
+protected connection such as a TLS reverse proxy on the same host. Keep
+the HTTP listener on loopback to protect the local API key and prompts
+in transit between hosts.
+
 Use the exact lowercase names shown below for top-level TOML keys.
 Teep rejects other spellings and empty access settings at startup.
 Before updating an existing file, `--update-config` and `--config-out`
 check its access settings. They preserve environment variable references
-without resolving them in the output file.
+without resolving them in the output file. `--config-out` reads settings
+from the destination. A new file inherits no settings from `$TEEP_CONFIG`.
 
 ```toml
 # Optional local API key for inference endpoints (mutually exclusive with api_key).
@@ -332,9 +338,16 @@ api_key_env = "TEEP_API_KEY"
 allowed_hosts = ["localhost:8337", "127.0.0.1:8337", "teep.example.com"]
 ```
 
-- `api_key` / `api_key_env` / `TEEP_API_KEY`: protects all `/v1/*` inference `POST` endpoints and `POST /explore/infer`. Requests without a single valid `Authorization: Bearer <key>` header receive HTTP `401 Unauthorized` with `WWW-Authenticate: Bearer`. Monitoring and metadata routes (`/`, `/health`, `/events`, `/metrics`, `/v1/`, `/v1/models`, `/v1/tee/report`, `/explore`, `/explore/attest`) remain accessible without the key. When `api_key` is set, the `/explore` web page's inference button receives `401` because the page does not embed the key. Note that `teep verify` also loads `$TEEP_CONFIG`, so an `api_key_env` reference must be set in the environment (or overridden by `TEEP_API_KEY`) when sharing a config file.
-- `allowed_hosts` / `TEEP_ALLOWED_HOSTS`: enforced on every route (including monitoring, metadata, and unmatched paths). Go’s HTTP server can reject a missing or malformed `Host` header with HTTP `400 Bad Request` before teep handles the request. If the request reaches teep, a missing, malformed, or unlisted host results in HTTP `403 Forbidden`. Include `:port` when clients send a port (such as `localhost:8337`), or omit the port for default HTTP/HTTPS ports (`teep.example.com`).
-- `teep serve` logs a `WARN` at startup if neither a local API key nor `allowed_hosts` is configured.
+- `api_key` / `api_key_env` / `TEEP_API_KEY`: protects all `/v1/*` inference `POST` endpoints and `POST /explore/infer` from any caller (browsers, DNS rebinding, other local processes, or network clients) that does not send a single valid `Authorization: Bearer <key>` header (the `Bearer` scheme name is matched case-insensitively per RFC 7235 §2.1). Unauthorized requests receive HTTP `401 Unauthorized` with `WWW-Authenticate: Bearer`. Monitoring and metadata routes (`/`, `/health`, `/events`, `/metrics`, `/v1/`, `/v1/models`, `/v1/tee/report`, `/explore`, `/explore/attest`) remain accessible without the key. When a local API key is configured, the `/explore` web page's inference button receives `401` because the page does not embed the key. Note that `teep verify` also loads `$TEEP_CONFIG`, so an `api_key_env` reference must be set in the environment (or overridden by `TEEP_API_KEY`) when sharing a config file.
+- `allowed_hosts` / `TEEP_ALLOWED_HOSTS`: enforced on every route (including monitoring, metadata, and unmatched paths) to stop DNS rebinding attacks. Go's HTTP server can reject a missing or malformed `Host` header with HTTP `400 Bad Request` before teep handles the request. If the request reaches teep, a missing, malformed, or unlisted host results in HTTP `403 Forbidden`. Include `:port` when clients send a port (such as `localhost:8337`), or omit the port for default HTTP/HTTPS ports (`teep.example.com`).
+- Built-in cross-origin protection (`http.CrossOriginProtection`): always enabled on the proxy server. It blocks cross-site browser state-changing requests (such as `POST` with `Sec-Fetch-Site: cross-site` or a foreign `Origin`) with HTTP `403 Forbidden` across all routes — stopping malicious web pages from triggering blind inference billing or `POST /explore/attest` fetches. Safe methods (`GET`, `HEAD`, `OPTIONS`), same-origin `/explore` requests, and non-browser clients (CLI tools, SDKs, reverse proxies) without browser headers are allowed.
+- Why these three controls work together:
+  - Built-in cross-origin protection stops direct cross-site browser `POST` requests, but cannot stop DNS rebinding (where a rebound domain appears `same-origin` to the browser).
+  - `allowed_hosts` rejects requests to unlisted hosts on every route. For an allowed host, cross-site browser requests can still reach monitoring routes such as `GET /health`. The host check does not authenticate callers.
+  - `api_key` restricts inference to callers holding the key (including local processes and network clients).
+- Startup warnings (`teep serve`):
+  - On loopback listen addresses (`127.0.0.1`, `[::1]`): `teep serve` logs a `WARN` if neither a local API key nor `allowed_hosts` is configured.
+  - On non-loopback listen addresses (such as `0.0.0.0:8337` via `TEEP_LISTEN_ADDR`): `teep serve` logs a `WARN` unless **both** a local API key and `allowed_hosts` are configured.
 
 ```toml
 [providers.venice]

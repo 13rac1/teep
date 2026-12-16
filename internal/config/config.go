@@ -230,6 +230,11 @@ type Config struct {
 	// AllowedHosts is the optional normalized list of Host header values
 	// accepted on all routes. Nil disables Host header checks.
 	AllowedHosts []string
+
+	// tomlAPIKey and tomlAPIKeyEnv hold TOML-validated values until Load
+	// resolves them against TEEP_API_KEY.
+	tomlAPIKey    string
+	tomlAPIKeyEnv string
 }
 
 // warnIfRlimitLow logs a warning when the soft RLIMIT_NOFILE is below 1000,
@@ -298,8 +303,9 @@ func logDefaultMaxConnsDiagnostics() {
 
 // Load reads configuration from the optional TOML file (path from $TEEP_CONFIG)
 // and applies environment variable overrides. It logs a warning to stderr if
-// the listen address is non-loopback or if the config file has insecure
-// permissions, but does not return an error for either condition.
+// the config file has insecure permissions, but does not return an error for
+// that condition. Non-loopback listen-address and local access-control warnings
+// are emitted by teep serve.
 func Load() (*Config, error) {
 	cfg := &Config{
 		ListenAddr:              DefaultListenAddr,
@@ -310,18 +316,15 @@ func Load() (*Config, error) {
 		ProviderGatewayPolicies: make(map[string]attestation.MeasurementPolicy),
 	}
 
-	var access tomlAccessConfig
 	configPath := os.Getenv("TEEP_CONFIG")
 	if configPath != "" {
-		var err error
-		access, err = loadTOML(cfg, configPath)
-		if err != nil {
+		if err := loadTOML(cfg, configPath); err != nil {
 			return nil, fmt.Errorf("loading config file %q: %w", configPath, err)
 		}
 	}
 
 	applyEnvOverrides(cfg)
-	if err := resolveLocalAccess(cfg, access); err != nil {
+	if err := resolveLocalAccess(cfg); err != nil {
 		return nil, err
 	}
 	if cp := cfg.Providers["neardirect"]; cp != nil {
@@ -332,7 +335,6 @@ func Load() (*Config, error) {
 	if !cfg.maxConnsDefined {
 		logDefaultMaxConnsDiagnostics()
 	}
-	warnNonLoopback(cfg.ListenAddr)
 	if cfg.GlobalAllowFailDefined {
 		for _, factor := range cfg.AllowFail {
 			slog.Warn("security factor in global allow_fail; failures will not block requests", "factor", factor)
@@ -365,8 +367,7 @@ func validateTOMLKeys(meta *toml.MetaData) error {
 // loadTOML parses the TOML file at path and merges its values into cfg.
 // It checks file permissions before parsing and logs a warning if the file
 // is readable by group or world.
-func loadTOML(cfg *Config, path string) (tomlAccessConfig, error) {
-	var access tomlAccessConfig
+func loadTOML(cfg *Config, path string) error {
 	if err := checkFilePermissions(path); err != nil {
 		slog.Warn("config file permission check", "err", err)
 	}
@@ -374,24 +375,24 @@ func loadTOML(cfg *Config, path string) (tomlAccessConfig, error) {
 	var f tomlFile
 	meta, err := toml.DecodeFile(path, &f)
 	if err != nil {
-		return access, fmt.Errorf("TOML decode: %w", err)
+		return fmt.Errorf("TOML decode: %w", err)
 	}
 	if err := validateTOMLKeys(&meta); err != nil {
-		return access, err
+		return err
 	}
 	hosts, err := f.validateLocalAccess(&meta)
 	if err != nil {
-		return access, err
+		return err
 	}
-	access.apiKey, access.apiKeyEnv = f.APIKey, f.APIKeyEnv
+	cfg.tomlAPIKey, cfg.tomlAPIKeyEnv = f.APIKey, f.APIKeyEnv
 	cfg.AllowedHosts = hosts
 
 	if meta.IsDefined("max_conns") {
 		if f.MaxConns <= 0 {
-			return access, fmt.Errorf("max_conns must be a positive integer, got %d", f.MaxConns)
+			return fmt.Errorf("max_conns must be a positive integer, got %d", f.MaxConns)
 		}
 		if f.MaxConns > MaxConnections {
-			return access, fmt.Errorf("max_conns exceeds maximum %d: got %d", MaxConnections, f.MaxConns)
+			return fmt.Errorf("max_conns exceeds maximum %d: got %d", MaxConnections, f.MaxConns)
 		}
 		cfg.MaxConns = f.MaxConns
 		cfg.maxConnsDefined = true
@@ -408,7 +409,7 @@ func loadTOML(cfg *Config, path string) (tomlAccessConfig, error) {
 		// (allow_fail = []), which means "enforce all factors".
 		if meta.IsDefined("providers", name, "allow_fail") {
 			if err := validateAllowFail(pc.AllowFail); err != nil {
-				return access, fmt.Errorf("providers.%s.allow_fail: %w", name, err)
+				return fmt.Errorf("providers.%s.allow_fail: %w", name, err)
 			}
 			cfg.ProviderAllowFail[name] = pc.AllowFail
 		}
@@ -416,14 +417,14 @@ func loadTOML(cfg *Config, path string) (tomlAccessConfig, error) {
 		// Parse per-provider [providers.X.policy] sections.
 		pp, err := buildMeasurementPolicy(&pc.Policy)
 		if err != nil {
-			return access, fmt.Errorf("providers.%s.policy: %w", name, err)
+			return fmt.Errorf("providers.%s.policy: %w", name, err)
 		}
 		if hasMeasurementPolicy(pp) {
 			cfg.ProviderPolicies[name] = pp
 		}
 		gpp, err := buildGatewayMeasurementPolicy(&pc.Policy)
 		if err != nil {
-			return access, fmt.Errorf("providers.%s.policy (gateway): %w", name, err)
+			return fmt.Errorf("providers.%s.policy (gateway): %w", name, err)
 		}
 		if hasMeasurementPolicy(gpp) {
 			cfg.ProviderGatewayPolicies[name] = gpp
@@ -442,7 +443,7 @@ func loadTOML(cfg *Config, path string) (tomlAccessConfig, error) {
 	}
 	if topLevelDefined {
 		if err := validateAllowFail(topLevelAF); err != nil {
-			return access, fmt.Errorf("allow_fail: %w", err)
+			return fmt.Errorf("allow_fail: %w", err)
 		}
 		cfg.AllowFail = topLevelAF
 		cfg.GlobalAllowFailDefined = true
@@ -450,17 +451,17 @@ func loadTOML(cfg *Config, path string) (tomlAccessConfig, error) {
 
 	policy, err := buildMeasurementPolicy(&f.Policy)
 	if err != nil {
-		return access, err
+		return err
 	}
 	cfg.MeasurementPolicy = policy
 
 	gatewayPolicy, err := buildGatewayMeasurementPolicy(&f.Policy)
 	if err != nil {
-		return access, err
+		return err
 	}
 	cfg.GatewayMeasurementPolicy = gatewayPolicy
 
-	return access, nil
+	return nil
 }
 
 func buildMeasurementPolicy(p *PolicyConfig) (attestation.MeasurementPolicy, error) {
@@ -778,21 +779,15 @@ func checkFilePermissions(path string) error {
 	return nil
 }
 
-// warnNonLoopback logs a warning to stderr if addr does not resolve to a
-// loopback interface. A misconfigured listen address that binds to all
-// interfaces exposes the proxy to the local network or internet.
-func warnNonLoopback(addr string) {
+// IsLoopbackAddr reports whether addr parses as host:port with a loopback IP
+// literal (such as 127.0.0.1:8337 or [::1]:8337).
+func IsLoopbackAddr(addr string) (bool, error) {
 	host, _, err := net.SplitHostPort(addr)
 	if err != nil {
-		// Unparseable address — warn rather than crash; server startup will
-		// catch the real error.
-		slog.Warn("cannot parse listen address", "addr", addr, "err", err)
-		return
+		return false, err
 	}
 	ip := net.ParseIP(host)
-	if ip == nil || !ip.IsLoopback() {
-		slog.Warn("listen address is not loopback; proxy is reachable from the network", "addr", addr)
-	}
+	return ip != nil && ip.IsLoopback(), nil
 }
 
 // RedactKey returns a redacted representation of an API key safe for logging.

@@ -845,8 +845,11 @@ Configuration is loaded from the TOML file at $TEEP_CONFIG. Each provider
 section specifies the base URL, API key, and whether E2EE is enabled.
 Optional top-level api_key / api_key_env (or TEEP_API_KEY) protects inference
 endpoints with Authorization: Bearer <key>. Optional top-level allowed_hosts
-(or TEEP_ALLOWED_HOSTS) enforces exact Host header matching on all routes.
-teep serve logs a warning at startup if neither option is configured.
+(or TEEP_ALLOWED_HOSTS) enforces exact Host header matching on all routes to
+block DNS rebinding. Built-in cross-origin protection rejects cross-site
+browser POST requests on all routes. teep serve logs a warning at startup if
+neither option is configured on loopback, or if either option is missing on a
+non-loopback TEEP_LISTEN_ADDR.
 
 Example TOML:
   api_key_env = "TEEP_API_KEY"

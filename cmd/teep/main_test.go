@@ -780,29 +780,55 @@ func TestForceRelease_ForceValue_ReturnsFalse(t *testing.T) {
 
 func TestWarnUnprotectedServe(t *testing.T) {
 	cases := []struct {
-		name     string
-		cfg      config.Config
-		wantWarn bool
+		name        string
+		cfg         config.Config
+		wantSubstr  string
+		wantNoWarns bool
 	}{
 		{
-			name:     "neither configured warns",
-			cfg:      config.Config{},
-			wantWarn: true,
+			name:       "loopback with neither configured warns",
+			cfg:        config.Config{ListenAddr: "127.0.0.1:8337"},
+			wantSubstr: "no local access controls configured",
 		},
 		{
-			name:     "api_key configured suppresses warning",
-			cfg:      config.Config{APIKey: "secret"},
-			wantWarn: false,
+			name:        "loopback with api_key suppresses warning",
+			cfg:         config.Config{ListenAddr: "127.0.0.1:8337", APIKey: "secret"},
+			wantNoWarns: true,
 		},
 		{
-			name:     "allowed_hosts configured suppresses warning",
-			cfg:      config.Config{AllowedHosts: []string{"localhost:8337"}},
-			wantWarn: false,
+			name:        "loopback with allowed_hosts suppresses warning",
+			cfg:         config.Config{ListenAddr: "[::1]:8337", AllowedHosts: []string{"[::1]:8337"}},
+			wantNoWarns: true,
 		},
 		{
-			name:     "both configured suppresses warning",
-			cfg:      config.Config{APIKey: "secret", AllowedHosts: []string{"localhost:8337"}},
-			wantWarn: false,
+			name:        "loopback with both suppresses warning",
+			cfg:         config.Config{ListenAddr: "127.0.0.1:8337", APIKey: "secret", AllowedHosts: []string{"localhost:8337"}},
+			wantNoWarns: true,
+		},
+		{
+			name:       "non-loopback with neither warns",
+			cfg:        config.Config{ListenAddr: "0.0.0.0:8337"},
+			wantSubstr: "listen address is not loopback without both api_key and allowed_hosts",
+		},
+		{
+			name:       "non-loopback with api_key only still warns",
+			cfg:        config.Config{ListenAddr: "0.0.0.0:8337", APIKey: "secret"},
+			wantSubstr: "listen address is not loopback without both api_key and allowed_hosts",
+		},
+		{
+			name:       "non-loopback with allowed_hosts only still warns",
+			cfg:        config.Config{ListenAddr: "0.0.0.0:8337", AllowedHosts: []string{"teep.example.com"}},
+			wantSubstr: "listen address is not loopback without both api_key and allowed_hosts",
+		},
+		{
+			name:        "non-loopback with both suppresses warning",
+			cfg:         config.Config{ListenAddr: "0.0.0.0:8337", APIKey: "secret", AllowedHosts: []string{"teep.example.com"}},
+			wantNoWarns: true,
+		},
+		{
+			name:       "unparseable listen address warns",
+			cfg:        config.Config{ListenAddr: "not-an-address"},
+			wantSubstr: "cannot parse listen address",
 		},
 	}
 	for _, tc := range cases {
@@ -810,9 +836,15 @@ func TestWarnUnprotectedServe(t *testing.T) {
 			var buf strings.Builder
 			logger := slog.New(slog.NewTextHandler(&buf, &slog.HandlerOptions{Level: slog.LevelWarn}))
 			warnUnprotectedServe(logger, &tc.cfg)
-			gotWarn := strings.Contains(buf.String(), "no local access controls configured")
-			if gotWarn != tc.wantWarn {
-				t.Errorf("warn=%v (output=%q), want %v", gotWarn, buf.String(), tc.wantWarn)
+			out := buf.String()
+			if tc.wantNoWarns {
+				if out != "" {
+					t.Errorf("expected no warnings, got %q", out)
+				}
+				return
+			}
+			if !strings.Contains(out, tc.wantSubstr) {
+				t.Errorf("output %q does not contain %q", out, tc.wantSubstr)
 			}
 		})
 	}
