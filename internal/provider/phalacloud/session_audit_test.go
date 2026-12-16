@@ -536,3 +536,22 @@ func mustEvidence(t *testing.T, s *aci.Session) *sessionEvidence {
 	}
 	return ev
 }
+
+// The ACI/1 gateway policy and the NearCloud gateway policy share one
+// gateway image, dstack-0.5.12: exactly one RTMR1 and one RTMR2 of the
+// NearCloud list are in the ACI/1 list.
+func TestACIGatewayRTMRsShareDstack0512WithNearCloud(t *testing.T) {
+	gw := aci.GatewayMeasurementPolicy()
+	near := nearcloud.DefaultGatewayMeasurementPolicy()
+	for _, i := range []int{1, 2} {
+		shared := 0
+		for v := range near.RTMRAllow[i] {
+			if _, ok := gw.RTMRAllow[i][v]; ok {
+				shared++
+			}
+		}
+		if shared != 1 {
+			t.Errorf("RTMR%d: %d values shared with the NearCloud gateway list, want 1 (dstack-0.5.12)", i, shared)
+		}
+	}
+}
