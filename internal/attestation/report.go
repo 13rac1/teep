@@ -3230,6 +3230,16 @@ func tinfoilComponentVerificationErr(sc *TinfoilSupplyChainResult) (string, erro
 	return "", nil
 }
 
+// pocErrorDetail gives the report detail for a Proof of Cloud check that
+// returned an error. A quorum shortfall gives the counts first, so the
+// reader sees that teep could not ask, not that the hardware failed.
+func pocErrorDetail(prefix string, r *PoCResult) string {
+	if s, ok := errors.AsType[*pocShortfallError](r.Err); ok {
+		return fmt.Sprintf("%sProof of Cloud: %v", prefix, s)
+	}
+	return fmt.Sprintf("%sProof of Cloud query failed: %v", prefix, r.Err)
+}
+
 func evalCPUIDRegistry(in *ReportInput) []FactorResult {
 	if in.PoC != nil {
 		switch {
@@ -3237,8 +3247,7 @@ func evalCPUIDRegistry(in *ReportInput) []FactorResult {
 			return factor(TierSupplyChain, FactorCPUIDRegistry, Pass,
 				fmt.Sprintf("Proof of Cloud: registered (%s)", in.PoC.Label))
 		case in.PoC.Err != nil:
-			return factor(TierSupplyChain, FactorCPUIDRegistry, Skip,
-				fmt.Sprintf("Proof of Cloud query failed: %v", in.PoC.Err))
+			return factor(TierSupplyChain, FactorCPUIDRegistry, Skip, pocErrorDetail("", in.PoC))
 		default:
 			return factor(TierSupplyChain, FactorCPUIDRegistry, Fail,
 				"hardware not found in Proof of Cloud registry; paste intel_quote from --capture at proofofcloud.org to verify")
@@ -3644,8 +3653,7 @@ func evalGatewayCPUIDRegistry(in *ReportInput) []FactorResult {
 			return factor(TierGateway, FactorGWCPUIDRegistry, Pass,
 				fmt.Sprintf("gateway Proof of Cloud: registered (%s)", in.GatewayPoC.Label))
 		case in.GatewayPoC.Err != nil:
-			return factor(TierGateway, FactorGWCPUIDRegistry, Skip,
-				fmt.Sprintf("gateway Proof of Cloud query failed: %v", in.GatewayPoC.Err))
+			return factor(TierGateway, FactorGWCPUIDRegistry, Skip, pocErrorDetail("gateway ", in.GatewayPoC))
 		default:
 			return factor(TierGateway, FactorGWCPUIDRegistry, Fail,
 				"gateway hardware not found in Proof of Cloud registry; paste gateway intel_quote from --capture at proofofcloud.org to verify")

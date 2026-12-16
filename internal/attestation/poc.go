@@ -13,6 +13,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -22,7 +23,7 @@ import (
 )
 
 // PoCPeers lists the Proof of Cloud trust-server endpoints operated by
-// alliance members. These are the three known signers for the threshold
+// alliance members. These are the three known peers of the threshold
 // multisig. Source: https://github.com/proofofcloud/trust-server/blob/main/public_info/peers_list.txt
 var PoCPeers = []string{
 	"https://trust-server.scrtlabs.com",
@@ -31,7 +32,8 @@ var PoCPeers = []string{
 }
 
 const (
-	// PoCQuorum is the number of signers required for the multisig threshold.
+	// PoCQuorum is the number of peers that must return a stage 1 nonce for
+	// the multisig threshold.
 	PoCQuorum = 3
 )
 
@@ -41,7 +43,59 @@ type PoCResult struct {
 	MachineID  string
 	Label      string
 	JWT        string // the signed EdDSA JWT from the final signer
-	Err        error  // network/parse error (distinct from "not registered")
+	// Err is a network or parse error, distinct from "not registered". It is
+	// a *pocShortfallError when fewer peers than the quorum returned a
+	// usable stage 1 nonce, so teep could not ask for the registration.
+	Err error
+}
+
+// pocPeerFailure is the stage 1 error from one trust-server peer. Each
+// stage 1 error names its peer URL, so pocShortfallError prints only Err.
+type pocPeerFailure struct {
+	Peer string
+	Err  error
+}
+
+// pocShortfallError records a stage 1 quorum shortfall: the number of peers
+// contacted, the number that returned a usable nonce, the quorum, and the
+// error from each peer that failed. A shortfall says nothing about the
+// hardware; a peer's 403 answer ("not registered") is not a shortfall.
+type pocShortfallError struct {
+	Contacted int
+	Responded int
+	Quorum    int
+	Failures  []pocPeerFailure
+}
+
+// Error gives the counts first, then the error from each failed peer.
+func (s *pocShortfallError) Error() string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "%d of %d peers responded, need %d; registration not checked", s.Responded, s.Contacted, s.Quorum)
+	for _, f := range s.Failures {
+		b.WriteString("; ")
+		b.WriteString(f.Err.Error())
+	}
+	return b.String()
+}
+
+// Unwrap returns the error from each failed peer, so that errors.Is and
+// errors.As on a shortfall find the cause of each failure, such as a
+// connection or capacity error.
+func (s *pocShortfallError) Unwrap() []error {
+	errs := make([]error, len(s.Failures))
+	for i, f := range s.Failures {
+		errs[i] = f.Err
+	}
+	return errs
+}
+
+// failedPeers returns the URLs of the peers that failed.
+func (s *pocShortfallError) failedPeers() []string {
+	peers := make([]string, len(s.Failures))
+	for i, f := range s.Failures {
+		peers[i] = f.Peer
+	}
+	return peers
 }
 
 // PoCClient queries Proof of Cloud trust-servers using threshold multisig.
@@ -211,6 +265,7 @@ func (c *PoCClient) CheckQuote(ctx context.Context, hexQuote string) *PoCResult 
 	// All configured peers are contacted concurrently; we proceed once quorum
 	// have responded. A cancellable child context stops remaining goroutines.
 	type collectResult struct {
+		peer      string
 		n         nonceEntry
 		err       error
 		forbidden bool
@@ -225,30 +280,30 @@ func (c *PoCClient) CheckQuote(ctx context.Context, hexQuote string) *PoCResult 
 			body := map[string]string{"quote": hexQuote}
 			resp, err := c.postJSON(ctx1, peer, "/get_jwt", body)
 			if err != nil {
-				collectCh <- collectResult{err: fmt.Errorf("stage 1 POST to %s: %w", peer, err)}
+				collectCh <- collectResult{peer: peer, err: fmt.Errorf("stage 1 POST to %s: %w", peer, err)}
 				return
 			}
 			if resp.statusCode == 403 {
 				slog.DebugContext(ctx1, "PoC: peer returned 403 (not whitelisted)", "peer", peer)
-				collectCh <- collectResult{forbidden: true}
+				collectCh <- collectResult{peer: peer, forbidden: true}
 				return
 			}
 			if resp.statusCode != 200 {
-				collectCh <- collectResult{err: fmt.Errorf("stage 1: %s returned HTTP %d: %s",
+				collectCh <- collectResult{peer: peer, err: fmt.Errorf("stage 1: %s returned HTTP %d: %q",
 					peer, resp.statusCode, truncate(string(resp.body), 256))}
 				return
 			}
 			var s1 stage1Response
 			if _, _, err := jsonstrict.UnmarshalWarn(resp.body, &s1, "PoC stage 1 response"); err != nil {
-				collectCh <- collectResult{err: fmt.Errorf("stage 1: parse response from %s: %w", peer, err)}
+				collectCh <- collectResult{peer: peer, err: fmt.Errorf("stage 1: parse response from %s: %w", peer, err)}
 				return
 			}
 			if s1.Moniker == "" || s1.Nonce == "" {
-				collectCh <- collectResult{err: fmt.Errorf("stage 1: missing moniker/nonce from %s", peer)}
+				collectCh <- collectResult{peer: peer, err: fmt.Errorf("stage 1: missing moniker/nonce from %s", peer)}
 				return
 			}
 			slog.DebugContext(ctx1, "PoC: nonce collected", "peer", peer, "moniker", s1.Moniker)
-			collectCh <- collectResult{n: nonceEntry{
+			collectCh <- collectResult{peer: peer, n: nonceEntry{
 				peerURL:   peer,
 				moniker:   s1.Moniker,
 				nonce:     s1.Nonce,
@@ -259,7 +314,7 @@ func (c *PoCClient) CheckQuote(ctx context.Context, hexQuote string) *PoCResult 
 
 	// Collect results; return on first 403 or once quorum is reached.
 	var nonces []nonceEntry
-	var lastErr error
+	var failures []pocPeerFailure
 	for range len(c.peers) {
 		r := <-collectCh
 		if r.forbidden {
@@ -267,7 +322,7 @@ func (c *PoCClient) CheckQuote(ctx context.Context, hexQuote string) *PoCResult 
 			return &PoCResult{Registered: false}
 		}
 		if r.err != nil {
-			lastErr = r.err
+			failures = append(failures, pocPeerFailure{Peer: r.peer, Err: r.err})
 			continue
 		}
 		nonces = append(nonces, r.n)
@@ -278,10 +333,14 @@ func (c *PoCClient) CheckQuote(ctx context.Context, hexQuote string) *PoCResult 
 	}
 
 	if len(nonces) < c.quorum {
-		if lastErr != nil {
-			return &PoCResult{Err: lastErr}
-		}
-		return &PoCResult{Err: fmt.Errorf("collected %d nonces, need %d", len(nonces), c.quorum)}
+		// Peer order, so the report names the failures in the same order
+		// each run.
+		slices.SortFunc(failures, func(a, b pocPeerFailure) int { return strings.Compare(a.Peer, b.Peer) })
+		shortfall := &pocShortfallError{Contacted: len(c.peers), Responded: len(nonces), Quorum: c.quorum, Failures: failures}
+		slog.WarnContext(ctx, "Proof of Cloud quorum not reached; registration not checked",
+			"responded", shortfall.Responded, "contacted", shortfall.Contacted, "quorum", shortfall.Quorum,
+			"failed_peers", shortfall.failedPeers())
+		return &PoCResult{Err: shortfall}
 	}
 
 	// Deterministic peer order for stage 2: goroutine scheduling is
@@ -333,7 +392,7 @@ func (c *PoCClient) CheckQuote(ctx context.Context, hexQuote string) *PoCResult 
 			return &PoCResult{Registered: false}
 		}
 		if resp.statusCode != 200 {
-			return &PoCResult{Err: fmt.Errorf("stage 2: %s returned HTTP %d: %s", n.peerURL, resp.statusCode, truncate(string(resp.body), 256))}
+			return &PoCResult{Err: fmt.Errorf("stage 2: %s returned HTTP %d: %q", n.peerURL, resp.statusCode, truncate(string(resp.body), 256))}
 		}
 
 		// Check if this is the final response (has jwt field). The body may be
