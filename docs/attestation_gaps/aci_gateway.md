@@ -12,7 +12,7 @@ The three providers also reach the shared gateway through different topologies. 
 
 | Provider | Client Path | E2EE to Gateway | Upstream Evidence | Main Remaining Risk |
 | --- | --- | --- | --- | --- |
-| Phala Cloud | Direct to `tee.redpill.ai` (SPKI-pinned TLS, TEE-only) | Yes (E2EE v2 + signed receipts) | Gateway-attested session snapshots (auditable and pinnable) | Upstream evidence is a snapshot, not client-challenged; stream content precedes its receipt |
+| Phala Cloud | Direct to `tee.redpill.ai` (SPKI-pinned TLS, TEE-only) | Yes (E2EE v2 + signed receipts) | Gateway-attested session snapshots (auditable and pinnable) | Upstream evidence is a snapshot, not client-challenged; stream content precedes its receipt; models routed to the NEAR AI gateway have no model host or GPU evidence |
 | Venice | Via `api.venice.ai` (attestation via `api.redpill.ai`, not TEE-only; inference host unobserved) | Venice E2EE (message content only; headers unauthenticated, no receipts) | None (relayed GPU evidence omitted on some models) | Unattested inference host; Venice relays requests, sees non-content fields, and can substitute the client response key |
 | NanoGPT | Via `nano-gpt.com` (attestation via `api.redpill.ai`, not TEE-only; inference host unobserved) | Not forwarded by relay | None (relayed GPU evidence on working models) | NanoGPT reads plaintext requests and responses; unattested inference host; clients cannot fetch receipts |
 
@@ -27,10 +27,10 @@ Each gap below identifies what is exposed, who can exploit it, how the attack wo
 #### Unattested Inference Host and Missing GPU Evidence
 
 - **Exposure:** Full plaintext prompts and responses on the inference host.
-- **Attacker:** The operator of a downstream inference host, or a provider (Venice) that omits GPU evidence when composing the attestation response.
-- **Attack:** Read prompts and responses in plaintext on the inference host, or serve prompts from a machine without verified confidential GPUs.
+- **Attacker:** The operator of a downstream inference host, a provider (Venice) that omits GPU evidence when composing the attestation response, or whoever controls the gateway's routing configuration on Phala Cloud.
+- **Attack:** Read prompts and responses in plaintext on the inference host, or serve prompts from a machine without verified confidential GPUs. On Phala Cloud, route a model only to the NEAR AI gateway, so that its session list holds only sessions of that gateway, whose evidence covers neither the model host nor its GPUs; a model that teep verified with a model host session before is then served through an unattested host.
 - **Current controls:** On Phala Cloud (`tee.redpill.ai`), the attested gateway code verifies TEE upstreams and clients can audit and pin a bounded set of upstream session snapshots.
-- **Control gap:** On Venice and NanoGPT, the client receives no upstream session evidence, and Venice omits GPU evidence on some models; even on Phala Cloud, upstream evidence is a gateway-recorded snapshot rather than a response to the client's own challenge.
+- **Control gap:** On Venice and NanoGPT, the client receives no upstream session evidence, and Venice omits GPU evidence on some models; even on Phala Cloud, upstream evidence is a gateway-recorded snapshot rather than a response to the client's own challenge. On Phala Cloud, a model whose session list holds only NEAR AI gateway sessions passes every enforced factor: `aci_session_host_attested` fails for it and is allowed to fail by default, so the report states the gap but teep serves the request. The routing configuration that decides the session list is not measured (see [Inference Host and Upstream Gaps](#inference-host-and-upstream-gaps)).
 
 #### Relay Exposure on Venice and NanoGPT
 

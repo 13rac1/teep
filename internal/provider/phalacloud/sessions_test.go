@@ -322,10 +322,11 @@ func TestAuditSessionsChecked(t *testing.T) {
 	}
 }
 
-// A NEAR AI gateway session that passes the audit is pinned when no session
-// of a model host passes. When one does, the gateway session is refused, so
-// that the gateway cannot route the request to a host that teep did not
-// verify; Checked then keeps the GPU check.
+// A NEAR AI gateway session that passes the audit is pinned only when the
+// session list holds no session of a model host. When it holds one, the
+// gateway session is refused, whether the model host session passes or
+// not, so that the gateway cannot route the request to a host that teep
+// did not verify; Checked then keeps the GPU check.
 func TestAuditSessionsGatewayScope(t *testing.T) {
 	phala := loadSession(t, "session_phala_direct.json", phalaDirectSessionID)
 	near := loadSession(t, "session_near_ai_gateway.json", nearGatewaySessionID)

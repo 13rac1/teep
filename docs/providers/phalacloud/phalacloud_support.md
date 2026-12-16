@@ -205,7 +205,9 @@ MRSEAM against the built-in list of the upstream, REPORTDATA with the
 session nonce, the GPU evidence when no pinned session is of the NEAR AI
 gateway, and, when every pinned session is a Phala model CVM or the NEAR AI
 gateway, the event-log replay and the compose binding, with RTMR1 and
-RTMR2 of a release image when every one has the dstack 0.6 MRTD (check 6).
+RTMR2 of a release image when every one has the dstack 0.6 MRTD (check 6),
+and MRTD, RTMR1 and RTMR2 of the dstack-0.5.15 release image when every
+pinned session is of the NEAR AI gateway.
 The rest of the workload policy of the upstream (RTMR0, RTMR3, the RTMRs of
 other images, the compose content and the container images) is not checked.
 These checks do not pass the factors of the inference host (see
@@ -533,8 +535,9 @@ stream failed.
   Cloud or NRAS request for a session.
 - The bounded set narrows routing to the pinned upstreams (see the point of
   discussion).
-- A model whose only passing sessions are of the NEAR AI gateway is served
-  through a model host that no evidence covers, with no GPU evidence.
+- A model whose session list holds only sessions of the NEAR AI gateway is
+  served through a model host that no evidence covers, with no GPU
+  evidence.
   `aci_session_host_attested` fails for it and is allowed to fail. See
   [ACI Gateway: Inference Host and Upstream Gaps](../../attestation_gaps/aci_gateway.md#inference-host-and-upstream-gaps).
 - E2EE v2 defines field paths only for message content. teep refuses a
