@@ -15,6 +15,7 @@ import (
 	"github.com/13rac1/teep/internal/attestation"
 	"github.com/13rac1/teep/internal/config"
 	"github.com/13rac1/teep/internal/provider"
+	"github.com/13rac1/teep/internal/provider/venice"
 	"github.com/13rac1/teep/internal/tlsct/testtls"
 )
 
@@ -162,20 +163,37 @@ func TestLoopbackInfer_Success(t *testing.T) {
 	testtls.RunWithFallbackRoot(t, func(t *testing.T, authority *testtls.Authority) {
 		t.Helper()
 		upstream := &publicationUpstream{decrypt: true}
-		s, prov := newPublicationTestServer(t, authority, &mockAttester{err: errors.New("unexpected fetch")}, upstream)
+		s, prov := newReportTestServer(t, &mockAttester{err: errors.New("unexpected fetch")})
+		prov.E2EE = true
+		prov.Encryptor = venice.NewE2EE()
 		key := providerModelKey{prov.Name, "model"}
+		prov.BaseURL = authority.NewTLSServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			// Evict the report during the second request, after key selection.
+			if len(upstream.modelKeys()) == 1 {
+				s.cache.Delete(key.provider, key.model)
+			}
+			upstream.ServeHTTP(w, r)
+		})).URL
 		raw := &attestation.RawAttestation{SigningKey: newVeniceSigningKey(t)}
 		if _, err := s.publishReport(t.Context(), prov, key.model, key, s.reportEpoch(key), attestation.AdmissionTime{}, bindingReport(), raw); err != nil {
 			t.Fatal(err)
 		}
 
 		body := []byte(`{"model":"venice:model","messages":[{"role":"user","content":"hi"}]}`)
-		resp := s.loopbackInfer(t.Context(), "venice:model", body)
-		if resp.Error != "" || resp.Blocked || resp.Response != "hello" || !resp.E2EE {
-			t.Fatal("expected a decrypted Venice reply with E2EE active")
+		for attempt := 1; attempt <= 2; attempt++ {
+			resp := s.loopbackInfer(t.Context(), "venice:model", body)
+			if resp.Error != "" || resp.Blocked || resp.Response != "hello" {
+				t.Fatalf("request %d did not return a decrypted Venice reply", attempt)
+			}
+			if !resp.E2EE {
+				t.Errorf("request %d did not report active E2EE", attempt)
+			}
 		}
-		if s.stats.cacheHits.Load() != 1 || len(upstream.modelKeys()) != 1 {
-			t.Fatal("expected one cached authorization and one upstream request")
+		if s.stats.cacheHits.Load() != 2 || len(upstream.modelKeys()) != 2 {
+			t.Fatal("expected two cache hits and two upstream requests")
+		}
+		if _, ok := s.cache.Get(key.provider, key.model); ok {
+			t.Fatal("expected the report to remain evicted")
 		}
 	})
 }

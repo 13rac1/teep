@@ -1895,7 +1895,8 @@ func (s *Server) handleEndpoint(ep *endpointConfig) http.HandlerFunc {
 
 // endpointHandler shares request normalization, routing, accounting, and
 // inference with Explore. The optional observer belongs to that one request
-// and receives its actual authorization report, including after retry.
+// and receives its E2EE outcome. TLS-binding providers also return the
+// authorization report used by the final attempt.
 func (s *Server) endpointHandler(ep *endpointConfig, observe func(*attestation.VerificationReport, bool)) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		ctx := reqid.WithID(r.Context(), reqid.New())
@@ -2041,7 +2042,7 @@ func (s *Server) endpointHandler(ep *endpointConfig, observe func(*attestation.V
 				contentType = r.Header.Get("Content-Type")
 			}
 			outcome := s.handleAuthorizedEndpoint(ctx, w, &authorizedRequest{provider: prov, route: route, key: key, body: body, model: upstreamModel, stream: stream, path: endpointPath, endpoint: ep.endpointType, contentType: contentType})
-			if observe != nil {
+			if observe != nil && outcome.report != nil {
 				observe(outcome.report, prov.E2EE)
 			}
 			status, attestDur, e2eeDur, upstreamDur = outcome.status, outcome.attestDur, outcome.e2eeDur, outcome.upstreamDur
@@ -2090,7 +2091,11 @@ func (s *Server) endpointHandler(ep *endpointConfig, observe func(*attestation.V
 			return
 		}
 
-		if ar.E2EEActive && !rr.e2eeUnconfirmed {
+		encrypted := ar.E2EEActive && !rr.e2eeUnconfirmed
+		if observe != nil {
+			observe(nil, encrypted)
+		}
+		if encrypted {
 			s.markReportE2EEUsable(providerModelKey{prov.Name, cacheModelFor(ctx, upstreamModel)}, ar.Publication, ar.Report)
 		}
 		s.stats.lastSuccessAt.Store(time.Now().UnixNano())

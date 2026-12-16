@@ -467,7 +467,9 @@ requirement to EHBP or other protocols.
 
 Metrics and reports must describe the route and authorization the request
 used. Explore uses the same endpoint handler for request normalization, guards,
-request counters, and active request gauges. Accumulate phase durations across
+request counters, and active request gauges. Explore reports the E2EE outcome
+of the request even if the cache evicts or replaces its report during inference.
+Accumulate phase durations across
 attempts and include the resolved authority in model metrics. Do not perform another discovery or authorization
 lookup solely to label the completed request.
 
