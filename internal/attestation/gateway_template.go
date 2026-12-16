@@ -7,11 +7,14 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"regexp"
 	"strconv"
 	"sync"
 	"time"
+
+	"golang.org/x/sync/singleflight"
 
 	"github.com/13rac1/teep/internal/jsonstrict"
 )
@@ -100,6 +103,10 @@ type GatewaySourceResult struct {
 // gatewaySourceKey names one question to GitHub.
 type gatewaySourceKey struct{ repo, minCommit, commit string }
 
+// id returns the key under which GatewaySources caches and shares the answer
+// for k. It names all three fields.
+func (k gatewaySourceKey) id() string { return k.repo + "\x00" + k.minCommit + "\x00" + k.commit }
+
 type gatewaySourceFailure struct {
 	err   error
 	until time.Time
@@ -126,22 +133,30 @@ type GatewaySources struct {
 	timeout    time.Duration
 	now        func() time.Time
 	maxEntries int
+	// stop closes when the owner of the GatewaySources shuts down; it ends
+	// shared requests that are still running.
+	stop <-chan struct{}
+
+	// flight combines concurrent checks of one key into one pair of
+	// GitHub requests.
+	flight singleflight.Group
 
 	mu           sync.Mutex
-	confirmed    map[gatewaySourceKey]time.Time
-	failed       map[gatewaySourceKey]gatewaySourceFailure
+	confirmed    map[string]time.Time
+	failed       map[string]gatewaySourceFailure
 	blockedUntil time.Time
 }
 
 // NewGatewaySources returns a GatewaySources that asks api.github.com with
-// client. Offline, it sends no request.
-func NewGatewaySources(client *http.Client, offline bool) *GatewaySources {
-	return newGatewaySources(gitHubAPIURL, client, offline, time.Now)
+// client. Offline, it sends no request. Requests that are still running end
+// when stop closes; the proxy passes the Done channel of its lifecycle.
+func NewGatewaySources(stop <-chan struct{}, client *http.Client, offline bool) *GatewaySources {
+	return newGatewaySources(stop, gitHubAPIURL, client, offline, time.Now)
 }
 
-func newGatewaySources(baseURL string, client *http.Client, offline bool, now func() time.Time) *GatewaySources {
+func newGatewaySources(stop <-chan struct{}, baseURL string, client *http.Client, offline bool, now func() time.Time) *GatewaySources {
 	return &GatewaySources{baseURL: baseURL, client: client, offline: offline, timeout: gatewaySourceTimeout, now: now,
-		maxEntries: maxGatewaySourceEntries, confirmed: map[gatewaySourceKey]time.Time{}, failed: map[gatewaySourceKey]gatewaySourceFailure{}}
+		maxEntries: maxGatewaySourceEntries, stop: stop, confirmed: map[string]time.Time{}, failed: map[string]gatewaySourceFailure{}}
 }
 
 // Check applies the gateway compose rule of p to the gateway's app_compose.
@@ -210,6 +225,11 @@ func checkGatewayOS(tdx *TDXVerifyResult, p MeasurementPolicy) error {
 // not that anyone reviewed it and not that it is recent. Offline,
 // or with GitHub unreachable, a commit not confirmed fails. A transport or
 // context error is not kept.
+//
+// Concurrent checks of one key share one pair of requests. The shared
+// requests do not stop when one caller's context ends: g.timeout and the
+// stop channel of the owner bound them, and each caller waits only as long
+// as its own context allows.
 func (g *GatewaySources) checkPublished(ctx context.Context, key gatewaySourceKey) error {
 	if done, err := g.cached(key); done {
 		return err
@@ -217,8 +237,69 @@ func (g *GatewaySources) checkPublished(ctx context.Context, key gatewaySourceKe
 	if g.offline {
 		return errors.New("offline: publication of the gateway commit not checked")
 	}
-	ctx, cancel := context.WithTimeout(ctx, g.timeout)
+	// A caller whose context has already ended starts no shared check: the
+	// shared requests would run on for g.timeout with no caller to wait for.
+	if err := ctx.Err(); err != nil {
+		return compareError(key.repo, err)
+	}
+	ch := g.flight.DoChan(key.id(), func() (any, error) {
+		return nil, g.askShared(ctx, key)
+	})
+	select {
+	case r := <-ch:
+		return r.Err
+	case <-ctx.Done():
+		return compareError(key.repo, ctx.Err())
+	}
+}
+
+// askShared runs the shared check of key, for every caller that waits on it.
+// It runs in the singleflight goroutine, not in a caller's goroutine, so a
+// panic would end the process: a panic becomes an error for the callers, with
+// a warning, and is not cached. The requests run on a context that keeps the
+// values of ctx but not its cancellation, bounded by g.timeout and ended
+// when g.stop closes.
+func (g *GatewaySources) askShared(ctx context.Context, key gatewaySourceKey) (err error) {
+	defer func() {
+		if r := recover(); r != nil {
+			slog.Warn("GitHub publication check panicked", "repo", key.repo, "commit", key.commit, "panic", r)
+			err = fmt.Errorf("GitHub publication check of github.com/%s panicked: %v", key.repo, r)
+		}
+	}()
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), g.timeout)
 	defer cancel()
+	if g.stop != nil {
+		// A closed stop channel cancels ctx before askGitHub reads it, so no
+		// request starts after the owner has stopped.
+		select {
+		case <-g.stop:
+			cancel()
+		default:
+			go func() {
+				select {
+				case <-g.stop:
+					cancel()
+				case <-ctx.Done():
+				}
+			}()
+		}
+	}
+	return g.askGitHub(ctx, key)
+}
+
+// askGitHub sends the two compare requests for key and records the answer.
+// It reads the cache again first: a shared call that ended after this
+// caller's first read has recorded its answer. A cached answer is returned
+// even when ctx has ended; otherwise an ended ctx sends no request.
+func (g *GatewaySources) askGitHub(ctx context.Context, key gatewaySourceKey) error {
+	if done, err := g.cached(key); done {
+		return err
+	}
+	// http.Client sends a request on an ended context to a transport that
+	// does not check the context, so check it here.
+	if err := ctx.Err(); err != nil {
+		return compareError(key.repo, err)
+	}
 	err := g.compare(ctx, key.repo, "HEAD", key.commit, "behind")
 	if err == nil {
 		err = g.compare(ctx, key.repo, key.minCommit, key.commit, "ahead")
@@ -231,10 +312,10 @@ func (g *GatewaySources) cached(key gatewaySourceKey) (bool, error) {
 	now := g.now()
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	if exp, ok := g.confirmed[key]; ok && now.Before(exp) {
+	if exp, ok := g.confirmed[key.id()]; ok && now.Before(exp) {
 		return true, nil
 	}
-	if f, ok := g.failed[key]; ok && now.Before(f.until) {
+	if f, ok := g.failed[key.id()]; ok && now.Before(f.until) {
 		return true, f.err
 	}
 	if now.Before(g.blockedUntil) {
@@ -253,12 +334,12 @@ func (g *GatewaySources) record(key gatewaySourceKey, err error) {
 		if len(g.confirmed) >= g.maxEntries {
 			clear(g.confirmed)
 		}
-		g.confirmed[key] = now.Add(gatewaySourceConfirmedTTL)
+		g.confirmed[key.id()] = now.Add(gatewaySourceConfirmedTTL)
 	case errors.As(err, &answer):
 		if len(g.failed) >= g.maxEntries {
 			clear(g.failed)
 		}
-		g.failed[key] = gatewaySourceFailure{err: err, until: now.Add(gatewaySourceFailureTTL)}
+		g.failed[key.id()] = gatewaySourceFailure{err: err, until: now.Add(gatewaySourceFailureTTL)}
 		if t := minTime(answer.retryAt, now.Add(gatewaySourceMaxBackoff)); t.After(g.blockedUntil) {
 			g.blockedUntil = t
 		}
@@ -270,6 +351,12 @@ func minTime(a, b time.Time) time.Time {
 		return a
 	}
 	return b
+}
+
+// compareError gives err the prefix of a failed GitHub compare request for
+// repo, keeping err for errors.Is and errors.As.
+func compareError(repo string, err error) error {
+	return fmt.Errorf("GitHub compare for github.com/%s: %w", repo, err)
 }
 
 // compare asks GitHub's compare API for base...head and requires the status
@@ -284,12 +371,12 @@ func (g *GatewaySources) compare(ctx context.Context, repo, base, head, want str
 	req.Header.Set("Accept", "application/vnd.github+json")
 	resp, err := g.client.Do(req)
 	if err != nil {
-		return fmt.Errorf("GitHub compare for github.com/%s: %w", repo, err)
+		return compareError(repo, err)
 	}
 	defer resp.Body.Close()
 	body, err := io.ReadAll(io.LimitReader(resp.Body, maxGitHubCompareBytes+1))
 	if err != nil {
-		return fmt.Errorf("GitHub compare for github.com/%s: %w", repo, err)
+		return compareError(repo, err)
 	}
 	if resp.StatusCode != http.StatusOK {
 		return &githubAnswerError{err: fmt.Errorf("GitHub compare %s...%s in github.com/%s: HTTP %d", base, head, repo, resp.StatusCode),

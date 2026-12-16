@@ -174,7 +174,7 @@ func runEvidence(ctx context.Context, opts *Options, route *provider.ResolvedRou
 
 	ev := evidenceVerifier{opts: opts, nonce: nonce, client: client, tdx: verifier, sev: sevVerifier,
 		supplyChain: attestation.NewSupplyChainMemo(), composeSources: attestation.NewComposeSources(client, opts.Offline),
-		gatewaySources: attestation.NewGatewaySources(client, opts.Offline)}
+		gatewaySources: attestation.NewGatewaySources(ctx.Done(), client, opts.Offline)}
 	report, nrasResult, err := ev.report(ctx, raw, func() *attestation.E2EETestResult {
 		e2eeResult = evidenceE2EEOutcome(ctx, opts, raw)
 		if e2eeResult != nil && e2eeResult.KeyType == "" {
