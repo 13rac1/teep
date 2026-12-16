@@ -138,6 +138,28 @@ base_url = "https://api.venice.ai"
 	}
 }
 
+func TestUpdateConfigPreservesProviderWithoutBaseURL(t *testing.T) {
+	path := writeConfigFile(t, `[providers.nearcloud]
+api_key_env = "CUSTOM_NEAR_KEY"
+e2ee = false
+`, 0o600)
+	if err := UpdateConfig(path, "nearcloud", &ObservedMeasurements{MRTD: strings.Repeat("cd", 48)}); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("CUSTOM_NEAR_KEY", "custom-test-key")
+	cfg := loadUpdatedConfig(t, path)
+	prov := cfg.Providers["nearcloud"]
+	if prov == nil || subtle.ConstantTimeCompare([]byte(prov.APIKey), []byte("custom-test-key")) != 1 {
+		t.Fatal("update changed the provider key reference")
+	}
+	if prov.E2EE || prov.BaseURL != "" {
+		t.Error("update replaced existing provider settings with defaults")
+	}
+	if !cfg.ProviderPolicies["nearcloud"].HasMRTDPolicy() {
+		t.Error("update did not add the observed measurement")
+	}
+}
+
 func TestUpdateConfigPreservesGatewayComposeHashAllow(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "teep.toml")
 	hash := strings.Repeat("ab", 32)

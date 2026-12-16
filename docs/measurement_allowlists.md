@@ -59,6 +59,9 @@ teep verify venice --model e2ee-qwen3-32b --config-out ./teep.toml
 Both commands check the destination file's access settings, connection
 limit, factor lists, and measurement policies before creating a backup
 or adding observations. An empty measurement list is invalid.
+Teep applies provider defaults only when it creates a provider entry.
+It preserves an existing provider's key reference and E2EE setting
+even when the entry omits `base_url`.
 
 Both commands preserve an explicit `allow_fail = []` at the top level, in
 `[policy]`, or in a provider section. The empty list enforces all factors

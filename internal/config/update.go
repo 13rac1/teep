@@ -62,10 +62,9 @@ func UpdateConfig(path, providerName string, observed *ObservedMeasurements) err
 	if f.Providers == nil {
 		f.Providers = make(map[string]ProviderConfig)
 	}
-	prov := f.Providers[providerName]
-	// Populate known defaults for new provider entries so the resulting
-	// config is usable without manual editing of base_url / api_key_env.
-	if prov.BaseURL == "" {
+	prov, exists := f.Providers[providerName]
+	// Providers such as NEAR Cloud can have settings without a base URL.
+	if !exists {
 		if d, ok := knownProviderDefaults[providerName]; ok {
 			prov.BaseURL = d.baseURL
 			prov.APIKeyEnv = d.keyEnvVar
