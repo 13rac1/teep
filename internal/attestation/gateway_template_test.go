@@ -527,6 +527,27 @@ func TestGatewaySourcesForbiddenNotRateLimit(t *testing.T) {
 	}
 }
 
+// retryAfterWait refuses a negative or unreadable Retry-After, so the header
+// counts as absent. A 403 with only such a header is then not a rate limit
+// (rateLimitRetryAt), and a 429 with it waits gatewaySourceFailureTTL.
+func TestRetryAfterWaitRefusesNegativeAndMalformed(t *testing.T) {
+	clock := time.Unix(1_800_000_000, 0)
+	for _, value := range []string{"-10", "invalid", "1.5", "", "-99999999999999999999"} {
+		if wait, ok := retryAfterWait(value, clock); ok {
+			t.Errorf("retryAfterWait(%q) = %v, true; want false", value, wait)
+		}
+		header := http.Header{"Retry-After": {value}}
+		forbidden := &http.Response{StatusCode: http.StatusForbidden, Header: header}
+		if got := rateLimitRetryAt(forbidden, nil, clock); !got.IsZero() {
+			t.Errorf("403 with Retry-After %q: block until %v, want no block", value, got)
+		}
+		tooMany := &http.Response{StatusCode: http.StatusTooManyRequests, Header: header}
+		if got, want := rateLimitRetryAt(tooMany, nil, clock), clock.Add(gatewaySourceFailureTTL); !got.Equal(want) {
+			t.Errorf("429 with Retry-After %q: block until %v, want %v", value, got, want)
+		}
+	}
+}
+
 // A shorter wait from a request already in progress does not end an active block early.
 func TestGatewaySourcesBlockNotShortened(t *testing.T) {
 	clock := time.Unix(1_800_000_000, 0)
