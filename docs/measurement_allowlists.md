@@ -58,7 +58,8 @@ teep verify venice --model e2ee-qwen3-32b --config-out ./teep.toml
 
 Both commands preserve an explicit `allow_fail = []` at the top level, in
 `[policy]`, or in a provider section. The empty list enforces all factors
-at that scope.
+at that scope. Both commands preserve the configured `max_conns` value.
+If the file omits it, teep continues to calculate the default at startup.
 
 ### 2. Cross-check values
 

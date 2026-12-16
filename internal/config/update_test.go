@@ -22,6 +22,9 @@ func TestUpdateConfigNewFile(t *testing.T) {
 	if err := UpdateConfig(path, "venice", &obs); err != nil {
 		t.Fatalf("UpdateConfig error: %v", err)
 	}
+	if cfg := loadUpdatedConfig(t, path); cfg.maxConnsDefined {
+		t.Error("new configuration overrides the default connection limit")
+	}
 
 	data, err := os.ReadFile(path)
 	if err != nil {
@@ -114,6 +117,9 @@ base_url = "https://api.venice.ai"
 	obs := ObservedMeasurements{MRTD: strings.Repeat("cd", 48)}
 	if err := UpdateConfig(path, "venice", &obs); err != nil {
 		t.Fatalf("UpdateConfig: %v", err)
+	}
+	if cfg := loadUpdatedConfig(t, path); cfg.maxConnsDefined {
+		t.Error("update added a connection limit")
 	}
 
 	data, _ := os.ReadFile(path)
@@ -295,11 +301,8 @@ base_url = "https://api.venice.ai"
 		t.Fatalf("UpdateConfig: %v", err)
 	}
 
-	data, _ := os.ReadFile(path)
-	var f updateFile
-	toml.Decode(string(data), &f)
-	if f.MaxConns != 4321 {
-		t.Fatalf("top-level max_conns lost/changed: got %d, want 4321", f.MaxConns)
+	if cfg := loadUpdatedConfig(t, path); !cfg.maxConnsDefined || cfg.MaxConns != 4321 {
+		t.Fatalf("updated max_conns = %d, want 4321", cfg.MaxConns)
 	}
 }
 
