@@ -80,6 +80,13 @@ func (a *Attester) fetchSessions(ctx context.Context, model string, identity tls
 	budget, largest := int64(maxSessionEvidenceBytes), int64(0)
 	modelCVM := 0
 	for _, bundle := range selectBundles(entries, set) {
+		// A gateway-scope session cannot be pinned when the list holds a
+		// model host session (see AuditSessions), so its record is not
+		// fetched and its evidence is not audited.
+		if set.hostListed && gatewayScope(bundle[0]) {
+			set.refuseAll(bundle, notPinnedGatewayScope)
+			continue
+		}
 		if bundle[0].VerifierID == verifierPhalaDirect {
 			if modelCVM == maxModelCVMBundles {
 				set.refuseAll(bundle, fmt.Sprintf("not fetched: the limit of %d Phala model CVM bundles of one verification is reached", maxModelCVMBundles))
@@ -226,6 +233,13 @@ func (s *sessionSet) refuseAll(bundle []*aci.Session, reason string) {
 // AuditSessions audits the sessions that the attester fetched with raw and
 // returns the result for the aci_session_verified factor. A session is
 // pinned only when every check of auditor passes.
+//
+// The evidence of a gateway-scope session does not cover the model host to
+// which the gateway forwards the request. Such a session is pinned only when
+// the session list holds no session of a model host. A model host session
+// that teep refused therefore blocks the model, as it does without
+// gateway-scope sessions: a gateway-scope session does not take the place of
+// a model host that failed verification.
 func AuditSessions(ctx context.Context, auditor SessionAuditor, raw *attestation.RawAttestation) *attestation.ACISessionResult {
 	set, ok := raw.ACISessions.(*sessionSet)
 	if !ok || set == nil {
@@ -238,8 +252,13 @@ func AuditSessions(ctx context.Context, auditor SessionAuditor, raw *attestation
 	for _, path := range set.listUnknown {
 		result.UnknownFields = append(result.UnknownFields, "aci_sessions."+path)
 	}
-	var gateway []auditedSession
 	for _, s := range set.sessions {
+		// fetchSessions does not fetch such a session; this check keeps
+		// the rule for a set built in another way.
+		if gatewayScope(s) && set.hostListed {
+			result.Refused = append(result.Refused, attestation.ACISessionRefusal{ID: s.ID, VerifierID: s.VerifierID, Reason: notPinnedGatewayScope})
+			continue
+		}
 		checks, err := auditor.Audit(ctx, s)
 		for _, path := range s.Unknown {
 			result.UnknownFields = append(result.UnknownFields, fmt.Sprintf("aci_sessions[%s].%s", s.ID[:min(len(s.ID), 12)], path))
@@ -248,24 +267,7 @@ func AuditSessions(ctx context.Context, auditor SessionAuditor, raw *attestation
 			result.Refused = append(result.Refused, attestation.ACISessionRefusal{ID: s.ID, VerifierID: s.VerifierID, Reason: err.Error()})
 			continue
 		}
-		if gatewayScope(s) {
-			gateway = append(gateway, auditedSession{session: s, checks: checks})
-			continue
-		}
 		pinSession(result, s, checks)
-	}
-	// The evidence of a gateway-scope session does not cover the model host
-	// to which the gateway forwards the request. Such a session is pinned
-	// only when the session list holds no session of a model host. A model
-	// host session that teep refused therefore blocks the model, as it does
-	// without gateway-scope sessions: a gateway-scope session does not take
-	// the place of a model host that failed verification.
-	for _, a := range gateway {
-		if set.hostListed {
-			result.Refused = append(result.Refused, attestation.ACISessionRefusal{ID: a.session.ID, VerifierID: a.session.VerifierID, Reason: notPinnedGatewayScope})
-			continue
-		}
-		pinSession(result, a.session, a.checks)
 	}
 	return result
 }
@@ -273,12 +275,6 @@ func AuditSessions(ctx context.Context, auditor SessionAuditor, raw *attestation
 // notPinnedGatewayScope is the refusal of a gateway-scope session that
 // passed the audit while the session list holds a session of a model host.
 const notPinnedGatewayScope = "not pinned: the session list holds a session of a model host, and this session's evidence does not cover the model host"
-
-// auditedSession is a session that passed the audit, with its checks.
-type auditedSession struct {
-	session *aci.Session
-	checks  []string
-}
 
 // pinSession adds s to the pinned sessions of result. result.Checked keeps
 // the checks that the audit made for every pinned session.

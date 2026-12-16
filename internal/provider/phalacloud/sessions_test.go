@@ -250,6 +250,68 @@ func TestFetchSessionsBoundsModelCVMBundles(t *testing.T) {
 	})
 }
 
+// When the session list holds a session of a model host, teep refuses the
+// NEAR AI gateway sessions without fetching their records: they cannot be
+// pinned, so their evidence would cost requests and Intel PCS lookups for
+// nothing.
+func TestFetchSessionsSkipsGatewayScopeWhenHostListed(t *testing.T) {
+	testtls.RunWithFallbackRoot(t, func(t *testing.T, authority *testtls.Authority) {
+		t.Helper()
+		var doc struct {
+			Sessions []map[string]any `json:"sessions"`
+		}
+		body, err := os.ReadFile("../aci/testdata/session_list.json")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := json.Unmarshal(body, &doc); err != nil {
+			t.Fatal(err)
+		}
+		var host map[string]any
+		for _, e := range doc.Sessions {
+			if e["verifier_id"] == verifierPhalaDirect {
+				host = e
+			}
+		}
+		gateway := maps.Clone(host)
+		gateway["verifier_id"] = verifierNearGateway
+		gateway["session_id"] = nearGatewaySessionID
+		gateway["evidence"] = map[string]any{"digest": fmt.Sprintf("sha256:%064x", 1)}
+		list, err := json.Marshal(map[string]any{"api_version": "aci/1", "sessions": []map[string]any{host, gateway}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var mu sync.Mutex
+		var records []string
+		ts := authority.NewTLSServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path == aci.SessionsPath {
+				_, _ = w.Write(list)
+				return
+			}
+			mu.Lock()
+			records = append(records, strings.TrimPrefix(r.URL.Path, aci.SessionsPath+"/"))
+			mu.Unlock()
+			http.NotFound(w, r)
+		}))
+		set := NewAttester(ts.URL, "key", true).fetchSessions(context.Background(), "m", serverIdentity(t, ts))
+		if set.err != nil {
+			t.Fatal(set.err)
+		}
+		if slices.Contains(records, nearGatewaySessionID) {
+			t.Errorf("record requests %q, want none for the gateway session", records)
+		}
+		var reason string
+		for _, r := range set.refused {
+			if r.ID == nearGatewaySessionID {
+				reason = r.Reason
+			}
+		}
+		if reason != notPinnedGatewayScope {
+			t.Errorf("gateway session refused with %q, want %q", reason, notPinnedGatewayScope)
+		}
+	})
+}
+
 // Checked holds the checks that the audit made for every pinned session:
 // the Phala model CVM adds the event-log replay and the compose binding, and
 // with the dstack 0.6 MRTD the release image; a Chutes session does not, and

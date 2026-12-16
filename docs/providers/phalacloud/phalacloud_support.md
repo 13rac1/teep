@@ -193,10 +193,11 @@ key for it.
 
 A NEAR AI gateway session that passes the audit is pinned only when the
 session list holds no session of a model host, of any verifier
-(`listsModelHost`). Otherwise the gateway session is refused: when a model
-host session passes, so that the gateway cannot route the request to a
-model host that teep did not verify, and when every model host session is
-refused, so that the model is blocked as it is without a gateway session.
+(`listsModelHost`). Otherwise teep refuses the gateway session without
+fetching its record or auditing its evidence: when a model host session
+passes, so that the gateway cannot route the request to a model host that
+teep did not verify, and when every model host session is refused, so that
+the model is blocked as it is without a gateway session.
 
 `aci_session_verified` (enforced) passes when at least one session passes.
 Its detail lists the checks that the audit made for every pinned session:
