@@ -448,6 +448,9 @@ type providerModelKey struct {
 // Server is the teep proxy HTTP server.
 type Server struct {
 	cfg                *config.Config
+	apiKey             []byte                        // optional local API key for inference endpoints (immutable after New)
+	allowedHosts       map[string]struct{}           // optional normalized Host allowlist for all routes (immutable after New)
+	crossOrigin        http.CrossOriginProtection    // always-on CSRF protection for state-changing requests (immutable after New)
 	providers          map[string]*provider.Provider // provider name → Provider
 	cache              *attestation.Cache
 	negCache           *attestation.NegativeCache
@@ -493,8 +496,14 @@ type Server struct {
 // New builds a Server from cfg. Providers are given their Attester and
 // Preparer implementations based on provider name.
 func New(cfg *config.Config) (*Server, error) {
+	apiKey, allowedHosts, err := initLocalAccess(cfg)
+	if err != nil {
+		return nil, err
+	}
 	s := &Server{
 		cfg:             cfg,
+		apiKey:          apiKey,
+		allowedHosts:    allowedHosts,
 		providers:       make(map[string]*provider.Provider, len(cfg.Providers)),
 		cache:           attestation.NewCache(attestationCacheTTL),
 		negCache:        attestation.NewNegativeCache(negativeCacheTTL),
@@ -583,9 +592,9 @@ func New(cfg *config.Config) (*Server, error) {
 		return nil, errors.New("no providers configured")
 	}
 
-	// Monitoring endpoints (/, /events, /metrics) are unauthenticated.
-	// Access control relies on the proxy binding to loopback (127.0.0.1) by default;
-	// config.Load warns when ListenAddr is non-loopback.
+	// Monitoring endpoints (/, /health, /events, /metrics) and metadata endpoints
+	// are not protected by api_key; inference endpoints require api_key when set.
+	// When allowed_hosts is set, Host header enforcement applies to all routes.
 	s.mux.HandleFunc("GET /{$}", s.handleIndex)
 	s.mux.HandleFunc("GET /health", s.handleHealth)
 	s.mux.HandleFunc("GET /events", s.handleEvents)
@@ -607,7 +616,7 @@ func New(cfg *config.Config) (*Server, error) {
 	s.mux.HandleFunc("GET /v1/tee/report", s.handleReport)
 	s.mux.HandleFunc("GET /explore", s.handleExplorePage)
 	s.mux.HandleFunc("POST /explore/attest", s.handleExploreAttest)
-	s.mux.HandleFunc("POST /explore/infer", s.handleExploreInfer)
+	s.mux.HandleFunc("POST /explore/infer", s.requireAPIKey(s.handleExploreInfer))
 
 	return s, nil
 }
@@ -638,7 +647,12 @@ func (s *Server) ListenAndServe(ctx context.Context) error {
 		WriteTimeout:      10 * time.Minute,
 		IdleTimeout:       120 * time.Second,
 	}
-	slog.Info("teep proxy listening", "addr", s.cfg.ListenAddr, "max_conns", s.cfg.MaxConns)
+	slog.Info("teep proxy listening",
+		"addr", s.cfg.ListenAddr,
+		"max_conns", s.cfg.MaxConns,
+		"api_key_auth", len(s.apiKey) > 0,
+		"host_allowlist", len(s.allowedHosts) > 0,
+	)
 
 	errCh := make(chan error, 1)
 	go func() { errCh <- srv.Serve(ln) }()
@@ -699,6 +713,12 @@ func (c *monitoredConn) Close() error {
 // A 404 that a matched handler writes (for example "no cached report") is
 // that handler's own response and is not logged here.
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if !s.checkHost(w, r) {
+		return
+	}
+	if !s.checkCrossOrigin(w, r) {
+		return
+	}
 	rec := &statusRecorder{ResponseWriter: w}
 	s.mux.ServeHTTP(rec, r)
 	if rec.status != http.StatusNotFound {
@@ -1870,7 +1890,7 @@ var (
 // given endpoint configuration. The returned handler performs:
 // body reading → model parsing → provider resolution → attestation → E2EE → relay.
 func (s *Server) handleEndpoint(ep *endpointConfig) http.HandlerFunc {
-	return s.endpointHandler(ep, nil)
+	return s.requireAPIKey(s.endpointHandler(ep, nil))
 }
 
 // endpointHandler shares request normalization, routing, accounting, and

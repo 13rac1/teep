@@ -45,8 +45,15 @@ func UpdateConfig(path, providerName string, observed *ObservedMeasurements) err
 			return fmt.Errorf("read config: %w", err)
 		}
 		if len(data) > 0 {
-			if _, err := toml.Decode(string(data), &f); err != nil {
+			meta, err := toml.Decode(string(data), &f)
+			if err != nil {
 				return fmt.Errorf("parse config: %w", err)
+			}
+			if err := validateTOMLKeys(&meta); err != nil {
+				return err
+			}
+			if _, err := f.validateLocalAccess(&meta); err != nil {
+				return err
 			}
 			// Backup original.
 			if err := os.WriteFile(path+".bak", data, 0o600); err != nil {
@@ -75,13 +82,15 @@ func UpdateConfig(path, providerName string, observed *ObservedMeasurements) err
 }
 
 // updateFile mirrors the TOML config structure for update editing.
-// Note: toml.Decode into a struct drops unknown keys and all comments;
-// the .bak backup preserves the original file for manual recovery.
+// The encoder omits nil slices. Preserve an explicit empty allow_fail at
+// each scope because it requires enforcement of every factor.
+// The .bak backup preserves comments that the TOML encoder omits.
 type updateFile struct {
+	tomlLocalAccess
 	Providers map[string]updateProvider `toml:"providers,omitempty"`
-	MaxConns  int                       `toml:"max_conns,omitempty"`
-	AllowFail []string                  `toml:"allow_fail,omitempty"`
-	Policy    updatePolicy              `toml:"policy,omitempty"`
+	MaxConns  *int                      `toml:"max_conns,omitempty"`
+	AllowFail []string                  `toml:"allow_fail"`
+	Policy    *updatePolicy             `toml:"policy,omitempty"`
 }
 
 type updateProvider struct {
@@ -89,12 +98,12 @@ type updateProvider struct {
 	APIKeyEnv string       `toml:"api_key_env,omitempty"`
 	BaseURL   string       `toml:"base_url,omitempty"`
 	E2EE      bool         `toml:"e2ee,omitempty"`
-	AllowFail []string     `toml:"allow_fail,omitempty"`
+	AllowFail []string     `toml:"allow_fail"`
 	Policy    updatePolicy `toml:"policy,omitempty"`
 }
 
 type updatePolicy struct {
-	AllowFail   []string `toml:"allow_fail,omitempty"`
+	AllowFail   []string `toml:"allow_fail"`
 	MRTDAllow   []string `toml:"mrtd_allow,omitempty"`
 	MRSEAMAllow []string `toml:"mrseam_allow,omitempty"`
 	RTMR0Allow  []string `toml:"rtmr0_allow,omitempty"`
