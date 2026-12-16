@@ -63,6 +63,59 @@ func TestUpdateConfigNewFile(t *testing.T) {
 	}
 }
 
+func TestUpdateConfigNewProviderDefaults(t *testing.T) {
+	clearProviderEnv(t)
+	unsetenv(t, "TEEP_CONFIG")
+	unsetenv(t, "TEEP_API_KEY")
+	unsetenv(t, "TEEP_ALLOWED_HOSTS")
+	providers := []struct{ name, keyEnv string }{
+		{"venice", "VENICE_API_KEY"},
+		{"neardirect", "NEARAI_API_KEY"},
+		{"nearcloud", "NEARAI_API_KEY"},
+		{"nanogpt", "NANOGPT_API_KEY"},
+		{"phalacloud", "PHALA_API_KEY"},
+		{"chutes", "CHUTES_API_KEY"},
+		{"tinfoil_v3_cloud", "TINFOIL_API_KEY"},
+	}
+	for _, provider := range providers {
+		t.Setenv(provider.keyEnv, "test-provider-key")
+	}
+	startup, err := Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(startup.Providers) != len(providers) {
+		t.Fatalf("unexpected number of providers at startup: %d", len(startup.Providers))
+	}
+	path := filepath.Join(t.TempDir(), "teep.toml")
+	for _, provider := range providers {
+		if err := UpdateConfig(path, provider.name, &ObservedMeasurements{MRTD: strings.Repeat("cd", 48)}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var file tomlFile
+	meta, err := toml.DecodeFile(path, &file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("TEEP_CONFIG", path)
+	reloaded, err := Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, provider := range providers {
+		name := provider.name
+		raw, ok := file.Providers[name]
+		if !ok || raw.APIKeyEnv != provider.keyEnv || meta.IsDefined("providers", name, "api_key") {
+			t.Errorf("%s: expected only the provider key reference", name)
+		}
+		want, got := startup.Providers[name], reloaded.Providers[name]
+		if want == nil || got == nil || got.BaseURL == "" || got.BaseURL != want.BaseURL || got.E2EE != want.E2EE {
+			t.Errorf("%s: generated provider does not match startup URL and E2EE defaults", name)
+		}
+	}
+}
+
 func TestUpdateConfigDedup(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "teep.toml")

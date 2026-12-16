@@ -738,10 +738,32 @@ func resolveProvider(name string, pc *ProviderConfig) *Provider {
 	}
 }
 
+// Startup and UpdateConfig use the same defaults for new providers.
+// The disabled tinfoil_v3_direct provider has no entry.
+var knownProviderDefaults = map[string]struct {
+	baseURL   string
+	keyEnvVar string
+	e2ee      bool
+}{
+	"venice":     {baseURL: "https://api.venice.ai", keyEnvVar: "VENICE_API_KEY", e2ee: true},
+	"neardirect": {baseURL: "https://completions.near.ai", keyEnvVar: "NEARAI_API_KEY", e2ee: true},
+	"nearcloud":  {baseURL: "https://cloud-api.near.ai", keyEnvVar: "NEARAI_API_KEY", e2ee: true},
+	// NanoGPT does not forward E2EE v2 (observed 2026-10-30), and E2EE v2
+	// cannot encrypt to a dstack-format model, so E2EE on would serve no
+	// NanoGPT model. Without E2EE the request goes in plaintext over TLS to
+	// NanoGPT's servers. SEE: docs/providers/nanogpt/nanogpt_support.md.
+	"nanogpt": {baseURL: "https://nano-gpt.com/api", keyEnvVar: "NANOGPT_API_KEY"},
+	// tee.redpill.ai is a TEE-only domain of the private-ai-gateway: the
+	// gateway routes its requests only to verified TEE upstreams.
+	"phalacloud":       {baseURL: "https://tee.redpill.ai", keyEnvVar: "PHALA_API_KEY", e2ee: true},
+	"chutes":           {baseURL: "https://api.chutes.ai", keyEnvVar: "CHUTES_API_KEY", e2ee: true},
+	"tinfoil_v3_cloud": {baseURL: "https://inference.tinfoil.sh", keyEnvVar: "TINFOIL_API_KEY", e2ee: true},
+}
+
 // applyEnvOverrides applies environment variable overrides to cfg.
 // TEEP_LISTEN_ADDR overrides the listen address.
 // TEEP_MAX_CONNS overrides the maximum concurrent connections.
-// VENICE_API_KEY, NEARAI_API_KEY, and NANOGPT_API_KEY inject or override provider API keys.
+// Each configured provider key variable overrides the corresponding API key.
 func applyEnvOverrides(cfg *Config) {
 	if v := os.Getenv("TEEP_LISTEN_ADDR"); v != "" {
 		cfg.ListenAddr = v
@@ -767,21 +789,9 @@ func applyEnvOverrides(cfg *Config) {
 		}
 	}
 
-	applyAPIKeyEnv(cfg, "venice", "VENICE_API_KEY", "https://api.venice.ai", true)
-	applyAPIKeyEnv(cfg, "neardirect", "NEARAI_API_KEY", "https://completions.near.ai", true)
-	applyAPIKeyEnv(cfg, "nearcloud", "NEARAI_API_KEY", "https://cloud-api.near.ai", true)
-	// NanoGPT does not forward E2EE v2 (observed 2026-10-30), and E2EE v2
-	// cannot encrypt to a dstack-format model, so E2EE on would serve no
-	// NanoGPT model. Without E2EE the request goes in plaintext over TLS to
-	// NanoGPT's servers. SEE: docs/providers/nanogpt/nanogpt_support.md.
-	applyAPIKeyEnv(cfg, "nanogpt", "NANOGPT_API_KEY", "https://nano-gpt.com/api", false)
-	// tee.redpill.ai is a TEE-only domain of the private-ai-gateway: the
-	// gateway routes its requests only to verified TEE upstreams.
-	applyAPIKeyEnv(cfg, "phalacloud", "PHALA_API_KEY", "https://tee.redpill.ai", true)
-	applyAPIKeyEnv(cfg, "chutes", "CHUTES_API_KEY", "https://api.chutes.ai", true)
-	applyAPIKeyEnv(cfg, "tinfoil_v3_cloud", "TINFOIL_API_KEY", "https://inference.tinfoil.sh", true)
-	// tinfoil_v3_direct is disabled (tinfoil.DirectDisabledMessage), so
-	// TINFOIL_API_KEY does not add it: proxy.New refuses it at startup.
+	for name, d := range knownProviderDefaults {
+		applyAPIKeyEnv(cfg, name, d.keyEnvVar, d.baseURL, d.e2ee)
+	}
 }
 
 // applyAPIKeyEnv sets or updates the API key for the named provider from the

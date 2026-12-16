@@ -108,20 +108,6 @@ func addUnique(list []string, val string) []string {
 	return list
 }
 
-// knownProviderDefaults provides base_url, api_key_env, and e2ee defaults
-// for each known provider, matching the values in config.go applyAPIKeyEnv.
-// Used to populate new provider entries created by --update-config.
-var knownProviderDefaults = map[string]struct {
-	baseURL   string
-	keyEnvVar string
-	e2ee      bool
-}{
-	"venice":     {baseURL: "https://api.venice.ai", keyEnvVar: "VENICE_API_KEY", e2ee: true},
-	"neardirect": {baseURL: "https://completions.near.ai", keyEnvVar: "NEARAI_API_KEY", e2ee: true},
-	"nearcloud":  {baseURL: "https://cloud-api.near.ai", keyEnvVar: "NEARAI_API_KEY", e2ee: true},
-	"nanogpt":    {baseURL: "https://nano-gpt.com/api", keyEnvVar: "NANOGPT_API_KEY"},
-}
-
 func writeConfig(path string, f *tomlFile) error {
 	var buf bytes.Buffer
 	enc := toml.NewEncoder(&buf)
