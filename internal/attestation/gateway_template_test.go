@@ -449,6 +449,7 @@ func TestGatewaySourcesRateLimit(t *testing.T) {
 		"403 message names a limit":     {http.StatusForbidden, http.Header{}, secondary, gatewaySourceFailureTTL},
 		"403 message in other case":     {http.StatusForbidden, http.Header{}, `{"message":"API Rate Limit exceeded for 192.0.2.1."}`, gatewaySourceFailureTTL},
 		"Retry-After as a date":         {http.StatusForbidden, http.Header{"Retry-After": {clock.Add(300 * time.Second).UTC().Format(http.TimeFormat)}}, "", 300 * time.Second},
+		"Retry-After past int64":        {http.StatusForbidden, http.Header{"Retry-After": {"99999999999999999999"}}, "", gatewaySourceMaxBackoff},
 		"Retry-After 0":                 {http.StatusForbidden, http.Header{"Retry-After": {"0"}}, "", 0},
 		"Retry-After date in the past":  {http.StatusForbidden, http.Header{"Retry-After": {clock.Add(-time.Hour).UTC().Format(http.TimeFormat)}}, "", 0},
 		"Retry-After date over the cap": {http.StatusForbidden, http.Header{"Retry-After": {clock.Add(10 * time.Hour).UTC().Format(http.TimeFormat)}}, "", gatewaySourceMaxBackoff},

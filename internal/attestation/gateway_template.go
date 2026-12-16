@@ -441,14 +441,20 @@ func rateLimitRetryAt(resp *http.Response, body []byte, now time.Time) time.Time
 // retryAfterWait parses a Retry-After value, either seconds or an HTTP date
 // (RFC 9110, section 10.2.3), into a wait from now. It reports false for a
 // missing or unreadable value, or for negative seconds. A date that has
-// passed gives a wait of zero. The wait is capped at gatewaySourceMaxBackoff
-// before seconds become a duration, so a large value cannot overflow.
+// passed gives a wait of zero. Seconds are parsed as int64 on every platform,
+// and a positive value past the int64 range counts as the largest wait. The
+// wait is capped at gatewaySourceMaxBackoff before seconds become a duration,
+// so a large value cannot overflow.
 func retryAfterWait(value string, now time.Time) (time.Duration, bool) {
-	if seconds, err := strconv.Atoi(value); err == nil {
+	seconds, err := strconv.ParseInt(value, 10, 64)
+	if errors.Is(err, strconv.ErrRange) && seconds > 0 {
+		err = nil // ParseInt returned math.MaxInt64.
+	}
+	if err == nil {
 		if seconds < 0 {
 			return 0, false
 		}
-		return time.Duration(min(seconds, int(gatewaySourceMaxBackoff/time.Second))) * time.Second, true
+		return time.Duration(min(seconds, int64(gatewaySourceMaxBackoff/time.Second))) * time.Second, true
 	}
 	date, err := http.ParseTime(value)
 	if err != nil {
