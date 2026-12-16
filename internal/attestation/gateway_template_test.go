@@ -745,3 +745,21 @@ func TestGatewaySourcesCanceledCallerSendsNoRequest(t *testing.T) {
 		t.Fatalf("%d GitHub requests for a canceled caller, want 0", n)
 	}
 }
+
+// After the stop channel has closed, a check sends no GitHub request and
+// the caller gets an error.
+func TestGatewaySourcesStoppedSendsNoRequest(t *testing.T) {
+	var requests atomic.Int64
+	stop := make(chan struct{})
+	close(stop)
+	g := newGatewaySources(stop, "https://github.invalid", &http.Client{Transport: countTransport{&requests}}, false, time.Now)
+	key := gatewaySourceKey{repo: "Dstack-TEE/private-ai-gateway", minCommit: strings.Repeat("1", 40), commit: strings.Repeat("2", 40)}
+	for i := range 20 {
+		if err := g.checkPublished(t.Context(), key); !errors.Is(err, context.Canceled) {
+			t.Fatalf("check %d: err = %v, want context.Canceled", i, err)
+		}
+	}
+	if n := requests.Load(); n != 0 {
+		t.Fatalf("%d GitHub requests after stop closed, want 0", n)
+	}
+}

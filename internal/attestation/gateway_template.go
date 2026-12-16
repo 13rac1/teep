@@ -268,22 +268,37 @@ func (g *GatewaySources) askShared(ctx context.Context, key gatewaySourceKey) (e
 	}()
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), g.timeout)
 	defer cancel()
-	go func() {
+	if g.stop != nil {
+		// A closed stop channel cancels ctx before askGitHub reads it, so no
+		// request starts after the owner has stopped.
 		select {
 		case <-g.stop:
 			cancel()
-		case <-ctx.Done():
+		default:
+			go func() {
+				select {
+				case <-g.stop:
+					cancel()
+				case <-ctx.Done():
+				}
+			}()
 		}
-	}()
+	}
 	return g.askGitHub(ctx, key)
 }
 
 // askGitHub sends the two compare requests for key and records the answer.
 // It reads the cache again first: a shared call that ended after this
-// caller's first read has recorded its answer.
+// caller's first read has recorded its answer. A cached answer is returned
+// even when ctx has ended; otherwise an ended ctx sends no request.
 func (g *GatewaySources) askGitHub(ctx context.Context, key gatewaySourceKey) error {
 	if done, err := g.cached(key); done {
 		return err
+	}
+	// http.Client sends a request on an ended context to a transport that
+	// does not check the context, so check it here.
+	if err := ctx.Err(); err != nil {
+		return fmt.Errorf("GitHub compare for github.com/%s: %w", key.repo, err)
 	}
 	err := g.compare(ctx, key.repo, "HEAD", key.commit, "behind")
 	if err == nil {
