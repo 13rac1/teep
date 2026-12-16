@@ -355,13 +355,29 @@ func validateTOMLKeys(meta *toml.MetaData) error {
 		return fmt.Errorf("unknown config keys: %v", undecoded)
 	}
 	for _, key := range meta.Keys() {
-		switch key[0] {
-		case "api_key", "api_key_env", "allowed_hosts", "providers", "max_conns", "allow_fail", "policy":
-		default:
-			return fmt.Errorf("unknown top-level config key %q", key[0])
+		for i, name := range key {
+			if i == 1 && key[0] == "providers" {
+				continue // Provider names are map keys, not TOML struct fields.
+			}
+			if !canonicalFieldName(name) {
+				return fmt.Errorf("invalid config key %q: use lowercase ASCII field names", key)
+			}
+		}
+		if len(key) == 4 && key[0] == "providers" && key[2] == "policy" && key[3] == "allow_fail" {
+			return errors.New("set allow_fail in the provider section, outside its policy table")
 		}
 	}
 	return nil
+}
+
+func canonicalFieldName(name string) bool {
+	for _, ch := range name {
+		if ch >= 'a' && ch <= 'z' || ch >= '0' && ch <= '9' || ch == '_' {
+			continue
+		}
+		return false
+	}
+	return true
 }
 
 // loadTOML parses the TOML file at path and merges its values into cfg.

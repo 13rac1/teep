@@ -321,7 +321,7 @@ protected connection such as a TLS reverse proxy on the same host. Keep
 the HTTP listener on loopback to protect the local API key and prompts
 in transit between hosts.
 
-Use the exact lowercase names shown below for top-level TOML keys.
+Use lowercase ASCII field names in all TOML tables.
 Teep rejects other spellings and empty access settings at startup.
 Before updating an existing file, `--update-config` and `--config-out`
 check its access settings. They preserve environment variable references
@@ -374,25 +374,12 @@ e2ee = false
 base_url = "https://inference.tinfoil.sh"
 api_key_env = "TINFOIL_API_KEY"
 e2ee = true
-
-[providers.tinfoil_v3_direct]
-api_key_env = "TINFOIL_API_KEY"
-e2ee = true
-
-[policy]
-enforce = [
-  "nonce_match",
-  "tee_cert_chain",
-  "tee_quote_signature",
-  "tee_debug_disabled",
-  "signing_key_present",
-  "tee_reportdata_binding",
-  "compose_binding",
-  "nvidia_signature",
-  "nvidia_nonce_match",
-  "event_log_integrity",
-]
 ```
+
+Set `allow_fail` at the top level or in `[policy]` for a global policy.
+To override it for one provider, put `allow_fail` in `[providers.NAME]`.
+Teep rejects it in `[providers.NAME.policy]`. An explicit empty list
+requires all factors to pass at that scope.
 
 ### Measurement Allowlists
 

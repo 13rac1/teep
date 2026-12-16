@@ -253,7 +253,7 @@ func writeTempConfig(t *testing.T, content string) string {
 	return path
 }
 
-func TestRejectInvalidAccessSettings(t *testing.T) {
+func TestRejectInvalidTOMLSettings(t *testing.T) {
 	unsetenv(t, "TEEP_API_KEY")
 	unsetenv(t, "TEEP_ALLOWED_HOSTS")
 	t.Setenv("TEST_LOCAL_KEY", "test-key")
@@ -271,6 +271,11 @@ func TestRejectInvalidAccessSettings(t *testing.T) {
 		{"invalid reference", `api_key_env = "invalid name"`},
 		{"invalid hosts", `allowed_hosts = ["http://localhost"]`},
 		{"conflict", "api_key = \"first\"\napi_key_env = \"TEST_LOCAL_KEY\""},
+		{"policy case", "[policy]\nALLOW_FAIL = []"},
+		{"provider case", "[providers.venice]\nAllow_Fail = []"},
+		{"provider duplicate", "[providers.venice]\nallow_fail = []\nALLOW_FAIL = [\"tee_boot_config\"]"},
+		{"provider policy", "[providers.venice.policy]\nallow_fail = []"},
+		{"inline provider policy", "providers.venice.policy = { allow_fail = [] }"},
 		{"unknown", `allowed_host = ["localhost"]`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
