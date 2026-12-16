@@ -714,3 +714,34 @@ func TestGatewaySourcesStopEndsSharedCheck(t *testing.T) {
 		t.Fatal("the shared check did not end when stop closed")
 	}
 }
+
+// countTransport answers every request with HTTP 404 and counts the requests.
+type countTransport struct{ n *atomic.Int64 }
+
+func (c countTransport) RoundTrip(r *http.Request) (*http.Response, error) {
+	c.n.Add(1)
+	return &http.Response{StatusCode: http.StatusNotFound, Body: http.NoBody, Header: http.Header{}, Request: r}, nil
+}
+
+// A caller whose context has already ended gets its context error and
+// starts no shared check, so no GitHub request is sent for it.
+func TestGatewaySourcesCanceledCallerSendsNoRequest(t *testing.T) {
+	var requests atomic.Int64
+	g := newGatewaySources(nil, "https://github.invalid", &http.Client{Transport: countTransport{&requests}}, false, time.Now)
+	key := gatewaySourceKey{repo: "Dstack-TEE/private-ai-gateway", minCommit: strings.Repeat("1", 40), commit: strings.Repeat("2", 40)}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if err := g.checkPublished(ctx, key); !errors.Is(err, context.Canceled) {
+		t.Fatalf("err = %v, want context.Canceled", err)
+	}
+	// Do joins a shared check of key that is still in progress and waits
+	// for it, so the count below includes the requests of such a check.
+	ran := false
+	_, _, _ = g.flight.Do(key.id(), func() (any, error) { ran = true; return true, nil })
+	if !ran {
+		t.Error("the canceled caller started a shared check")
+	}
+	if n := requests.Load(); n != 0 {
+		t.Fatalf("%d GitHub requests for a canceled caller, want 0", n)
+	}
+}

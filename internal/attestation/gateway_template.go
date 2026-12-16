@@ -237,6 +237,11 @@ func (g *GatewaySources) checkPublished(ctx context.Context, key gatewaySourceKe
 	if g.offline {
 		return errors.New("offline: publication of the gateway commit not checked")
 	}
+	// A caller whose context has already ended starts no shared check: the
+	// shared requests would run on for g.timeout with no caller to wait for.
+	if err := ctx.Err(); err != nil {
+		return fmt.Errorf("GitHub compare for github.com/%s: %w", key.repo, err)
+	}
 	ch := g.flight.DoChan(key.id(), func() (any, error) {
 		return nil, g.askShared(ctx, key)
 	})
