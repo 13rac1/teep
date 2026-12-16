@@ -240,7 +240,7 @@ func (g *GatewaySources) checkPublished(ctx context.Context, key gatewaySourceKe
 	// A caller whose context has already ended starts no shared check: the
 	// shared requests would run on for g.timeout with no caller to wait for.
 	if err := ctx.Err(); err != nil {
-		return fmt.Errorf("GitHub compare for github.com/%s: %w", key.repo, err)
+		return compareError(key.repo, err)
 	}
 	ch := g.flight.DoChan(key.id(), func() (any, error) {
 		return nil, g.askShared(ctx, key)
@@ -249,7 +249,7 @@ func (g *GatewaySources) checkPublished(ctx context.Context, key gatewaySourceKe
 	case r := <-ch:
 		return r.Err
 	case <-ctx.Done():
-		return fmt.Errorf("GitHub compare for github.com/%s: %w", key.repo, ctx.Err())
+		return compareError(key.repo, ctx.Err())
 	}
 }
 
@@ -298,7 +298,7 @@ func (g *GatewaySources) askGitHub(ctx context.Context, key gatewaySourceKey) er
 	// http.Client sends a request on an ended context to a transport that
 	// does not check the context, so check it here.
 	if err := ctx.Err(); err != nil {
-		return fmt.Errorf("GitHub compare for github.com/%s: %w", key.repo, err)
+		return compareError(key.repo, err)
 	}
 	err := g.compare(ctx, key.repo, "HEAD", key.commit, "behind")
 	if err == nil {
@@ -353,6 +353,12 @@ func minTime(a, b time.Time) time.Time {
 	return b
 }
 
+// compareError gives err the prefix of a failed GitHub compare request for
+// repo, keeping err for errors.Is and errors.As.
+func compareError(repo string, err error) error {
+	return fmt.Errorf("GitHub compare for github.com/%s: %w", repo, err)
+}
+
 // compare asks GitHub's compare API for base...head and requires the status
 // want or identical. "behind" means head is an ancestor of base, "ahead" that
 // base is an ancestor of head.
@@ -365,12 +371,12 @@ func (g *GatewaySources) compare(ctx context.Context, repo, base, head, want str
 	req.Header.Set("Accept", "application/vnd.github+json")
 	resp, err := g.client.Do(req)
 	if err != nil {
-		return fmt.Errorf("GitHub compare for github.com/%s: %w", repo, err)
+		return compareError(repo, err)
 	}
 	defer resp.Body.Close()
 	body, err := io.ReadAll(io.LimitReader(resp.Body, maxGitHubCompareBytes+1))
 	if err != nil {
-		return fmt.Errorf("GitHub compare for github.com/%s: %w", repo, err)
+		return compareError(repo, err)
 	}
 	if resp.StatusCode != http.StatusOK {
 		return &githubAnswerError{err: fmt.Errorf("GitHub compare %s...%s in github.com/%s: HTTP %d", base, head, repo, resp.StatusCode),
