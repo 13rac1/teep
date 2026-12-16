@@ -56,6 +56,10 @@ To write to a different file instead of `$TEEP_CONFIG`:
 teep verify venice --model e2ee-qwen3-32b --config-out ./teep.toml
 ```
 
+Both commands check the destination file's access settings, connection
+limit, factor lists, and measurement policies before creating a backup
+or adding observations. An empty measurement list is invalid.
+
 Both commands preserve an explicit `allow_fail = []` at the top level, in
 `[policy]`, or in a provider section. The empty list enforces all factors
 at that scope. Both commands preserve the configured `max_conns` value.

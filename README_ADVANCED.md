@@ -384,9 +384,11 @@ requires all factors to pass at that scope.
 
 ### Measurement Allowlists
 
-Optional allowlists restrict which TDX measurements are accepted. Values are 96 hex characters (SHA-384), no `0x` prefix.
+Optional allowlists restrict which TDX measurements Teep accepts. Each
+value has 96 hexadecimal digits (SHA-384). The `0x` prefix is optional.
 
 ```toml
+[policy]
 # VM image measurement — SHA-384 of initial TD image
 mrtd_allow = [
   "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
@@ -401,16 +403,12 @@ mrseam_allow = [
 rtmr0_allow = [
   "111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111",
 ]
-rtmr1_allow = []
-rtmr2_allow = []
-rtmr3_allow = []
 ```
 
-When configured:
-- `mrtd_allow` and `mrseam_allow` are enforced in `tee_quote_structure`.
-- `rtmr*_allow` values are enforced in `event_log_integrity` after event-log replay matches quote RTMRs.
-
-Empty allowlists disable policy for that measurement.
+Teep rejects empty measurement lists. Omit a field to inherit its global
+value or, if absent, the built-in default. See
+[measurement allowlists](docs/measurement_allowlists.md) for the checks
+and how to update these values.
 
 Standalone NEAR TLS-only chat probes add an operational `tls_inference` result.
 An attempted failure blocks verification and cannot be listed in `allow_fail`.

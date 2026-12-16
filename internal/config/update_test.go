@@ -33,7 +33,7 @@ func TestUpdateConfigNewFile(t *testing.T) {
 	}
 
 	// Parse back and verify.
-	var f updateFile
+	var f tomlFile
 	if _, err := toml.Decode(string(data), &f); err != nil {
 		t.Fatalf("parse output: %v", err)
 	}
@@ -79,7 +79,7 @@ func TestUpdateConfigDedup(t *testing.T) {
 	}
 
 	data, _ := os.ReadFile(path)
-	var f updateFile
+	var f tomlFile
 	toml.Decode(string(data), &f)
 	if len(f.Providers["venice"].Policy.MRSEAMAllow) != 1 {
 		t.Errorf("duplicate was not deduplicated: %v", f.Providers["venice"].Policy.MRSEAMAllow)
@@ -124,7 +124,7 @@ base_url = "https://api.venice.ai"
 	}
 
 	data, _ := os.ReadFile(path)
-	var f updateFile
+	var f tomlFile
 	toml.Decode(string(data), &f)
 	prov := f.Providers["venice"]
 	if prov.APIKey != "test-key" {
@@ -154,7 +154,7 @@ gateway_min_commit = "`+strings.Repeat("e", 40)+`"
 	}
 
 	data, _ := os.ReadFile(path)
-	var f updateFile
+	var f tomlFile
 	toml.Decode(string(data), &f)
 	if got := f.Providers["phalacloud"].Policy.GatewayComposeHashAllow; len(got) != 1 || got[0] != hash {
 		t.Errorf("gateway_compose_hash_allow lost: %v", got)
@@ -180,7 +180,7 @@ func TestUpdateConfigMultipleProviders(t *testing.T) {
 	}
 
 	data, _ := os.ReadFile(path)
-	var f updateFile
+	var f tomlFile
 	toml.Decode(string(data), &f)
 	if len(f.Providers) != 2 {
 		t.Errorf("expected 2 providers, got %d", len(f.Providers))
@@ -209,7 +209,7 @@ func TestUpdateConfigOmitsRTMR3(t *testing.T) {
 	}
 
 	data, _ := os.ReadFile(path)
-	var f updateFile
+	var f tomlFile
 	toml.Decode(string(data), &f)
 	prov := f.Providers["venice"]
 	if len(prov.Policy.RTMR2Allow) != 1 {
@@ -277,7 +277,7 @@ base_url = "https://api.venice.ai"
 	}
 
 	data, _ := os.ReadFile(path)
-	var f updateFile
+	var f tomlFile
 	toml.Decode(string(data), &f)
 	if len(f.AllowFail) != 2 {
 		t.Fatalf("top-level allow_fail lost: got %v", f.AllowFail)
@@ -383,7 +383,7 @@ allow_fail = ["cpu_gpu_chain", "measured_model_weights"]
 	}
 
 	data, _ := os.ReadFile(path)
-	var f updateFile
+	var f tomlFile
 	toml.Decode(string(data), &f)
 	prov := f.Providers["venice"]
 	if len(prov.AllowFail) != 2 {

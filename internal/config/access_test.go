@@ -278,6 +278,14 @@ func TestRejectInvalidTOMLSettings(t *testing.T) {
 		{"provider duplicate", "[providers.venice]\nallow_fail = []\nALLOW_FAIL = [\"tee_boot_config\"]"},
 		{"provider policy", "[providers.venice.policy]\nallow_fail = []"},
 		{"inline provider policy", "providers.venice.policy = { allow_fail = [] }"},
+		{"global measurement", "[policy]\nmrtd_allow = []"},
+		{"provider measurement", "[providers.venice.policy]\nrtmr0_allow = []"},
+		{"other gateway", "[providers.nearcloud.policy]\ngateway_mrseam_allow = []"},
+		{"gateway compose", "[policy]\ngateway_compose_hash_allow = []"},
+		{"incomplete compose", "[policy]\ngateway_min_commit = \"1234567890123456789012345678901234567890\""},
+		{"invalid measurement", "[policy]\nmrtd_allow = [\"ab\"]"},
+		{"unknown factor", "allow_fail = [\"unknown\"]"},
+		{"invalid max conns", "max_conns = 0"},
 		{"unknown", `allowed_host = ["localhost"]`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -287,7 +295,8 @@ func TestRejectInvalidTOMLSettings(t *testing.T) {
 				t.Error("Load accepted invalid settings")
 			}
 			t.Setenv("TEEP_CONFIG", "")
-			if err := UpdateConfig(path, "venice", &ObservedMeasurements{}); err == nil {
+			observed := &ObservedMeasurements{RTMR0: strings.Repeat("ab", 48)}
+			if err := UpdateConfig(path, "venice", observed); err == nil {
 				t.Error("UpdateConfig accepted invalid settings in the output file")
 			}
 			data, err := os.ReadFile(path)

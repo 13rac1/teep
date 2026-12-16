@@ -109,12 +109,12 @@ func ProviderDefaultAllowFail() map[string][]string {
 // Either APIKey or APIKeyEnv must be set; APIKeyEnv takes precedence if both
 // are present. The resolved key is exposed via the Provider struct, not here.
 type ProviderConfig struct {
-	APIKey    string       `toml:"api_key"`
-	APIKeyEnv string       `toml:"api_key_env"`
-	BaseURL   string       `toml:"base_url"`
-	E2EE      bool         `toml:"e2ee"`
+	APIKey    string       `toml:"api_key,omitempty"`
+	APIKeyEnv string       `toml:"api_key_env,omitempty"`
+	BaseURL   string       `toml:"base_url,omitempty"`
+	E2EE      bool         `toml:"e2ee,omitempty"`
 	AllowFail []string     `toml:"allow_fail"`
-	Policy    PolicyConfig `toml:"policy"`
+	Policy    PolicyConfig `toml:"policy,omitempty"`
 }
 
 // PolicyConfig holds the optional [policy] section from the TOML file.
@@ -144,16 +144,18 @@ type PolicyConfig struct {
 	GatewayLauncherDigestAllow  []string `toml:"gateway_launcher_digest_allow"`
 	// GatewayMinCommit is the oldest gateway commit that the rule accepts:
 	// the commit must descend from it. Required with the rule.
-	GatewayMinCommit string `toml:"gateway_min_commit"`
+	GatewayMinCommit string `toml:"gateway_min_commit,omitempty"`
 }
 
-// tomlFile mirrors the top-level structure of the optional TOML config file.
+// tomlFile is the shared schema for loading and updating a configuration.
+// The encoder omits nil slices. Keep explicit empty allow_fail lists at every
+// scope, including inside an otherwise empty global policy.
 type tomlFile struct {
 	tomlLocalAccess
-	Providers map[string]ProviderConfig `toml:"providers"`
+	Providers map[string]ProviderConfig `toml:"providers,omitempty"`
 	AllowFail []string                  `toml:"allow_fail"`
-	MaxConns  int                       `toml:"max_conns"`
-	Policy    PolicyConfig              `toml:"policy"`
+	MaxConns  int                       `toml:"max_conns,omitzero"`
+	Policy    *PolicyConfig             `toml:"policy,omitempty"`
 }
 
 // Provider is a fully resolved provider configuration, ready for use by the
@@ -301,13 +303,8 @@ func logDefaultMaxConnsDiagnostics() {
 	warnIfRlimitLow(soft)
 }
 
-// Load reads configuration from the optional TOML file (path from $TEEP_CONFIG)
-// and applies environment variable overrides. It logs a warning to stderr if
-// the config file has insecure permissions, but does not return an error for
-// that condition. Non-loopback listen-address and local access-control warnings
-// are emitted by teep serve.
-func Load() (*Config, error) {
-	cfg := &Config{
+func newConfig() *Config {
+	return &Config{
 		ListenAddr:              DefaultListenAddr,
 		MaxConns:                defaultMaxConns(),
 		Providers:               make(map[string]*Provider),
@@ -315,6 +312,15 @@ func Load() (*Config, error) {
 		ProviderPolicies:        make(map[string]attestation.MeasurementPolicy),
 		ProviderGatewayPolicies: make(map[string]attestation.MeasurementPolicy),
 	}
+}
+
+// Load reads configuration from the optional TOML file (path from $TEEP_CONFIG)
+// and applies environment variable overrides. It logs a warning to stderr if
+// the config file has insecure permissions, but does not return an error for
+// that condition. Non-loopback listen-address and local access-control warnings
+// are emitted by teep serve.
+func Load() (*Config, error) {
+	cfg := newConfig()
 
 	configPath := os.Getenv("TEEP_CONFIG")
 	if configPath != "" {
@@ -396,10 +402,26 @@ func loadTOML(cfg *Config, path string) error {
 	if err != nil {
 		return fmt.Errorf("TOML decode: %w", err)
 	}
-	if err := validateTOMLKeys(&meta); err != nil {
+	if err := f.applySettings(cfg, &meta); err != nil {
 		return err
 	}
-	hosts, err := f.validateLocalAccess(&meta)
+	if cfg.maxConnsDefined {
+		warnIfMaxConnsExceedsHeadroom("TOML max_conns", cfg.MaxConns)
+	}
+	for name := range f.Providers {
+		pc := f.Providers[name]
+		cfg.Providers[name] = resolveProvider(name, &pc)
+	}
+	return nil
+}
+
+// applySettings validates file settings without resolving environment
+// references or changing the TOML data that UpdateConfig writes.
+func (f *tomlFile) applySettings(cfg *Config, meta *toml.MetaData) error {
+	if err := validateTOMLKeys(meta); err != nil {
+		return err
+	}
+	hosts, err := f.validateLocalAccess(meta)
 	if err != nil {
 		return err
 	}
@@ -415,13 +437,10 @@ func loadTOML(cfg *Config, path string) error {
 		}
 		cfg.MaxConns = f.MaxConns
 		cfg.maxConnsDefined = true
-		warnIfMaxConnsExceedsHeadroom("TOML max_conns", cfg.MaxConns)
 	}
 
 	for name := range f.Providers {
 		pc := f.Providers[name]
-		p := resolveProvider(name, &pc)
-		cfg.Providers[name] = p
 
 		// Parse per-provider allow_fail list.
 		// Use meta.IsDefined to distinguish "not set" from explicitly empty
@@ -468,13 +487,16 @@ func loadTOML(cfg *Config, path string) error {
 		cfg.GlobalAllowFailDefined = true
 	}
 
-	policy, err := buildMeasurementPolicy(&f.Policy)
+	if f.Policy == nil {
+		return nil
+	}
+	policy, err := buildMeasurementPolicy(f.Policy)
 	if err != nil {
 		return err
 	}
 	cfg.MeasurementPolicy = policy
 
-	gatewayPolicy, err := buildGatewayMeasurementPolicy(&f.Policy)
+	gatewayPolicy, err := buildGatewayMeasurementPolicy(f.Policy)
 	if err != nil {
 		return err
 	}
