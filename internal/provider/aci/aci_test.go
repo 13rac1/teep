@@ -82,13 +82,13 @@ func TestLogEventLog(t *testing.T) {
 // accepted identities of other callers.
 func TestGatewayPinsAreCopies(t *testing.T) {
 	pins := GatewayPins()
-	if len(pins.Identities) != 2 {
-		t.Fatalf("pins = %+v, want two identities", pins)
+	if len(pins.Identities) != 4 {
+		t.Fatalf("pins = %+v, want four identities", pins)
 	}
 	pins.Identities[0].KMSRoot = "changed"
 	pins.Identities = append(pins.Identities, GatewayIdentity{KMSRoot: "added", AppID: "added"})
 	again := GatewayPins()
-	if again.Identities[0].KMSRoot == "changed" || len(again.Identities) != 2 {
+	if again.Identities[0].KMSRoot == "changed" || len(again.Identities) != 4 {
 		t.Fatalf("a caller changed the shared pins: %+v", again)
 	}
 }
@@ -99,6 +99,9 @@ const (
 	appAug25    = "fdb7a14e5a6675f752e2cb69c9067a98ca402918"
 	rootBase    = "02a335aea3df11d46ae0a373d3f26fbd1d208572ecc87e630e618dac693b7af721"
 	appBaseNov  = "89c51ab856bee41efe78c40309a4deb277a02a0f"
+	rootEth     = "026f8ca0d039b0b110583a126420fbc738c5bea4870175a2247f8ea22044635bee"
+	appRapid    = "62cd912177da86a54a98a01cab6a5425c96eb127"
+	appStable   = "6d86f66284694c6aa0db98edcf538248aeb3f10f"
 	lastDigitOf = "e"
 )
 
@@ -114,6 +117,12 @@ func TestGatewayPinsAccepted(t *testing.T) {
 	}{
 		{"2026-08-25 pair", rootAug25, appAug25, true},
 		{"Base pair", rootBase, appBaseNov, true},
+		{"Fast Ethereum rapid pair", rootEth, appRapid, true},
+		{"Fast Ethereum stable pair", rootEth, appStable, true},
+		{"Fast Ethereum root with the Base app", rootEth, appBaseNov, false},
+		{"Base root with the rapid app", rootBase, appRapid, false},
+		{"Base root with the stable app", rootBase, appStable, false},
+		{"2026-08-25 root with the rapid app", rootAug25, appRapid, false},
 		{"2026-08-25 root with the Base app", rootAug25, appBaseNov, false},
 		{"Base root with the 2026-08-25 app", rootBase, appAug25, false},
 		{"app id that differs in its last digit", rootBase, appBaseNov[:len(appBaseNov)-1] + lastDigitOf, false},

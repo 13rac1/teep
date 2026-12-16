@@ -473,3 +473,20 @@ func TestACIGatewayRTMRsShareDstack0512WithNearCloud(t *testing.T) {
 		}
 	}
 }
+
+// The ACI/1 gateway policy accepts the RTMR1 and RTMR2 of the dstack-0.6.7
+// release image, which TestDstack06ImagesFromRelease computes from the
+// release.
+func TestACIGatewayRTMRsIncludeDstack067(t *testing.T) {
+	gw := aci.GatewayMeasurementPolicy()
+	img := dstack06Images()[2]
+	if img.name != "dstack-0.6.7" {
+		t.Fatalf("image %s, want dstack-0.6.7", img.name)
+	}
+	if _, ok := gw.RTMRAllow[1][img.rtmr1]; !ok {
+		t.Error("RTMR1 of dstack-0.6.7 is not in the ACI/1 gateway policy")
+	}
+	if _, ok := gw.RTMRAllow[2][img.rtmr2]; !ok {
+		t.Error("RTMR2 of dstack-0.6.7 is not in the ACI/1 gateway policy")
+	}
+}

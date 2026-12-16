@@ -50,11 +50,12 @@ func TestDstackMRTDAllow(t *testing.T) {
 	}
 }
 
-// The gateway policy has the MRTDs of dstack-0.5.12 and dstack-0.5.15. The
-// shared dstack policy, which GPU model CVMs use, has neither.
+// The gateway policy has the MRTDs of dstack-0.5.12, dstack-0.5.15 and
+// dstack-0.6.7. The shared dstack policy, which GPU model CVMs use, has none
+// of them.
 func TestDstackGatewayMeasurementPolicy(t *testing.T) {
-	if len(dstackGatewayMRTDAllow) != 2 {
-		t.Errorf("dstackGatewayMRTDAllow has %d entries, want 2", len(dstackGatewayMRTDAllow))
+	if len(dstackGatewayMRTDAllow) != 3 {
+		t.Errorf("dstackGatewayMRTDAllow has %d entries, want 3", len(dstackGatewayMRTDAllow))
 	}
 	for h := range dstackGatewayMRTDAllow {
 		b, err := hex.DecodeString(h)
@@ -68,6 +69,7 @@ func TestDstackGatewayMeasurementPolicy(t *testing.T) {
 	for _, gatewayMRTD := range []string{
 		"7fe60787222bd394cb516abca2435f22f035ab2cc9c0a4b4b3b148e46297f3d931a237b72f359052c6e657d8c1409173",
 		"20038376b145055508e1a8538a864857e8180f989ea8aac4954d432c494872aa48e6946b381fe6bb28d8b9e703ed65d3",
+		"2a674327c50218dba880066b349b8d559d749ed68dce33fd651c184a877d084b07a9e583767a7ad5da13ed91deec2b70",
 	} {
 		if _, ok := DstackGatewayMeasurementPolicy().MRTDAllow[gatewayMRTD]; !ok {
 			t.Errorf("gateway MRTD %s is absent from the gateway policy", gatewayMRTD[:16])

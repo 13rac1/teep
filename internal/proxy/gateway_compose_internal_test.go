@@ -7,8 +7,10 @@ import (
 	"testing"
 
 	"github.com/13rac1/teep/internal/attestation"
+	"github.com/13rac1/teep/internal/capture"
 	"github.com/13rac1/teep/internal/config"
 	"github.com/13rac1/teep/internal/provider"
+	"github.com/13rac1/teep/internal/provider/phalacloud"
 )
 
 // The gateway compose binding of teep serve accepts an MRConfigID of
@@ -49,5 +51,36 @@ func TestVerifyGatewayTDX_MRConfigIDVersion3(t *testing.T) {
 				t.Fatalf("compose binding = %+v, want pass=%v", compose, tc.pass)
 			}
 		})
+	}
+}
+
+// The dstack-0.6.7 gateway of the 2026-12-16 capture of
+// rapid.inference.phala.com has an MRConfigID of version 3, and its binding
+// in teep serve passes. A changed app_compose fails.
+func TestVerifyGatewayTDX_RapidCapture(t *testing.T) {
+	manifest, entries, err := capture.Load("../integration/testdata/current/phalacloud_aci_rapid")
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := phalacloud.ParseAttestationResponse(context.Background(), entries[0].Body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := newMinimalServer()
+	s.cfg = &config.Config{Offline: true}
+	s.verifyQuote = attestation.NewTDXVerifier(true, nil, manifest.CapturedAt)
+	prov := &provider.Provider{Name: "phalacloud"}
+
+	tdx, compose, _ := s.verifyGatewayTDX(context.Background(), raw, attestation.Nonce{}, prov)
+	if tdx == nil || tdx.ParseErr != nil || len(tdx.MRConfigID) == 0 || tdx.MRConfigID[0] != 3 {
+		t.Fatalf("gateway quote: %+v, want an MRConfigID of version 3", tdx)
+	}
+	if compose == nil || !compose.Checked || compose.Err != nil {
+		t.Fatalf("compose binding = %+v, want a pass", compose)
+	}
+
+	raw.GatewayAppCompose += " "
+	if _, compose, _ := s.verifyGatewayTDX(context.Background(), raw, attestation.Nonce{}, prov); compose == nil || compose.Err == nil {
+		t.Fatalf("compose binding of a changed app_compose = %+v, want a failure", compose)
 	}
 }

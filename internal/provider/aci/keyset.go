@@ -110,6 +110,37 @@ var gatewayIdentityAllow = []GatewayIdentity{
 		KMSRoot: "02a335aea3df11d46ae0a373d3f26fbd1d208572ecc87e630e618dac693b7af721",
 		AppID:   "89c51ab856bee41efe78c40309a4deb277a02a0f",
 	},
+	// The dstack-0.6.7 gateways on the Fast Ethereum KMS of Phala, contract
+	// 0xe9C5ea4D434574a74b56e3F266738dcD3Bd8E72a on Ethereum mainnet
+	// (address from docs.phala.com/phala-cloud/key-management/
+	// cloud-vs-onchain-kms). At block 26,639,461, kmsInfo() returns this root
+	// and the CA key that is the key_provider_id of the two releases. The
+	// quote in kmsInfo() is empty; rootEpoch(0) names the evidence of the KMS
+	// that generated the root (evidences/kms/fast-eth/epoch-0 on
+	// cloud-api.phala.com), which teep does not fetch. Not checked: the
+	// contract's upgrade history.
+	//
+	// 62cd9121... is the app of the gateway-rapid-2026-12-14 and later rapid
+	// releases (rapid.inference.phala.com); the custody chain of live
+	// attestation recovered this root for it on 2026-12-16. 6d86f662... is
+	// the app of the gateway-stable-2026-12-19 release, which replaces
+	// 89c51ab8... on tee.redpill.ai, inference.phala.com and api.redpill.ai
+	// on 2026-12-20; no live attestation has shown it yet, and its source is
+	// the measurements.json of that release. At the same block, the app
+	// contract of each id has the owner
+	// 0x1F2309c1856B73821919Dc3fEe40845703C87D4C (a Safe with threshold 2 of
+	// 3), and allowedComposeHashes() is true for the compose hash of its
+	// release. registeredApps() of the KMS contract is also true for both,
+	// but any account can call registerApp (kms/auth-eth/contracts/
+	// DstackKms.sol, dstack cff41d01), so it shows no approval by Phala.
+	{
+		KMSRoot: "026f8ca0d039b0b110583a126420fbc738c5bea4870175a2247f8ea22044635bee",
+		AppID:   "62cd912177da86a54a98a01cab6a5425c96eb127",
+	},
+	{
+		KMSRoot: "026f8ca0d039b0b110583a126420fbc738c5bea4870175a2247f8ea22044635bee",
+		AppID:   "6d86f66284694c6aa0db98edcf538248aeb3f10f",
+	},
 }
 
 // GatewayPins returns a copy of the pins of the Phala private-ai-gateway
