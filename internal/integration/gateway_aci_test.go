@@ -76,6 +76,7 @@ func TestVerifyRun_GatewayACI_Fixtures(t *testing.T) {
 				"gateway_tee_quote_signature",
 				"gateway_tee_debug_disabled",
 				"gateway_tee_measurement",
+				"gateway_tee_boot_config",
 				"gateway_tee_reportdata_binding",
 				"gateway_compose_binding",
 				"gateway_event_log_integrity",
