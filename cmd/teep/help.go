@@ -649,10 +649,12 @@ var factorRegistry = []factorInfo{
 	{
 		Name:    attestation.FactorGWComposeBinding,
 		Tier:    4,
-		Summary: "Gateway compose hash matches MRConfigID",
-		Description: "Verifies that the SHA-256 hash of the gateway's app_compose " +
-			"manifest matches the MR_CONFIG_ID field in the gateway's TDX quote, " +
-			"binding the gateway's deployment manifest to its hardware attestation.",
+		Summary: "Gateway MRConfigID binds the compose hash",
+		Description: "Verifies that the MR_CONFIG_ID field in the gateway's TDX quote " +
+			"binds the SHA-256 hash of the gateway's app_compose manifest: version 1 " +
+			"holds the hash, and version 3 holds the hash of the dstack launch document " +
+			"that contains it. This binds the gateway's deployment manifest to its " +
+			"hardware attestation.",
 	},
 	{
 		Name:    attestation.FactorGWCPUIDRegistry,

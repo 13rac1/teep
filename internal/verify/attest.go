@@ -194,7 +194,7 @@ func verifyGatewayTDX(
 	}
 	if raw.GatewayAppCompose != "" && tdx.ParseErr == nil {
 		compose = &attestation.ComposeBindingResult{Checked: true}
-		compose.Err = attestation.VerifyComposeBinding(raw.GatewayAppCompose, tdx.MRConfigID)
+		compose.Err = attestation.VerifyGatewayComposeBinding(raw.GatewayAppCompose, raw.GatewayEventLog, tdx.MRConfigID)
 	}
 	poc = checkPoC(ctx, raw.GatewayIntelQuote, client, offline, verificationTime)
 	slog.Debug("gateway TDX verification complete")

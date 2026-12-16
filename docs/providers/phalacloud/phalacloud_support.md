@@ -57,6 +57,9 @@ depth; any other format, also the variants of the compatibility route
 - `aci_key_custody` verifies the dstack-KMS custody chain of the E2EE key to
   the KMS root and gateway app id that Venice and NanoGPT share
   (`aci.GatewayPins`).
+- `gateway_compose_binding` (enforced) accepts a gateway MRConfigID of
+  version 1, and of version 3 with the launch document of a CVM without
+  GPUs (`attestation.VerifyGatewayComposeBinding`).
 - The report carries no GPU evidence. The GPU factors (`nvidia_signature`,
   `nvidia_nonce_client_bound` and the others) fail and are allowed.
 - `aci_backend_named` fails: the report binds no backend for the requested
@@ -165,7 +168,7 @@ one is not pinned:
    key_provider, key_provider_id and, from manifest version 3, the init
    script hashes from app_compose; app_id, instance_id and gpu_policy_hash
    from the RTMR3 events of the replayed log
-   (`attestation.VerifyComposeBindingV3`). Each of these events must occur
+   (`attestation.VerifyModelCVMComposeBinding`). Each of these events must occur
    once, with the payload length that dstack writes: 20 bytes for `app-id`
    and `instance-id`, 32 bytes for `gpu-policy-hash`. For version 3,
    app_compose must name `key_provider` (`none`, `kms`, `local` or `tpm`),
@@ -608,9 +611,16 @@ stream failed.
   [session audit tests](../../../internal/provider/phalacloud/session_audit_test.go);
   `TestFetchSessionsSelectsBoundedBundles` and `TestSelectBundles` in
   [session fetch tests](../../../internal/provider/phalacloud/sessions_test.go).
-- `TestMRConfigV3DocumentBytes`, `TestMRConfigV3DocumentMembers` and
-  `TestMRConfigV3DocumentRefuses` in
+- `TestMRConfigV3DocumentBytes`, `TestMRConfigV3DocumentMembers`,
+  `TestMRConfigV3DocumentRefuses`, `TestVerifyGatewayComposeBinding`,
+  `TestVerifyModelCVMComposeBindingRefusesDocumentWithoutGPUs` and
+  `TestGatewayComposeBindingDetail` in
   [version 3 document tests](../../../internal/attestation/compose_v3_test.go).
+- `TestVerifyGatewayTDX_MRConfigIDVersion3` in
+  [verify gateway tests](../../../internal/verify/attest_test.go) and
+  [gateway compose tests](../../../internal/proxy/gateway_compose_internal_test.go)
+  checks the gateway compose binding of version 3 in `teep verify` and
+  `teep serve`.
 - `TestAuthorizedPhalaCloudRequiresPinnedSessions`, and the
   `sessions refused` case of `TestAuthorizedPhalaCloudACIv2`.
 - `TestVerifyReceiptLive`, `TestVerifyReceiptRefuses`,
