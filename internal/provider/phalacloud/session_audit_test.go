@@ -254,7 +254,7 @@ func TestComposeBindingV3Refuses(t *testing.T) {
 		t.Fatal(err)
 	}
 	tdx := offlineAuditor(s).TDX(context.Background(), ev.raw.IntelQuote)
-	if err := attestation.VerifyComposeBindingV3(ev.raw.AppCompose, ev.raw.EventLog, tdx.MRConfigID); err != nil {
+	if err := attestation.VerifyModelCVMComposeBinding(ev.raw.AppCompose, ev.raw.EventLog, tdx.MRConfigID); err != nil {
 		t.Fatal(err)
 	}
 	event := func(name string) int {
@@ -285,7 +285,7 @@ func TestComposeBindingV3Refuses(t *testing.T) {
 		{"second app id", ev.raw.AppCompose, append(slices.Clone(ev.raw.EventLog), ev.raw.EventLog[event("app-id")]), "2 app-id events"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			err := attestation.VerifyComposeBindingV3(tc.appCompose, tc.events, tdx.MRConfigID)
+			err := attestation.VerifyModelCVMComposeBinding(tc.appCompose, tc.events, tdx.MRConfigID)
 			if err == nil || !strings.Contains(err.Error(), tc.want) {
 				t.Fatalf("err = %v, want %q", err, tc.want)
 			}
@@ -310,7 +310,7 @@ func TestComposeBindingV3Sessions(t *testing.T) {
 			if got := hex.EncodeToString(tdx.MRConfigID); got != tc.mrConfigID {
 				t.Fatalf("MRConfigID %s, want %s", got, tc.mrConfigID)
 			}
-			if err := attestation.VerifyComposeBindingV3(ev.raw.AppCompose, ev.raw.EventLog, tdx.MRConfigID); err != nil {
+			if err := attestation.VerifyModelCVMComposeBinding(ev.raw.AppCompose, ev.raw.EventLog, tdx.MRConfigID); err != nil {
 				t.Fatal(err)
 			}
 		})
@@ -326,7 +326,7 @@ func TestComposeBindingV3RefusalIsBounded(t *testing.T) {
 		t.Fatal(err)
 	}
 	tdx := offlineAuditor(s).TDX(context.Background(), ev.raw.IntelQuote)
-	err = attestation.VerifyComposeBindingV3(ev.raw.AppCompose+" ", ev.raw.EventLog, tdx.MRConfigID)
+	err = attestation.VerifyModelCVMComposeBinding(ev.raw.AppCompose+" ", ev.raw.EventLog, tdx.MRConfigID)
 	if err == nil {
 		t.Fatal("binding of a changed app_compose passed")
 	}
@@ -349,16 +349,16 @@ func TestModelCVMComposeBindingRefusesVersion(t *testing.T) {
 		t.Fatal(err)
 	}
 	tdx := offlineAuditor(s).TDX(context.Background(), ev.raw.IntelQuote)
-	if err := checkModelCVMComposeBinding(ev.raw, tdx.MRConfigID); err != nil {
+	if err := attestation.VerifyModelCVMComposeBinding(ev.raw.AppCompose, ev.raw.EventLog, tdx.MRConfigID); err != nil {
 		t.Fatal(err)
 	}
-	if err := checkModelCVMComposeBinding(ev.raw, nil); err == nil || err.Error() != "MRConfigID is empty" {
+	if err := attestation.VerifyModelCVMComposeBinding(ev.raw.AppCompose, ev.raw.EventLog, nil); err == nil || err.Error() != "MRConfigID is empty" {
 		t.Errorf("empty MRConfigID: err = %v", err)
 	}
 	for _, version := range []byte{0, 2, 4, 0xff} {
 		id := slices.Clone(tdx.MRConfigID)
 		id[0] = version
-		err := checkModelCVMComposeBinding(ev.raw, id)
+		err := attestation.VerifyModelCVMComposeBinding(ev.raw.AppCompose, ev.raw.EventLog, id)
 		want := fmt.Sprintf("MRConfigID version %d is not supported", version)
 		if err == nil || !strings.Contains(err.Error(), want) {
 			t.Errorf("version %d: err = %v, want %q", version, err, want)

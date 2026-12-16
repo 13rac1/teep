@@ -3597,9 +3597,9 @@ func evalGatewayComposeBinding(in *ReportInput) []FactorResult {
 	case in.GatewayCompose.Err != nil:
 		return factor(TierGateway, FactorGWComposeBinding, Fail, fmt.Sprintf("gateway compose binding failed: %v", in.GatewayCompose.Err))
 	case !pinned:
-		return factor(TierGateway, FactorGWComposeBinding, Pass, "gateway sha256(app_compose) matches MRConfigID")
+		return factor(TierGateway, FactorGWComposeBinding, Pass, gatewayComposeBindingDetail(in.GatewayTDX))
 	}
-	detail := "gateway sha256(app_compose) matches MRConfigID"
+	detail := gatewayComposeBindingDetail(in.GatewayTDX)
 	if gp.HasComposeHashPolicy() {
 		sum := sha256.Sum256([]byte(in.Raw.GatewayAppCompose))
 		composeHash := hex.EncodeToString(sum[:])
@@ -3617,6 +3617,16 @@ func evalGatewayComposeBinding(in *ReportInput) []FactorResult {
 		detail += "; " + d
 	}
 	return factor(TierGateway, FactorGWComposeBinding, Pass, detail)
+}
+
+// gatewayComposeBindingDetail names what the passed gateway compose binding
+// checked: sha256(app_compose) in an MRConfigID of version 1, or in the
+// dstack launch document that an MRConfigID of version 3 hashes.
+func gatewayComposeBindingDetail(tdx *TDXVerifyResult) string {
+	if tdx != nil && len(tdx.MRConfigID) > 0 && tdx.MRConfigID[0] == 3 {
+		return "gateway MRConfigID (version 3) binds the dstack launch document with sha256(app_compose)"
+	}
+	return "gateway sha256(app_compose) matches MRConfigID"
 }
 
 // gatewayComposeRuleDetail renders the result of GatewaySources.Check, which

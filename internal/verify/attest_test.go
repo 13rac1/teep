@@ -2,6 +2,7 @@ package verify
 
 import (
 	"context"
+	"encoding/hex"
 	"errors"
 	"net/http"
 	"net/http/httptest"
@@ -708,4 +709,40 @@ func TestVerifyTinfoilSupplyChain_TDXPolicyCheck(t *testing.T) {
 	}
 	t.Logf("TDXPolicyDetail: %s", result.TDXPolicyDetail)
 	t.Logf("TDXPolicyErr: %v", result.TDXPolicyErr)
+}
+
+// The gateway compose binding of teep verify accepts an MRConfigID of
+// version 3 that binds the launch document of a CVM without GPUs, and
+// refuses it for another app_compose. The vector is that of
+// TestVerifyGatewayComposeBinding in the attestation package.
+func TestVerifyGatewayTDX_MRConfigIDVersion3(t *testing.T) {
+	const compose = `{"manifest_version":"3","name":"t","runner":"docker-compose","docker_compose_file":"services: {}","init_script":["echo a","echo b"],"key_provider":"kms","key_provider_id":"3333333333333333333333333333333333333333333333333333333333333333"}`
+	id, err := hex.DecodeString("03632c63f4a8cf7024f05b0d374be9abc4138a55a108e94b3ebd260d14ddd14723000000000000000000000000000000")
+	if err != nil {
+		t.Fatal(err)
+	}
+	event := func(name, payload string) attestation.EventLogEntry {
+		return attestation.EventLogEntry{IMR: 3, EventType: attestation.DstackRuntimeEventType, Event: name, EventPayload: payload}
+	}
+	for _, tc := range []struct {
+		name    string
+		compose string
+		pass    bool
+	}{
+		{"bound compose", compose, true},
+		{"other compose", strings.Replace(compose, `"name":"t"`, `"name":"u"`, 1), false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			raw := &attestation.RawAttestation{
+				GatewayIntelQuote: "fakequote",
+				GatewayAppCompose: tc.compose,
+				GatewayEventLog:   []attestation.EventLogEntry{event("app-id", strings.Repeat("11", 20)), event("instance-id", strings.Repeat("44", 20))},
+			}
+			_, compose, _ := verifyGatewayTDX(context.Background(), raw, attestation.Nonce{}, nil, true,
+				stubTDXVerifier(&attestation.TDXVerifyResult{MRConfigID: id}), nil, time.Time{})
+			if compose == nil || !compose.Checked || (compose.Err == nil) != tc.pass {
+				t.Fatalf("compose binding = %+v, want pass=%v", compose, tc.pass)
+			}
+		})
+	}
 }

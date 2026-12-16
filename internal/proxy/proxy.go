@@ -1304,7 +1304,7 @@ func (s *Server) verifyGatewayTDX(
 	var compose *attestation.ComposeBindingResult
 	if raw.GatewayAppCompose != "" && tdx.ParseErr == nil {
 		compose = &attestation.ComposeBindingResult{Checked: true}
-		compose.Err = attestation.VerifyComposeBinding(raw.GatewayAppCompose, tdx.MRConfigID)
+		compose.Err = attestation.VerifyGatewayComposeBinding(raw.GatewayAppCompose, raw.GatewayEventLog, tdx.MRConfigID)
 	}
 	var poc *attestation.PoCResult
 	if !s.cfg.Offline {

@@ -31,7 +31,7 @@ func v3GoodEvents() []EventLogEntry {
 func TestMRConfigV3DocumentBytes(t *testing.T) {
 	tail := `"instance_id":"` + strings.Repeat("44", 20) + `","key_provider":"kms","key_provider_id":"` + strings.Repeat("33", 32) + `","version":3}`
 	want := `{"app_id":"` + strings.Repeat("11", 20) + `","compose_hash":"` + v3ComposeHash + `","gpu_policy_hash":"` + strings.Repeat("55", 32) + `","init_script_hashes":` + v3InitHashes + `,` + tail
-	doc, err := mrConfigV3Document(v3Compose, v3GoodEvents())
+	doc, err := mrConfigV3Document(v3Compose, v3GoodEvents(), true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -49,7 +49,7 @@ func TestMRConfigV3DocumentBytes(t *testing.T) {
 		t.Errorf("dstack vector\n got %s\nwant %s", got, want)
 	}
 	id, _ := hex.DecodeString(v3MRConfigID)
-	if err := VerifyComposeBindingV3(v3Compose, v3GoodEvents(), id); err != nil {
+	if err := VerifyModelCVMComposeBinding(v3Compose, v3GoodEvents(), id); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -67,7 +67,7 @@ func TestMRConfigV3DocumentMembers(t *testing.T) {
 		{"uppercase key_provider_id", strings.Replace(v3Compose, strings.Repeat("33", 32), "AB"+strings.Repeat("33", 31), 1), `"key_provider_id":"ab` + strings.Repeat("33", 31) + `"`, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			doc, err := mrConfigV3Document(tc.compose, v3GoodEvents())
+			doc, err := mrConfigV3Document(tc.compose, v3GoodEvents(), true)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -114,10 +114,97 @@ func TestMRConfigV3DocumentRefuses(t *testing.T) {
 		{"no gpu-policy-hash", v3Compose, v3GoodEvents()[:2], "0 gpu-policy-hash events"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			_, err := mrConfigV3Document(tc.compose, tc.events)
+			_, err := mrConfigV3Document(tc.compose, tc.events, true)
 			if err == nil || !strings.Contains(err.Error(), tc.want) {
 				t.Fatalf("err = %v, want %q", err, tc.want)
 			}
 		})
+	}
+}
+
+// v3GatewayMRConfigID is the MRConfigID of v3Compose and v3GoodEvents for a
+// launch without GPUs (computed outside teep): the document has no
+// gpu_policy_hash.
+const v3GatewayMRConfigID = "03632c63f4a8cf7024f05b0d374be9abc4138a55a108e94b3ebd260d14ddd14723000000000000000000000000000000"
+
+// A model CVM runs with GPUs: its binding refuses the MRConfigID of the
+// document without gpu_policy_hash.
+func TestVerifyModelCVMComposeBindingRefusesDocumentWithoutGPUs(t *testing.T) {
+	id, _ := hex.DecodeString(v3GatewayMRConfigID)
+	if err := VerifyModelCVMComposeBinding(v3Compose, v3GoodEvents(), id); err == nil || !strings.Contains(err.Error(), "does not bind the MrConfigV3 document") {
+		t.Errorf("err = %v, want a refusal", err)
+	}
+}
+
+// A gateway CVM runs without GPUs. Its MRConfigID of version 3 binds the
+// document without gpu_policy_hash, and of version 1 the compose hash. The
+// document of a launch with GPUs, and every other version, fail.
+func TestVerifyGatewayComposeBinding(t *testing.T) {
+	doc, err := mrConfigV3Document(v3Compose, v3GoodEvents(), false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := `{"app_id":"` + strings.Repeat("11", 20) + `","compose_hash":"` + v3ComposeHash + `","init_script_hashes":` + v3InitHashes + `,"instance_id":"` + strings.Repeat("44", 20) + `","key_provider":"kms","key_provider_id":"` + strings.Repeat("33", 32) + `","version":3}`
+	if string(doc) != want {
+		t.Errorf("document\n got %s\nwant %s", doc, want)
+	}
+	// The guest writes the gpu-policy-hash event for each launch, but the
+	// document of a launch without GPUs does not read it.
+	if _, err := mrConfigV3Document(v3Compose, v3GoodEvents()[:2], false); err != nil {
+		t.Errorf("document without the gpu-policy-hash event: %v", err)
+	}
+
+	hexID := func(s string) []byte {
+		b, err := hex.DecodeString(s)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return b
+	}
+	v1 := hexID("01" + v3ComposeHash + strings.Repeat("00", 15))
+	v2 := append([]byte{2}, hexID(v3GatewayMRConfigID)[1:]...)
+	for _, tc := range []struct {
+		name    string
+		id      []byte
+		compose string
+		want    string
+	}{
+		{"version 3 without GPUs", hexID(v3GatewayMRConfigID), v3Compose, ""},
+		{"version 1", v1, v3Compose, ""},
+		{"version 3 of a launch with GPUs", hexID(v3MRConfigID), v3Compose, "does not bind the MrConfigV3 document"},
+		{"version 3 of another compose", hexID(v3GatewayMRConfigID), strings.Replace(v3Compose, `"name":"t"`, `"name":"u"`, 1), "does not bind the MrConfigV3 document"},
+		{"version 2", v2, v3Compose, "MRConfigID version 2 is not supported"},
+		{"zero bytes", make([]byte, 48), v3Compose, "MRConfigID version 0 is not supported"},
+		{"empty", nil, v3Compose, "MRConfigID is empty"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			err := VerifyGatewayComposeBinding(tc.compose, v3GoodEvents(), tc.id)
+			if tc.want == "" {
+				if err != nil {
+					t.Fatal(err)
+				}
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("err = %v, want %q", err, tc.want)
+			}
+		})
+	}
+}
+
+// The detail of a passed gateway compose binding names the MRConfigID
+// version that it checked.
+func TestGatewayComposeBindingDetail(t *testing.T) {
+	for _, tc := range []struct {
+		id   string
+		want string
+	}{
+		{v3GatewayMRConfigID, "gateway MRConfigID (version 3) binds the dstack launch document with sha256(app_compose)"},
+		{"01" + v3ComposeHash + strings.Repeat("00", 15), "gateway sha256(app_compose) matches MRConfigID"},
+	} {
+		id, _ := hex.DecodeString(tc.id)
+		if got := gatewayComposeBindingDetail(&TDXVerifyResult{MRConfigID: id}); got != tc.want {
+			t.Errorf("version %d: detail %q, want %q", id[0], got, tc.want)
+		}
 	}
 }
