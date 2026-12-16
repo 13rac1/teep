@@ -52,13 +52,18 @@ func DstackBaseMeasurementPolicy() MeasurementPolicy {
 	}
 }
 
-// dstackGatewayMRTDAllow contains the MRTDs reproduced from non-dev, non-GPU
-// dstack releases that gateway CVMs run.
+// dstackGatewayMRTDAllow contains the MRTDs reproduced from the non-dev,
+// non-GPU dstack release images that gateway CVMs run. A dstack 0.6 MRTD is
+// also that of a dev image built from the same source; only RTMR2
+// distinguishes the two images.
 var dstackGatewayMRTDAllow = map[string]struct{}{
 	// dstack-0.5.12 (os_image_hash 8db40cb2...): NearCloud and private-ai-gateway
 	"7fe60787222bd394cb516abca2435f22f035ab2cc9c0a4b4b3b148e46297f3d931a237b72f359052c6e657d8c1409173": {},
 	// dstack-0.5.15 (os_image_hash 4597735f...): private-ai-gateway
 	"20038376b145055508e1a8538a864857e8180f989ea8aac4954d432c494872aa48e6946b381fe6bb28d8b9e703ed65d3": {},
+	// dstack-0.6.7 (os_image_hash e6cd2f2d...), QEMU 8.2.2 two-pass page
+	// order: private-ai-gateway.
+	"2a674327c50218dba880066b349b8d559d749ed68dce33fd651c184a877d084b07a9e583767a7ad5da13ed91deec2b70": {},
 }
 
 // DstackGatewayMeasurementPolicy adds the gateway MRTDs of

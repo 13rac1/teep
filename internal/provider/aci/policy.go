@@ -41,6 +41,14 @@ var gatewayImageRTMRs = []struct{ name, rtmr1, rtmr2 string }{
 		rtmr1: "786417fa26b5d90d1289025506055e511ff09fd608f4727bb3cf159279a52af23117b6248024d0b186aceabebf6f86ec",
 		rtmr2: "255b32bf5ea23ac7f1d2b94926a500abb532d6f640d26dd5c07eff7011bac2f271420a433a4c0041cad889009296ffae",
 	},
+	{
+		// gateway-rapid-2026-12-14 and later, gateway-stable-2026-12-19; the
+		// Phala model CVMs on dstack-0.6.7 run the same image (dstack06Images
+		// in internal/provider/phalacloud).
+		name:  "dstack-0.6.7",
+		rtmr1: "21d36d7a206505748362d8d6621add7d1ffd286f9f0621a9186f78f4cf83d7534453349f8ba88e4855e43c083628c33a",
+		rtmr2: "d234c5ee806a40c0290470f72eba805ef56d002a03b671b663370d9567a4fde7e0e9b16860a12bf4c5bbafa75f5a85a6",
+	},
 }
 
 // GatewayImages returns the supply chain policy entries for the images of

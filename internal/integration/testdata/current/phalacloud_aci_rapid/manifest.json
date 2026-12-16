@@ -1,0 +1,15 @@
+{
+  "provider": "phalacloud",
+  "model": "qwen/qwen3.8-27b",
+  "nonce_hex": "ff5bd3fd84bb3b99e9664d4a47ae8b6b6a87f7d6dd36a2a82c24646d6b551a11",
+  "captured_at": "2026-12-16T05:40:04.963415227Z",
+  "duration_ms": 14733,
+  "e2ee": {
+    "attempted": true,
+    "detail": "E2EE v2 secp256k1: 10 encrypted fields decrypted across 13 chunks",
+    "key_type": "ecdsa",
+    "receipt": {
+      "detail": "receipt verified, including the request hash"
+    }
+  }
+}

@@ -55,11 +55,13 @@ depth; any other format, also the variants of the compatibility route
 - The report echoes no nonce: `nonce_match` and `gateway_nonce_match` fail
   and are allowed. Freshness rests on `gateway_tee_reportdata_binding`.
 - `aci_key_custody` verifies the dstack-KMS custody chain of the E2EE key to
-  the KMS root and gateway app id that Venice and NanoGPT share
-  (`aci.GatewayPins`).
+  an accepted pair of KMS root and gateway app id of the private-ai-gateway,
+  which Venice and NanoGPT also use (`aci.GatewayPins`). A root is accepted
+  only with the app ids of its own pair.
 - `gateway_compose_binding` (enforced) accepts a gateway MRConfigID of
   version 1, and of version 3 with the launch document of a CVM without
-  GPUs (`attestation.VerifyGatewayComposeBinding`).
+  GPUs (`attestation.VerifyGatewayComposeBinding`). The dstack-0.6.7
+  gateway of `rapid.inference.phala.com` has version 3.
 - The report carries no GPU evidence. The GPU factors (`nvidia_signature`,
   `nvidia_nonce_client_bound` and the others) fail and are allowed.
 - `aci_backend_named` fails: the report binds no backend for the requested
@@ -595,6 +597,14 @@ stream failed.
   replay a live capture of 2026-12-10 from `tee.redpill.ai` (3.4 MB): the
   report, the sessions, and the pinned E2EE v2 test exchange with its
   `X-ACI-Keyset-Digest` and `X-Receipt-Id`.
+  `TestVerifyRun_PhalaCloudRapid_Fixture` replays a live capture of
+  2026-12-16 from `rapid.inference.phala.com` (3.4 MB), a dstack-0.6.7
+  gateway on the Fast Ethereum KMS with an MRConfigID of version 3, and
+  `TestVerifyGatewayTDX_RapidCapture` in
+  [gateway compose tests](../../../internal/proxy/gateway_compose_internal_test.go)
+  checks its compose binding in `teep serve`.
+  `TestPhalaCloudRapid_PinsDecideCustody` refuses its custody chain when
+  the Fast Ethereum root is listed only with the app id of another pair.
 - `TestParseSessionFixtures`, `TestRebuildSession`,
   `TestParseSessionRejectsMalformedRecords` and
   `TestEvidencePartsRejectsMalformedBundles` in
