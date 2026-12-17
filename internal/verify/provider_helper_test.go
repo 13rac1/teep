@@ -1,6 +1,7 @@
 package verify
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/13rac1/teep/internal/config"
@@ -42,4 +43,14 @@ func testProvider(t *testing.T, name, baseURL string) *provider.Provider {
 func testReportDataVerifier(t *testing.T, name string) provider.ReportDataVerifier {
 	t.Helper()
 	return testProvider(t, name, "https://127.0.0.1:1").ReportDataVerifier
+}
+
+// Options without a configuration fails with an error before registry.New,
+// as Options without a provider does, instead of a nil dereference in the
+// measurement policy merge.
+func TestNewProviderRefusesNilConfig(t *testing.T) {
+	opts := &Options{ProviderName: "venice", Provider: &config.Provider{Name: "venice"}}
+	if _, err := opts.newProvider(); err == nil || !strings.Contains(err.Error(), "no configuration") {
+		t.Fatalf("err = %v, want an error that names the missing configuration", err)
+	}
 }
