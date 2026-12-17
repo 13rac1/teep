@@ -1073,6 +1073,11 @@ func checkProviderConstruction(r *result, providers []string) {
 	checkRegistryFieldAssignment(r, fd, providers, "ACISessions")
 	checkRegistryFieldAssignment(r, fd, providers, "ReportRoute")
 	checkRegistryFieldAssignment(r, fd, providers, "UsesTLSBinding")
+	checkRegistryFieldAssignment(r, fd, providers, "SEVCertsFromProvider")
+	checkRegistryFieldAssignment(r, fd, providers, "SkipSigningKeyCache")
+	checkRegistryFieldAssignment(r, fd, providers, "Encryptor")
+	checkRegistryFieldAssignment(r, fd, providers, "Preparer")
+	checkRegistryFieldAssignment(r, fd, providers, "ModelLister")
 	fmt.Println()
 }
 
