@@ -142,17 +142,13 @@ func nearKeyRejection(body []byte, expected string) (bool, error) {
 }
 
 // nearRejectionType returns the error type of a NEAR key rejection on path.
-// The NEAR gateway, which routes by model key, and the NEAR model hosts use
-// different error types.
+// The NEAR gateway and the NEAR model hosts use different error types.
+// RoutesByModelKey selects between them: only the gateway routes by the
+// model key, so a provider that sets it gets the gateway's error types,
+// and a provider without it gets the model hosts' error types.
 func nearRejectionType(prov *Provider, path string) (string, bool) {
 	if prov.AuthorizationKey != AuthorizationKeyNearModel {
 		return "", false
-	}
-	if !prov.RoutesByModelKey {
-		switch path {
-		case "/v1/chat/completions", "/v1/embeddings", "/v1/images/generations", "/v1/rerank", "/v1/score":
-			return "bad_request", true
-		}
 	}
 	if prov.RoutesByModelKey {
 		switch path {
@@ -161,6 +157,11 @@ func nearRejectionType(prov *Provider, path string) (string, bool) {
 		case "/v1/embeddings":
 			return "provider_error", true
 		}
+		return "", false
+	}
+	switch path {
+	case "/v1/chat/completions", "/v1/embeddings", "/v1/images/generations", "/v1/rerank", "/v1/score":
+		return "bad_request", true
 	}
 	return "", false
 }
