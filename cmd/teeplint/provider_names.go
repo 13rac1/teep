@@ -47,7 +47,13 @@ func checkProviderNameComparisons(r *result, roots []string) {
 			if !strings.HasSuffix(path, ".go") || strings.HasSuffix(path, "_test.go") {
 				return nil
 			}
-			for _, c := range providerNameComparisons(path, names) {
+			comparisons, err := providerNameComparisons(path, names)
+			if err != nil {
+				r.failf("%v", err)
+				found++
+				return nil
+			}
+			for _, c := range comparisons {
 				r.failf("%s compares the provider name %q: read a field that registry.New sets", c.pos, c.name)
 				found++
 			}
@@ -97,12 +103,12 @@ type nameComparison struct {
 }
 
 // providerNameComparisons returns each comparison with a name in names in
-// the file at path. A file that does not parse is reported by the build.
-func providerNameComparisons(path string, names map[string]bool) []nameComparison {
+// the file at path, or an error when the file does not parse.
+func providerNameComparisons(path string, names map[string]bool) ([]nameComparison, error) {
 	fset := token.NewFileSet()
 	f, err := parser.ParseFile(fset, path, nil, 0)
 	if err != nil {
-		return nil
+		return nil, fmt.Errorf("parse %s: %w", path, err)
 	}
 	var found []nameComparison
 	add := func(expr ast.Expr) {
@@ -131,7 +137,7 @@ func providerNameComparisons(path string, names map[string]bool) []nameCompariso
 		}
 		return true
 	})
-	return found
+	return found, nil
 }
 
 // stringLiteral returns the value of a string literal, also in parentheses.

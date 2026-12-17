@@ -145,6 +145,16 @@ func TestCheckProviderNameComparisons_Allowed(t *testing.T) {
 	}
 }
 
+// A file that does not parse fails the check instead of being skipped.
+func TestCheckProviderNameComparisons_ParseError(t *testing.T) {
+	writeNameTree(t, map[string]string{"internal/p/p.go": "package p\nfunc f( {\n"})
+	r := newResult()
+	checkProviderNameComparisons(r, []string{"internal"})
+	if r.failed != 1 {
+		t.Errorf("failed = %d, want 1 for the file that does not parse", r.failed)
+	}
+}
+
 func TestCheckProviderNameComparisons_NoRegistry(t *testing.T) {
 	t.Chdir(t.TempDir())
 	r := newResult()
