@@ -65,6 +65,35 @@ func TestNearKeyRejectionEndpoints(t *testing.T) {
 	}
 }
 
+// The gateway (RoutesByModelKey) and the model hosts have their own error
+// types, and a path that the gateway does not list has no rejection type:
+// it does not take the type of the model hosts.
+func TestNearRejectionTypeValues(t *testing.T) {
+	for _, tc := range []struct {
+		name, path, want string
+		known            bool
+	}{
+		{"neardirect", "/v1/chat/completions", "bad_request", true},
+		{"neardirect", "/v1/embeddings", "bad_request", true},
+		{"neardirect", "/v1/images/generations", "bad_request", true},
+		{"neardirect", "/v1/rerank", "bad_request", true},
+		{"neardirect", "/v1/score", "bad_request", true},
+		{"neardirect", "/v1/audio/transcriptions", "", false},
+		{"nearcloud", "/v1/chat/completions", "invalid_request_error", true},
+		{"nearcloud", "/v1/embeddings", "provider_error", true},
+		{"nearcloud", "/v1/images/generations", "", false},
+		{"nearcloud", "/v1/rerank", "", false},
+		{"nearcloud", "/v1/score", "", false},
+		{"nearcloud", "/v1/audio/transcriptions", "", false},
+		{"tinfoil_v3_cloud", "/v1/chat/completions", "", false},
+	} {
+		got, known := nearRejectionType(keyRejectionProvider(tc.name), tc.path)
+		if got != tc.want || known != tc.known {
+			t.Errorf("%s %s = %q, %v; want %q, %v", tc.name, tc.path, got, known, tc.want, tc.known)
+		}
+	}
+}
+
 func TestNearKeyRejectionRejectsMalformedDetail(t *testing.T) {
 	for _, detail := range []string{
 		`{"type":"bad_request","message":"Decryption failed","unexpected":true}`,
