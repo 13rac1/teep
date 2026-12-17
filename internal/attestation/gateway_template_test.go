@@ -432,18 +432,27 @@ func TestGatewaySourcesRateLimit(t *testing.T) {
 	reset := func(d time.Duration) http.Header {
 		return http.Header{"X-Ratelimit-Remaining": {"0"}, "X-Ratelimit-Reset": {strconv.FormatInt(clock.Add(d).Unix(), 10)}}
 	}
+	const secondary = `{"message":"You have exceeded a secondary rate limit. Please wait a few minutes before you try again.","documentation_url":"https://docs.github.com/rest/overview/rate-limits-for-the-rest-api","status":"403"}`
 	for name, tc := range map[string]struct {
 		code   int
 		header http.Header
+		body   string
 		wait   time.Duration
 	}{
-		"Retry-After":              {http.StatusForbidden, http.Header{"Retry-After": {"120"}}, 120 * time.Second},
-		"429":                      {http.StatusTooManyRequests, http.Header{"Retry-After": {"120"}}, 120 * time.Second},
-		"x-ratelimit-reset":        {http.StatusForbidden, reset(120 * time.Second), 120 * time.Second},
-		"Retry-After over the cap": {http.StatusForbidden, http.Header{"Retry-After": {"9300000000"}}, gatewaySourceMaxBackoff},
-		"reset over the cap":       {http.StatusForbidden, reset(10 * time.Hour), gatewaySourceMaxBackoff},
-		"reset in the past":        {http.StatusForbidden, reset(-time.Hour), gatewaySourceFailureTTL},
-		"no header":                {http.StatusTooManyRequests, http.Header{}, gatewaySourceFailureTTL},
+		"Retry-After":                   {http.StatusForbidden, http.Header{"Retry-After": {"120"}}, "", 120 * time.Second},
+		"429":                           {http.StatusTooManyRequests, http.Header{"Retry-After": {"120"}}, "", 120 * time.Second},
+		"x-ratelimit-reset":             {http.StatusForbidden, reset(120 * time.Second), "", 120 * time.Second},
+		"Retry-After over the cap":      {http.StatusForbidden, http.Header{"Retry-After": {"9300000000"}}, "", gatewaySourceMaxBackoff},
+		"reset over the cap":            {http.StatusForbidden, reset(10 * time.Hour), "", gatewaySourceMaxBackoff},
+		"reset in the past":             {http.StatusForbidden, reset(-time.Hour), "", gatewaySourceFailureTTL},
+		"no header":                     {http.StatusTooManyRequests, http.Header{}, "", gatewaySourceFailureTTL},
+		"403 message names a limit":     {http.StatusForbidden, http.Header{}, secondary, gatewaySourceFailureTTL},
+		"403 message in other case":     {http.StatusForbidden, http.Header{}, `{"message":"API Rate Limit exceeded for 192.0.2.1."}`, gatewaySourceFailureTTL},
+		"Retry-After as a date":         {http.StatusForbidden, http.Header{"Retry-After": {clock.Add(300 * time.Second).UTC().Format(http.TimeFormat)}}, "", 300 * time.Second},
+		"Retry-After past int64":        {http.StatusForbidden, http.Header{"Retry-After": {"99999999999999999999"}}, "", gatewaySourceMaxBackoff},
+		"Retry-After 0":                 {http.StatusForbidden, http.Header{"Retry-After": {"0"}}, "", 0},
+		"Retry-After date in the past":  {http.StatusForbidden, http.Header{"Retry-After": {clock.Add(-time.Hour).UTC().Format(http.TimeFormat)}}, "", 0},
+		"Retry-After date over the cap": {http.StatusForbidden, http.Header{"Retry-After": {clock.Add(10 * time.Hour).UTC().Format(http.TimeFormat)}}, "", gatewaySourceMaxBackoff},
 	} {
 		t.Run(name, func(t *testing.T) {
 			var requests atomic.Int64
@@ -451,6 +460,7 @@ func TestGatewaySourcesRateLimit(t *testing.T) {
 				requests.Add(1)
 				maps.Copy(w.Header(), tc.header)
 				w.WriteHeader(tc.code)
+				_, _ = io.WriteString(w, tc.body)
 			}))
 			defer srv.Close()
 			c := clock
@@ -472,6 +482,69 @@ func TestGatewaySourcesRateLimit(t *testing.T) {
 				t.Errorf("after the limit: %d requests, want 2", requests.Load())
 			}
 		})
+	}
+}
+
+// An HTTP 403 that is not a rate limit (no Retry-After, x-ratelimit-remaining
+// not 0, a message that names no rate limit) refuses its own commit for
+// gatewaySourceFailureTTL and does not stop the request for another commit.
+func TestGatewaySourcesForbiddenNotRateLimit(t *testing.T) {
+	rels := loadGatewayReleases(t)
+	now := rels[len(rels)-1]
+	policy := gatewayRulePolicy(t, []string{gatewayTemplateNow}, rels[len(rels)-1:])
+	clock := time.Unix(1_800_000_000, 0)
+	for name, body := range map[string]string{
+		"no body":       "",
+		"other message": `{"message":"Resource not accessible by integration","status":"403"}`,
+		"not JSON":      "rate limit",
+	} {
+		t.Run(name, func(t *testing.T) {
+			var requests atomic.Int64
+			srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				requests.Add(1)
+				w.Header().Set("X-Ratelimit-Remaining", "59")
+				w.WriteHeader(http.StatusForbidden)
+				_, _ = io.WriteString(w, body)
+			}))
+			defer srv.Close()
+			c := clock
+			g := newGatewaySources(nil, srv.URL, srv.Client(), false, func() time.Time { return c })
+			ask := func(commit string) error {
+				compose := strings.Replace(now.compose, now.Commit, commit, 1)
+				return gatewayInput(t, g, &gatewayRelease{compose: compose, MRTD: now.MRTD, MRSeam: now.MRSeam, RTMR1: now.RTMR1, RTMR2: now.RTMR2}, policy).GatewaySource.Err
+			}
+			if err := ask(now.Commit); err == nil || !strings.Contains(err.Error(), "HTTP 403") {
+				t.Fatalf("first answer: %v", err)
+			}
+			if err := ask(strings.Repeat("1", 40)); err == nil || strings.Contains(err.Error(), "rate limit") || requests.Load() != 2 {
+				t.Fatalf("another commit: err %v, %d requests; want its own answer and 2 requests", err, requests.Load())
+			}
+			c = clock.Add(gatewaySourceFailureTTL - time.Second)
+			if err := ask(now.Commit); err == nil || requests.Load() != 2 {
+				t.Fatalf("same commit within the failure time: err %v, %d requests; want the kept refusal", err, requests.Load())
+			}
+		})
+	}
+}
+
+// retryAfterWait refuses a negative or unreadable Retry-After, so the header
+// counts as absent. A 403 with only such a header is then not a rate limit
+// (rateLimitRetryAt), and a 429 with it waits gatewaySourceFailureTTL.
+func TestRetryAfterWaitRefusesNegativeAndMalformed(t *testing.T) {
+	clock := time.Unix(1_800_000_000, 0)
+	for _, value := range []string{"-10", "invalid", "1.5", "", "-99999999999999999999"} {
+		if wait, ok := retryAfterWait(value, clock); ok {
+			t.Errorf("retryAfterWait(%q) = %v, true; want false", value, wait)
+		}
+		header := http.Header{"Retry-After": {value}}
+		forbidden := &http.Response{StatusCode: http.StatusForbidden, Header: header}
+		if got := rateLimitRetryAt(forbidden, nil, clock); !got.IsZero() {
+			t.Errorf("403 with Retry-After %q: block until %v, want no block", value, got)
+		}
+		tooMany := &http.Response{StatusCode: http.StatusTooManyRequests, Header: header}
+		if got, want := rateLimitRetryAt(tooMany, nil, clock), clock.Add(gatewaySourceFailureTTL); !got.Equal(want) {
+			t.Errorf("429 with Retry-After %q: block until %v, want %v", value, got, want)
+		}
 	}
 }
 
