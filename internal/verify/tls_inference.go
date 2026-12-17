@@ -238,7 +238,7 @@ func testStandaloneInference(ctx context.Context, opts *Options, route provider.
 		sessionIDs = append(sessionIDs, s.ID)
 	}
 	phase := &tlsct.InferenceAttempt{}
-	req, encrypted, err := provider.PrepareInference(phase.Context(ctx), &prov, route, &provider.InferenceInput{Body: body, SigningKey: raw.SigningKey, BackendFormat: raw.BackendFormat, ACISessionIDs: sessionIDs, ModelKey: modelKey, Path: "/v1/chat/completions", ContentType: "application/json", Stream: true, Endpoint: e2ee.EndpointChat})
+	req, encrypted, err := provider.PrepareInference(phase.Context(ctx), &prov, route, &provider.InferenceInput{Body: body, SigningKey: raw.SigningKey, BackendFormat: raw.BackendFormat, ACISessionIDs: sessionIDs, ModelKey: modelKey, Path: prov.ChatPath, ContentType: "application/json", Stream: true, Endpoint: e2ee.EndpointChat})
 	if err != nil {
 		return nil, false, err
 	}
@@ -325,7 +325,7 @@ func standaloneKeyRejection(resp *http.Response, opts *Options, encrypted bool) 
 	if !encrypted && (!opts.prov.RoutesByModelKey || resp.StatusCode != http.StatusMisdirectedRequest) {
 		return false, nil
 	}
-	return provider.KeyRejection(resp, opts.prov, "/v1/chat/completions")
+	return provider.KeyRejection(resp, opts.prov, opts.prov.ChatPath)
 }
 
 // Captured inference success cannot authorize a key that current verification rejects.
