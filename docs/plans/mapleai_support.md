@@ -1476,6 +1476,10 @@ doesn't fit Nitro (no TDX REPORTDATA). Options:
 - Or: the `tee_reportdata_binding` evaluator handles Nitro directly by checking
   these conditions
 
+`registry.New` refuses a provider with a nil `ReportDataVerifier`, so the
+second option also sets a verifier; that verifier refuses any REPORTDATA,
+because a Maple AI attestation has no TDX quote.
+
 **Default measurement policy (`policy.go`):**
 
 ```go
@@ -1529,7 +1533,7 @@ case "mapleai":
     p.Attester = mapleai.NewAttester(cp.BaseURL, cp.APIKey, config.NewAttestationClient(offline))
     p.Preparer = mapleai.NewPreparer(cp.APIKey)
     p.Encryptor = mapleai.NewE2EE(cp.BaseURL, config.NewAttestationClient(offline))
-    p.ReportDataVerifier = nil  // Nitro key binding is verified in the attestation document, not via the TDX REPORTDATA hook
+    p.ReportDataVerifier = mapleai.ReportDataVerifier{}  // registry.New refuses nil; see the Nitro verifier options in Phase 4
     p.SupplyChainPolicy = attestation.NoSupplyChainPolicy()  // No supply chain attestation; New refuses nil
     p.ModelLister = provider.NewModelLister(cp.BaseURL, cp.APIKey, config.NewAttestationClient(offline))
     // ... and each other field that teeplint requires in every case
