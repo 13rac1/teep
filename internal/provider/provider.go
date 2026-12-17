@@ -156,7 +156,7 @@ func NoUnprobedModels(string) (string, bool) { return "", false }
 // Provider is a fully constructed TEE-capable AI backend. It combines the data from
 // config.Provider with the behavioral interfaces Attester and Preparer.
 //
-// The zero value is not useful; construct with New or fill fields directly.
+// The zero value is not useful; construct with registry.New or fill fields directly.
 type Provider struct {
 	// Name is the canonical provider identifier (e.g. "venice", "neardirect").
 	Name string

@@ -1526,12 +1526,15 @@ case "mapleai":
     p.ChatPath = "/v1/chat/completions"
     p.EmbeddingsPath = "/v1/embeddings"
     p.E2EE = true  // Always E2EE
-    p.Attester = mapleai.NewAttester(cp.BaseURL, cp.APIKey, s.attestClient)
+    p.Attester = mapleai.NewAttester(cp.BaseURL, cp.APIKey, config.NewAttestationClient(offline))
     p.Preparer = mapleai.NewPreparer(cp.APIKey)
-    p.Encryptor = mapleai.NewE2EE(cp.BaseURL, s.attestClient)
+    p.Encryptor = mapleai.NewE2EE(cp.BaseURL, config.NewAttestationClient(offline))
     p.ReportDataVerifier = nil  // Nitro key binding is verified in the attestation document, not via the TDX REPORTDATA hook
-    p.SupplyChainPolicy = nil  // No supply chain attestation
-    p.ModelLister = provider.NewModelLister(cp.BaseURL, cp.APIKey, s.upstreamClient)
+    p.SupplyChainPolicy = attestation.NoSupplyChainPolicy()  // No supply chain attestation; New refuses nil
+    p.ModelLister = provider.NewModelLister(cp.BaseURL, cp.APIKey, config.NewAttestationClient(offline))
+    // ... and each other field that teeplint requires in every case
+    // (checkProviderConstruction in cmd/teeplint/main.go), such as
+    // Inapplicable, E2EEKeyBinding, AuthorizationKey and UsesTLSBinding.
 ```
 
 **Proxy relay dispatch**: The proxy's `handleChat` function needs to detect MapleAI
