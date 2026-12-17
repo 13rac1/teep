@@ -42,6 +42,15 @@ func TestResolvedRouteIdentity(t *testing.T) {
 	if kc.SingleflightKey() == kd.SingleflightKey() {
 		t.Fatal("ambiguous key serialization")
 	}
+	// Keys that differ only in router evidence are not equal, so their
+	// serializations must differ too.
+	ke, err := a.AuthorizationKey(&provider.Provider{Name: "provider", RouterEvidence: true}, "model")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ke == ka || ke.SingleflightKey() == ka.SingleflightKey() {
+		t.Fatal("router evidence is not part of the key serialization")
+	}
 	if _, err := (provider.ResolvedRoute{}).AuthorizationKey(&provider.Provider{Name: "p"}, "m"); err == nil {
 		t.Fatal("accepted missing route")
 	}
