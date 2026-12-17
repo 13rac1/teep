@@ -64,6 +64,8 @@ func New(
 		p.ACISessions = false
 		p.ReportRoute = provider.ReportRouteResolve
 		p.UsesTLSBinding = false
+		p.SkipSigningKeyCache = false
+		p.SEVCertsFromProvider = false
 		p.UnprobedModels = provider.NoUnprobedModels
 		p.ChatPath = "/api/v1/chat/completions"
 		p.Attester = venice.NewAttester(cp.BaseURL, cp.APIKey, offline)
@@ -107,6 +109,8 @@ func New(
 		p.Attester = attester
 		p.ResolveRoute = attester.ResolveRoute
 		p.UsesTLSBinding = true
+		p.SkipSigningKeyCache = false
+		p.SEVCertsFromProvider = false
 		p.Encryptor = neardirect.NewE2EE()
 		p.Preparer = neardirect.NewPreparer(cp.APIKey)
 		p.ReportDataVerifier = rdVerifier
@@ -144,6 +148,8 @@ func New(
 		p.GatewayReportDataVerifier = nearcloud.GatewayReportDataVerifier{}
 		p.SupplyChainPolicy = nearcloud.SupplyChainPolicy()
 		p.UsesTLSBinding = true
+		p.SkipSigningKeyCache = false
+		p.SEVCertsFromProvider = false
 		p.BaseURL = "https://" + nearcloud.GatewayHost()
 		route, err := provider.NewResolvedRoute(p.BaseURL, "")
 		if err != nil {
@@ -164,6 +170,8 @@ func New(
 		p.ACISessions = false
 		p.ReportRoute = provider.ReportRouteResolve
 		p.UsesTLSBinding = false
+		p.SkipSigningKeyCache = false
+		p.SEVCertsFromProvider = false
 		p.UnprobedModels = provider.NoUnprobedModels
 		p.ChatPath = "/v1/chat/completions"
 		p.Attester = nanogpt.NewAttester(cp.BaseURL, cp.APIKey, offline)
@@ -223,6 +231,8 @@ func New(
 		// The keyset lists the TLS key of the base URL host, and the quote
 		// binds the keyset: requests use the SPKI-pinned pool of that key.
 		p.UsesTLSBinding = true
+		p.SkipSigningKeyCache = false
+		p.SEVCertsFromProvider = false
 		p.BaseURL = u.Scheme + "://" + u.Host
 		route, err := provider.NewResolvedRoute(p.BaseURL, "")
 		if err != nil {
@@ -239,6 +249,7 @@ func New(
 		p.ACISessions = false
 		p.ReportRoute = provider.ReportRouteResolve
 		p.UsesTLSBinding = false
+		p.SEVCertsFromProvider = false
 		p.UnprobedModels = provider.NoUnprobedModels
 		p.BaseURL = chutesProvider.DefaultLLMBaseURL
 		p.ChatPath = "/v1/chat/completions"
@@ -273,6 +284,7 @@ func New(
 		p.ResponsesPath = "/v1/responses"
 		p.SpeechPath = "/v1/audio/speech"
 		p.UsesTLSBinding = true
+		p.SkipSigningKeyCache = false
 		p.Attester = tinfoil.NewAttester(cp.BaseURL, cp.APIKey, offline)
 		p.Preparer = tinfoil.NewPreparer(cp.APIKey)
 		p.Encryptor = tinfoil.NewE2EE()
@@ -311,6 +323,7 @@ func New(
 		p.ResponsesPath = "/v1/responses"
 		p.SpeechPath = "/v1/audio/speech"
 		p.UsesTLSBinding = true
+		p.SkipSigningKeyCache = false
 		p.Attester = tinfoil.NewDirectAttester(resolver, cp.APIKey, offline)
 		p.Preparer = tinfoil.NewPreparer(cp.APIKey)
 		p.Encryptor = tinfoil.NewE2EE()
