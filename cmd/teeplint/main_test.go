@@ -1083,7 +1083,7 @@ func fromConfig(s string) error {
 `)
 	fd := findFunc(f, "fromConfig")
 	r := newResult()
-	checkRegistryDefaultError(r, fd, []string{"alpha", "beta"})
+	checkRegistryDefaultError(r, fd)
 	if r.failed != 0 {
 		t.Errorf("expected pass, got %d failures", r.failed)
 	}
@@ -1099,7 +1099,7 @@ func fromConfig(s string) {
 `)
 	fd := findFunc(f, "fromConfig")
 	r := newResult()
-	checkRegistryDefaultError(r, fd, []string{"alpha"})
+	checkRegistryDefaultError(r, fd)
 	if r.failed == 0 {
 		t.Error("expected failure: no default case")
 	}
@@ -1110,6 +1110,8 @@ func TestCheckRegistryDefaultError_MissingProvider(t *testing.T) {
 import "fmt"
 func fromConfig(s string) error {
 	switch s {
+	case "alpha", "beta":
+		return nil
 	default:
 		return fmt.Errorf("unknown: alpha")
 	}
@@ -1117,7 +1119,7 @@ func fromConfig(s string) error {
 `)
 	fd := findFunc(f, "fromConfig")
 	r := newResult()
-	checkRegistryDefaultError(r, fd, []string{"alpha", "beta"})
+	checkRegistryDefaultError(r, fd)
 	// "beta" is not in the error string → fail.
 	if r.failed == 0 {
 		t.Error("expected failure for missing provider in error string")
@@ -1135,9 +1137,35 @@ func fromConfig(s string) {
 `)
 	fd := findFunc(f, "fromConfig")
 	r := newResult()
-	checkRegistryDefaultError(r, fd, []string{"alpha"})
+	checkRegistryDefaultError(r, fd)
 	if r.failed == 0 {
 		t.Error("expected failure: no fmt.Errorf in default")
+	}
+}
+
+// The default error must name each case label as a word: a label that only
+// begins with a named word is not named, and a switch nested in a case does
+// not add labels.
+func TestCheckRegistryDefaultError_EachCaseLabel(t *testing.T) {
+	f, _ := parseGo(t, `package p
+import "fmt"
+func New(s, scheme string) error {
+	switch s {
+	case "alpha_cloud":
+		switch scheme {
+		case "https":
+		}
+	case "alpha_direct":
+	default:
+		return fmt.Errorf("unknown provider %q (supported: alpha_cloud, alpha)", s)
+	}
+	return nil
+}
+`)
+	r := newResult()
+	checkRegistryDefaultError(r, findFunc(f, "New"))
+	if r.failed != 1 {
+		t.Errorf("failed = %d, want 1 for alpha_direct", r.failed)
 	}
 }
 
@@ -1180,6 +1208,26 @@ func New(name string) {
 	checkRegistryFieldAssignment(r, fd, []string{"alpha"}, "ChatPath")
 	if r.failed != 1 {
 		t.Errorf("failed = %d, want 1 for alpha_cloud", r.failed)
+	}
+}
+
+// A case with several labels counts for each label: a case that does not
+// set the field fails once for each of its labels.
+func TestCheckRegistryFieldAssignment_MultiLabelCase(t *testing.T) {
+	f, _ := parseGo(t, `package p
+func New(name string) {
+	switch name {
+	case "alpha_cloud", "alpha_direct":
+		_ = 1
+	case "beta":
+		p.ChatPath = "/v1/chat"
+	}
+}
+`)
+	r := newResult()
+	checkRegistryFieldAssignment(r, findFunc(f, "New"), []string{"alpha", "beta"}, "ChatPath")
+	if r.failed != 2 {
+		t.Errorf("failed = %d, want 2: one for each label of the alpha case", r.failed)
 	}
 }
 

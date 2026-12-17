@@ -19,7 +19,6 @@ import (
 	"go/ast"
 	"go/parser"
 	"go/token"
-	"maps"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -1058,7 +1057,7 @@ func checkProviderConstruction(r *result, providers []string) {
 		return
 	}
 
-	checkRegistryDefaultError(r, fd, providers)
+	checkRegistryDefaultError(r, fd)
 	checkRegistryFieldAssignment(r, fd, providers, "ChatPath")
 	checkRegistryFieldAssignment(r, fd, providers, "Attester")
 	checkRegistryFieldAssignment(r, fd, providers, "ReportDataVerifier")
@@ -1303,20 +1302,56 @@ func findFunc(f *ast.File, name string) *ast.FuncDecl {
 	return nil
 }
 
-// checkRegistryDefaultError finds the default case in registry.New's switch and
-// verifies its fmt.Errorf format string mentions every provider name.
-func checkRegistryDefaultError(r *result, fd *ast.FuncDecl, providers []string) {
-	var defaultClause *ast.CaseClause
-	ast.Inspect(fd.Body, func(n ast.Node) bool {
-		cc, ok := n.(*ast.CaseClause)
-		if !ok {
-			return true
+// registryCase is one case of the switch on the provider name in
+// registry.New, with each string label of the case.
+type registryCase struct {
+	names  []string
+	clause *ast.CaseClause
+}
+
+// registrySwitch returns the cases and the default clause of the switch on
+// the provider name in fd: the first switch with a tag directly in the body
+// of fd. A switch nested in a case is not read. ok is false when fd has no
+// such switch.
+func registrySwitch(fd *ast.FuncDecl) (cases []registryCase, def *ast.CaseClause, ok bool) {
+	for _, stmt := range fd.Body.List {
+		sw, isSwitch := stmt.(*ast.SwitchStmt)
+		if !isSwitch || sw.Tag == nil {
+			continue
 		}
-		if cc.List == nil { // default case
-			defaultClause = cc
+		for _, s := range sw.Body.List {
+			cc, isCase := s.(*ast.CaseClause)
+			if !isCase {
+				continue
+			}
+			if cc.List == nil {
+				def = cc
+				continue
+			}
+			var names []string
+			for _, expr := range cc.List {
+				if name, isString := stringLiteral(expr); isString {
+					names = append(names, name)
+				}
+			}
+			if len(names) > 0 {
+				cases = append(cases, registryCase{names: names, clause: cc})
+			}
 		}
-		return true
-	})
+		return cases, def, true
+	}
+	return nil, nil, false
+}
+
+// checkRegistryDefaultError finds the default case of the switch in
+// registry.New and verifies that its fmt.Errorf format string names each
+// case label of the switch as a word.
+func checkRegistryDefaultError(r *result, fd *ast.FuncDecl) {
+	cases, defaultClause, ok := registrySwitch(fd)
+	if !ok {
+		r.failf("registry.New has no switch on the provider name")
+		return
+	}
 	if defaultClause == nil {
 		r.failf("registry.New switch has no default case")
 		return
@@ -1338,8 +1373,8 @@ func checkRegistryDefaultError(r *result, fd *ast.FuncDecl, providers []string) 
 			return true
 		}
 		if len(call.Args) > 0 {
-			if lit, ok := call.Args[0].(*ast.BasicLit); ok && lit.Kind == token.STRING {
-				fmtStr = strings.Trim(lit.Value, `"`)
+			if s, ok := stringLiteral(call.Args[0]); ok {
+				fmtStr = s
 			}
 		}
 		return true
@@ -1349,85 +1384,63 @@ func checkRegistryDefaultError(r *result, fd *ast.FuncDecl, providers []string) 
 		return
 	}
 
-	for _, prov := range providers {
-		// Check for exact match or prefix match (e.g. "tinfoil" in "tinfoil_v3_cloud").
-		found := strings.Contains(fmtStr, prov)
-		if !found {
-			// Check if any prefixed variant appears (multi-name providers).
-			for word := range strings.FieldsSeq(strings.ReplaceAll(fmtStr, ",", " ")) {
-				if strings.HasPrefix(word, prov) {
-					found = true
-					break
-				}
+	words := make(map[string]bool)
+	inName := func(c rune) bool { return c >= 'a' && c <= 'z' || c >= '0' && c <= '9' || c == '_' }
+	for _, w := range strings.FieldsFunc(fmtStr, func(c rune) bool { return !inName(c) }) {
+		words[w] = true
+	}
+	for _, c := range cases {
+		for _, name := range c.names {
+			if words[name] {
+				r.passf("registry.New default error names %q", name)
+			} else {
+				r.failf("registry.New default error does not name %q (update the error message)", name)
 			}
-		}
-		if found {
-			r.passf("registry.New default error mentions %q", prov)
-		} else {
-			r.failf("registry.New default error missing %q (update the error message)", prov)
 		}
 	}
 }
 
-// checkRegistryFieldAssignment verifies that each provider's case clause in
-// registry.New assigns p.{field}.
+// checkRegistryFieldAssignment verifies that each case of the switch in
+// registry.New assigns p.{field}, and that each provider package has a case.
+// A case with several labels counts for each label.
 func checkRegistryFieldAssignment(r *result, fd *ast.FuncDecl, providers []string, field string) {
-	// Build a map of case name → whether p.{field} is assigned.
-	cases := make(map[string]bool)
+	cases, _, ok := registrySwitch(fd)
+	if !ok {
+		r.failf("registry.New has no switch on the provider name")
+		return
+	}
 	assigned := make(map[string]bool)
-	ast.Inspect(fd.Body, func(n ast.Node) bool {
-		sw, ok := n.(*ast.SwitchStmt)
-		if !ok {
-			return true
-		}
-		for _, stmt := range sw.Body.List {
-			cc, ok := stmt.(*ast.CaseClause)
-			if !ok || cc.List == nil {
-				continue
-			}
-			// Extract the provider name from the case literal.
-			var provName string
-			for _, expr := range cc.List {
-				lit, ok := expr.(*ast.BasicLit)
-				if !ok || lit.Kind != token.STRING {
-					continue
-				}
-				provName = strings.Trim(lit.Value, `"`)
-			}
-			if provName == "" {
-				continue
-			}
-			cases[provName] = true
-			// Walk the case body for p.{field} assignment.
-			for _, s := range cc.Body {
-				ast.Inspect(s, func(n ast.Node) bool {
-					assign, ok := n.(*ast.AssignStmt)
-					if !ok {
-						return true
-					}
-					for _, lhs := range assign.Lhs {
-						sel, ok := lhs.(*ast.SelectorExpr)
-						if !ok {
-							continue
-						}
-						x, ok := sel.X.(*ast.Ident)
-						if !ok {
-							continue
-						}
-						if x.Name == "p" && sel.Sel.Name == field {
-							assigned[provName] = true
-						}
-					}
+	var names []string
+	for _, c := range cases {
+		sets := false
+		for _, s := range c.clause.Body {
+			ast.Inspect(s, func(n ast.Node) bool {
+				assign, ok := n.(*ast.AssignStmt)
+				if !ok {
 					return true
-				})
-			}
+				}
+				for _, lhs := range assign.Lhs {
+					sel, ok := lhs.(*ast.SelectorExpr)
+					if !ok {
+						continue
+					}
+					if x, ok := sel.X.(*ast.Ident); ok && x.Name == "p" && sel.Sel.Name == field {
+						sets = true
+					}
+				}
+				return true
+			})
 		}
-		return false // don't recurse into nested switches
-	})
+		for _, name := range c.names {
+			names = append(names, name)
+			assigned[name] = sets
+		}
+	}
 
 	// Each case must assign the field: a case of another name in the same
 	// provider package does not count for it.
-	for _, name := range slices.Sorted(maps.Keys(cases)) {
+	slices.Sort(names)
+	for _, name := range names {
 		if assigned[name] {
 			r.passf("registry.New %q sets p.%s", name, field)
 		} else {
@@ -1436,14 +1449,7 @@ func checkRegistryFieldAssignment(r *result, fd *ast.FuncDecl, providers []strin
 	}
 	// Each provider package must have a case.
 	for _, prov := range providers {
-		found := false
-		for name := range cases {
-			if strings.HasPrefix(name, prov) {
-				found = true
-				break
-			}
-		}
-		if !found {
+		if !slices.ContainsFunc(names, func(name string) bool { return strings.HasPrefix(name, prov) }) {
 			r.failf("registry.New has no case for provider package %q", prov)
 		}
 	}
