@@ -64,7 +64,8 @@ func checkProviderNameComparisons(r *result, roots []string) {
 	fmt.Println()
 }
 
-// registryProviderNames returns the string case labels of registry.New.
+// registryProviderNames returns the string case labels of the switch on the
+// provider name in registry.New, not of a switch nested in one of its cases.
 func registryProviderNames() (map[string]bool, error) {
 	f, err := parser.ParseFile(token.NewFileSet(), registryPath, nil, 0)
 	if err != nil {
@@ -74,17 +75,16 @@ func registryProviderNames() (map[string]bool, error) {
 	if fd == nil {
 		return nil, fmt.Errorf("function New not found in %s", registryPath)
 	}
+	cases, _, ok := registrySwitch(fd)
+	if !ok {
+		return nil, fmt.Errorf("registry.New in %s has no switch on the provider name", registryPath)
+	}
 	names := make(map[string]bool)
-	ast.Inspect(fd.Body, func(n ast.Node) bool {
-		if cc, ok := n.(*ast.CaseClause); ok {
-			for _, expr := range cc.List {
-				if name, ok := stringLiteral(expr); ok {
-					names[name] = true
-				}
-			}
+	for _, c := range cases {
+		for _, name := range c.names {
+			names[name] = true
 		}
-		return true
-	})
+	}
 	if len(names) == 0 {
 		return nil, fmt.Errorf("registry.New in %s names no provider", registryPath)
 	}

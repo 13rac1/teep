@@ -10,9 +10,12 @@ import (
 // testRegistry is a registry.New that names two providers.
 const testRegistry = `package registry
 
-func New(name string) {
+func New(name, scheme string) {
 	switch name {
 	case "alpha":
+		switch scheme {
+		case "https":
+		}
 	case "beta":
 	}
 }
@@ -96,6 +99,9 @@ func f(name string) {
 	}
 }
 `, true},
+		{"label of a nested switch in registry.New", `package p
+func f(scheme string) bool { return scheme == "https" }
+`, false},
 		{"other string", `package p
 func f(name string) bool { return name == "gamma" }
 `, false},
