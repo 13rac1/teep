@@ -9,6 +9,7 @@ import (
 	"github.com/13rac1/teep/internal/attestation"
 	"github.com/13rac1/teep/internal/config"
 	"github.com/13rac1/teep/internal/multi"
+	"github.com/13rac1/teep/internal/provider/tinfoil"
 )
 
 func TestNew_UnknownProvider(t *testing.T) {
@@ -143,5 +144,27 @@ func TestNew_Chutes(t *testing.T) {
 	}
 	if p.ChatPath != "/v1/chat/completions" {
 		t.Errorf("ChatPath = %q, want /v1/chat/completions", p.ChatPath)
+	}
+}
+
+// Disabled refuses tinfoil_v3_direct with the Tinfoil message and accepts
+// every other name, also the other Tinfoil provider.
+func TestDisabled(t *testing.T) {
+	if err := Disabled("tinfoil_v3_direct"); err == nil || err.Error() != tinfoil.DirectDisabledMessage {
+		t.Errorf("Disabled(tinfoil_v3_direct) = %v, want the disabled message", err)
+	}
+	for _, name := range []string{"tinfoil_v3_cloud", "venice", "neardirect", "nearcloud", "nanogpt", "phalacloud", "chutes", ""} {
+		if err := Disabled(name); err != nil {
+			t.Errorf("Disabled(%q) = %v, want nil", name, err)
+		}
+	}
+}
+
+// New refuses tinfoil_v3_direct before it constructs a provider.
+func TestNew_TinfoilDirectDisabled(t *testing.T) {
+	cp := &config.Provider{Name: "tinfoil_v3_direct", BaseURL: "https://inference.tinfoil.sh", APIKey: "test-key"}
+	p, err := New(cp, false, attestation.MeasurementPolicy{}, attestation.MeasurementPolicy{})
+	if err == nil || err.Error() != tinfoil.DirectDisabledMessage || p != nil {
+		t.Fatalf("New(tinfoil_v3_direct) = %v, %v; want nil and the disabled message", p, err)
 	}
 }
