@@ -343,12 +343,23 @@ func New(
 		return nil, fmt.Errorf("unknown provider %q (supported: venice, neardirect, nearcloud, nanogpt, phalacloud, chutes, tinfoil_v3_cloud, tinfoil_v3_direct (disabled))", cp.Name)
 	}
 
+	if err := validate(p); err != nil {
+		return nil, fmt.Errorf("provider %q: %w", cp.Name, err)
+	}
+	return p, nil
+}
+
+// validate refuses a constructed provider that leaves a verification step
+// without its verifier. A missing verifier is a startup error, not a
+// request-time skip.
+func validate(p *provider.Provider) error {
+	// The proxy checks REPORTDATA only when a verifier is set, so a nil
+	// verifier would leave the binding of the quote unchecked.
+	if p.ReportDataVerifier == nil {
+		return errors.New("ReportDataVerifier is nil; each provider must verify the REPORTDATA binding")
+	}
 	// Every provider sets a real SupplyChainPolicy or the
 	// NoSupplyChainPolicy sentinel, never nil; a malformed policy is a
 	// startup error, not a request-time skip (SEE: NoSupplyChainSurface).
-	if err := p.SupplyChainPolicy.Validate(); err != nil {
-		return nil, fmt.Errorf("provider %q: %w", cp.Name, err)
-	}
-
-	return p, nil
+	return p.SupplyChainPolicy.Validate()
 }

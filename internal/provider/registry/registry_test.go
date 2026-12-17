@@ -9,7 +9,9 @@ import (
 	"github.com/13rac1/teep/internal/attestation"
 	"github.com/13rac1/teep/internal/config"
 	"github.com/13rac1/teep/internal/multi"
+	"github.com/13rac1/teep/internal/provider"
 	"github.com/13rac1/teep/internal/provider/tinfoil"
+	"github.com/13rac1/teep/internal/provider/venice"
 )
 
 func TestNew_UnknownProvider(t *testing.T) {
@@ -166,5 +168,32 @@ func TestNew_TinfoilDirectDisabled(t *testing.T) {
 	p, err := New(cp, false, attestation.MeasurementPolicy{}, attestation.MeasurementPolicy{})
 	if err == nil || err.Error() != tinfoil.DirectDisabledMessage || p != nil {
 		t.Fatalf("New(tinfoil_v3_direct) = %v, %v; want nil and the disabled message", p, err)
+	}
+}
+
+// validate refuses a provider without a REPORTDATA verifier and one without
+// a supply-chain policy, and accepts one with both.
+func TestValidate(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		p    *provider.Provider
+		want string
+	}{
+		{"no REPORTDATA verifier", &provider.Provider{SupplyChainPolicy: attestation.NoSupplyChainPolicy()}, "ReportDataVerifier is nil"},
+		{"no supply-chain policy", &provider.Provider{ReportDataVerifier: venice.ReportDataVerifier{}}, "supply chain policy is nil"},
+		{"both set", &provider.Provider{ReportDataVerifier: venice.ReportDataVerifier{}, SupplyChainPolicy: attestation.NoSupplyChainPolicy()}, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			err := validate(tc.p)
+			if tc.want == "" {
+				if err != nil {
+					t.Fatalf("validate = %v, want nil", err)
+				}
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("validate = %v, want an error containing %q", err, tc.want)
+			}
+		})
 	}
 }
