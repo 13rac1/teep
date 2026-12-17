@@ -65,6 +65,9 @@ func (o *Options) newProvider() (*provider.Provider, error) {
 	if o.Provider == nil || o.Provider.Name != o.ProviderName {
 		return nil, fmt.Errorf("provider %q: configuration does not name the provider", o.ProviderName)
 	}
+	if o.Config == nil {
+		return nil, fmt.Errorf("provider %q: no configuration for the measurement policies", o.ProviderName)
+	}
 	mDefaults, gwDefaults := defaults.MeasurementDefaults(o.ProviderName)
 	policy := config.MergedMeasurementPolicy(o.ProviderName, o.Config, mDefaults)
 	gatewayPolicy := config.MergedGatewayMeasurementPolicy(o.ProviderName, o.Config, gwDefaults)
