@@ -55,8 +55,10 @@ func (r ResolvedRoute) AuthorizationKey(prov *Provider, model string) (Authoriza
 }
 
 // SingleflightKey provides one unambiguous serialization for shared work.
+// It serializes each field of the key, so keys that differ are never
+// joined in one verification or one negative-cache entry.
 func (k AuthorizationKey) SingleflightKey() string {
-	return keyPart(k.provider) + keyPart(k.model) + keyPart(k.authority)
+	return keyPart(k.provider) + keyPart(k.model) + keyPart(k.authority) + keyPart(strconv.FormatBool(k.router))
 }
 
 func keyPart(value string) string { return strconv.Itoa(len(value)) + ":" + value }
