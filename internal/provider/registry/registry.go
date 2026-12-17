@@ -353,8 +353,12 @@ func New(
 // without its verifier. A missing verifier is a startup error, not a
 // request-time skip.
 func validate(p *provider.Provider) error {
-	// The proxy checks REPORTDATA only when a verifier is set, so a nil
-	// verifier would leave the binding of the quote unchecked.
+	// The proxy and teep verify call the verifier only when it is set. With
+	// a nil verifier, the tee_reportdata_binding factor fails with "no
+	// REPORTDATA verifier configured": a provider that enforces the factor
+	// is blocked, and a provider whose allow_fail list contains it (the
+	// NanoGPT, Tinfoil Cloud and ACI/1 defaults) serves requests with the
+	// binding of the quote unchecked.
 	if p.ReportDataVerifier == nil {
 		return errors.New("ReportDataVerifier is nil; each provider must verify the REPORTDATA binding")
 	}
