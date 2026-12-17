@@ -145,6 +145,18 @@ func TestCheckProviderNameComparisons_Allowed(t *testing.T) {
 	}
 }
 
+// The registry package is skipped also when the root names it with "./".
+func TestCheckProviderNameComparisons_RegistryRootNotClean(t *testing.T) {
+	writeNameTree(t, map[string]string{
+		"internal/provider/registry/other.go": "package registry\nfunc f(name string) bool { return name == \"alpha\" }\n",
+	})
+	r := newResult()
+	checkProviderNameComparisons(r, []string{"./internal/provider/registry"})
+	if r.failed != 0 {
+		t.Errorf("failed = %d, want 0", r.failed)
+	}
+}
+
 // A file that does not parse fails the check instead of being skipped.
 func TestCheckProviderNameComparisons_ParseError(t *testing.T) {
 	writeNameTree(t, map[string]string{"internal/p/p.go": "package p\nfunc f( {\n"})

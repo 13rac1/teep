@@ -39,7 +39,7 @@ func checkProviderNameComparisons(r *result, roots []string) {
 				return err
 			}
 			if d.IsDir() {
-				if d.Name() == "testdata" || path == filepath.Dir(registryPath) {
+				if d.Name() == "testdata" || filepath.Clean(path) == filepath.Dir(filepath.FromSlash(registryPath)) {
 					return filepath.SkipDir
 				}
 				return nil
