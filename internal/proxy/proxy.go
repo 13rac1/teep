@@ -2803,7 +2803,7 @@ func relayResponse(ctx context.Context, w http.ResponseWriter, body io.Reader,
 ) (e2ee.StreamStats, error) {
 	switch {
 	case meta != nil && meta.Session != nil && stream:
-		return e2ee.RelayStreamChutes(ctx, w, body, meta.Session)
+		return e2ee.RelayStreamChutes(ctx, slog.Default(), w, body, meta.Session)
 	case meta != nil && meta.Session != nil:
 		return e2ee.RelayNonStreamChutes(ctx, w, body, meta.Session)
 	case session != nil && stream:
