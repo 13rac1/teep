@@ -202,13 +202,9 @@ func (s *Server) loopbackInfer(ctx context.Context, model string, body []byte) e
 	rec := newInferenceRecorder()
 	var usedReport *attestation.VerificationReport
 	var usedE2EE bool
-	if prov, _, ok := s.resolveModel(model); ok && prov.UsesTLSBinding {
-		s.endpointHandler(&chatEndpoint, func(report *attestation.VerificationReport, encrypted bool) {
-			usedReport, usedE2EE = report, encrypted
-		})(rec, inner)
-	} else {
-		s.endpointHandler(&chatEndpoint, nil)(rec, inner)
-	}
+	s.endpointHandler(&chatEndpoint, func(report *attestation.VerificationReport, encrypted bool) {
+		usedReport, usedE2EE = report, encrypted
+	})(rec, inner)
 
 	result := rec.Result()
 	defer result.Body.Close()
@@ -255,23 +251,11 @@ func (s *Server) loopbackInfer(ctx context.Context, model string, body []byte) e
 		responseText = chatResp.Choices[0].Message.Content
 	}
 
-	// Non-TLS-binding providers retain the model-scoped report cache.
-	var encrypted bool
-	if prov, upModel, ok := s.resolveModel(model); ok && !prov.UsesTLSBinding {
-		cacheKey := cacheModelFor(ctx, upModel)
-		if report, cacheOK := s.cache.Get(prov.Name, cacheKey); cacheOK {
-			encrypted = prov.E2EE && report.ReportDataBindingPassed()
-		}
-	}
-
-	if usedReport != nil {
-		encrypted = usedE2EE && usedReport.ReportDataBindingPassed()
-	}
 	return exploreInferResponse{
 		Report:   usedReport,
 		Model:    model,
 		Response: responseText,
-		E2EE:     encrypted,
+		E2EE:     usedE2EE,
 	}
 }
 

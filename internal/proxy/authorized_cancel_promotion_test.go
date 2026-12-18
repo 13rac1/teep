@@ -137,6 +137,7 @@ func TestDecryptedFields(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	defer near.Zero()
 	if got := decryptedFields(near); got != 0 {
 		t.Fatalf("new NEAR session: %d", got)
 	}
@@ -160,6 +161,9 @@ func TestDecryptedFields(t *testing.T) {
 	}
 	if _, err := near.Decrypt(encrypted); err != nil {
 		t.Fatal(err)
+	}
+	if !e2eeConfirmed(near, e2ee.EndpointChat) {
+		t.Error("decrypted NEAR chat field did not confirm E2EE")
 	}
 	if got := decryptedFields(near); got != 1 {
 		t.Fatalf("decrypted fields = %d, want 1", got)

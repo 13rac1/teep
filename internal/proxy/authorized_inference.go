@@ -33,6 +33,7 @@ type authorizedRequest struct {
 
 type authorizedOutcome struct {
 	report                          *attestation.VerificationReport
+	e2eeConfirmed                   bool // This response confirmed E2EE, independent of prior requests.
 	status                          string
 	summary                         []slog.Attr // Completion summary: INFO for every request, also appended to failure warnings.
 	trace                           *tlsct.InferenceAttempt
@@ -381,7 +382,8 @@ func (s *Server) inferAuthorized(ctx context.Context, w http.ResponseWriter, inp
 		}
 		return out, err
 	}
-	if input.provider.E2EE && e2eeConfirmed(result.upstream.Session) {
+	out.e2eeConfirmed = input.provider.E2EE && e2eeConfirmed(result.upstream.Session, input.endpoint)
+	if out.e2eeConfirmed {
 		s.confirmE2EE(input, value)
 	}
 	out.status = "ok"

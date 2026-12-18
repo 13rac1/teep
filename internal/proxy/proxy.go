@@ -1895,7 +1895,8 @@ func (s *Server) handleEndpoint(ep *endpointConfig) http.HandlerFunc {
 
 // endpointHandler shares request normalization, routing, accounting, and
 // inference with Explore. The optional observer belongs to that one request
-// and receives its actual authorization report, including after retry.
+// and receives its E2EE outcome. TLS-binding providers also return the
+// authorization report used by the final attempt.
 func (s *Server) endpointHandler(ep *endpointConfig, observe func(*attestation.VerificationReport, bool)) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		ctx := reqid.WithID(r.Context(), reqid.New())
@@ -2042,7 +2043,7 @@ func (s *Server) endpointHandler(ep *endpointConfig, observe func(*attestation.V
 			}
 			outcome := s.handleAuthorizedEndpoint(ctx, w, &authorizedRequest{provider: prov, route: route, key: key, body: body, model: upstreamModel, stream: stream, path: endpointPath, endpoint: ep.endpointType, contentType: contentType})
 			if observe != nil {
-				observe(outcome.report, prov.E2EE)
+				observe(outcome.report, outcome.e2eeConfirmed)
 			}
 			status, attestDur, e2eeDur, upstreamDur = outcome.status, outcome.attestDur, outcome.e2eeDur, outcome.upstreamDur
 			completionDiagnostics = outcome.summary
@@ -2090,7 +2091,11 @@ func (s *Server) endpointHandler(ep *endpointConfig, observe func(*attestation.V
 			return
 		}
 
-		if ar.E2EEActive && !rr.e2eeUnconfirmed {
+		encrypted := ar.E2EEActive && !rr.e2eeUnconfirmed
+		if observe != nil {
+			observe(nil, encrypted)
+		}
+		if encrypted {
 			s.markReportE2EEUsable(providerModelKey{prov.Name, cacheModelFor(ctx, upstreamModel)}, ar.Publication, ar.Report)
 		}
 		s.stats.lastSuccessAt.Store(time.Now().UnixNano())
@@ -2109,14 +2114,24 @@ type relayResult struct {
 }
 
 // e2eeConfirmed reports whether a relayed response shows that E2EE worked.
-// An E2EE v2 response proves it only by a decrypted field: a stream with
-// no content field carries no ciphertext at all. Other sessions fail their
-// relay when a required field is not encrypted.
-func e2eeConfirmed(session e2ee.Decryptor) bool {
-	if v2, ok := session.(*e2ee.ACIv2Session); ok {
-		return v2.DecryptedFields() > 0
+// Field-encryption replies can contain only structural fields (such as a role
+// chunk or an empty data/choices/results list), so field encryption confirms
+// E2EE only if the relay decrypted at least one response field. Whole-response
+// encryption is authenticated by the relay itself.
+func e2eeConfirmed(session e2ee.Decryptor, endpoint e2ee.EndpointType) bool {
+	switch s := session.(type) {
+	case *e2ee.ACIv2Session:
+		return s.DecryptedFields() > 0
+	case *e2ee.NearCloudSession:
+		// Score responses carry only a plaintext numeric field
+		// (IsResponseFieldEncrypted); all other NEAR field-encryption
+		// endpoints encrypt response fields.
+		return endpoint == e2ee.EndpointScore || s.DecryptedFields() > 0
+	case *e2ee.VeniceSession:
+		return s.DecryptedFields() > 0
+	default:
+		return true
 	}
-	return true
 }
 
 // decryptedFields returns the number of response fields that a NEAR session
@@ -2274,7 +2289,7 @@ func (s *Server) relayWithRetry(
 
 		if relayErr == nil {
 			// Relay succeeded.
-			result.e2eeUnconfirmed = !e2eeConfirmed(session)
+			result.e2eeUnconfirmed = !e2eeConfirmed(session, endpoint)
 			break
 		}
 

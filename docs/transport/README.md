@@ -467,7 +467,18 @@ requirement to EHBP or other protocols.
 
 Metrics and reports must describe the route and authorization the request
 used. Explore uses the same endpoint handler for request normalization, guards,
-request counters, and active request gauges. Accumulate phase durations across
+request counters, and active request gauges. Explore reports the E2EE outcome
+of the request even if the cache evicts or replaces its report during inference.
+For NEAR field-encryption endpoints other than score (whose response field is
+plaintext), a successful relay must decrypt at least one response field to
+confirm E2EE; a role-only or empty reply cannot confirm it. For Venice chat, a
+successful relay must also decrypt at least one response field; because Venice
+is not TLS-bound and `DecryptVenice` uses a sender key carried in the
+ciphertext, a decrypted field shows a reply encrypted to the request's key, not
+proof that the TEE produced it.
+For ACI/1 E2EE v2, Explore reports active encryption only when the relay
+decrypted a response field and all required receipt checks passed.
+Accumulate phase durations across
 attempts and include the resolved authority in model metrics. Do not perform another discovery or authorization
 lookup solely to label the completed request.
 

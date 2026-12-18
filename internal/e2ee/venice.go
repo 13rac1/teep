@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"sync/atomic"
 
 	"github.com/decred/dcrd/dcrec/secp256k1/v4"
 	"golang.org/x/crypto/hkdf"
@@ -21,6 +22,7 @@ type VeniceSession struct {
 	publicKeyHex string // 130 hex chars, uncompressed, starts with "04"
 	modelKeyHex  string // model's public key from attestation
 	modelPubKey  *secp256k1.PublicKey
+	decrypted    atomic.Int64
 }
 
 // NewVeniceSession generates a fresh ephemeral secp256k1 key pair for Venice E2EE.
@@ -81,8 +83,19 @@ func (s *VeniceSession) IsEncryptedChunk(val string) bool {
 
 // Decrypt decrypts a hex-encoded Venice ciphertext using the session's private key.
 func (s *VeniceSession) Decrypt(ciphertextHex string) ([]byte, error) {
-	return DecryptVenice(ciphertextHex, s.privateKey)
+	plaintext, err := DecryptVenice(ciphertextHex, s.privateKey)
+	if err == nil {
+		s.decrypted.Add(1)
+	}
+	return plaintext, err
 }
+
+// DecryptedFields counts response fields decrypted with the session's
+// ephemeral client key. Because DecryptVenice derives its key from a
+// sender key carried in the ciphertext and Venice is not TLS-bound, a
+// decrypted field shows a reply encrypted to the request's key, not a
+// reply authenticated as coming from the TEE.
+func (s *VeniceSession) DecryptedFields() int64 { return s.decrypted.Load() }
 
 // Zero clears private key bytes from memory.
 func (s *VeniceSession) Zero() {
