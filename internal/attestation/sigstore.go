@@ -68,10 +68,10 @@ func (rc *RekorClient) resolveSignedIndex(ctx context.Context, reg *RegistryClie
 	var prov RekorProvenance
 	index, err := reg.FindIndex(ctx, repo, r.Digest, func(index string) error {
 		prov = rc.FetchRekorProvenanceForImage(ctx, index, img)
-		if svc, ok := errors.AsType[*serviceError](prov.Err); ok {
-			return svc
-		}
 		if detail, failed := verifyComponentSignature(&prov, img, repo, false); failed {
+			if prov.requestErr != nil {
+				return &serviceError{prov.requestErr}
+			}
 			return errors.New(detail)
 		}
 		return nil

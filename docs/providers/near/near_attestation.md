@@ -324,7 +324,9 @@ listing per 100 tags, one anonymous token and one manifest pull per
 candidate. More than 10 candidates fail the lookup before the first pull. A
 registry or a Rekor that refuses or does not answer, for example with HTTP
 429, ends the lookup; teep goes on to the next candidate only when the
-registry has no such index or the index fails a check. The HTTP client
+registry has no such index or the index fails a check. When Rekor has
+several entries for an index and refuses one, teep still reads the others,
+and the index passes if one of them satisfies the policy. The HTTP client
 sends a request up to three times when the connection fails or the server
 answers with HTTP 5xx, so one lookup sends at most 30 manifest requests.
 Docker Hub counts a manifest GET against its pull rate limit,

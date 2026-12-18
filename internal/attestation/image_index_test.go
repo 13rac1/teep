@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
@@ -554,6 +555,45 @@ func TestResolveSignedIndexesStopsWhenRekorRefuses(t *testing.T) {
 			}
 			if hub.pulls.Load() != 1 || requests.Load() != 1 {
 				t.Errorf("%d manifest pulls, %d refused Rekor requests; want 1 and 1", hub.pulls.Load(), requests.Load())
+			}
+		})
+	}
+}
+
+// Rekor has two entries for each index and refuses the first. The lookup
+// passes when the second satisfies the policy. Otherwise it ends with the
+// refusal: the entry that teep did not read could satisfy the policy.
+func TestResolveSignedIndexesRekorRefusesOneEntry(t *testing.T) {
+	for _, tc := range []struct{ name, second, wantErr string }{
+		{"second entry of the signer", realFulcioCertPEM, ""},
+		{"second entry of another signer", realPublicKeyPEM, "HTTP 429"},
+		{"second entry is malformed", "not PEM", "HTTP 429"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var refused atomic.Int32
+			ts := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				body, _ := io.ReadAll(r.Body)
+				switch {
+				case r.URL.Path == "/api/v1/index/retrieve":
+					_, _ = w.Write([]byte(`["first","second"]`))
+				case strings.Contains(string(body), "first"):
+					refused.Add(1)
+					w.WriteHeader(http.StatusTooManyRequests)
+				default:
+					_, _ = w.Write(buildMockEntryResponse("second", buildMockDSSEBody(tc.second)))
+				}
+			}))
+			defer ts.Close()
+			var hub candidateHub
+			reg := hub.serve(t, 3, http.StatusOK)
+			results := []SigstoreResult{{Digest: launcherManifest, Status: http.StatusNotFound}}
+			got := NewSupplyChainMemo().ResolveSignedIndexes(t.Context(), NewRekorClientWithBase(ts.URL, ts.Client()), reg,
+				results, map[string]string{launcherManifest: launcherRepo}, &launcherPolicy)[0]
+			if tc.wantErr == "" && !got.OK || tc.wantErr != "" && (got.OK || got.Err == nil || !strings.Contains(got.Err.Error(), tc.wantErr)) {
+				t.Errorf("result = %+v, want error %q", got, tc.wantErr)
+			}
+			if hub.pulls.Load() != 1 || refused.Load() != 1 {
+				t.Errorf("%d manifest pulls, %d refused Rekor requests; want 1 and 1", hub.pulls.Load(), refused.Load())
 			}
 		})
 	}
