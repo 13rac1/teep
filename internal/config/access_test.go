@@ -286,6 +286,7 @@ func TestRejectInvalidTOMLSettings(t *testing.T) {
 		{"invalid measurement", "[policy]\nmrtd_allow = [\"ab\"]"},
 		{"unknown factor", "allow_fail = [\"unknown\"]"},
 		{"invalid max conns", "max_conns = 0"},
+		{"empty provider base_url", "[providers.venice]\nbase_url = \"\""},
 		{"unknown", `allowed_host = ["localhost"]`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

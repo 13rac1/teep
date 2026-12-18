@@ -50,13 +50,13 @@ Each invocation:
 - Creates a `.bak` backup if the destination exists and contains data
 
 Both commands check the destination file's access settings, connection
-limit, factor lists, and measurement policies before creating a backup
-or adding observations. An empty measurement list is invalid.
-When Teep creates a provider entry, it uses the same base URL, API key
-environment variable and E2EE setting as startup. It writes the variable
-name and keeps the key value out of the new entry.
-It preserves an existing provider's key reference and E2EE setting
-even when the entry omits `base_url`.
+limit, factor lists, and merged measurement policies (including the new
+observations) before creating a backup or writing the file. An empty or
+malformed measurement list is invalid. For known providers, teep
+preserves explicit settings (such as a custom `api_key_env` or explicit
+`e2ee = false`) and fills omitted `base_url`, `api_key_env`, and `e2ee`
+fields from startup defaults on both load and update, keeping raw key
+values out of generated entries.
 
 Both commands preserve an explicit `allow_fail = []` at the top level, in
 `[policy]`, or in a provider section. The empty list enforces all factors

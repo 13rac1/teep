@@ -112,7 +112,7 @@ type ProviderConfig struct {
 	APIKey    string       `toml:"api_key,omitempty"`
 	APIKeyEnv string       `toml:"api_key_env,omitempty"`
 	BaseURL   string       `toml:"base_url,omitempty"`
-	E2EE      bool         `toml:"e2ee,omitempty"`
+	E2EE      *bool        `toml:"e2ee,omitempty"`
 	AllowFail []string     `toml:"allow_fail"`
 	Policy    PolicyConfig `toml:"policy,omitempty"`
 }
@@ -442,6 +442,10 @@ func (f *tomlFile) applySettings(cfg *Config, meta *toml.MetaData) error {
 	for name := range f.Providers {
 		pc := f.Providers[name]
 
+		if meta.IsDefined("providers", name, "base_url") && strings.TrimSpace(pc.BaseURL) == "" {
+			return fmt.Errorf("providers.%s.base_url must not be empty; remove the key to use the default, or set a URL", name)
+		}
+
 		// Parse per-provider allow_fail list.
 		// Use meta.IsDefined to distinguish "not set" from explicitly empty
 		// (allow_fail = []), which means "enforce all factors".
@@ -721,7 +725,8 @@ func normalizeHexAllowlist(values []string, field string, size int) (map[string]
 }
 
 // resolveProvider builds a Provider from a ProviderConfig, resolving the API
-// key from the env var if APIKeyEnv is set.
+// key from the env var if APIKeyEnv is set and filling omitted BaseURL/E2EE
+// fields from knownProviderDefaults for known providers.
 func resolveProvider(name string, pc *ProviderConfig) *Provider {
 	apiKey := pc.APIKey
 	if pc.APIKeyEnv != "" {
@@ -730,11 +735,23 @@ func resolveProvider(name string, pc *ProviderConfig) *Provider {
 		}
 	}
 
+	d, known := knownProviderDefaults[name]
+	baseURL := pc.BaseURL
+	if known && baseURL == "" {
+		baseURL = d.baseURL
+	}
+	var e2ee bool
+	if pc.E2EE != nil {
+		e2ee = *pc.E2EE
+	} else if known {
+		e2ee = d.e2ee
+	}
+
 	return &Provider{
 		Name:    name,
-		BaseURL: pc.BaseURL,
+		BaseURL: baseURL,
 		APIKey:  apiKey,
-		E2EE:    pc.E2EE,
+		E2EE:    e2ee,
 	}
 }
 

@@ -205,11 +205,80 @@ e2ee = false
 	if prov == nil || subtle.ConstantTimeCompare([]byte(prov.APIKey), []byte("custom-test-key")) != 1 {
 		t.Fatal("update changed the provider key reference")
 	}
-	if prov.E2EE || prov.BaseURL != "" {
-		t.Error("update replaced existing provider settings with defaults")
+	if prov.E2EE {
+		t.Error("update overwrote explicit e2ee = false")
+	}
+	if prov.BaseURL != knownProviderDefaults["nearcloud"].baseURL {
+		t.Errorf("BaseURL = %q, want default %q", prov.BaseURL, knownProviderDefaults["nearcloud"].baseURL)
 	}
 	if !cfg.ProviderPolicies["nearcloud"].HasMRTDPolicy() {
 		t.Error("update did not add the observed measurement")
+	}
+}
+
+func TestLoadAndUpdatePolicyOnlyProviderDefaults(t *testing.T) {
+	path := writeConfigFile(t, `[providers.venice.policy]
+mrtd_allow = ["`+strings.Repeat("ab", 48)+`"]
+`, 0o600)
+
+	// Load fills omitted base_url and e2ee defaults for known providers instead
+	// of silently disabling E2EE.
+	cfg := loadUpdatedConfig(t, path)
+	prov := cfg.Providers["venice"]
+	if prov == nil {
+		t.Fatal("venice missing after Load")
+	}
+	if prov.BaseURL != knownProviderDefaults["venice"].baseURL || !prov.E2EE {
+		t.Errorf("Load policy-only venice: BaseURL=%q E2EE=%v, want default URL and E2EE=true", prov.BaseURL, prov.E2EE)
+	}
+
+	// UpdateConfig also fills omitted fields on existing partial provider entries.
+	if err := UpdateConfig(path, "venice", &ObservedMeasurements{MRSeam: strings.Repeat("cd", 48)}); err != nil {
+		t.Fatalf("UpdateConfig: %v", err)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read updated config: %v", err)
+	}
+	var raw tomlFile
+	if _, err := toml.Decode(string(data), &raw); err != nil {
+		t.Fatalf("decode updated config: %v", err)
+	}
+	rawVenice := raw.Providers["venice"]
+	if rawVenice.APIKeyEnv != "VENICE_API_KEY" || rawVenice.APIKey != "" {
+		t.Errorf("updated venice key fields: api_key_env=%q api_key=%q, want VENICE_API_KEY and empty api_key", rawVenice.APIKeyEnv, rawVenice.APIKey)
+	}
+	reloaded := loadUpdatedConfig(t, path)
+	prov = reloaded.Providers["venice"]
+	if prov == nil || prov.BaseURL != knownProviderDefaults["venice"].baseURL || !prov.E2EE {
+		t.Fatalf("reloaded policy-only venice: %+v, want default URL and E2EE=true", prov)
+	}
+	if !reloaded.ProviderPolicies["venice"].HasMRSeamPolicy() || !reloaded.ProviderPolicies["venice"].HasMRTDPolicy() {
+		t.Error("reloaded venice policy missing expected measurements")
+	}
+}
+
+func TestUpdateConfigRejectsMalformedObservedBeforeBackup(t *testing.T) {
+	original := `[providers.venice]
+base_url = "https://api.venice.ai"
+api_key_env = "VENICE_API_KEY"
+e2ee = true
+`
+	path := writeConfigFile(t, original, 0o600)
+
+	err := UpdateConfig(path, "venice", &ObservedMeasurements{MRTD: "not-valid-hex"})
+	if err == nil {
+		t.Fatal("UpdateConfig succeeded with malformed observed MRTD, want error")
+	}
+	if _, statErr := os.Stat(path + ".bak"); !os.IsNotExist(statErr) {
+		t.Errorf("backup file %s.bak should not be created on validation failure", path)
+	}
+	got, readErr := os.ReadFile(path)
+	if readErr != nil {
+		t.Fatalf("read config: %v", readErr)
+	}
+	if string(got) != original {
+		t.Errorf("destination file was modified on validation failure")
 	}
 }
 

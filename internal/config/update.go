@@ -39,6 +39,7 @@ type ObservedMeasurements struct {
 // If path is empty or the file does not exist, a new config is created.
 func UpdateConfig(path, providerName string, observed *ObservedMeasurements) error {
 	var f tomlFile
+	var existingData []byte
 	if path != "" {
 		data, err := os.ReadFile(path) //nolint:gosec // path is from trusted CLI flag or $TEEP_CONFIG
 		if err != nil && !os.IsNotExist(err) {
@@ -52,27 +53,40 @@ func UpdateConfig(path, providerName string, observed *ObservedMeasurements) err
 			if err := f.applySettings(newConfig(), &meta); err != nil {
 				return err
 			}
-			// Backup original.
-			if err := os.WriteFile(path+".bak", data, 0o600); err != nil {
-				return fmt.Errorf("backup config: %w", err)
-			}
+			existingData = data
 		}
 	}
 
 	if f.Providers == nil {
 		f.Providers = make(map[string]ProviderConfig)
 	}
-	prov, exists := f.Providers[providerName]
-	// Providers such as NEAR Cloud can have settings without a base URL.
-	if !exists {
-		if d, ok := knownProviderDefaults[providerName]; ok {
+	prov := f.Providers[providerName]
+	if d, ok := knownProviderDefaults[providerName]; ok {
+		if prov.BaseURL == "" {
 			prov.BaseURL = d.baseURL
+		}
+		if prov.APIKey == "" && prov.APIKeyEnv == "" {
 			prov.APIKeyEnv = d.keyEnvVar
-			prov.E2EE = d.e2ee
+		}
+		if prov.E2EE == nil {
+			e2ee := d.e2ee
+			prov.E2EE = &e2ee
 		}
 	}
 	mergeObserved(&prov.Policy, observed)
+	if _, err := buildMeasurementPolicy(&prov.Policy); err != nil {
+		return fmt.Errorf("providers.%s.policy: %w", providerName, err)
+	}
+	if _, err := buildGatewayMeasurementPolicy(&prov.Policy); err != nil {
+		return fmt.Errorf("providers.%s.policy (gateway): %w", providerName, err)
+	}
 	f.Providers[providerName] = prov
+
+	if len(existingData) > 0 {
+		if err := os.WriteFile(path+".bak", existingData, 0o600); err != nil {
+			return fmt.Errorf("backup config: %w", err)
+		}
+	}
 
 	return writeConfig(path, &f)
 }
