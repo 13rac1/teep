@@ -364,3 +364,125 @@ func TestFindIndexBoundsRegistryRequests(t *testing.T) {
 		})
 	}
 }
+
+// registryFixture serves Docker Hub tag pages, a token and one index, each
+// of which a test can make malformed.
+type registryFixture struct {
+	page  func(hubURL string, page int) map[string]any // nil: one page that names index
+	token string
+	index []byte
+	pages atomic.Int32
+}
+
+// tagFor returns a tag with digest d whose images include launcherManifest.
+func tagFor(d string) map[string]any {
+	return map[string]any{"digest": "sha256:" + d, "images": []map[string]string{{"digest": "sha256:" + launcherManifest}}}
+}
+
+func (f *registryFixture) find(t *testing.T) (string, error) {
+	t.Helper()
+	mux := http.NewServeMux()
+	ts := httptest.NewTLSServer(mux)
+	t.Cleanup(ts.Close)
+	mux.HandleFunc("/v2/repositories/", func(w http.ResponseWriter, _ *http.Request) {
+		n := int(f.pages.Add(1))
+		page := map[string]any{"next": nil, "results": []map[string]any{tagFor(digestOf(f.index))}}
+		if f.page != nil {
+			page = f.page(ts.URL, n)
+		}
+		_ = json.NewEncoder(w).Encode(page)
+	})
+	mux.HandleFunc("/token", func(w http.ResponseWriter, _ *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]string{"token": f.token})
+	})
+	mux.HandleFunc("/v2/"+launcherRepo+"/manifests/", func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write(f.index) })
+	reg := NewRegistryClientWithBase(ts.URL, ts.URL, ts.URL+"/token", ts.Client())
+	return reg.FindIndex(t.Context(), launcherRepo, launcherManifest, func(string) error { return nil })
+}
+
+// FindIndex reads each tag page, up to the limit, and only from Docker Hub.
+func TestFindIndexTagPages(t *testing.T) {
+	good := indexJSON(launcherManifest, "amd64")
+	tagsURL := func(hubURL string) string { return hubURL + "/v2/repositories/" + launcherRepo + "/tags" }
+	t.Run("index on the last allowed page", func(t *testing.T) {
+		f := &registryFixture{token: "t", index: good, page: func(hubURL string, n int) map[string]any {
+			if n == maxHubTagPages {
+				return map[string]any{"next": nil, "results": []map[string]any{tagFor(digestOf(good))}}
+			}
+			return map[string]any{"next": tagsURL(hubURL), "results": []map[string]any{}}
+		}}
+		if index, err := f.find(t); err != nil || index != digestOf(good) {
+			t.Fatalf("index = %q, %v; want %s", index, err, digestOf(good))
+		}
+	})
+	t.Run("too many pages", func(t *testing.T) {
+		f := &registryFixture{token: "t", index: good, page: func(hubURL string, n int) map[string]any {
+			if n > maxHubTagPages {
+				return map[string]any{"next": nil, "results": []map[string]any{tagFor(digestOf(good))}}
+			}
+			return map[string]any{"next": tagsURL(hubURL), "results": []map[string]any{}}
+		}}
+		_, err := f.find(t)
+		if err == nil || !strings.Contains(err.Error(), "more than 20 tag pages") || f.pages.Load() != maxHubTagPages {
+			t.Fatalf("err = %v after %d pages, want the page limit", err, f.pages.Load())
+		}
+	})
+	t.Run("next page on another host", func(t *testing.T) {
+		var other atomic.Int32
+		ts := httptest.NewTLSServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { other.Add(1) }))
+		defer ts.Close()
+		f := &registryFixture{token: "t", index: good, page: func(string, int) map[string]any {
+			return map[string]any{"next": tagsURL(ts.URL), "results": []map[string]any{tagFor(digestOf(good))}}
+		}}
+		_, err := f.find(t)
+		if err == nil || !strings.Contains(err.Error(), "leaves https://") || other.Load() != 0 {
+			t.Fatalf("err = %v, %d requests to the other host; want a refusal and no request", err, other.Load())
+		}
+	})
+	t.Run("only tags of the manifest itself", func(t *testing.T) {
+		f := &registryFixture{token: "t", index: good, page: func(string, int) map[string]any {
+			return map[string]any{"next": nil, "results": []map[string]any{tagFor(launcherManifest)}}
+		}}
+		if index, err := f.find(t); index != "" || err == nil || !strings.Contains(err.Error(), "no Docker Hub tag") {
+			t.Fatalf("index = %q, %v; want no candidate", index, err)
+		}
+	})
+}
+
+// FindIndex refuses a registry response that is not an image index in the
+// expected form, although its bytes hash to the digest of the tag.
+func TestFindIndexResponseForm(t *testing.T) {
+	good := string(indexJSON(launcherManifest, "amd64"))
+	replace := func(from, to string) string {
+		if !strings.Contains(good, from) {
+			t.Fatalf("index has no %s", from)
+		}
+		return strings.Replace(good, from, to, 1)
+	}
+	for _, tc := range []struct{ name, index, token, wantErr string }{
+		{"OCI index", good, "t", ""},
+		{"Docker manifest list", replace(ociIndexMediaType, dockerListMediaType), "t", ""},
+		{"amd64 image of another system", replace(`"manifests":[`, `"manifests":[{"mediaType":"application/vnd.oci.image.manifest.v1+json","digest":"sha256:`+
+			otherManifest+`","size":1,"platform":{"architecture":"amd64","os":"windows"}},`), "t", ""},
+		{"unknown field", replace(`{"schemaVersion"`, `{"extra":1,"schemaVersion"`), "t", "unknown fields [extra]"},
+		{"missing field", replace(`"size":1433,`, ``), "t", "lacks fields"},
+		{"other schema version", replace(`"schemaVersion":2`, `"schemaVersion":1`), "t", "not an image index: schemaVersion 1"},
+		{"media type of a manifest", replace(ociIndexMediaType, "application/vnd.oci.image.manifest.v1+json"), "t", "not an image index: schemaVersion 2"},
+		{"too large", good + strings.Repeat(" ", maxRegistryBody), "t", "response exceeds 1048576 bytes"},
+		{"empty token", good, "", "empty token"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := &registryFixture{token: tc.token, index: []byte(tc.index)}
+			index, err := f.find(t)
+			if tc.wantErr == "" {
+				if err != nil || index != digestOf(f.index) {
+					t.Fatalf("index = %q, %v; want %s", index, err, digestOf(f.index))
+				}
+				return
+			}
+			if index != "" || err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+				t.Fatalf("index = %q, %v; want an error containing %q", index, err, tc.wantErr)
+			}
+		})
+	}
+}
