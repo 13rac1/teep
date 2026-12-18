@@ -220,8 +220,11 @@ func checkSigstore(
 	}
 	rc := attestation.NewRekorClient(client)
 	sigstoreResults := memo.CheckSigstoreDigests(ctx, rc, digests)
+	sigstoreResults = memo.ResolveSignedIndexes(ctx, rc, attestation.NewRegistryClient(client), sigstoreResults, digestToRepo, scPolicy)
 	for _, r := range sigstoreResults {
 		switch {
+		case r.OK && r.Index != "":
+			slog.Info("Sigstore check passed through a signed image index", "digest", "sha256:"+r.Digest[:min(16, len(r.Digest))]+"...", "index", "sha256:"+r.Index[:16]+"...")
 		case r.OK:
 			slog.Info("Sigstore check passed", "digest", "sha256:"+r.Digest[:min(16, len(r.Digest))]+"...", "status", r.Status)
 		case r.Err != nil:
@@ -230,20 +233,13 @@ func checkSigstore(
 			slog.Warn("Sigstore check failed", "digest", "sha256:"+r.Digest[:min(16, len(r.Digest))]+"...", "status", r.Status)
 		}
 	}
-	var okDigests []string
-	for _, sr := range sigstoreResults {
-		if sr.OK {
-			slog.Info("fetching Rekor provenance", "digest", "sha256:"+sr.Digest[:min(16, len(sr.Digest))]+"...")
-			okDigests = append(okDigests, sr.Digest)
-		}
-	}
-	if len(okDigests) == 0 {
+	rekorResults := memo.FetchRekorForResults(ctx, rc, sigstoreResults, digestToRepo, scPolicy)
+	if len(rekorResults) == 0 {
 		return sigstoreResults, nil
 	}
-	rekorResults := memo.FetchRekorProvenancesForPolicy(ctx, rc, okDigests, digestToRepo, scPolicy)
 	for i := range rekorResults {
 		prov := &rekorResults[i]
-		d := okDigests[i]
+		d := prov.Digest
 		switch {
 		case prov.Err != nil:
 			slog.Warn("Rekor provenance fetch failed", "digest", "sha256:"+d[:min(16, len(d))]+"...", "err", prov.Err)

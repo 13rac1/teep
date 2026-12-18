@@ -86,18 +86,27 @@ func memoJSON(v any) string {
 // A failed lookup (a transient Rekor error or a cancelled context) is reused
 // for the other instances too: the verdict stays the same for every
 // instance, and no request repeats.
-// A result depends only on the digest and, for provenance, on its
-// repository and the supply chain policy, which one verification does not
-// change. It is not safe for concurrent use: one verification uses it in
-// sequence.
+// A Rekor search result depends only on the digest. A signed image index
+// result and a provenance result also depend on the digest's repository and
+// the supply chain policy, which one verification does not change, so they
+// are kept by digest and repository. It is not safe for concurrent use: one
+// verification uses it in sequence.
 type SupplyChainMemo struct {
 	sigstore map[string]SigstoreResult
+	index    map[string]SigstoreResult
 	rekor    map[string]RekorProvenance
 }
 
+// repoKey returns the memo key of digest d in repository repo.
+func repoKey(d, repo string) string { return d + "\x00" + repo }
+
 // NewSupplyChainMemo returns an empty memo.
 func NewSupplyChainMemo() *SupplyChainMemo {
-	return &SupplyChainMemo{sigstore: make(map[string]SigstoreResult), rekor: make(map[string]RekorProvenance)}
+	return &SupplyChainMemo{
+		sigstore: make(map[string]SigstoreResult),
+		index:    make(map[string]SigstoreResult),
+		rekor:    make(map[string]RekorProvenance),
+	}
 }
 
 // CheckSigstoreDigests returns rc.CheckSigstoreDigests(digests), and sends
@@ -125,6 +134,61 @@ func (m *SupplyChainMemo) CheckSigstoreDigests(ctx context.Context, rc *RekorCli
 	return out
 }
 
+// ResolveSignedIndexes replaces each result that found no Rekor entry, for a
+// repository whose policy names a signer, with the outcome of looking for a
+// signed image index that lists the digest (SEE: RekorClient.resolveSignedIndex).
+func (m *SupplyChainMemo) ResolveSignedIndexes(ctx context.Context, rc *RekorClient, reg *RegistryClient,
+	results []SigstoreResult, digestToRepo map[string]string, policy *SupplyChainPolicy,
+) []SigstoreResult {
+	out := slices.Clone(results)
+	for i, r := range out {
+		repo := digestToRepo[r.Digest]
+		img := policy.Lookup(repo)
+		if r.OK || r.Err != nil || !hasComponentSignaturePolicy(img) {
+			continue
+		}
+		if m == nil {
+			out[i] = rc.resolveSignedIndex(ctx, reg, r, repo, img)
+			continue
+		}
+		key := repoKey(r.Digest, repo)
+		if _, ok := m.index[key]; !ok {
+			m.index[key] = rc.resolveSignedIndex(ctx, reg, r, repo, img)
+		}
+		out[i] = m.index[key]
+	}
+	return out
+}
+
+// FetchRekorForResults returns the Rekor provenance of each passing result in
+// order. A result that passed through a signed image index takes the index's
+// provenance, recorded under the pinned digest.
+func (m *SupplyChainMemo) FetchRekorForResults(ctx context.Context, rc *RekorClient,
+	results []SigstoreResult, digestToRepo map[string]string, policy *SupplyChainPolicy,
+) []RekorProvenance {
+	var direct []string
+	for _, r := range results {
+		if r.OK && r.IndexProvenance == nil {
+			direct = append(direct, r.Digest)
+		}
+	}
+	fetched := m.FetchRekorProvenancesForPolicy(ctx, rc, direct, digestToRepo, policy)
+	var out []RekorProvenance
+	for _, r := range results {
+		switch {
+		case !r.OK:
+		case r.IndexProvenance != nil:
+			p := *r.IndexProvenance
+			p.Digest = r.Digest
+			out = append(out, p)
+		default:
+			out = append(out, fetched[0])
+			fetched = fetched[1:]
+		}
+	}
+	return out
+}
+
 // FetchRekorProvenancesForPolicy returns
 // rc.FetchRekorProvenancesForPolicy(digests, digestToRepo, policy), and sends
 // requests only for digest and repository pairs that the memo has no result
@@ -135,7 +199,7 @@ func (m *SupplyChainMemo) FetchRekorProvenancesForPolicy(ctx context.Context, rc
 	if m == nil {
 		return rc.FetchRekorProvenancesForPolicy(ctx, digests, digestToRepo, policy)
 	}
-	key := func(d string) string { return d + "\x00" + digestToRepo[d] }
+	key := func(d string) string { return repoKey(d, digestToRepo[d]) }
 	var missing []string
 	for _, d := range digests {
 		if _, ok := m.rekor[key(d)]; !ok && !slices.Contains(missing, d) {

@@ -330,12 +330,17 @@ separate [dstack boot-measurement gap](dstack_integrity.md).
 
 - **Current policy and resolver status:** Teep reports `sigstore_verification`
   failures as allowed by default for both NEAR providers and for Venice. Teep
-  does not implement the parent-index resolver described above. Implementation
-  and test files: [NEAR policy](../../internal/provider/neardirect/policy.go),
+  resolves a platform manifest pin through Docker Hub's tags to a signed
+  index, as the [NEAR provider reference](../providers/near/near_attestation.md#supply-chain-image-index-and-platform-manifest)
+  describes. A deployment whose index no tag names still fails, as the
+  analysis above describes. Implementation and test files:
+  [NEAR policy](../../internal/provider/neardirect/policy.go),
   [Rekor client](../../internal/attestation/rekor.go),
+  [index resolver](../../internal/attestation/image_index.go),
   [factor evaluation](../../internal/attestation/report.go),
   [verify retrieval](../../internal/verify/attest.go),
   [proxy retrieval](../../internal/proxy/proxy.go),
+  [index resolver tests](../../internal/attestation/image_index_test.go),
   [index pin lookup](../../internal/attestation/sigstore_index_pin_test.go),
   [current NEAR fixtures](../../internal/integration/testdata/current/), and
   [capture replay tests](../../internal/verify/near_capture_test.go).
@@ -344,7 +349,13 @@ separate [dstack boot-measurement gap](dstack_integrity.md).
   dstack reports pin `sha256:079a14b4…` and report `sigstore_verification`
   failed, allowed (see [Scope and evidence](#scope-and-evidence)). The
   checked-in 2026-11-13 `qwen/qwen3.8-27b` and Venice dstack captures fail
-  `sigstore_verification` the same way.
+  `sigstore_verification` the same way: captures made before the resolver
+  hold no registry responses, so their replays still fail the factor.
+- **Observed result with the resolver (`2026-12-04`):** NearCloud
+  `deepseek-ai/DeepSeek-V4.1-Flash-1017` passed `sigstore_verification`
+  through the resolver: Docker Hub's tag `prod-20260702-8e07c35` named index
+  `91fdff3c…`, which lists `079a14b4…` as its only `linux/amd64` manifest,
+  and its Rekor record carries the `build.yml` identity.
 - **Report display:** Teep's report displays the empty Rekor lookup as
   `"HTTP 404"`.
 - **Signed-index test coverage:**
@@ -364,7 +375,8 @@ fleet evidence that every instance passes.
 
 The [verify path](../../internal/verify/attest.go) and
 [proxy path](../../internal/proxy/proxy.go) fetch provenance only for digests
-whose initial Rekor search succeeded. The remaining provenance factors
+whose Rekor search, directly or through a signed index, succeeded. The
+remaining provenance factors
 evaluate the retrieved subset. They can pass while a missing component has
 no provenance record to evaluate. If other enforced factors fail, the
 request still blocks. Compose binding and event-log replay do not supply
