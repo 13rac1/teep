@@ -378,7 +378,8 @@ For retrieved records, teep checks Rekor log evidence and expected identity
 metadata extracted from the certificate.
 [Rekor verifies envelope signatures on submission](https://github.com/sigstore/rekor/blob/2c0ee5be82d2b88ddf94d456a6d92f35d20fa45f/pkg/types/dsse/v0.0.1/entry.go#L282-L300),
 but its signed log record is not a substitute for the missing client checks.
-Parent-index discovery alone would retain this defect.
+The index lookup described above does not correct this defect: the Rekor
+record of an index gets the same checks as the record of a pinned digest.
 This can be corrected in teep by retrieving complete signed evidence,
 validating certificate trust and signing-time eligibility, and verifying the
 signature and subject digest. Rekor's record alone omits the payload needed

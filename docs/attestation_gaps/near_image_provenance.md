@@ -312,6 +312,11 @@ A cache cannot recover evidence that was never acquired. Missing evidence or an
 exhausted search must fail an enforced check; the verifier must not convert it
 into successful publisher verification.
 
+Teep bounds its index lookup in this way, and a failed lookup fails
+`sigstore_verification`. It does not reuse a result between verifications.
+The [NEAR provider reference](../providers/near/near_attestation.md#supply-chain-image-index-and-platform-manifest)
+gives the limits.
+
 Missing discovery evidence must remain visible as a failed check until it is
 resolved. Making NEAR's signed image records discoverable does not close the
 separate [dstack boot-measurement gap](dstack_integrity.md).
