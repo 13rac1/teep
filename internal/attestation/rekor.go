@@ -213,7 +213,7 @@ type rekorMatcher func(*RekorProvenance) rekorMatch
 func (rc *RekorClient) fetchRekorProvenance(ctx context.Context, digest string, matcher rekorMatcher) RekorProvenance {
 	uuids, err := rc.fetchRekorUUIDs(ctx, digest)
 	if err != nil {
-		return RekorProvenance{Digest: digest, Err: fmt.Errorf("search Rekor: %w", err)}
+		return RekorProvenance{Digest: digest, Err: &serviceError{fmt.Errorf("search Rekor: %w", err)}}
 	}
 	if len(uuids) == 0 {
 		return RekorProvenance{Digest: digest, Err: fmt.Errorf("no Rekor entries for sha256:%s", digest)}
@@ -230,7 +230,7 @@ func (rc *RekorClient) fetchRekorProvenance(ctx context.Context, digest string, 
 	for _, uuid := range uuids {
 		entry, err := rc.fetchRekorEntry(ctx, uuid)
 		if err != nil {
-			lastErr = fmt.Errorf("fetch Rekor entry %s: %w", uuid, err)
+			lastErr = &serviceError{fmt.Errorf("fetch Rekor entry %s: %w", uuid, err)}
 			continue
 		}
 

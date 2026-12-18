@@ -68,7 +68,8 @@ func NewRegistryClientWithBase(hubURL, registryURL, authURL string, httpClient *
 // signed returns nil. Digests are hex without the "sha256:" prefix.
 // It goes on to the next candidate only for a fault of the candidate. A
 // registry that refuses or does not answer, for example with HTTP 429, ends
-// the lookup, because the next request would add to its load.
+// the lookup, because the next request would add to its load. An error of
+// signed that is a *serviceError ends it for the same reason.
 func (c *RegistryClient) FindIndex(ctx context.Context, repo, manifest string, signed func(index string) error) (string, error) {
 	if !dockerHubRepoRe.MatchString(repo) {
 		return "", fmt.Errorf("image index lookup supports Docker Hub repositories only, not %q", repo)
@@ -105,6 +106,9 @@ func (c *RegistryClient) FindIndex(ctx context.Context, repo, manifest string, s
 			return index, nil
 		}
 		errs = append(errs, fmt.Errorf("index sha256:%s: %w", index[:16], err))
+		if _, ok := errors.AsType[*serviceError](err); ok {
+			break
+		}
 	}
 	return "", errors.Join(errs...)
 }
@@ -298,6 +302,13 @@ func (c *RegistryClient) get(ctx context.Context, u, token, accept string) ([]by
 	}
 	return body, nil
 }
+
+// serviceError is the failure of a service to answer a request, as opposed to
+// an answer that fails a check.
+type serviceError struct{ err error }
+
+func (e *serviceError) Error() string { return e.err.Error() }
+func (e *serviceError) Unwrap() error { return e.err }
 
 // maxLookupErrorText bounds the text of a lookupError, in bytes.
 const maxLookupErrorText = 2048

@@ -517,3 +517,32 @@ func TestResolveSignedIndexesErrorText(t *testing.T) {
 		})
 	}
 }
+
+// A Rekor that refuses ends the lookup: it is not a fault of the candidate.
+func TestResolveSignedIndexesStopsWhenRekorRefuses(t *testing.T) {
+	for _, path := range []string{"/api/v1/index/retrieve", "/api/v1/log/entries/retrieve"} {
+		t.Run(path, func(t *testing.T) {
+			var requests atomic.Int32
+			ts := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == path {
+					requests.Add(1)
+					w.WriteHeader(http.StatusTooManyRequests)
+					return
+				}
+				_, _ = w.Write([]byte(`["entry"]`))
+			}))
+			defer ts.Close()
+			var hub candidateHub
+			reg := hub.serve(t, 3, http.StatusOK)
+			results := []SigstoreResult{{Digest: launcherManifest, Status: http.StatusNotFound}}
+			got := NewSupplyChainMemo().ResolveSignedIndexes(t.Context(), NewRekorClientWithBase(ts.URL, ts.Client()), reg,
+				results, map[string]string{launcherManifest: launcherRepo}, &launcherPolicy)[0]
+			if got.OK || got.Err == nil || !strings.Contains(got.Err.Error(), "HTTP 429") {
+				t.Errorf("result = %+v, want the refusal of Rekor", got)
+			}
+			if hub.pulls.Load() != 1 || requests.Load() != 1 {
+				t.Errorf("%d manifest pulls, %d refused Rekor requests; want 1 and 1", hub.pulls.Load(), requests.Load())
+			}
+		})
+	}
+}
