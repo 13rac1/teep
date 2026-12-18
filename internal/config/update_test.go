@@ -33,7 +33,7 @@ func TestUpdateConfigNewFile(t *testing.T) {
 	}
 
 	// Parse back and verify.
-	var f updateFile
+	var f tomlFile
 	if _, err := toml.Decode(string(data), &f); err != nil {
 		t.Fatalf("parse output: %v", err)
 	}
@@ -63,6 +63,59 @@ func TestUpdateConfigNewFile(t *testing.T) {
 	}
 }
 
+func TestUpdateConfigNewProviderDefaults(t *testing.T) {
+	clearProviderEnv(t)
+	unsetenv(t, "TEEP_CONFIG")
+	unsetenv(t, "TEEP_API_KEY")
+	unsetenv(t, "TEEP_ALLOWED_HOSTS")
+	providers := []struct{ name, keyEnv string }{
+		{"venice", "VENICE_API_KEY"},
+		{"neardirect", "NEARAI_API_KEY"},
+		{"nearcloud", "NEARAI_API_KEY"},
+		{"nanogpt", "NANOGPT_API_KEY"},
+		{"phalacloud", "PHALA_API_KEY"},
+		{"chutes", "CHUTES_API_KEY"},
+		{"tinfoil_v3_cloud", "TINFOIL_API_KEY"},
+	}
+	for _, provider := range providers {
+		t.Setenv(provider.keyEnv, "test-provider-key")
+	}
+	startup, err := Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(startup.Providers) != len(providers) {
+		t.Fatalf("unexpected number of providers at startup: %d", len(startup.Providers))
+	}
+	path := filepath.Join(t.TempDir(), "teep.toml")
+	for _, provider := range providers {
+		if err := UpdateConfig(path, provider.name, &ObservedMeasurements{MRTD: strings.Repeat("cd", 48)}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var file tomlFile
+	meta, err := toml.DecodeFile(path, &file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("TEEP_CONFIG", path)
+	reloaded, err := Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, provider := range providers {
+		name := provider.name
+		raw, ok := file.Providers[name]
+		if !ok || raw.APIKeyEnv != provider.keyEnv || meta.IsDefined("providers", name, "api_key") {
+			t.Errorf("%s: expected only the provider key reference", name)
+		}
+		want, got := startup.Providers[name], reloaded.Providers[name]
+		if want == nil || got == nil || got.BaseURL == "" || got.BaseURL != want.BaseURL || got.E2EE != want.E2EE {
+			t.Errorf("%s: generated provider does not match startup URL and E2EE defaults", name)
+		}
+	}
+}
+
 func TestUpdateConfigDedup(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "teep.toml")
@@ -79,7 +132,7 @@ func TestUpdateConfigDedup(t *testing.T) {
 	}
 
 	data, _ := os.ReadFile(path)
-	var f updateFile
+	var f tomlFile
 	toml.Decode(string(data), &f)
 	if len(f.Providers["venice"].Policy.MRSEAMAllow) != 1 {
 		t.Errorf("duplicate was not deduplicated: %v", f.Providers["venice"].Policy.MRSEAMAllow)
@@ -124,7 +177,7 @@ base_url = "https://api.venice.ai"
 	}
 
 	data, _ := os.ReadFile(path)
-	var f updateFile
+	var f tomlFile
 	toml.Decode(string(data), &f)
 	prov := f.Providers["venice"]
 	if prov.APIKey != "test-key" {
@@ -135,6 +188,97 @@ base_url = "https://api.venice.ai"
 	}
 	if len(prov.Policy.MRTDAllow) != 1 {
 		t.Errorf("mrtd_allow not added: %v", prov.Policy.MRTDAllow)
+	}
+}
+
+func TestUpdateConfigPreservesProviderWithoutBaseURL(t *testing.T) {
+	path := writeConfigFile(t, `[providers.nearcloud]
+api_key_env = "CUSTOM_NEAR_KEY"
+e2ee = false
+`, 0o600)
+	if err := UpdateConfig(path, "nearcloud", &ObservedMeasurements{MRTD: strings.Repeat("cd", 48)}); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("CUSTOM_NEAR_KEY", "custom-test-key")
+	cfg := loadUpdatedConfig(t, path)
+	prov := cfg.Providers["nearcloud"]
+	if prov == nil || subtle.ConstantTimeCompare([]byte(prov.APIKey), []byte("custom-test-key")) != 1 {
+		t.Fatal("update changed the provider key reference")
+	}
+	if prov.E2EE {
+		t.Error("update overwrote explicit e2ee = false")
+	}
+	if prov.BaseURL != knownProviderDefaults["nearcloud"].baseURL {
+		t.Errorf("BaseURL = %q, want default %q", prov.BaseURL, knownProviderDefaults["nearcloud"].baseURL)
+	}
+	if !cfg.ProviderPolicies["nearcloud"].HasMRTDPolicy() {
+		t.Error("update did not add the observed measurement")
+	}
+}
+
+func TestLoadAndUpdatePolicyOnlyProviderDefaults(t *testing.T) {
+	path := writeConfigFile(t, `[providers.venice.policy]
+mrtd_allow = ["`+strings.Repeat("ab", 48)+`"]
+`, 0o600)
+
+	// Load fills omitted base_url and e2ee defaults for known providers instead
+	// of silently disabling E2EE.
+	cfg := loadUpdatedConfig(t, path)
+	prov := cfg.Providers["venice"]
+	if prov == nil {
+		t.Fatal("venice missing after Load")
+	}
+	if prov.BaseURL != knownProviderDefaults["venice"].baseURL || !prov.E2EE {
+		t.Errorf("Load policy-only venice: BaseURL=%q E2EE=%v, want default URL and E2EE=true", prov.BaseURL, prov.E2EE)
+	}
+
+	// UpdateConfig also fills omitted fields on existing partial provider entries.
+	if err := UpdateConfig(path, "venice", &ObservedMeasurements{MRSeam: strings.Repeat("cd", 48)}); err != nil {
+		t.Fatalf("UpdateConfig: %v", err)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read updated config: %v", err)
+	}
+	var raw tomlFile
+	if _, err := toml.Decode(string(data), &raw); err != nil {
+		t.Fatalf("decode updated config: %v", err)
+	}
+	rawVenice := raw.Providers["venice"]
+	if rawVenice.APIKeyEnv != "VENICE_API_KEY" || rawVenice.APIKey != "" {
+		t.Errorf("updated venice key fields: api_key_env=%q api_key=%q, want VENICE_API_KEY and empty api_key", rawVenice.APIKeyEnv, rawVenice.APIKey)
+	}
+	reloaded := loadUpdatedConfig(t, path)
+	prov = reloaded.Providers["venice"]
+	if prov == nil || prov.BaseURL != knownProviderDefaults["venice"].baseURL || !prov.E2EE {
+		t.Fatalf("reloaded policy-only venice: %+v, want default URL and E2EE=true", prov)
+	}
+	if !reloaded.ProviderPolicies["venice"].HasMRSeamPolicy() || !reloaded.ProviderPolicies["venice"].HasMRTDPolicy() {
+		t.Error("reloaded venice policy missing expected measurements")
+	}
+}
+
+func TestUpdateConfigRejectsMalformedObservedBeforeBackup(t *testing.T) {
+	original := `[providers.venice]
+base_url = "https://api.venice.ai"
+api_key_env = "VENICE_API_KEY"
+e2ee = true
+`
+	path := writeConfigFile(t, original, 0o600)
+
+	err := UpdateConfig(path, "venice", &ObservedMeasurements{MRTD: "not-valid-hex"})
+	if err == nil {
+		t.Fatal("UpdateConfig succeeded with malformed observed MRTD, want error")
+	}
+	if _, statErr := os.Stat(path + ".bak"); !os.IsNotExist(statErr) {
+		t.Errorf("backup file %s.bak should not be created on validation failure", path)
+	}
+	got, readErr := os.ReadFile(path)
+	if readErr != nil {
+		t.Fatalf("read config: %v", readErr)
+	}
+	if string(got) != original {
+		t.Errorf("destination file was modified on validation failure")
 	}
 }
 
@@ -154,7 +298,7 @@ gateway_min_commit = "`+strings.Repeat("e", 40)+`"
 	}
 
 	data, _ := os.ReadFile(path)
-	var f updateFile
+	var f tomlFile
 	toml.Decode(string(data), &f)
 	if got := f.Providers["phalacloud"].Policy.GatewayComposeHashAllow; len(got) != 1 || got[0] != hash {
 		t.Errorf("gateway_compose_hash_allow lost: %v", got)
@@ -180,7 +324,7 @@ func TestUpdateConfigMultipleProviders(t *testing.T) {
 	}
 
 	data, _ := os.ReadFile(path)
-	var f updateFile
+	var f tomlFile
 	toml.Decode(string(data), &f)
 	if len(f.Providers) != 2 {
 		t.Errorf("expected 2 providers, got %d", len(f.Providers))
@@ -209,7 +353,7 @@ func TestUpdateConfigOmitsRTMR3(t *testing.T) {
 	}
 
 	data, _ := os.ReadFile(path)
-	var f updateFile
+	var f tomlFile
 	toml.Decode(string(data), &f)
 	prov := f.Providers["venice"]
 	if len(prov.Policy.RTMR2Allow) != 1 {
@@ -277,7 +421,7 @@ base_url = "https://api.venice.ai"
 	}
 
 	data, _ := os.ReadFile(path)
-	var f updateFile
+	var f tomlFile
 	toml.Decode(string(data), &f)
 	if len(f.AllowFail) != 2 {
 		t.Fatalf("top-level allow_fail lost: got %v", f.AllowFail)
@@ -383,7 +527,7 @@ allow_fail = ["cpu_gpu_chain", "measured_model_weights"]
 	}
 
 	data, _ := os.ReadFile(path)
-	var f updateFile
+	var f tomlFile
 	toml.Decode(string(data), &f)
 	prov := f.Providers["venice"]
 	if len(prov.AllowFail) != 2 {

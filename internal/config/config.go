@@ -109,12 +109,12 @@ func ProviderDefaultAllowFail() map[string][]string {
 // Either APIKey or APIKeyEnv must be set; APIKeyEnv takes precedence if both
 // are present. The resolved key is exposed via the Provider struct, not here.
 type ProviderConfig struct {
-	APIKey    string       `toml:"api_key"`
-	APIKeyEnv string       `toml:"api_key_env"`
-	BaseURL   string       `toml:"base_url"`
-	E2EE      bool         `toml:"e2ee"`
+	APIKey    string       `toml:"api_key,omitempty"`
+	APIKeyEnv string       `toml:"api_key_env,omitempty"`
+	BaseURL   string       `toml:"base_url,omitempty"`
+	E2EE      *bool        `toml:"e2ee,omitempty"`
 	AllowFail []string     `toml:"allow_fail"`
-	Policy    PolicyConfig `toml:"policy"`
+	Policy    PolicyConfig `toml:"policy,omitempty"`
 }
 
 // PolicyConfig holds the optional [policy] section from the TOML file.
@@ -144,16 +144,18 @@ type PolicyConfig struct {
 	GatewayLauncherDigestAllow  []string `toml:"gateway_launcher_digest_allow"`
 	// GatewayMinCommit is the oldest gateway commit that the rule accepts:
 	// the commit must descend from it. Required with the rule.
-	GatewayMinCommit string `toml:"gateway_min_commit"`
+	GatewayMinCommit string `toml:"gateway_min_commit,omitempty"`
 }
 
-// tomlFile mirrors the top-level structure of the optional TOML config file.
+// tomlFile is the shared schema for loading and updating a configuration.
+// The encoder omits nil slices. Keep explicit empty allow_fail lists at every
+// scope, including inside an otherwise empty global policy.
 type tomlFile struct {
 	tomlLocalAccess
-	Providers map[string]ProviderConfig `toml:"providers"`
+	Providers map[string]ProviderConfig `toml:"providers,omitempty"`
 	AllowFail []string                  `toml:"allow_fail"`
-	MaxConns  int                       `toml:"max_conns"`
-	Policy    PolicyConfig              `toml:"policy"`
+	MaxConns  int                       `toml:"max_conns,omitzero"`
+	Policy    *PolicyConfig             `toml:"policy,omitempty"`
 }
 
 // Provider is a fully resolved provider configuration, ready for use by the
@@ -301,13 +303,8 @@ func logDefaultMaxConnsDiagnostics() {
 	warnIfRlimitLow(soft)
 }
 
-// Load reads configuration from the optional TOML file (path from $TEEP_CONFIG)
-// and applies environment variable overrides. It logs a warning to stderr if
-// the config file has insecure permissions, but does not return an error for
-// that condition. Non-loopback listen-address and local access-control warnings
-// are emitted by teep serve.
-func Load() (*Config, error) {
-	cfg := &Config{
+func newConfig() *Config {
+	return &Config{
 		ListenAddr:              DefaultListenAddr,
 		MaxConns:                defaultMaxConns(),
 		Providers:               make(map[string]*Provider),
@@ -315,6 +312,15 @@ func Load() (*Config, error) {
 		ProviderPolicies:        make(map[string]attestation.MeasurementPolicy),
 		ProviderGatewayPolicies: make(map[string]attestation.MeasurementPolicy),
 	}
+}
+
+// Load reads configuration from the optional TOML file (path from $TEEP_CONFIG)
+// and applies environment variable overrides. It logs a warning to stderr if
+// the config file has insecure permissions, but does not return an error for
+// that condition. Non-loopback listen-address and local access-control warnings
+// are emitted by teep serve.
+func Load() (*Config, error) {
+	cfg := newConfig()
 
 	configPath := os.Getenv("TEEP_CONFIG")
 	if configPath != "" {
@@ -354,14 +360,33 @@ func validateTOMLKeys(meta *toml.MetaData) error {
 	if undecoded := meta.Undecoded(); len(undecoded) > 0 {
 		return fmt.Errorf("unknown config keys: %v", undecoded)
 	}
+	if meta.IsDefined("allow_fail") && meta.IsDefined("policy", "allow_fail") {
+		return errors.New("define global allow_fail only once, at the top level or in [policy]")
+	}
 	for _, key := range meta.Keys() {
-		switch key[0] {
-		case "api_key", "api_key_env", "allowed_hosts", "providers", "max_conns", "allow_fail", "policy":
-		default:
-			return fmt.Errorf("unknown top-level config key %q", key[0])
+		for i, name := range key {
+			if i == 1 && key[0] == "providers" {
+				continue // Provider names are map keys, not TOML struct fields.
+			}
+			if !canonicalFieldName(name) {
+				return fmt.Errorf("invalid config key %q: use lowercase ASCII field names", key)
+			}
+		}
+		if len(key) == 4 && key[0] == "providers" && key[2] == "policy" && key[3] == "allow_fail" {
+			return errors.New("set allow_fail in the provider section, outside its policy table")
 		}
 	}
 	return nil
+}
+
+func canonicalFieldName(name string) bool {
+	for _, ch := range name {
+		if ch >= 'a' && ch <= 'z' || ch >= '0' && ch <= '9' || ch == '_' {
+			continue
+		}
+		return false
+	}
+	return true
 }
 
 // loadTOML parses the TOML file at path and merges its values into cfg.
@@ -377,10 +402,26 @@ func loadTOML(cfg *Config, path string) error {
 	if err != nil {
 		return fmt.Errorf("TOML decode: %w", err)
 	}
-	if err := validateTOMLKeys(&meta); err != nil {
+	if err := f.applySettings(cfg, &meta); err != nil {
 		return err
 	}
-	hosts, err := f.validateLocalAccess(&meta)
+	if cfg.maxConnsDefined {
+		warnIfMaxConnsExceedsHeadroom("TOML max_conns", cfg.MaxConns)
+	}
+	for name := range f.Providers {
+		pc := f.Providers[name]
+		cfg.Providers[name] = resolveProvider(name, &pc)
+	}
+	return nil
+}
+
+// applySettings validates file settings without resolving environment
+// references or changing the TOML data that UpdateConfig writes.
+func (f *tomlFile) applySettings(cfg *Config, meta *toml.MetaData) error {
+	if err := validateTOMLKeys(meta); err != nil {
+		return err
+	}
+	hosts, err := f.validateLocalAccess(meta)
 	if err != nil {
 		return err
 	}
@@ -396,13 +437,14 @@ func loadTOML(cfg *Config, path string) error {
 		}
 		cfg.MaxConns = f.MaxConns
 		cfg.maxConnsDefined = true
-		warnIfMaxConnsExceedsHeadroom("TOML max_conns", cfg.MaxConns)
 	}
 
 	for name := range f.Providers {
 		pc := f.Providers[name]
-		p := resolveProvider(name, &pc)
-		cfg.Providers[name] = p
+
+		if meta.IsDefined("providers", name, "base_url") && strings.TrimSpace(pc.BaseURL) == "" {
+			return fmt.Errorf("providers.%s.base_url must not be empty; remove the key to use the default, or set a URL", name)
+		}
 
 		// Parse per-provider allow_fail list.
 		// Use meta.IsDefined to distinguish "not set" from explicitly empty
@@ -437,7 +479,7 @@ func loadTOML(cfg *Config, path string) error {
 	// (allow_fail = []), which means "enforce all factors".
 	topLevelAF := f.AllowFail
 	topLevelDefined := meta.IsDefined("allow_fail")
-	if !topLevelDefined && meta.IsDefined("policy", "allow_fail") {
+	if meta.IsDefined("policy", "allow_fail") {
 		topLevelAF = f.Policy.AllowFail
 		topLevelDefined = true
 	}
@@ -449,13 +491,16 @@ func loadTOML(cfg *Config, path string) error {
 		cfg.GlobalAllowFailDefined = true
 	}
 
-	policy, err := buildMeasurementPolicy(&f.Policy)
+	if f.Policy == nil {
+		return nil
+	}
+	policy, err := buildMeasurementPolicy(f.Policy)
 	if err != nil {
 		return err
 	}
 	cfg.MeasurementPolicy = policy
 
-	gatewayPolicy, err := buildGatewayMeasurementPolicy(&f.Policy)
+	gatewayPolicy, err := buildGatewayMeasurementPolicy(f.Policy)
 	if err != nil {
 		return err
 	}
@@ -680,7 +725,8 @@ func normalizeHexAllowlist(values []string, field string, size int) (map[string]
 }
 
 // resolveProvider builds a Provider from a ProviderConfig, resolving the API
-// key from the env var if APIKeyEnv is set.
+// key from the env var if APIKeyEnv is set and filling omitted BaseURL/E2EE
+// fields from knownProviderDefaults for known providers.
 func resolveProvider(name string, pc *ProviderConfig) *Provider {
 	apiKey := pc.APIKey
 	if pc.APIKeyEnv != "" {
@@ -689,18 +735,52 @@ func resolveProvider(name string, pc *ProviderConfig) *Provider {
 		}
 	}
 
+	d, known := knownProviderDefaults[name]
+	baseURL := pc.BaseURL
+	if known && baseURL == "" {
+		baseURL = d.baseURL
+	}
+	var e2ee bool
+	if pc.E2EE != nil {
+		e2ee = *pc.E2EE
+	} else if known {
+		e2ee = d.e2ee
+	}
+
 	return &Provider{
 		Name:    name,
-		BaseURL: pc.BaseURL,
+		BaseURL: baseURL,
 		APIKey:  apiKey,
-		E2EE:    pc.E2EE,
+		E2EE:    e2ee,
 	}
+}
+
+// Startup and UpdateConfig use the same defaults for new providers.
+// The disabled tinfoil_v3_direct provider has no entry.
+var knownProviderDefaults = map[string]struct {
+	baseURL   string
+	keyEnvVar string
+	e2ee      bool
+}{
+	"venice":     {baseURL: "https://api.venice.ai", keyEnvVar: "VENICE_API_KEY", e2ee: true},
+	"neardirect": {baseURL: "https://completions.near.ai", keyEnvVar: "NEARAI_API_KEY", e2ee: true},
+	"nearcloud":  {baseURL: "https://cloud-api.near.ai", keyEnvVar: "NEARAI_API_KEY", e2ee: true},
+	// NanoGPT does not forward E2EE v2 (observed 2026-10-30), and E2EE v2
+	// cannot encrypt to a dstack-format model, so E2EE on would serve no
+	// NanoGPT model. Without E2EE the request goes in plaintext over TLS to
+	// NanoGPT's servers. SEE: docs/providers/nanogpt/nanogpt_support.md.
+	"nanogpt": {baseURL: "https://nano-gpt.com/api", keyEnvVar: "NANOGPT_API_KEY"},
+	// tee.redpill.ai is a TEE-only domain of the private-ai-gateway: the
+	// gateway routes its requests only to verified TEE upstreams.
+	"phalacloud":       {baseURL: "https://tee.redpill.ai", keyEnvVar: "PHALA_API_KEY", e2ee: true},
+	"chutes":           {baseURL: "https://api.chutes.ai", keyEnvVar: "CHUTES_API_KEY", e2ee: true},
+	"tinfoil_v3_cloud": {baseURL: "https://inference.tinfoil.sh", keyEnvVar: "TINFOIL_API_KEY", e2ee: true},
 }
 
 // applyEnvOverrides applies environment variable overrides to cfg.
 // TEEP_LISTEN_ADDR overrides the listen address.
 // TEEP_MAX_CONNS overrides the maximum concurrent connections.
-// VENICE_API_KEY, NEARAI_API_KEY, and NANOGPT_API_KEY inject or override provider API keys.
+// Each configured provider key variable overrides the corresponding API key.
 func applyEnvOverrides(cfg *Config) {
 	if v := os.Getenv("TEEP_LISTEN_ADDR"); v != "" {
 		cfg.ListenAddr = v
@@ -726,21 +806,9 @@ func applyEnvOverrides(cfg *Config) {
 		}
 	}
 
-	applyAPIKeyEnv(cfg, "venice", "VENICE_API_KEY", "https://api.venice.ai", true)
-	applyAPIKeyEnv(cfg, "neardirect", "NEARAI_API_KEY", "https://completions.near.ai", true)
-	applyAPIKeyEnv(cfg, "nearcloud", "NEARAI_API_KEY", "https://cloud-api.near.ai", true)
-	// NanoGPT does not forward E2EE v2 (observed 2026-10-30), and E2EE v2
-	// cannot encrypt to a dstack-format model, so E2EE on would serve no
-	// NanoGPT model. Without E2EE the request goes in plaintext over TLS to
-	// NanoGPT's servers. SEE: docs/providers/nanogpt/nanogpt_support.md.
-	applyAPIKeyEnv(cfg, "nanogpt", "NANOGPT_API_KEY", "https://nano-gpt.com/api", false)
-	// tee.redpill.ai is a TEE-only domain of the private-ai-gateway: the
-	// gateway routes its requests only to verified TEE upstreams.
-	applyAPIKeyEnv(cfg, "phalacloud", "PHALA_API_KEY", "https://tee.redpill.ai", true)
-	applyAPIKeyEnv(cfg, "chutes", "CHUTES_API_KEY", "https://api.chutes.ai", true)
-	applyAPIKeyEnv(cfg, "tinfoil_v3_cloud", "TINFOIL_API_KEY", "https://inference.tinfoil.sh", true)
-	// tinfoil_v3_direct is disabled (tinfoil.DirectDisabledMessage), so
-	// TINFOIL_API_KEY does not add it: proxy.New refuses it at startup.
+	for name, d := range knownProviderDefaults {
+		applyAPIKeyEnv(cfg, name, d.keyEnvVar, d.baseURL, d.e2ee)
+	}
 }
 
 // applyAPIKeyEnv sets or updates the API key for the named provider from the

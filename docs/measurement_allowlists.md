@@ -30,31 +30,33 @@ one of a known set of values.
 
 ### 1. Bootstrap allowlists from observed values
 
-Run verification against each provider and model, saving observed measurements
-to your config file:
+Set the provider API keys in the environment. For a new file, use
+`--config-out` first. Leave `TEEP_CONFIG` unset or point it to an existing
+configuration for verification. Set it to the new file after creation.
 
 ```sh
-export TEEP_CONFIG=~/.config/teep/config.toml
-
-# First model adds initial values
-teep verify venice --model e2ee-qwen3-32b --update-config
+teep verify --model e2ee-qwen3-32b --config-out "$HOME/.config/teep/config.toml" venice
+export TEEP_CONFIG="$HOME/.config/teep/config.toml"
 
 # Additional models append and deduplicate
-teep verify venice --model e2ee-deepseek-r1-0528 --update-config
-teep verify neardirect --model qwen2.5-72b-instruct --update-config
+teep verify --model e2ee-deepseek-r1-0528 --update-config venice
+teep verify --model qwen2.5-72b-instruct --update-config neardirect
 ```
 
 Each invocation:
 - Fetches attestation and runs all verification factors
 - Extracts MRSEAM, MRTD, and RTMR0-2 from the TDX quote and event log
 - Appends new values to `[providers.X.policy]` in the config, deduplicating
-- Creates a `.bak` backup of the original config
+- Creates a `.bak` backup if the destination exists and contains data
 
-To write to a different file instead of `$TEEP_CONFIG`:
-
-```sh
-teep verify venice --model e2ee-qwen3-32b --config-out ./teep.toml
-```
+Both commands check the destination file's access settings, connection
+limit, factor lists, and merged measurement policies (including the new
+observations) before creating a backup or writing the file. An empty or
+malformed measurement list is invalid. For known providers, teep
+preserves explicit settings (such as a custom `api_key_env` or explicit
+`e2ee = false`) and fills omitted `base_url`, `api_key_env`, and `e2ee`
+fields from startup defaults on both load and update, keeping raw key
+values out of generated entries.
 
 Both commands preserve an explicit `allow_fail = []` at the top level, in
 `[policy]`, or in a provider section. The empty list enforces all factors
@@ -73,7 +75,7 @@ Once satisfied, ensure your proxy uses the config:
 
 ```sh
 export TEEP_CONFIG=~/.config/teep/config.toml
-teep serve venice
+teep serve
 ```
 
 The proxy merges Go-coded defaults, global TOML policy, and per-provider TOML
