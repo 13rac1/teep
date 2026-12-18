@@ -598,3 +598,35 @@ func TestResolveSignedIndexesRekorRefusesOneEntry(t *testing.T) {
 		})
 	}
 }
+
+// roundTripFunc is a transport that does not check the context of a request.
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+// The end of the context during the candidate loop ends the lookup: the
+// transport gets no request for the next candidate.
+func TestFindIndexStopsWhenContextEnds(t *testing.T) {
+	var hub candidateHub
+	reg := hub.serve(t, 3, http.StatusOK)
+	inner := reg.httpClient.Transport
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	var late atomic.Int32
+	reg.httpClient = &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		if ctx.Err() != nil {
+			late.Add(1)
+		}
+		return inner.RoundTrip(r)
+	})}
+	index, err := reg.FindIndex(ctx, launcherRepo, launcherManifest, func(string) error {
+		cancel()
+		return errors.New("record of another signer")
+	})
+	if index != "" || !errors.Is(err, context.Canceled) {
+		t.Errorf("index = %q, %v; want context.Canceled", index, err)
+	}
+	if hub.pulls.Load() != 1 || late.Load() != 0 {
+		t.Errorf("%d manifest pulls, %d requests after the context ended; want 1 and 0", hub.pulls.Load(), late.Load())
+	}
+}

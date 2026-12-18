@@ -71,7 +71,8 @@ func NewRegistryClientWithBase(hubURL, registryURL, authURL string, httpClient *
 // It goes on to the next candidate only for a fault of the candidate. A
 // registry that refuses or does not answer, for example with HTTP 429, ends
 // the lookup, because the next request would add to its load. An error of
-// signed that is a *serviceError ends it for the same reason.
+// signed that is a *serviceError ends it for the same reason. The end of ctx
+// ends it too: no request to Docker Hub or the registry follows.
 func (c *RegistryClient) FindIndex(ctx context.Context, repo, manifest string, signed func(index string) error) (string, error) {
 	if !dockerHubRepoRe.MatchString(repo) {
 		return "", fmt.Errorf("image index lookup supports Docker Hub repositories only, not %q", repo)
@@ -278,7 +279,12 @@ func (c *RegistryClient) pullToken(ctx context.Context, repo string) (string, er
 // errNotFound is the error of get for HTTP 404.
 var errNotFound = errors.New("HTTP 404")
 
+// get sends one GET request. It sends none when ctx has ended: http.Client
+// passes such a request to its transport, which may not check the context.
 func (c *RegistryClient) get(ctx context.Context, u, token, accept string) ([]byte, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, http.NoBody)
 	if err != nil {
 		return nil, err
