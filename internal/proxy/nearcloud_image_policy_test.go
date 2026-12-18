@@ -133,7 +133,7 @@ func TestNearCloudImageFailuresDoNotInterruptOtherRequests(t *testing.T) {
 		server, input, first := nearCompletionAuthorization(t, "nearcloud", upstream.URL, fp)
 		other := *input
 		var err error
-		other.key, err = input.route.AuthorizationKey("nearcloud", "other")
+		other.key, err = input.route.AuthorizationKey(testCapabilityProvider("nearcloud"), "other")
 		if err != nil {
 			t.Fatal(err)
 		}

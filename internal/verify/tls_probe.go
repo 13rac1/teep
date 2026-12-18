@@ -10,11 +10,14 @@ import (
 	"github.com/13rac1/teep/internal/attestation"
 	"github.com/13rac1/teep/internal/capture"
 	"github.com/13rac1/teep/internal/e2ee"
+	"github.com/13rac1/teep/internal/provider"
 	"github.com/13rac1/teep/internal/provider/nearparse"
 )
 
+// nearTLSOnly reports whether opts select a NEAR provider with E2EE off: the
+// probe then relies on the attested TLS key alone.
 func nearTLSOnly(opts *Options) bool {
-	return (opts.ProviderName == "nearcloud" || opts.ProviderName == "neardirect") && !opts.Provider.E2EE
+	return opts.prov.AuthorizationKey == provider.AuthorizationKeyNearModel && !opts.Provider.E2EE
 }
 
 func tlsInferenceFromCapture(value *capture.TLSInferenceOutcome) *attestation.TLSInferenceResult {

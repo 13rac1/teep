@@ -19,6 +19,7 @@ import (
 	"github.com/13rac1/teep/internal/config"
 	"github.com/13rac1/teep/internal/e2ee"
 	"github.com/13rac1/teep/internal/jsonstrict"
+	"github.com/13rac1/teep/internal/provider"
 	"github.com/13rac1/teep/internal/provider/aci"
 	"github.com/13rac1/teep/internal/tlsct"
 )
@@ -53,28 +54,25 @@ func e2eeTestClient(ctx context.Context) *http.Client {
 // Returns nil if the provider doesn't support E2EE, signalling callers to skip.
 // Returns a result with NoAPIKey=true if the API key is missing, or with Err
 // set on any failure.
-func testE2EE(ctx context.Context, raw *attestation.RawAttestation, providerName string, cp *config.Provider, model string, offline bool) *attestation.E2EETestResult {
-	if !e2eeEnabledByDefault(providerName) {
-		return nil
-	}
+func testE2EE(ctx context.Context, raw *attestation.RawAttestation, prov *provider.Provider, cp *config.Provider, model string, offline bool) *attestation.E2EETestResult {
 	if raw.SigningKey == "" {
 		return nil // e2ee_capable will fail; no point testing
 	}
 	if offline {
 		return &attestation.E2EETestResult{Detail: "offline mode; E2EE test skipped"}
 	}
-	envVar, _ := ProviderEnvVar(providerName)
+	envVar, _ := ProviderEnvVar(prov.Name)
 	if cp.APIKey == "" {
 		return &attestation.E2EETestResult{NoAPIKey: true, APIKeyEnv: envVar}
 	}
 
-	switch providerName {
-	case "venice":
-		return testE2EEVenice(ctx, raw, cp, model)
-	case "chutes":
-		return testE2EEChutes(ctx, raw, cp, model)
-	case "phalacloud", "nanogpt":
-		return testE2EEACIv2(ctx, raw, providerName, cp, model)
+	switch prov.E2EETest {
+	case provider.E2EETestVenice:
+		return testE2EEVenice(ctx, raw, cp, prov.ChatPath, model)
+	case provider.E2EETestChutes:
+		return testE2EEChutes(ctx, raw, cp, prov.ChatPath, model)
+	case provider.E2EETestACIv2:
+		return testE2EEACIv2(ctx, raw, cp, prov.ChatPath, model)
 	default:
 		return nil
 	}
@@ -86,7 +84,7 @@ const aciv2ProbeMaxTokens = 64
 // testE2EEACIv2 tests E2EE v2 of the private-ai-gateway (secp256k1 suite)
 // with the production encryptor. A response that is not an ACI/1
 // attestation fails: E2EE v2 encrypts only to the gateway key.
-func testE2EEACIv2(ctx context.Context, raw *attestation.RawAttestation, providerName string, cp *config.Provider, model string) *attestation.E2EETestResult {
+func testE2EEACIv2(ctx context.Context, raw *attestation.RawAttestation, cp *config.Provider, chatPath, model string) *attestation.E2EETestResult {
 	// max_tokens bounds the run time of a reasoning model inside the client
 	// timeout.
 	body, err := json.Marshal(map[string]any{
@@ -108,7 +106,7 @@ func testE2EEACIv2(ctx context.Context, raw *attestation.RawAttestation, provide
 	}
 	defer session.Zero()
 
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, cp.BaseURL+chatPathForProvider(providerName), bytes.NewReader(encrypted.Body))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, cp.BaseURL+chatPath, bytes.NewReader(encrypted.Body))
 	if err != nil {
 		return &attestation.E2EETestResult{Attempted: true, Err: fmt.Errorf("build request: %w", err)}
 	}
@@ -212,7 +210,7 @@ func readACIv2Stream(resp *http.Response, session *e2ee.ACIv2Session) *attestati
 }
 
 // testE2EEVenice tests Venice E2EE (secp256k1 ECDH + AES-256-GCM).
-func testE2EEVenice(ctx context.Context, raw *attestation.RawAttestation, cp *config.Provider, model string) *attestation.E2EETestResult {
+func testE2EEVenice(ctx context.Context, raw *attestation.RawAttestation, cp *config.Provider, chatPath, model string) *attestation.E2EETestResult {
 	session, err := e2ee.NewVeniceSession()
 	if err != nil {
 		return &attestation.E2EETestResult{Attempted: true, Err: fmt.Errorf("create session: %w", err)}
@@ -237,7 +235,7 @@ func testE2EEVenice(ctx context.Context, raw *attestation.RawAttestation, cp *co
 		return &attestation.E2EETestResult{Attempted: true, Err: fmt.Errorf("marshal body: %w", err)}
 	}
 
-	chatURL := cp.BaseURL + chatPathForProvider("venice")
+	chatURL := cp.BaseURL + chatPath
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, chatURL, bytes.NewReader(body))
 	if err != nil {
 		return &attestation.E2EETestResult{Attempted: true, Err: fmt.Errorf("build request: %w", err)}
@@ -257,7 +255,7 @@ func testE2EEVenice(ctx context.Context, raw *attestation.RawAttestation, cp *co
 // direct HTTPS request with E2EE headers.
 // testE2EEChutes tests Chutes E2EE (ML-KEM-768 + ChaCha20-Poly1305) via
 // direct HTTPS request to the /e2e/invoke endpoint.
-func testE2EEChutes(ctx context.Context, raw *attestation.RawAttestation, cp *config.Provider, model string) *attestation.E2EETestResult {
+func testE2EEChutes(ctx context.Context, raw *attestation.RawAttestation, cp *config.Provider, chatPath, model string) *attestation.E2EETestResult {
 	if raw.InstanceID == "" {
 		return &attestation.E2EETestResult{Attempted: true, Err: errors.New("chutes E2EE: instance_id absent from attestation")}
 	}
@@ -301,7 +299,7 @@ func testE2EEChutes(ctx context.Context, raw *attestation.RawAttestation, cp *co
 	req.Header.Set("X-Instance-Id", raw.InstanceID)
 	req.Header["X-E2E-Nonce"] = []string{raw.E2ENonce}
 	req.Header["X-E2E-Stream"] = []string{"true"}
-	req.Header["X-E2E-Path"] = []string{chatPathForProvider("chutes")}
+	req.Header["X-E2E-Path"] = []string{chatPath}
 	req.Header.Set("Content-Type", "application/octet-stream")
 	req.Header.Set("Connection", "close")
 	tlsct.SetUserAgent(req)

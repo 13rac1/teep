@@ -5,12 +5,13 @@ import (
 
 	"github.com/13rac1/teep/internal/capture"
 	"github.com/13rac1/teep/internal/config"
+	"github.com/13rac1/teep/internal/provider"
 )
 
 func TestNearReplayConfigurationIndependentOfProbe(t *testing.T) {
 	for _, enabled := range []bool{false, true} {
 		cp := &config.Provider{BaseURL: "https://API.NEAR.AI:443", E2EE: enabled}
-		recorded, err := nearCaptureConfig("nearcloud", cp)
+		recorded, err := nearCaptureConfig(nearTestProvider(t, "nearcloud", cp), cp)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -23,21 +24,21 @@ func TestNearReplayConfigurationIndependentOfProbe(t *testing.T) {
 					manifest.TLSInference = &capture.TLSInferenceOutcome{Attempted: true, Failed: probe == "failure"}
 				}
 			}
-			if _, err := validateNearReplay(manifest, cp, nil); err != nil {
+			if _, err := validateNearReplay(manifest, nearTestProvider(t, manifest.Provider, cp), cp, nil); err != nil {
 				t.Fatal(err)
 			}
 			changed := *cp
 			changed.E2EE = !enabled
-			if _, err := validateNearReplay(manifest, &changed, nil); err == nil {
+			if _, err := validateNearReplay(manifest, nearTestProvider(t, manifest.Provider, &changed), &changed, nil); err == nil {
 				t.Fatal("accepted changed inference mode")
 			}
 			changed = *cp
 			changed.BaseURL = "https://completions.near.ai"
-			if _, err := validateNearReplay(manifest, &changed, nil); err != nil {
+			if _, err := validateNearReplay(manifest, nearTestProvider(t, manifest.Provider, &changed), &changed, nil); err != nil {
 				t.Fatal("unused NearCloud base_url changed replay:", err)
 			}
 			manifest.NearConfig = nil
-			if _, err := validateNearReplay(manifest, cp, nil); err == nil {
+			if _, err := validateNearReplay(manifest, nearTestProvider(t, manifest.Provider, cp), cp, nil); err == nil {
 				t.Fatal("inferred missing configuration from probe")
 			}
 		}
@@ -47,7 +48,7 @@ func TestNearReplayConfigurationIndependentOfProbe(t *testing.T) {
 func TestNearRecordedSelectionValidation(t *testing.T) {
 	index := uint64(1)
 	cp := &config.Provider{BaseURL: "https://completions.near.ai", E2EE: true}
-	cfg, err := nearCaptureConfig("neardirect", cp)
+	cfg, err := nearCaptureConfig(nearTestProvider(t, "neardirect", cp), cp)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -60,7 +61,7 @@ func TestNearRecordedSelectionValidation(t *testing.T) {
 		// This is routing validation only. The production verifier must authenticate peer evidence afterwards.
 		{Method: "GET", URL: "https://model-i1.completions.near.ai/v1/attestation/report", Status: 200, TLSVersion: "TLS 1.3", PeerSPKIDER: []byte("not trusted by this validation")},
 	}
-	if _, err := validateNearReplay(makeManifest(), cp, entries); err != nil {
+	if _, err := validateNearReplay(makeManifest(), nearTestProvider(t, "neardirect", cp), cp, entries); err != nil {
 		t.Fatal(err)
 	}
 	for _, change := range []func(*capture.Manifest){
@@ -72,15 +73,21 @@ func TestNearRecordedSelectionValidation(t *testing.T) {
 	} {
 		manifest := makeManifest()
 		change(manifest)
-		if _, err := validateNearReplay(manifest, cp, entries); err == nil {
+		if _, err := validateNearReplay(manifest, nearTestProvider(t, manifest.Provider, cp), cp, entries); err == nil {
 			t.Fatal("accepted tampered route")
 		}
 	}
 	for i := range entries {
 		incomplete := append([]capture.RecordedEntry{}, entries[:i]...)
 		incomplete = append(incomplete, entries[i+1:]...)
-		if _, err := validateNearReplay(makeManifest(), cp, incomplete); err == nil {
+		if _, err := validateNearReplay(makeManifest(), nearTestProvider(t, "neardirect", cp), cp, incomplete); err == nil {
 			t.Fatalf("accepted missing entry %d", i)
 		}
 	}
+}
+
+// nearTestProvider constructs the named NEAR provider from cp, as Run does.
+func nearTestProvider(t *testing.T, name string, cp *config.Provider) *provider.Provider {
+	t.Helper()
+	return withProvider(t, &Options{ProviderName: name, Provider: cp}).prov
 }

@@ -296,25 +296,25 @@ func TestRepoForModel(t *testing.T) {
 	}
 }
 
-func TestRepoForProvider(t *testing.T) {
+func TestRepoForEvidence(t *testing.T) {
 	tests := []struct {
-		provider string
-		model    string
-		want     string
+		router bool
+		model  string
+		want   string
 	}{
-		// Cloud provider always uses the router repo, regardless of model.
-		{"tinfoil_v3_cloud", "llama3-3-70b", RouterRepo},
-		{"tinfoil_v3_cloud", "gemma4-31b", RouterRepo},
-		{"tinfoil_v3_cloud", "any-model", RouterRepo},
-		// Direct provider uses per-model repo.
-		{"tinfoil_v3_direct", "gemma4-31b", "tinfoilsh/confidential-gemma4-31b"},
-		{"tinfoil_v3_direct", "llama3-3-70b", "tinfoilsh/confidential-llama3-3-70b"},
-		{"tinfoil_v3_direct", "nomic-ai/nomic-embed-text-v1.5", "tinfoilsh/confidential-nomic-embed-text"},
+		// Router evidence always uses the router repo, regardless of model.
+		{true, "llama3-3-70b", RouterRepo},
+		{true, "gemma4-31b", RouterRepo},
+		{true, "any-model", RouterRepo},
+		// Per-model evidence uses the per-model repo.
+		{false, "gemma4-31b", "tinfoilsh/confidential-gemma4-31b"},
+		{false, "llama3-3-70b", "tinfoilsh/confidential-llama3-3-70b"},
+		{false, "nomic-ai/nomic-embed-text-v1.5", "tinfoilsh/confidential-nomic-embed-text"},
 	}
 	for _, tt := range tests {
-		got := RepoForProvider(tt.provider, tt.model)
+		got := RepoForEvidence(tt.router, tt.model)
 		if got != tt.want {
-			t.Errorf("RepoForProvider(%q, %q) = %q, want %q", tt.provider, tt.model, got, tt.want)
+			t.Errorf("RepoForEvidence(%v, %q) = %q, want %q", tt.router, tt.model, got, tt.want)
 		}
 	}
 }

@@ -221,7 +221,7 @@ func TestStandalonePhalaCloudProbe(t *testing.T) {
 			}
 			t.Cleanup(client.CloseIdleConnections)
 			capture := &verificationCapture{}
-			opts := &Options{ProviderName: "phalacloud", Provider: &config.Provider{BaseURL: upstream.URL, APIKey: "secret-api-key", E2EE: true}, ModelName: "qwen/model", capture: capture}
+			opts := withProvider(t, &Options{ProviderName: "phalacloud", Provider: &config.Provider{BaseURL: upstream.URL, APIKey: "secret-api-key", E2EE: true}, ModelName: "qwen/model", capture: capture})
 			ctx, cancel := context.WithTimeout(t.Context(), probeTimeout)
 			defer cancel()
 			got, retry, err := testStandaloneInference(ctx, opts, route, raw, e2ee.NearModelKey{}, pinned, client)

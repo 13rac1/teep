@@ -34,7 +34,7 @@ func TestAuthorizationNearModelKeyBinding(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			key, err := route.AuthorizationKey(name, "model")
+			key, err := route.AuthorizationKey(testCapabilityProvider(name), "model")
 			if err != nil {
 				t.Fatal(err)
 			}

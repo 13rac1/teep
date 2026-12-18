@@ -2,6 +2,7 @@ package tinfoil
 
 import (
 	"context"
+	"github.com/13rac1/teep/internal/provider"
 	"net/http"
 	"net/url"
 	"strings"
@@ -20,7 +21,7 @@ func TestDirectRouteSnapshot(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		oldKey, err := route.AuthorizationKey("tinfoil_v3_direct", "model")
+		oldKey, err := route.AuthorizationKey(&provider.Provider{Name: "tinfoil_v3_direct"}, "model")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -42,7 +43,7 @@ func TestDirectRouteSnapshot(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		newKey, err := current.AuthorizationKey("tinfoil_v3_direct", "model")
+		newKey, err := current.AuthorizationKey(&provider.Provider{Name: "tinfoil_v3_direct"}, "model")
 		if err != nil {
 			t.Fatal(err)
 		}
