@@ -5,6 +5,8 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -287,5 +289,78 @@ func TestResolveSignedIndexesSharesLimit(t *testing.T) {
 	}
 	if n := hubRequests.Load(); n > 1 {
 		t.Fatalf("%d Docker Hub requests, want at most 1", n)
+	}
+}
+
+// candidateHub serves a Docker Hub whose tags name n candidate indexes. The
+// registry answers the first pull with status and each later pull with an
+// index that lists launcherManifest and hashes to its digest.
+type candidateHub struct {
+	tokens, pulls atomic.Int32
+}
+
+func (h *candidateHub) serve(t *testing.T, n, status int) *RegistryClient {
+	t.Helper()
+	indexes := make(map[string][]byte, n)
+	results := make([]map[string]any, 0, n)
+	for i := range n {
+		body := []byte(strings.Replace(string(indexJSON(launcherManifest, "amd64")), `"size":565`, fmt.Sprintf(`"size":%d`, 1000+i), 1))
+		indexes[digestOf(body)] = body
+		// Two tags name each index: a candidate is counted once.
+		tag := map[string]any{"digest": "sha256:" + digestOf(body), "images": []map[string]string{{"digest": "sha256:" + launcherManifest}}}
+		results = append(results, tag, tag)
+	}
+	ts := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case strings.HasSuffix(r.URL.Path, "/tags"):
+			_ = json.NewEncoder(w).Encode(map[string]any{"next": nil, "results": results})
+		case r.URL.Path == "/token":
+			h.tokens.Add(1)
+			_, _ = w.Write([]byte(`{"token":"t"}`))
+		default:
+			if h.pulls.Add(1) == 1 && status != http.StatusOK {
+				w.WriteHeader(status)
+				return
+			}
+			_, _ = w.Write(indexes[r.URL.Path[strings.LastIndex(r.URL.Path, ":")+1:]])
+		}
+	}))
+	t.Cleanup(ts.Close)
+	return NewRegistryClientWithBase(ts.URL, ts.URL, ts.URL+"/token", ts.Client())
+}
+
+// One lookup sends a bounded number of requests to the registry: it refuses
+// too many candidates before the first pull, uses one token, and stops when
+// the registry refuses.
+func TestFindIndexBoundsRegistryRequests(t *testing.T) {
+	unsigned := errors.New("unsigned")
+	for _, tc := range []struct {
+		name          string
+		candidates    int
+		status        int // of the first pull
+		signed        error
+		tokens, pulls int32
+		wantErr       string
+	}{
+		{"most candidates, none signed", maxIndexCandidates, http.StatusOK, unsigned, 1, maxIndexCandidates, "unsigned"},
+		{"too many candidates", maxIndexCandidates + 1, http.StatusOK, nil, 0, 0, "name more than 10 image indexes"},
+		{"rate limit ends the lookup", 3, http.StatusTooManyRequests, nil, 1, 1, "HTTP 429"},
+		{"server error ends the lookup", 3, http.StatusServiceUnavailable, nil, 1, 1, "HTTP 503"},
+		{"a missing index does not end the lookup", 3, http.StatusNotFound, nil, 1, 2, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var hub candidateHub
+			reg := hub.serve(t, tc.candidates, tc.status)
+			_, err := reg.FindIndex(t.Context(), launcherRepo, launcherManifest, func(string) error { return tc.signed })
+			if tc.wantErr == "" && err != nil || tc.wantErr != "" && (err == nil || !strings.Contains(err.Error(), tc.wantErr)) {
+				t.Errorf("err = %v, want %q", err, tc.wantErr)
+			}
+			if got, want := hub.tokens.Load(), tc.tokens; got != want {
+				t.Errorf("%d token requests, want %d", got, want)
+			}
+			if got, want := hub.pulls.Load(), tc.pulls; got != want {
+				t.Errorf("%d manifest pulls, want %d", got, want)
+			}
+		})
 	}
 }

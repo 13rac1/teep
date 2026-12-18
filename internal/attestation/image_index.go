@@ -25,7 +25,10 @@ import (
 const indexLookupLimit = 20 * time.Second
 
 const (
-	maxHubTagPages      = 20
+	maxHubTagPages = 20
+	// maxIndexCandidates bounds the candidates of one lookup. Each costs a
+	// manifest pull, which Docker Hub counts against its pull rate limit.
+	maxIndexCandidates  = 10
 	maxRegistryBody     = 1 << 20
 	ociIndexMediaType   = "application/vnd.oci.image.index.v1+json"
 	dockerListMediaType = "application/vnd.docker.distribution.manifest.list.v2+json"
@@ -62,6 +65,9 @@ func NewRegistryClientWithBase(hubURL, registryURL, authURL string, httpClient *
 // FindIndex returns the digest of an image index of repo that a Docker Hub tag
 // names, that lists manifest as its only linux/amd64 image, and for which
 // signed returns nil. Digests are hex without the "sha256:" prefix.
+// It goes on to the next candidate only for a fault of the candidate. A
+// registry that refuses or does not answer, for example with HTTP 429, ends
+// the lookup, because the next request would add to its load.
 func (c *RegistryClient) FindIndex(ctx context.Context, repo, manifest string, signed func(index string) error) (string, error) {
 	if !dockerHubRepoRe.MatchString(repo) {
 		return "", fmt.Errorf("image index lookup supports Docker Hub repositories only, not %q", repo)
@@ -76,9 +82,21 @@ func (c *RegistryClient) FindIndex(ctx context.Context, repo, manifest string, s
 	if len(candidates) == 0 {
 		return "", fmt.Errorf("no Docker Hub tag of %s names an image index that lists sha256:%s", repo, manifest[:16])
 	}
+	token, err := c.pullToken(ctx, repo)
+	if err != nil {
+		return "", err
+	}
 	var errs []error
 	for _, index := range candidates {
-		err := c.checkIndex(ctx, repo, index, manifest)
+		body, err := c.get(ctx, c.registryURL+"/v2/"+repo+"/manifests/sha256:"+index, token, ociIndexMediaType+", "+dockerListMediaType)
+		if err != nil {
+			errs = append(errs, fmt.Errorf("index sha256:%s: registry: %w", index[:16], err))
+			if errors.Is(err, errNotFound) {
+				continue
+			}
+			break
+		}
+		err = checkIndex(body, index, manifest)
 		if err == nil {
 			err = signed(index)
 		}
@@ -106,7 +124,8 @@ type hubTagPage struct {
 // that Docker Hub reports as listing manifest.
 // A tag that lists manifest must name its own digest as "sha256:" and 64
 // lower-case hex characters; any other form fails the lookup, because that
-// digest goes into a registry URL and into error messages.
+// digest goes into a registry URL and into error messages. More than
+// maxIndexCandidates candidates also fail the lookup.
 func (c *RegistryClient) hubCandidates(ctx context.Context, repo, manifest string) ([]string, error) {
 	next := c.hubURL + "/v2/repositories/" + repo + "/tags?page_size=100"
 	seen := map[string]bool{}
@@ -138,6 +157,9 @@ func (c *RegistryClient) hubCandidates(ctx context.Context, repo, manifest strin
 			}
 			if sameDigest(d, manifest) || seen[d] {
 				continue
+			}
+			if len(out) == maxIndexCandidates {
+				return nil, fmt.Errorf("docker hub tags of %s name more than %d image indexes that list sha256:%s", repo, maxIndexCandidates, manifest[:16])
 			}
 			seen[d] = true
 			out = append(out, d)
@@ -189,19 +211,11 @@ type ociIndex struct {
 	Annotations   map[string]string `json:"annotations,omitempty"`
 }
 
-// checkIndex fetches index from the registry and requires that its bytes hash
-// to index and that manifest is its only linux/amd64 image.
+// checkIndex requires that body hashes to index and that manifest is the only
+// linux/amd64 image of the image index in body.
 // A linux/amd64 image with a variant, such as v3, counts as a linux/amd64
 // image.
-func (c *RegistryClient) checkIndex(ctx context.Context, repo, index, manifest string) error {
-	token, err := c.pullToken(ctx, repo)
-	if err != nil {
-		return err
-	}
-	body, err := c.get(ctx, c.registryURL+"/v2/"+repo+"/manifests/sha256:"+index, token, ociIndexMediaType+", "+dockerListMediaType)
-	if err != nil {
-		return fmt.Errorf("registry: %w", err)
-	}
+func checkIndex(body []byte, index, manifest string) error {
 	sum := sha256.Sum256(body)
 	if !sameDigest(hex.EncodeToString(sum[:]), index) {
 		return fmt.Errorf("registry returned bytes with digest sha256:%x", sum[:8])
@@ -248,6 +262,9 @@ func (c *RegistryClient) pullToken(ctx context.Context, repo string) (string, er
 	return t.Token, nil
 }
 
+// errNotFound is the error of get for HTTP 404.
+var errNotFound = errors.New("HTTP 404")
+
 func (c *RegistryClient) get(ctx context.Context, u, token, accept string) ([]byte, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, http.NoBody)
 	if err != nil {
@@ -271,6 +288,9 @@ func (c *RegistryClient) get(ctx context.Context, u, token, accept string) ([]by
 	}
 	if len(body) > maxRegistryBody {
 		return nil, fmt.Errorf("response exceeds %d bytes", maxRegistryBody)
+	}
+	if resp.StatusCode == http.StatusNotFound {
+		return nil, errNotFound
 	}
 	if resp.StatusCode != http.StatusOK {
 		return nil, fmt.Errorf("HTTP %d", resp.StatusCode)

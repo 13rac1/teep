@@ -321,7 +321,10 @@ pinned digest; if anyone logs an entry for it, teep evaluates that entry
 directly and the signer factors fail. Only Docker Hub repositories with a namespace are looked up,
 and only for images whose policy names a signer. The search costs one tag
 listing per 100 tags, one anonymous token and one manifest pull per
-candidate. Docker Hub counts a manifest GET against its pull rate limit,
+candidate. More than 10 candidates fail the lookup before the first pull. A
+registry that refuses or does not answer, for example with HTTP 429, ends
+the lookup; teep goes on to the next candidate only when the registry has no
+such index or the index fails a check. Docker Hub counts a manifest GET against its pull rate limit,
 which for unauthenticated users is 100 pulls per 6 hours per IPv4 address
 or IPv6 /64 subnet
 ([Docker Hub pull usage and limits](https://docs.docker.com/docker-hub/usage/pulls/),
