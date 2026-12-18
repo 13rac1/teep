@@ -402,7 +402,9 @@ and RTMR2 (`255b32bf5ea23ac7...`) were reproduced with `dstack-mr measure` from
 the quote of the Phala Cloud gateway at `tee.redpill.ai` on 2026-12-10 and the
 `measurements.json` of the `gateway-stable-2026-12-07` release of
 `Dstack-TEE/private-ai-gateway`. The NearCloud and ACI/1 gateway policies
-include the MRTD.
+include the MRTD. The Phala Cloud session audit requires the MRTD, RTMR1
+and RTMR2 together for a NEAR AI gateway session, whose gateway runs the
+same image (`checkNearGatewayImage`).
 
 For dstack-0.6.3, the MRTD `83baf004a06c83f6...` is reproduced from
 `ovmf.fd` (`sha256:ca9f1ac2ff25096f...`) of the published

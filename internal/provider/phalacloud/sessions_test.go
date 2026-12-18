@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
 	"net/http"
@@ -134,14 +135,15 @@ func TestSelectBundles(t *testing.T) {
 		entry("o1", "private-ai-verifier/other/v1", "d3", 4),
 		entry("p1", verifierPhalaDirect, "d4", 5),
 		entry("c4", verifierChutes, "d5", 9),
+		entry("n1", verifierNearGateway, "d6", 6),
 	}
 	set := &sessionSet{}
 	order := make([]string, 0, 4)
 	for _, b := range selectBundles(entries, set) {
 		order = append(order, b[0].ID)
 	}
-	if strings.Join(order, " ") != "p1 c2 c4 c1" {
-		t.Errorf("order %q, want p1 c2 c4 c1", order)
+	if strings.Join(order, " ") != "p1 c2 c4 c1 n1" {
+		t.Errorf("order %q, want p1 c2 c4 c1 n1", order)
 	}
 	if len(set.refused) != 1 || set.refused[0].ID != "o1" {
 		t.Errorf("refused %+v, want the session of the other verifier", set.refused)
@@ -248,6 +250,68 @@ func TestFetchSessionsBoundsModelCVMBundles(t *testing.T) {
 	})
 }
 
+// When the session list holds a session of a model host, teep refuses the
+// NEAR AI gateway sessions without fetching their records: they cannot be
+// pinned, so their evidence would cost requests and Intel PCS lookups for
+// nothing.
+func TestFetchSessionsSkipsGatewayScopeWhenHostListed(t *testing.T) {
+	testtls.RunWithFallbackRoot(t, func(t *testing.T, authority *testtls.Authority) {
+		t.Helper()
+		var doc struct {
+			Sessions []map[string]any `json:"sessions"`
+		}
+		body, err := os.ReadFile("../aci/testdata/session_list.json")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := json.Unmarshal(body, &doc); err != nil {
+			t.Fatal(err)
+		}
+		var host map[string]any
+		for _, e := range doc.Sessions {
+			if e["verifier_id"] == verifierPhalaDirect {
+				host = e
+			}
+		}
+		gateway := maps.Clone(host)
+		gateway["verifier_id"] = verifierNearGateway
+		gateway["session_id"] = nearGatewaySessionID
+		gateway["evidence"] = map[string]any{"digest": fmt.Sprintf("sha256:%064x", 1)}
+		list, err := json.Marshal(map[string]any{"api_version": "aci/1", "sessions": []map[string]any{host, gateway}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var mu sync.Mutex
+		var records []string
+		ts := authority.NewTLSServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path == aci.SessionsPath {
+				_, _ = w.Write(list)
+				return
+			}
+			mu.Lock()
+			records = append(records, strings.TrimPrefix(r.URL.Path, aci.SessionsPath+"/"))
+			mu.Unlock()
+			http.NotFound(w, r)
+		}))
+		set := NewAttester(ts.URL, "key", true).fetchSessions(context.Background(), "m", serverIdentity(t, ts))
+		if set.err != nil {
+			t.Fatal(set.err)
+		}
+		if slices.Contains(records, nearGatewaySessionID) {
+			t.Errorf("record requests %q, want none for the gateway session", records)
+		}
+		var reason string
+		for _, r := range set.refused {
+			if r.ID == nearGatewaySessionID {
+				reason = r.Reason
+			}
+		}
+		if reason != notPinnedGatewayScope {
+			t.Errorf("gateway session refused with %q, want %q", reason, notPinnedGatewayScope)
+		}
+	})
+}
+
 // Checked holds the checks that the audit made for every pinned session:
 // the Phala model CVM adds the event-log replay and the compose binding, and
 // with the dstack 0.6 MRTD the release image; a Chutes session does not, and
@@ -317,5 +381,115 @@ func TestAuditSessionsChecked(t *testing.T) {
 	}}
 	if online := audit(upToDate, phala); !slices.Contains(online.Checked, auditCheckTCB) {
 		t.Errorf("online audit does not list the TCB check: %q", online.Checked)
+	}
+}
+
+// A NEAR AI gateway session that passes the audit is pinned only when the
+// session list holds no session of a model host. When it holds one, the
+// gateway session is refused, whether the model host session passes or
+// not, so that the gateway cannot route the request to a host that teep
+// did not verify; Checked then keeps the GPU check.
+func TestAuditSessionsGatewayScope(t *testing.T) {
+	phala := loadSession(t, "session_phala_direct.json", phalaDirectSessionID)
+	near := loadSession(t, "session_near_ai_gateway.json", nearGatewaySessionID)
+	// One offline TDX verifier for both fixtures: each quote is verified at
+	// the establishment time of its own session.
+	tdx := func(ctx context.Context, hexQuote string) *attestation.TDXVerifyResult {
+		for _, s := range []*aci.Session{phala, near} {
+			if ev, err := sessionEvidenceOf(ctx, s); err == nil && ev.raw.IntelQuote == hexQuote {
+				return offlineAuditor(s).TDX(ctx, hexQuote)
+			}
+		}
+		t.Fatal("unknown quote")
+		return nil
+	}
+	auditor := SessionAuditor{TDX: tdx, Offline: true}
+	audit := func(sessions ...*aci.Session) *attestation.ACISessionResult {
+		set := &sessionSet{sessions: sessions, hostListed: listsModelHost(sessions)}
+		return AuditSessions(context.Background(), auditor, &attestation.RawAttestation{ACISessions: set})
+	}
+
+	alone := audit(near)
+	if len(alone.Pinned) != 1 || alone.Pinned[0].ID != nearGatewaySessionID || len(alone.Refused) != 0 {
+		t.Fatalf("gateway session alone: pinned %+v, refused %+v", alone.Pinned, alone.Refused)
+	}
+	if slices.Contains(alone.Checked, auditCheckGPU) {
+		t.Errorf("gateway session alone: Checked lists the GPU check: %q", alone.Checked)
+	}
+	if p := alone.Pinned[0]; !p.GatewayScope || p.VerifierID != verifierNearGateway {
+		t.Errorf("gateway session alone: pinned %+v, want gateway scope", p)
+	}
+
+	for _, order := range [][]*aci.Session{{phala, near}, {near, phala}} {
+		mixed := audit(order...)
+		if len(mixed.Pinned) != 1 || mixed.Pinned[0].ID != phalaDirectSessionID {
+			t.Fatalf("mixed: pinned %+v, want only the Phala model CVM", mixed.Pinned)
+		}
+		if len(mixed.Refused) != 1 || mixed.Refused[0].ID != nearGatewaySessionID || mixed.Refused[0].Reason != notPinnedGatewayScope {
+			t.Fatalf("mixed: refused %+v, want the gateway session with %q", mixed.Refused, notPinnedGatewayScope)
+		}
+		if mixed.Pinned[0].GatewayScope {
+			t.Error("mixed: the Phala model CVM is pinned with gateway scope")
+		}
+		if !slices.Contains(mixed.Checked, auditCheckGPU) {
+			t.Errorf("mixed: Checked lacks the GPU check: %q", mixed.Checked)
+		}
+	}
+
+	// A model host session that the audit refuses blocks the model: the
+	// gateway session does not take its place.
+	failPhala := SessionAuditor{Offline: true, TDX: func(ctx context.Context, hexQuote string) *attestation.TDXVerifyResult {
+		r := tdx(ctx, hexQuote)
+		if ev, err := sessionEvidenceOf(ctx, phala); err == nil && ev.raw.IntelQuote == hexQuote {
+			r.SignatureErr = errors.New("test signature failure")
+		}
+		return r
+	}}
+	for _, order := range [][]*aci.Session{{phala, near}, {near, phala}} {
+		set := &sessionSet{sessions: order, hostListed: listsModelHost(order)}
+		blocked := AuditSessions(context.Background(), failPhala, &attestation.RawAttestation{ACISessions: set})
+		if len(blocked.Pinned) != 0 {
+			t.Fatalf("refused host: pinned %+v, want none", blocked.Pinned)
+		}
+		reasons := map[string]string{}
+		for _, r := range blocked.Refused {
+			reasons[r.ID] = r.Reason
+		}
+		if len(blocked.Refused) != 2 || !strings.Contains(reasons[phalaDirectSessionID], "test signature failure") || reasons[nearGatewaySessionID] != notPinnedGatewayScope {
+			t.Fatalf("refused host: refused %+v", blocked.Refused)
+		}
+	}
+
+	// A model host session that teep refused before the audit (here: not
+	// fetched) blocks the model too.
+	set := &sessionSet{
+		sessions:   []*aci.Session{near},
+		refused:    []attestation.ACISessionRefusal{{ID: phalaDirectSessionID, VerifierID: verifierPhalaDirect, Reason: "not fetched: test"}},
+		hostListed: true,
+	}
+	unfetched := AuditSessions(context.Background(), auditor, &attestation.RawAttestation{ACISessions: set})
+	if len(unfetched.Pinned) != 0 || len(unfetched.Refused) != 2 || unfetched.Refused[1].Reason != notPinnedGatewayScope {
+		t.Fatalf("unfetched host: pinned %+v, refused %+v", unfetched.Pinned, unfetched.Refused)
+	}
+}
+
+// Every entry that is not of gateway scope is a model host session, also
+// one of a verifier that teep does not verify.
+func TestListsModelHost(t *testing.T) {
+	for _, tc := range []struct {
+		verifiers []string
+		want      bool
+	}{
+		{[]string{verifierNearGateway}, false},
+		{[]string{verifierNearGateway, verifierChutes}, true},
+		{[]string{verifierNearGateway, "private-ai-verifier/tinfoil/v1"}, true},
+	} {
+		entries := make([]*aci.Session, 0, len(tc.verifiers))
+		for _, v := range tc.verifiers {
+			entries = append(entries, &aci.Session{VerifierID: v})
+		}
+		if got := listsModelHost(entries); got != tc.want {
+			t.Errorf("%q: hostListed %v, want %v", tc.verifiers, got, tc.want)
+		}
 	}
 }

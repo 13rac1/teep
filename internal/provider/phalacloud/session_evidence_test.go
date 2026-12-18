@@ -258,3 +258,113 @@ func TestChutesEvidenceNonce(t *testing.T) {
 		}
 	}
 }
+
+// nearGatewaySessionID is a near-ai-gateway session of the
+// qwen/qwen3.6-35b-a3b model, fetched from
+// https://tee.redpill.ai/v1/aci/sessions on 2026-12-14.
+const nearGatewaySessionID = "0a8c497bdb2383bb60085ecf1075087a00058dffa74a11852092b6625f4421ad"
+
+// The near-ai-gateway evidence is the attestation of the NEAR AI gateway,
+// whose REPORTDATA binds the signing address and the TLS key with the
+// verifier's request nonce; the session's binding and identity name that
+// key and address. It has no GPU evidence.
+func TestSessionEvidenceNearGateway(t *testing.T) {
+	s := loadSession(t, "session_near_ai_gateway.json", nearGatewaySessionID)
+	ev, err := sessionEvidenceOf(context.Background(), s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !gatewayScope(s) {
+		t.Error("session is not of gateway scope")
+	}
+	if ev.raw.TLSFingerprint != s.ChannelBindings[0].SPKISHA256 {
+		t.Errorf("fingerprint %q is not the session binding", ev.raw.TLSFingerprint)
+	}
+	if ev.raw.NvidiaPayload != "" || len(ev.raw.GPUEvidence) != 0 {
+		t.Error("gateway evidence carries GPU evidence")
+	}
+	if len(ev.raw.EventLog) == 0 {
+		t.Error("no event log")
+	}
+	if len(ev.unknown) != 0 {
+		t.Fatalf("unknown members %q", ev.unknown)
+	}
+	if _, err := ev.reportData.VerifyReportData(reportDataOf(t, s, ev.raw.IntelQuote), ev.raw, ev.nonce); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// nearGatewayVariant returns the session of the near-ai-gateway fixture with
+// its evidence changed by edit, which receives the decoded evidence.
+func nearGatewayVariant(t *testing.T, edit func(s *aci.Session, bundle map[string]any)) *aci.Session {
+	t.Helper()
+	s := loadSession(t, "session_near_ai_gateway.json", nearGatewaySessionID)
+	var bundle map[string]any
+	if err := json.Unmarshal(s.Evidence.Data, &bundle); err != nil {
+		t.Fatal(err)
+	}
+	edit(s, bundle)
+	data, err := json.Marshal(bundle)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.Evidence.Data = data
+	return s
+}
+
+// Each check of the near-ai-gateway evidence refuses a session that fails it.
+func TestSessionEvidenceNearGatewayRefuses(t *testing.T) {
+	report := func(b map[string]any) map[string]any { return b["gateway_attestation"].(map[string]any) }
+	info := func(b map[string]any) map[string]any { return report(b)["info"].(map[string]any) }
+	for _, tc := range []struct {
+		name string
+		edit func(s *aci.Session, b map[string]any)
+		want string
+	}{
+		{"media type", func(s *aci.Session, _ map[string]any) { s.Evidence.MediaType = "text/plain" }, "not application/json"},
+		{"endpoint", func(s *aci.Session, _ map[string]any) { s.Endpoint = "https://example.com" }, "is not \"https://cloud-api.near.ai\""},
+		{"missing member", func(_ *aci.Session, b map[string]any) { delete(report(b), "report_data") }, "missing members"},
+		{"provider", func(_ *aci.Session, b map[string]any) { b["provider"] = "other" }, "provider is"},
+		{"trust boundary", func(_ *aci.Session, b map[string]any) { b["trust_boundary"] = "router" }, "trust_boundary is"},
+		{"signing algorithm", func(_ *aci.Session, b map[string]any) { report(b)["signing_algo"] = "ed25519" }, "signing_algo is"},
+		{"empty quote", func(_ *aci.Session, b map[string]any) { report(b)["intel_quote"] = "" }, "intel_quote is empty"},
+		{"nonce copies", func(_ *aci.Session, b map[string]any) { b["request_nonce"] = strings.Repeat("0", 64) }, "request_nonce and"},
+		{"fingerprint copies", func(_ *aci.Session, b map[string]any) { b["tls_cert_fingerprint"] = strings.Repeat("0", 64) }, "tls_cert_fingerprint and"},
+		{"info and tcb_info", func(_ *aci.Session, b map[string]any) { info(b)["compose_hash"] = strings.Repeat("0", 64) }, "info and tcb_info differ"},
+		{"event log copy", func(_ *aci.Session, b map[string]any) { report(b)["event_log"] = "[]" }, "event_log has 0 events"},
+		{"nonce format", func(_ *aci.Session, b map[string]any) {
+			b["request_nonce"] = "nonce"
+			report(b)["request_nonce"] = "nonce"
+		}, "request_nonce"},
+		{"binding", func(s *aci.Session, _ map[string]any) { s.ChannelBindings[0].SPKISHA256 = strings.Repeat("0", 64) }, "channel binding spki_sha256"},
+		{"identity", func(s *aci.Session, _ map[string]any) {
+			s.Identity["signing_address"] = json.RawMessage(`"0x0000000000000000000000000000000000000000"`)
+		}, "identity.signing_address is not"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := nearGatewayVariant(t, tc.edit)
+			_, err := sessionEvidenceOf(context.Background(), s)
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("err = %v, want %q", err, tc.want)
+			}
+		})
+	}
+}
+
+// A member of the NEAR AI gateway evidence that teep does not define, such
+// as GPU evidence, is reported with the session and read by no check.
+func TestSessionEvidenceNearGatewayUnknownMember(t *testing.T) {
+	s := nearGatewayVariant(t, func(_ *aci.Session, b map[string]any) {
+		b["gateway_attestation"].(map[string]any)["nvidia_payload"] = "{}"
+	})
+	ev, err := sessionEvidenceOf(context.Background(), s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(ev.unknown) != 1 || !strings.Contains(ev.unknown[0], "nvidia_payload") {
+		t.Fatalf("unknown = %q, want gateway_attestation.nvidia_payload", ev.unknown)
+	}
+	if ev.raw.NvidiaPayload != "" {
+		t.Fatal("the unknown GPU member reached the evidence")
+	}
+}

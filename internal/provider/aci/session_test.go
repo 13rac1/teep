@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"os"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -344,5 +345,57 @@ func TestParseSessionListRejectsMalformedEntries(t *testing.T) {
 		}
 		sessions = list["sessions"].([]any)
 		first = sessions[0].(map[string]any)
+	}
+}
+
+// A list entry is its record without evidence.data, so a member of the
+// evidence that teep does not define (the gateway adds evidence.near_model
+// to a NEAR AI session) is in the entry too. The rebuilt record keeps it
+// and hashes to the entry's id; the member is reported, and no check reads
+// it.
+func TestRebuildSessionKeepsUnknownEvidenceMembers(t *testing.T) {
+	value, err := sessionValue(readTestdata(t, "session_chutes.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	value["evidence"].(map[string]any)["near_model"] = map[string]any{
+		"digest":              strings.Repeat("ab", 32),
+		"source_url":          "https://cloud-api.near.ai/v1/attestation/report",
+		"verified_candidates": []any{},
+	}
+	record, err := canonicalize(value)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sum := sha256.Sum256(record)
+	id := hex.EncodeToString(sum[:])
+	full, err := ParseSession(record, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.ContainsFunc(full.Unknown, func(p string) bool { return strings.HasPrefix(p, "evidence.near_model") }) {
+		t.Fatalf("unknown = %q, want evidence.near_model", full.Unknown)
+	}
+
+	entry, err := sessionValue(record)
+	if err != nil {
+		t.Fatal(err)
+	}
+	delete(entry["evidence"].(map[string]any), "data")
+	entry["session_id"] = id
+	list, err := json.Marshal(map[string]any{"api_version": "aci/1", "sessions": []any{entry}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	entries, _, err := ParseSessionList(list)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rebuilt, err := RebuildSession(entries[0], full)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rebuilt.ID != id {
+		t.Fatalf("rebuilt id %s, want %s", rebuilt.ID, id)
 	}
 }

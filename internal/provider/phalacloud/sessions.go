@@ -15,8 +15,9 @@ import (
 	"github.com/13rac1/teep/internal/tlsct"
 )
 
-// maxSessionEvidenceBytes bounds the Chutes session records that one
-// verification fetches from the gateway. A Chutes evidence bundle was 3.9 MB
+// maxSessionEvidenceBytes bounds the Chutes and NEAR AI gateway session
+// records that one verification fetches from the gateway (a NEAR AI gateway
+// record was 110 KB on 2026-12-14). A Chutes evidence bundle was 3.9 MB
 // on 2026-10-31, and the sessions of one model shared 10 bundles; verifying
 // every bundle would cost about 39 MB for each full verification. The
 // sessions of the Phala model CVM (276 KB) are always fetched and do not
@@ -37,6 +38,9 @@ type sessionSet struct {
 	// listUnknown holds the members of the session list outside its entries
 	// that teep does not define.
 	listUnknown []string
+	// hostListed is true when the session list holds a session that is not
+	// of gateway scope, whether teep fetched, refused or passed it.
+	hostListed bool
 }
 
 // fetchSessions lists the attested sessions behind model and fetches a
@@ -44,13 +48,14 @@ type sessionSet struct {
 // established from one evidence fetch share their evidence digest, so one
 // GET per digest gives every session of the bundle (aci.RebuildSession).
 // The selection takes every bundle of the Phala model CVM, then Chutes
-// bundles by the number of sessions they cover, largest first, while the
-// fetched Chutes records stay within maxSessionEvidenceBytes. A record's
-// size is known only after its GET, and the gateway sends the whole record
-// even when teep stops reading, so the next GET starts only while the rest
-// of the limit holds the largest Chutes record fetched so far. At most
-// maxModelCVMBundles bundles of the Phala model CVM are fetched. Sessions of
-// other verifiers are not fetched: teep cannot verify their evidence.
+// bundles and then NEAR AI gateway bundles, each by the number of sessions
+// they cover, largest first, while the fetched records stay within
+// maxSessionEvidenceBytes. A record's size is known only after its GET,
+// and the gateway sends the whole record even when teep stops reading, so
+// the next GET starts only while the rest of the limit holds the largest
+// record fetched so far. At most maxModelCVMBundles bundles of the Phala
+// model CVM are fetched. Sessions of other verifiers are not fetched: teep
+// cannot verify their evidence.
 //
 // Every request goes over a client pinned to the TLS key that the report
 // binds, so the API key is sent only to that key, and each response must
@@ -71,10 +76,17 @@ func (a *Attester) fetchSessions(ctx context.Context, model string, identity tls
 	if err != nil {
 		return &sessionSet{err: err}
 	}
-	set := &sessionSet{listUnknown: listUnknown}
+	set := &sessionSet{listUnknown: listUnknown, hostListed: listsModelHost(entries)}
 	budget, largest := int64(maxSessionEvidenceBytes), int64(0)
 	modelCVM := 0
 	for _, bundle := range selectBundles(entries, set) {
+		// A gateway-scope session cannot be pinned when the list holds a
+		// model host session (see AuditSessions), so its record is not
+		// fetched and its evidence is not audited.
+		if set.hostListed && gatewayScope(bundle[0]) {
+			set.refuseAll(bundle, notPinnedGatewayScope)
+			continue
+		}
 		if bundle[0].VerifierID == verifierPhalaDirect {
 			if modelCVM == maxModelCVMBundles {
 				set.refuseAll(bundle, fmt.Sprintf("not fetched: the limit of %d Phala model CVM bundles of one verification is reached", maxModelCVMBundles))
@@ -95,6 +107,12 @@ func (a *Attester) fetchSessions(ctx context.Context, model string, identity tls
 	return set
 }
 
+// listsModelHost reports whether entries hold a session that is not of
+// gateway scope, of any verifier, also one that teep does not verify.
+func listsModelHost(entries []*aci.Session) bool {
+	return slices.ContainsFunc(entries, func(s *aci.Session) bool { return !gatewayScope(s) })
+}
+
 // selectBundles groups the list entries by evidence digest and orders the
 // bundles for fetching. Entries of a verifier that teep does not verify are
 // refused at once.
@@ -102,7 +120,7 @@ func selectBundles(entries []*aci.Session, set *sessionSet) [][]*aci.Session {
 	byDigest := map[string][]*aci.Session{}
 	var digests []string
 	for _, s := range entries {
-		if s.VerifierID != verifierPhalaDirect && s.VerifierID != verifierChutes {
+		if s.VerifierID != verifierPhalaDirect && s.VerifierID != verifierChutes && s.VerifierID != verifierNearGateway {
 			set.refuse(s, "teep does not verify the evidence of "+s.VerifierID)
 			continue
 		}
@@ -115,13 +133,21 @@ func selectBundles(entries []*aci.Session, set *sessionSet) [][]*aci.Session {
 	for _, d := range digests {
 		bundles = append(bundles, byDigest[d])
 	}
-	modelCVM := func(b []*aci.Session) bool { return b[0].VerifierID == verifierPhalaDirect }
+	// The Phala model CVM first, then Chutes, then the gateway-scope
+	// bundles, so that a gateway record cannot use the evidence limit
+	// before the bundle of a model host is fetched.
+	rank := func(b []*aci.Session) int {
+		switch {
+		case b[0].VerifierID == verifierPhalaDirect:
+			return 0
+		case gatewayScope(b[0]):
+			return 2
+		}
+		return 1
+	}
 	slices.SortStableFunc(bundles, func(x, y []*aci.Session) int {
-		if modelCVM(x) != modelCVM(y) {
-			if modelCVM(x) {
-				return -1
-			}
-			return 1
+		if c := cmp.Compare(rank(x), rank(y)); c != 0 {
+			return c
 		}
 		return cmp.Or(cmp.Compare(len(y), len(x)), cmp.Compare(newest(y), newest(x)), cmp.Compare(x[0].EvidenceDigest, y[0].EvidenceDigest))
 	})
@@ -207,6 +233,13 @@ func (s *sessionSet) refuseAll(bundle []*aci.Session, reason string) {
 // AuditSessions audits the sessions that the attester fetched with raw and
 // returns the result for the aci_session_verified factor. A session is
 // pinned only when every check of auditor passes.
+//
+// The evidence of a gateway-scope session does not cover the model host to
+// which the gateway forwards the request. Such a session is pinned only when
+// the session list holds no session of a model host. A model host session
+// that teep refused therefore blocks the model, as it does without
+// gateway-scope sessions: a gateway-scope session does not take the place of
+// a model host that failed verification.
 func AuditSessions(ctx context.Context, auditor SessionAuditor, raw *attestation.RawAttestation) *attestation.ACISessionResult {
 	set, ok := raw.ACISessions.(*sessionSet)
 	if !ok || set == nil {
@@ -220,6 +253,12 @@ func AuditSessions(ctx context.Context, auditor SessionAuditor, raw *attestation
 		result.UnknownFields = append(result.UnknownFields, "aci_sessions."+path)
 	}
 	for _, s := range set.sessions {
+		// fetchSessions does not fetch such a session; this check keeps
+		// the rule for a set built in another way.
+		if gatewayScope(s) && set.hostListed {
+			result.Refused = append(result.Refused, attestation.ACISessionRefusal{ID: s.ID, VerifierID: s.VerifierID, Reason: notPinnedGatewayScope})
+			continue
+		}
 		checks, err := auditor.Audit(ctx, s)
 		for _, path := range s.Unknown {
 			result.UnknownFields = append(result.UnknownFields, fmt.Sprintf("aci_sessions[%s].%s", s.ID[:min(len(s.ID), 12)], path))
@@ -228,13 +267,25 @@ func AuditSessions(ctx context.Context, auditor SessionAuditor, raw *attestation
 			result.Refused = append(result.Refused, attestation.ACISessionRefusal{ID: s.ID, VerifierID: s.VerifierID, Reason: err.Error()})
 			continue
 		}
-		if len(result.Pinned) > 0 {
-			checks = intersectChecks(checks, result.Checked)
-		}
-		result.Checked = checks
-		result.Pinned = append(result.Pinned, attestation.ACIPinnedSession{ID: s.ID, EstablishedAt: s.EstablishedAt, ExpiresAt: s.ExpiresAt})
+		pinSession(result, s, checks)
 	}
 	return result
+}
+
+// notPinnedGatewayScope is the refusal of a gateway-scope session that
+// passed the audit while the session list holds a session of a model host.
+const notPinnedGatewayScope = "not pinned: the session list holds a session of a model host, and this session's evidence does not cover the model host"
+
+// pinSession adds s to the pinned sessions of result. result.Checked keeps
+// the checks that the audit made for every pinned session.
+func pinSession(result *attestation.ACISessionResult, s *aci.Session, checks []string) {
+	if len(result.Pinned) > 0 {
+		checks = intersectChecks(checks, result.Checked)
+	}
+	result.Checked = checks
+	result.Pinned = append(result.Pinned, attestation.ACIPinnedSession{
+		ID: s.ID, VerifierID: s.VerifierID, EstablishedAt: s.EstablishedAt, ExpiresAt: s.ExpiresAt, GatewayScope: gatewayScope(s),
+	})
 }
 
 // intersectChecks keeps the checks that also occur in shared.

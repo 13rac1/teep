@@ -51,6 +51,8 @@ func sessionEvidenceOf(ctx context.Context, s *aci.Session) (*sessionEvidence, e
 		return phalaDirectEvidence(s)
 	case verifierChutes:
 		return chutesSessionEvidence(ctx, s)
+	case verifierNearGateway:
+		return nearGatewayEvidence(s)
 	default:
 		return nil, fmt.Errorf("teep does not verify the evidence of %s", s.VerifierID)
 	}
@@ -176,11 +178,7 @@ func checkSingleAttestation(r *phalaDirectReport) error {
 }
 
 // checkPhalaDirectConsistency requires the fields that the report states
-// twice to agree. The top-level event_log is a reduced copy: it leaves the
-// payload of firmware events and the digest of RTMR3 events, which dstack
-// derives from the event and its payload, empty. tcb_info.event_log
-// carries every value, and a value that the top-level copy states must be
-// the same.
+// twice to agree (checkEventLogCopy).
 func checkPhalaDirectConsistency(r *phalaDirectReport, info *phalaDirectInfo, tcb *phalaDirectTCBInfo) ([]string, error) {
 	if !equalCT(r.Quote, r.IntelQuote) || r.IntelQuote == "" {
 		return nil, errors.New("quote and intel_quote differ or are empty")
@@ -189,16 +187,26 @@ func checkPhalaDirectConsistency(r *phalaDirectReport, info *phalaDirectInfo, tc
 		!equalCT(info.OSImageHash, tcb.OSImageHash) || !equalCT(info.MRAggregated, tcb.MRAggregated) {
 		return nil, errors.New("info and tcb_info differ")
 	}
+	return checkEventLogCopy(r.EventLog, tcb.EventLog)
+}
+
+// checkEventLogCopy requires the top-level event_log of a dstack report to
+// agree with tcb_info.event_log. The top-level event_log is a reduced copy:
+// it leaves the payload of firmware events and the digest of RTMR3 events,
+// which dstack derives from the event and its payload, empty.
+// tcb_info.event_log carries every value, and a value that the top-level
+// copy states must be the same.
+func checkEventLogCopy(eventLog string, full []attestation.EventLogEntry) ([]string, error) {
 	var top []attestation.EventLogEntry
-	unknown, err := strictDecodeList([]byte(r.EventLog), &top)
+	unknown, err := strictDecodeList([]byte(eventLog), &top)
 	if err != nil {
 		return nil, fmt.Errorf("event_log: %w", err)
 	}
-	if len(top) != len(tcb.EventLog) {
-		return nil, fmt.Errorf("event_log has %d events, tcb_info.event_log %d", len(top), len(tcb.EventLog))
+	if len(top) != len(full) {
+		return nil, fmt.Errorf("event_log has %d events, tcb_info.event_log %d", len(top), len(full))
 	}
 	for i := range top {
-		a, b := top[i], tcb.EventLog[i]
+		a, b := top[i], full[i]
 		if a.IMR != b.IMR || a.EventType != b.EventType || a.Event != b.Event ||
 			(a.Digest != "" && !equalCT(a.Digest, b.Digest)) || (a.EventPayload != "" && a.EventPayload != b.EventPayload) {
 			return nil, fmt.Errorf("event_log[%d] differs from tcb_info.event_log[%d]", i, i)
@@ -211,21 +219,29 @@ func checkPhalaDirectConsistency(r *phalaDirectReport, info *phalaDirectInfo, tc
 // certificate key of the report and the session's identity to name its
 // signing address.
 func checkPhalaDirectBinding(s *aci.Session, r *phalaDirectReport) error {
+	return checkTLSSessionBinding(s, "phala-direct", r.TLSCertFingerprint, r.SigningAddress)
+}
+
+// checkTLSSessionBinding requires exactly one tls_spki_sha256 binding of s,
+// for the session endpoint, that names fingerprint, and the session's
+// identity.signing_address to be address. kind names the verifier in the
+// errors.
+func checkTLSSessionBinding(s *aci.Session, kind, fingerprint, address string) error {
 	if len(s.ChannelBindings) != 1 || s.ChannelBindings[0].Type != aci.BindingTLSSPKI {
-		return errors.New("a phala-direct session needs exactly one tls_spki_sha256 binding")
+		return fmt.Errorf("a %s session needs exactly one tls_spki_sha256 binding", kind)
 	}
 	b := s.ChannelBindings[0]
 	if s.Endpoint == "" || b.Origin != s.Endpoint {
 		return fmt.Errorf("channel binding origin %q is not the session endpoint %q", b.Origin, s.Endpoint)
 	}
-	if subtle.ConstantTimeCompare([]byte(b.SPKISHA256), []byte(strings.ToLower(r.TLSCertFingerprint))) != 1 {
+	if subtle.ConstantTimeCompare([]byte(b.SPKISHA256), []byte(strings.ToLower(fingerprint))) != 1 {
 		return errors.New("channel binding spki_sha256 is not the tls_cert_fingerprint of the evidence")
 	}
-	var address string
-	if raw, ok := s.Identity["signing_address"]; !ok || json.Unmarshal(raw, &address) != nil {
-		return errors.New("a phala-direct session needs identity.signing_address")
+	var identity string
+	if raw, ok := s.Identity["signing_address"]; !ok || json.Unmarshal(raw, &identity) != nil {
+		return fmt.Errorf("a %s session needs identity.signing_address", kind)
 	}
-	if subtle.ConstantTimeCompare([]byte(strings.ToLower(address)), []byte(strings.ToLower(r.SigningAddress))) != 1 {
+	if subtle.ConstantTimeCompare([]byte(strings.ToLower(identity)), []byte(strings.ToLower(address))) != 1 {
 		return errors.New("identity.signing_address is not the signing_address of the evidence")
 	}
 	return nil

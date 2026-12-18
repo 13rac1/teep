@@ -10,6 +10,7 @@ import (
 	"github.com/13rac1/teep/internal/attestation"
 	"github.com/13rac1/teep/internal/provider/aci"
 	"github.com/13rac1/teep/internal/provider/chutes"
+	"github.com/13rac1/teep/internal/provider/nearcloud"
 	"github.com/google/go-tdx-guest/pcs"
 )
 
@@ -20,14 +21,21 @@ import (
 //  1. the TDX quote: structure, Intel certificate chain, signature, debug
 //     off, and online a TCB that is UpToDate (not revoked);
 //  2. MRTD and MRSEAM: the Phala model CVM against modelCVMMeasurementPolicy,
-//     a Chutes instance against the Chutes list;
+//     a Chutes instance against the Chutes list, the NEAR AI gateway
+//     against the nearcloud gateway list;
 //  3. REPORTDATA with the format's scheme and the session's own nonce;
-//  4. the channel binding and, for the Phala model CVM, the identity name
-//     the key and the address of the evidence (sessionEvidenceOf);
-//  5. the GPU evidence, verified locally with the session's nonce;
+//  4. the channel binding and, for the Phala model CVM and the NEAR AI
+//     gateway, the identity name the key and the address of the evidence
+//     (sessionEvidenceOf);
+//  5. the GPU evidence, verified locally with the session's nonce. The
+//     evidence of the NEAR AI gateway has none: it covers the gateway, not
+//     the model host behind it, and the audit does not check a GPU for it;
 //  6. for the Phala model CVM, RTMR1 and RTMR2 of a release image with the
 //     dstack 0.6 MRTD, the event-log replay of the quote's RTMRs and the
-//     compose binding (MRConfigID version 1 or 3).
+//     compose binding (MRConfigID version 1 or 3); for the NEAR AI gateway,
+//     first MRTD, RTMR1 and RTMR2 of its release image
+//     (checkNearGatewayImage), then the event-log replay and the compose
+//     binding.
 //
 // teep has no policy for RTMR0 and RTMR3, the RTMRs of the other dstack
 // images, the compose content or the container images of the Phala model
@@ -52,6 +60,7 @@ const (
 	auditCheckEventLog     = "event-log replay of RTMR0-3"
 	auditCheckCompose      = "compose binding (MRConfigID version 1 or 3)"
 	auditCheckImage        = "RTMR1 and RTMR2 of a dstack 0.6.3, 0.6.4 or 0.6.7 release image"
+	auditCheckGatewayImage = "MRTD, RTMR1 and RTMR2 of the dstack-0.5.15 release image of the NEAR AI gateway"
 )
 
 // Audit returns the checks it made when every check passes for s, a full
@@ -86,10 +95,20 @@ func (a SessionAuditor) auditEvidence(ctx context.Context, s *aci.Session, ev *s
 	if _, err := ev.reportData.VerifyReportData(tdx.ReportData, ev.raw, ev.nonce); err != nil {
 		return nil, fmt.Errorf("REPORTDATA: %w", err)
 	}
+	checks = append(checks, auditCheckMeasurements, auditCheckReportData)
+	if gatewayScope(s) {
+		if err := checkNearGatewayImage(tdx); err != nil {
+			return nil, err
+		}
+		if err := checkEventLogAndCompose(ev.raw, tdx); err != nil {
+			return nil, err
+		}
+		return append(checks, auditCheckGatewayImage, auditCheckEventLog, auditCheckCompose), nil
+	}
 	if err := checkSessionGPU(ctx, ev); err != nil {
 		return nil, err
 	}
-	checks = append(checks, auditCheckMeasurements, auditCheckReportData, auditCheckGPU)
+	checks = append(checks, auditCheckGPU)
 	if s.VerifierID != verifierPhalaDirect {
 		return checks, nil
 	}
@@ -132,8 +151,11 @@ func (a SessionAuditor) checkQuote(tdx *attestation.TDXVerifyResult) error {
 // sessionMeasurementPolicy is the MRTD and MRSEAM policy of the session's
 // upstream: the Phala model CVM runs dstack, a Chutes instance sek8s.
 func sessionMeasurementPolicy(s *aci.Session) attestation.MeasurementPolicy {
-	if s.VerifierID == verifierChutes {
+	switch s.VerifierID {
+	case verifierChutes:
 		return chutes.DefaultMeasurementPolicy()
+	case verifierNearGateway:
+		return nearcloud.DefaultGatewayMeasurementPolicy()
 	}
 	return modelCVMMeasurementPolicy()
 }
@@ -271,25 +293,34 @@ func checkModelCVMIntegrity(raw *attestation.RawAttestation, tdx *attestation.TD
 	if err != nil {
 		return false, err
 	}
-	rtmrs, err := attestation.ReplayEventLog(raw.EventLog)
-	if err != nil {
-		return false, fmt.Errorf("event log: %w", err)
-	}
-	for i := range rtmrs {
-		if subtle.ConstantTimeCompare(rtmrs[i][:], tdx.RTMRs[i][:]) != 1 {
-			return false, fmt.Errorf("event log does not reproduce RTMR%d of the quote", i)
-		}
-	}
-	if err := checkModelCVMComposeBinding(raw, tdx.MRConfigID); err != nil {
-		return false, fmt.Errorf("compose binding: %w", err)
+	if err := checkEventLogAndCompose(raw, tdx); err != nil {
+		return false, err
 	}
 	return imageChecked, nil
 }
 
-// checkModelCVMComposeBinding verifies an MRConfigID of version 1 or 3 and
+// checkEventLogAndCompose requires the event log to reproduce RTMR0-3 of
+// the quote and the MRConfigID of the quote to bind the compose.
+func checkEventLogAndCompose(raw *attestation.RawAttestation, tdx *attestation.TDXVerifyResult) error {
+	rtmrs, err := attestation.ReplayEventLog(raw.EventLog)
+	if err != nil {
+		return fmt.Errorf("event log: %w", err)
+	}
+	for i := range rtmrs {
+		if subtle.ConstantTimeCompare(rtmrs[i][:], tdx.RTMRs[i][:]) != 1 {
+			return fmt.Errorf("event log does not reproduce RTMR%d of the quote", i)
+		}
+	}
+	if err := checkComposeBinding(raw, tdx.MRConfigID); err != nil {
+		return fmt.Errorf("compose binding: %w", err)
+	}
+	return nil
+}
+
+// checkComposeBinding verifies an MRConfigID of version 1 or 3 and
 // refuses every other version. The dstack guest also accepts version 2 and
 // an MRConfigID of zero bytes, which bind no compose that teep can check.
-func checkModelCVMComposeBinding(raw *attestation.RawAttestation, mrConfigID []byte) error {
+func checkComposeBinding(raw *attestation.RawAttestation, mrConfigID []byte) error {
 	if len(mrConfigID) == 0 {
 		return errors.New("MRConfigID is empty")
 	}
