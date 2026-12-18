@@ -12,10 +12,17 @@ import (
 	"net/url"
 	"regexp"
 	"strings"
+	"time"
 
 	"github.com/13rac1/teep/internal/jsonstrict"
 	"github.com/13rac1/teep/internal/tlsct"
 )
+
+// indexLookupLimit bounds the time of all signed image index lookups of one
+// verification, inside the longer deadline of that verification. The lookups
+// serve sigstore_verification only. Without a limit of their own, a slow
+// Docker Hub takes the time of the checks that follow them.
+const indexLookupLimit = 20 * time.Second
 
 const (
 	maxHubTagPages      = 20
@@ -38,6 +45,7 @@ type RegistryClient struct {
 	hubURL      string
 	registryURL string
 	authURL     string
+	lookupLimit time.Duration // indexLookupLimit, except in tests
 }
 
 // NewRegistryClient returns a RegistryClient for Docker Hub.
@@ -48,7 +56,7 @@ func NewRegistryClient(httpClient *http.Client) *RegistryClient {
 // NewRegistryClientWithBase returns a RegistryClient with custom endpoints,
 // for tests.
 func NewRegistryClientWithBase(hubURL, registryURL, authURL string, httpClient *http.Client) *RegistryClient {
-	return &RegistryClient{httpClient: httpClient, hubURL: hubURL, registryURL: registryURL, authURL: authURL}
+	return &RegistryClient{httpClient: httpClient, hubURL: hubURL, registryURL: registryURL, authURL: authURL, lookupLimit: indexLookupLimit}
 }
 
 // FindIndex returns the digest of an image index of repo that a Docker Hub tag

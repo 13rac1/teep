@@ -1,6 +1,7 @@
 package attestation
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -9,6 +10,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 )
 
 const (
@@ -215,4 +217,75 @@ type countingTransport struct {
 func (c countingTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 	c.n.Add(1)
 	return c.rt.RoundTrip(r)
+}
+
+// stalledHub serves a Docker Hub that does not answer and a Rekor that has an
+// entry for directDigest only. hubRequests counts the tag listings.
+func stalledHub(t *testing.T) (rc *RekorClient, reg *RegistryClient, hubRequests *atomic.Int32) {
+	t.Helper()
+	hubRequests = new(atomic.Int32)
+	ts := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/v1/index/retrieve":
+			var body struct {
+				Hash string `json:"hash"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			if body.Hash == "sha256:"+directDigest {
+				_, _ = w.Write([]byte(`["entry"]`))
+				return
+			}
+			_, _ = w.Write([]byte(`[]`))
+		case "/api/v1/log/entries/retrieve":
+			_, _ = w.Write(buildMockEntryResponse("entry", buildMockDSSEBody(realFulcioCertPEM)))
+		default:
+			hubRequests.Add(1)
+			<-r.Context().Done()
+		}
+	}))
+	t.Cleanup(ts.Close)
+	reg = NewRegistryClientWithBase(ts.URL, ts.URL, ts.URL+"/token", ts.Client())
+	reg.lookupLimit = 100 * time.Millisecond
+	return NewRekorClientWithBase(ts.URL, ts.Client()), reg, hubRequests
+}
+
+const directDigest = "1111111111111111111111111111111111111111111111111111111111111111"
+
+// A Docker Hub that does not answer fails the index lookup at its own limit.
+// The provenance of a digest that Rekor names directly is still fetched
+// within the deadline of the verification.
+func TestResolveSignedIndexesLeavesTimeForOtherDigests(t *testing.T) {
+	rc, reg, _ := stalledHub(t)
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	memo := NewSupplyChainMemo()
+	digestToRepo := map[string]string{launcherManifest: launcherRepo, directDigest: launcherRepo}
+	results := memo.CheckSigstoreDigests(ctx, rc, []string{launcherManifest, directDigest})
+	results = memo.ResolveSignedIndexes(ctx, rc, reg, results, digestToRepo, &launcherPolicy)
+	if r := results[0]; r.OK || r.Err == nil || !strings.Contains(r.Err.Error(), "reached their limit of 100ms") {
+		t.Fatalf("index lookup = %+v, want the lookup limit", r)
+	}
+	rekor := memo.FetchRekorForResults(ctx, rc, results, digestToRepo, &launcherPolicy)
+	if len(rekor) != 1 || rekor[0].Digest != directDigest || rekor[0].Err != nil {
+		t.Fatalf("rekor = %+v, want the provenance of the direct digest", rekor)
+	}
+}
+
+// The limit is for all lookups of one verification: after one lookup used
+// it, the lookup of another digest fails without a request.
+func TestResolveSignedIndexesSharesLimit(t *testing.T) {
+	rc, reg, hubRequests := stalledHub(t)
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	memo := NewSupplyChainMemo()
+	for i, d := range []string{launcherManifest, otherManifest} {
+		results := []SigstoreResult{{Digest: d, Status: http.StatusNotFound}}
+		got := memo.ResolveSignedIndexes(ctx, rc, reg, results, map[string]string{d: launcherRepo}, &launcherPolicy)[0]
+		if got.OK || got.Err == nil || !strings.Contains(got.Err.Error(), "reached their limit of 100ms") {
+			t.Fatalf("lookup %d = %+v, want the lookup limit", i, got)
+		}
+	}
+	if n := hubRequests.Load(); n > 1 {
+		t.Fatalf("%d Docker Hub requests, want at most 1", n)
+	}
 }

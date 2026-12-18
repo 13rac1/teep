@@ -305,6 +305,11 @@ factors evaluate the index's record under the pinned digest. Any registry
 error, a missing candidate, a failed membership check, or a record from
 another signer fails the factor with the cause.
 
+All index lookups of one verification share a limit of 20 seconds
+(`indexLookupLimit`). A lookup that reaches it fails the factor. A slow
+Docker Hub therefore does not use up the time of the checks that follow,
+such as the Rekor provenance of the other images.
+
 Full authentication of the index needs its complete signed statement or
 bundle: its signature, certificate trust and workflow identity, its subject
 digest, and its transparency evidence. A Rekor search result alone is

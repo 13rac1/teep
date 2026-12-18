@@ -3,7 +3,9 @@ package attestation
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"slices"
+	"time"
 )
 
 // GatewayResults are the results of the gateway TDX checks of one
@@ -95,6 +97,8 @@ type SupplyChainMemo struct {
 	sigstore map[string]SigstoreResult
 	index    map[string]SigstoreResult
 	rekor    map[string]RekorProvenance
+	// indexTime is the time that signed image index lookups have used.
+	indexTime time.Duration
 }
 
 // repoKey returns the memo key of digest d in repository repo.
@@ -137,6 +141,8 @@ func (m *SupplyChainMemo) CheckSigstoreDigests(ctx context.Context, rc *RekorCli
 // ResolveSignedIndexes replaces each result that found no Rekor entry, for a
 // repository whose policy names a signer, with the outcome of looking for a
 // signed image index that lists the digest (SEE: RekorClient.resolveSignedIndex).
+// All lookups with one memo share one time limit (SEE: indexLookupLimit). A
+// lookup that the limit ends fails. A nil memo gives each lookup the limit.
 func (m *SupplyChainMemo) ResolveSignedIndexes(ctx context.Context, rc *RekorClient, reg *RegistryClient,
 	results []SigstoreResult, digestToRepo map[string]string, policy *SupplyChainPolicy,
 ) []SigstoreResult {
@@ -148,16 +154,29 @@ func (m *SupplyChainMemo) ResolveSignedIndexes(ctx context.Context, rc *RekorCli
 			continue
 		}
 		if m == nil {
-			out[i] = rc.resolveSignedIndex(ctx, reg, r, repo, img)
+			out[i] = rc.resolveWithin(ctx, reg.lookupLimit, reg, r, repo, img)
 			continue
 		}
 		key := repoKey(r.Digest, repo)
 		if _, ok := m.index[key]; !ok {
-			m.index[key] = rc.resolveSignedIndex(ctx, reg, r, repo, img)
+			start := time.Now()
+			m.index[key] = rc.resolveWithin(ctx, reg.lookupLimit-m.indexTime, reg, r, repo, img)
+			m.indexTime += time.Since(start)
 		}
 		out[i] = m.index[key]
 	}
 	return out
+}
+
+// resolveWithin returns resolveSignedIndex with the time that is left for
+// signed image index lookups.
+func (rc *RekorClient) resolveWithin(ctx context.Context, left time.Duration, reg *RegistryClient,
+	r SigstoreResult, repo string, img *ImageProvenance,
+) SigstoreResult {
+	limit := fmt.Errorf("the signed image index lookups of one verification reached their limit of %s", reg.lookupLimit)
+	ctx, cancel := context.WithTimeoutCause(ctx, left, limit)
+	defer cancel()
+	return rc.resolveSignedIndex(ctx, reg, r, repo, img)
 }
 
 // FetchRekorForResults returns the Rekor provenance of each passing result in
