@@ -90,7 +90,11 @@ func (s *VeniceSession) Decrypt(ciphertextHex string) ([]byte, error) {
 	return plaintext, err
 }
 
-// DecryptedFields counts response fields the session authenticated and decrypted.
+// DecryptedFields counts response fields decrypted with the session's
+// ephemeral client key. Because DecryptVenice derives its key from a
+// sender key carried in the ciphertext and Venice is not TLS-bound, a
+// decrypted field shows a reply encrypted to the request's key, not a
+// reply authenticated as coming from the TEE.
 func (s *VeniceSession) DecryptedFields() int64 { return s.decrypted.Load() }
 
 // Zero clears private key bytes from memory.

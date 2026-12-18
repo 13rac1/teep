@@ -146,8 +146,25 @@ func TestChatConfirmationRequiresDecryptedField(t *testing.T) {
 			t.Errorf("%T confirmed E2EE without encrypted content", session)
 		}
 	}
+	for _, ep := range []e2ee.EndpointType{
+		e2ee.EndpointCompletions,
+		e2ee.EndpointEmbeddings,
+		e2ee.EndpointImages,
+		e2ee.EndpointRerank,
+	} {
+		if e2eeConfirmed(near, ep) {
+			t.Errorf("NearCloudSession confirmed E2EE on %v without a decrypted field", ep)
+		}
+	}
 	if !e2eeConfirmed(near, e2ee.EndpointScore) || !e2eeConfirmed(nil, e2ee.EndpointChat) {
 		t.Error("unexpected change to score or whole-response confirmation")
+	}
+
+	if _, err := venice.Decrypt("not-valid-ciphertext"); err == nil {
+		t.Fatal("expected error for invalid Venice ciphertext")
+	}
+	if venice.DecryptedFields() != 0 || e2eeConfirmed(venice, e2ee.EndpointChat) {
+		t.Fatalf("failed Venice decryption counted: DecryptedFields=%d", venice.DecryptedFields())
 	}
 
 	ciphertext, err := e2ee.EncryptVenice([]byte("reply"), venice.ClientPubKey())

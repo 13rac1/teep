@@ -2114,15 +2114,19 @@ type relayResult struct {
 }
 
 // e2eeConfirmed reports whether a relayed response shows that E2EE worked.
-// A chat stream can contain only structural fields such as the role.
-// Field encryption confirms E2EE only if the relay decrypted a field.
-// Whole-response encryption is authenticated by the relay itself.
+// Field-encryption replies can contain only structural fields (such as a role
+// chunk or an empty data/choices/results list), so field encryption confirms
+// E2EE only if the relay decrypted at least one response field. Whole-response
+// encryption is authenticated by the relay itself.
 func e2eeConfirmed(session e2ee.Decryptor, endpoint e2ee.EndpointType) bool {
 	switch s := session.(type) {
 	case *e2ee.ACIv2Session:
 		return s.DecryptedFields() > 0
 	case *e2ee.NearCloudSession:
-		return endpoint != e2ee.EndpointChat || s.DecryptedFields() > 0
+		// Score responses carry only a plaintext numeric field
+		// (IsResponseFieldEncrypted); all other NEAR field-encryption
+		// endpoints encrypt response fields.
+		return endpoint == e2ee.EndpointScore || s.DecryptedFields() > 0
 	case *e2ee.VeniceSession:
 		return s.DecryptedFields() > 0
 	default:
