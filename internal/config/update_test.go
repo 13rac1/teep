@@ -2,6 +2,7 @@ package config
 
 import (
 	"bytes"
+	"crypto/subtle"
 	"os"
 	"path/filepath"
 	"strings"
@@ -21,6 +22,9 @@ func TestUpdateConfigNewFile(t *testing.T) {
 	}
 	if err := UpdateConfig(path, "venice", &obs); err != nil {
 		t.Fatalf("UpdateConfig error: %v", err)
+	}
+	if cfg := loadUpdatedConfig(t, path); cfg.maxConnsDefined {
+		t.Error("new configuration overrides the default connection limit")
 	}
 
 	data, err := os.ReadFile(path)
@@ -114,6 +118,9 @@ base_url = "https://api.venice.ai"
 	obs := ObservedMeasurements{MRTD: strings.Repeat("cd", 48)}
 	if err := UpdateConfig(path, "venice", &obs); err != nil {
 		t.Fatalf("UpdateConfig: %v", err)
+	}
+	if cfg := loadUpdatedConfig(t, path); cfg.maxConnsDefined {
+		t.Error("update added a connection limit")
 	}
 
 	data, _ := os.ReadFile(path)
@@ -219,6 +226,41 @@ func TestUpdateConfigOmitsRTMR3(t *testing.T) {
 	}
 }
 
+func loadUpdatedConfig(t *testing.T, path string) *Config {
+	t.Helper()
+	clearProviderEnv(t)
+	unsetenv(t, "TEEP_MAX_CONNS")
+	unsetenv(t, "TEEP_API_KEY")
+	unsetenv(t, "TEEP_ALLOWED_HOSTS")
+	t.Setenv("TEEP_CONFIG", path)
+	cfg, err := Load()
+	if err != nil {
+		t.Fatalf("load updated configuration: %v", err)
+	}
+	return cfg
+}
+
+func TestUpdateConfigPreservesEmptyAllowFail(t *testing.T) {
+	for _, tc := range []struct {
+		name, settings string
+	}{
+		{"root", "allow_fail = []"},
+		{"policy", "[policy]\nallow_fail = []"},
+		{"provider", "allow_fail = [\"tee_boot_config\"]\n[providers.venice]\nbase_url = \"https://api.venice.ai\"\nallow_fail = []"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			path := writeConfigFile(t, "max_conns = 100\n"+tc.settings, 0o600)
+			if err := UpdateConfig(path, "venice", &ObservedMeasurements{}); err != nil {
+				t.Fatal(err)
+			}
+			cfg := loadUpdatedConfig(t, path)
+			if got := MergedAllowFail("venice", "", cfg, false); len(got) != 0 {
+				t.Errorf("updated configuration allows %v to fail, want all factors enforced", got)
+			}
+		})
+	}
+}
+
 func TestUpdateConfigPreservesTopLevelAllowFail(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "teep.toml")
@@ -260,11 +302,69 @@ base_url = "https://api.venice.ai"
 		t.Fatalf("UpdateConfig: %v", err)
 	}
 
-	data, _ := os.ReadFile(path)
-	var f updateFile
-	toml.Decode(string(data), &f)
-	if f.MaxConns != 4321 {
-		t.Fatalf("top-level max_conns lost/changed: got %d, want 4321", f.MaxConns)
+	if cfg := loadUpdatedConfig(t, path); !cfg.maxConnsDefined || cfg.MaxConns != 4321 {
+		t.Fatalf("updated max_conns = %d, want 4321", cfg.MaxConns)
+	}
+}
+
+func TestUpdateConfigPreservesLocalAccessFields(t *testing.T) {
+	unsetenv(t, "MY_LOCAL_KEY")
+	dir := t.TempDir()
+	path := filepath.Join(dir, "teep.toml")
+	existing := `api_key_env = "MY_LOCAL_KEY"
+allowed_hosts = ["localhost:8337", "teep.internal"]
+
+[providers.venice]
+base_url = "https://api.venice.ai"
+`
+	if err := os.WriteFile(path, []byte(existing), 0o600); err != nil {
+		t.Fatalf("write config: %v", err)
+	}
+
+	obs := ObservedMeasurements{MRSeam: strings.Repeat("ab", 48)}
+	if err := UpdateConfig(path, "venice", &obs); err != nil {
+		t.Fatalf("UpdateConfig: %v", err)
+	}
+
+	// The destination may refer to a variable that only the server sets.
+	t.Setenv("MY_LOCAL_KEY", "test-local")
+	f := loadUpdatedConfig(t, path)
+	if subtle.ConstantTimeCompare([]byte(f.APIKey), []byte("test-local")) != 1 {
+		t.Error("updated configuration did not resolve the local key")
+	}
+	if len(f.AllowedHosts) != 2 || f.AllowedHosts[0] != "localhost:8337" || f.AllowedHosts[1] != "teep.internal" {
+		t.Errorf("allowed_hosts lost/changed: got %v", f.AllowedHosts)
+	}
+}
+
+func TestUpdateConfigPreservesTopLevelAPIKeyAndMode(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "teep.toml")
+	existing := `api_key = "local-secret-value"
+
+[providers.venice]
+base_url = "https://api.venice.ai"
+`
+	if err := os.WriteFile(path, []byte(existing), 0o600); err != nil {
+		t.Fatalf("write config: %v", err)
+	}
+
+	obs := ObservedMeasurements{MRSeam: strings.Repeat("ab", 48)}
+	if err := UpdateConfig(path, "venice", &obs); err != nil {
+		t.Fatalf("UpdateConfig: %v", err)
+	}
+
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatalf("stat updated config: %v", err)
+	}
+	if mode := info.Mode().Perm(); mode != 0o600 {
+		t.Errorf("updated config mode = %04o, want 0600", mode)
+	}
+
+	cfg := loadUpdatedConfig(t, path)
+	if subtle.ConstantTimeCompare([]byte(cfg.APIKey), []byte("local-secret-value")) != 1 {
+		t.Error("updated configuration lost the local key")
 	}
 }
 

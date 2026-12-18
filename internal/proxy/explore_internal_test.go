@@ -3,6 +3,7 @@ package proxy
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -14,6 +15,7 @@ import (
 	"github.com/13rac1/teep/internal/attestation"
 	"github.com/13rac1/teep/internal/config"
 	"github.com/13rac1/teep/internal/provider"
+	"github.com/13rac1/teep/internal/tlsct/testtls"
 )
 
 func TestHandleExplorePage_Status(t *testing.T) {
@@ -113,71 +115,69 @@ func TestHandleExploreInfer_UnknownProvider(t *testing.T) {
 	}
 }
 
-// newExploreTestServer returns a Server with a mux, a mock provider, and a
-// chat completions handler that returns a canned response. This enables
-// testing loopbackInfer and the explore infer/attest success paths.
+// newExploreTestServer returns a Server with a mock TLS upstream server and
+// provider so loopbackInfer and explore handlers exercise the real
+// endpointHandler pathway without test hooks in production code.
 func newExploreTestServer(t *testing.T, chatHandler http.HandlerFunc) *Server {
 	t.Helper()
-	s := &Server{
-		cfg:            &config.Config{ListenAddr: "127.0.0.1:8337"},
-		cache:          attestation.NewCache(10 * time.Minute),
-		negCache:       attestation.NewNegativeCache(0),
-		mux:            http.NewServeMux(),
-		stats:          stats{startTime: time.Now(), models: make(map[string]*modelStats)},
-		composeSources: attestation.NewComposeSources(nil, true),
-		providers: map[string]*provider.Provider{
-			"testprov": {
-				Name:              "testprov",
-				BaseURL:           "https://test.example.com",
-				E2EE:              true,
-				SupplyChainPolicy: attestation.NoSupplyChainPolicy(),
-			},
-		},
+	prov := &provider.Provider{
+		Name:              "testprov",
+		BaseURL:           "https://test.example.com",
+		ChatPath:          "/v1/chat/completions",
+		E2EE:              false,
+		SupplyChainPolicy: attestation.NoSupplyChainPolicy(),
 	}
+	s := &Server{
+		cfg:             &config.Config{ListenAddr: "127.0.0.1:8337"},
+		cache:           attestation.NewCache(10 * time.Minute),
+		negCache:        attestation.NewNegativeCache(0),
+		signingKeyCache: attestation.NewSigningKeyCache(signingKeyCacheTTL),
+		authorizations:  newAuthorizationStore(maxAuthorizations, maxAuthorizationVerifications, authorizationVerificationTimeout),
+		reportAdmission: make(chan struct{}, maxAuthorizationVerifications),
+		reportEpochs:    make(map[providerModelKey]uint64),
+		reportPubs:      make(map[providerModelKey]uint64),
+		mux:             http.NewServeMux(),
+		stats:           stats{startTime: time.Now(), models: make(map[string]*modelStats)},
+		composeSources:  attestation.NewComposeSources(nil, true),
+		providers:       map[string]*provider.Provider{"testprov": prov},
+	}
+	t.Cleanup(s.authorizations.close)
 	if chatHandler != nil {
-		s.mux.HandleFunc("POST /v1/chat/completions", chatHandler)
+		upstream := httptest.NewTLSServer(chatHandler)
+		t.Cleanup(upstream.Close)
+		prov.BaseURL = upstream.URL
+		s.upstreamClient = upstream.Client()
+		s.cache.Put("testprov", "test-model", &attestation.VerificationReport{
+			Provider: "testprov",
+			Model:    "test-model",
+			Factors: []attestation.FactorResult{
+				{Name: attestation.FactorNonceMatch, Status: attestation.Pass},
+			},
+		})
 	}
 	return s
 }
 
 func TestLoopbackInfer_Success(t *testing.T) {
-	s := newExploreTestServer(t, func(w http.ResponseWriter, _ *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		json.NewEncoder(w).Encode(map[string]any{
-			"choices": []map[string]any{
-				{"message": map[string]string{"content": "Hello!"}},
-			},
-		})
-	})
+	testtls.RunWithFallbackRoot(t, func(t *testing.T, authority *testtls.Authority) {
+		t.Helper()
+		upstream := &publicationUpstream{decrypt: true}
+		s, prov := newPublicationTestServer(t, authority, &mockAttester{err: errors.New("unexpected fetch")}, upstream)
+		key := providerModelKey{prov.Name, "model"}
+		raw := &attestation.RawAttestation{SigningKey: newVeniceSigningKey(t)}
+		if _, err := s.publishReport(t.Context(), prov, key.model, key, s.reportEpoch(key), attestation.AdmissionTime{}, bindingReport(), raw); err != nil {
+			t.Fatal(err)
+		}
 
-	// Pre-populate cache so E2EE check passes.
-	s.cache.Put("testprov", "test-model", &attestation.VerificationReport{
-		Provider: "testprov",
-		Model:    "test-model",
-		Factors: []attestation.FactorResult{
-			{Name: attestation.FactorTEEReportData, Status: attestation.Pass},
-		},
+		body := []byte(`{"model":"venice:model","messages":[{"role":"user","content":"hi"}]}`)
+		resp := s.loopbackInfer(t.Context(), "venice:model", body)
+		if resp.Error != "" || resp.Blocked || resp.Response != "hello" || !resp.E2EE {
+			t.Fatal("expected a decrypted Venice reply with E2EE active")
+		}
+		if s.stats.cacheHits.Load() != 1 || len(upstream.modelKeys()) != 1 {
+			t.Fatal("expected one cached authorization and one upstream request")
+		}
 	})
-
-	body, _ := json.Marshal(map[string]any{
-		"model":      "testprov:test-model",
-		"max_tokens": 16,
-		"messages":   []map[string]string{{"role": "user", "content": "hi"}},
-	})
-
-	resp := s.loopbackInfer(context.Background(), "testprov:test-model", body)
-	if resp.Error != "" {
-		t.Fatalf("unexpected error: %s", resp.Error)
-	}
-	if resp.Response != "Hello!" {
-		t.Errorf("response = %q, want %q", resp.Response, "Hello!")
-	}
-	if !resp.E2EE {
-		t.Error("e2ee = false, want true (cached report with REPORTDATA binding pass)")
-	}
-	if resp.Blocked {
-		t.Error("blocked = true, want false")
-	}
 }
 
 func TestLoopbackInfer_HTTPError(t *testing.T) {
@@ -200,16 +200,8 @@ func TestLoopbackInfer_HTTPError(t *testing.T) {
 }
 
 func TestLoopbackInfer_BlockedResponse(t *testing.T) {
-	s := newExploreTestServer(t, func(w http.ResponseWriter, _ *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(http.StatusBadGateway)
-		json.NewEncoder(w).Encode(attestation.VerificationReport{
-			Provider: "testprov",
-			Model:    "test-model",
-			Passed:   2,
-			Failed:   3,
-		})
-	})
+	s := newExploreTestServer(t, nil)
+	s.providers["testprov"].Attester = &mockAttester{}
 
 	body, _ := json.Marshal(map[string]any{
 		"model":    "testprov:test-model",
@@ -249,23 +241,15 @@ func TestLoopbackInfer_EmptyChoices(t *testing.T) {
 }
 
 func TestLoopbackInfer_NoE2EEWithoutCache(t *testing.T) {
-	s := newExploreTestServer(t, func(w http.ResponseWriter, _ *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		json.NewEncoder(w).Encode(map[string]any{
-			"choices": []map[string]any{
-				{"message": map[string]string{"content": "Hi"}},
-			},
-		})
-	})
-
-	body, _ := json.Marshal(map[string]any{
-		"model":    "testprov:test-model",
-		"messages": []map[string]string{{"role": "user", "content": "hi"}},
-	})
-
-	resp := s.loopbackInfer(context.Background(), "testprov:test-model", body)
-	if resp.E2EE {
-		t.Error("e2ee = true, want false when no cached report")
+	s, prov := newReportTestServer(t, &mockAttester{err: errors.New("attestation unavailable")})
+	prov.E2EE = true
+	body := []byte(`{"model":"venice:model","messages":[{"role":"user","content":"hi"}]}`)
+	resp := s.loopbackInfer(t.Context(), "venice:model", body)
+	if s.stats.cacheMisses.Load() != 1 || resp.Error == "" || resp.E2EE {
+		t.Fatal("expected a cache miss and failed attestation without E2EE")
+	}
+	if _, ok := s.cache.Get(prov.Name, "model"); ok {
+		t.Fatal("unexpected report after failed fetch")
 	}
 }
 

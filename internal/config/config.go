@@ -5,7 +5,7 @@
 //
 //  1. Built-in defaults (listen addr 127.0.0.1:8337, default enforced factors).
 //  2. TOML file at $TEEP_CONFIG, if set.
-//  3. Environment variables (TEEP_LISTEN_ADDR, TEEP_MAX_CONNS, VENICE_API_KEY, NEARAI_API_KEY, NANOGPT_API_KEY).
+//  3. Environment variables (TEEP_LISTEN_ADDR, TEEP_MAX_CONNS, TEEP_API_KEY, TEEP_ALLOWED_HOSTS, VENICE_API_KEY, NEARAI_API_KEY, NANOGPT_API_KEY).
 //
 // API keys are never logged; use RedactKey to produce a safe representation.
 package config
@@ -149,6 +149,7 @@ type PolicyConfig struct {
 
 // tomlFile mirrors the top-level structure of the optional TOML config file.
 type tomlFile struct {
+	tomlLocalAccess
 	Providers map[string]ProviderConfig `toml:"providers"`
 	AllowFail []string                  `toml:"allow_fail"`
 	MaxConns  int                       `toml:"max_conns"`
@@ -221,6 +222,19 @@ type Config struct {
 	// Force forwards requests even when enforced attestation factors fail.
 	// Set via --force flag. WARNING: this reduces security guarantees.
 	Force bool
+
+	// APIKey is the optional local API key required on inference endpoints
+	// via Authorization: Bearer <key>. Empty disables local API key checks.
+	APIKey string
+
+	// AllowedHosts is the optional normalized list of Host header values
+	// accepted on all routes. Nil disables Host header checks.
+	AllowedHosts []string
+
+	// tomlAPIKey and tomlAPIKeyEnv hold TOML-validated values until Load
+	// resolves them against TEEP_API_KEY.
+	tomlAPIKey    string
+	tomlAPIKeyEnv string
 }
 
 // warnIfRlimitLow logs a warning when the soft RLIMIT_NOFILE is below 1000,
@@ -289,8 +303,9 @@ func logDefaultMaxConnsDiagnostics() {
 
 // Load reads configuration from the optional TOML file (path from $TEEP_CONFIG)
 // and applies environment variable overrides. It logs a warning to stderr if
-// the listen address is non-loopback or if the config file has insecure
-// permissions, but does not return an error for either condition.
+// the config file has insecure permissions, but does not return an error for
+// that condition. Non-loopback listen-address and local access-control warnings
+// are emitted by teep serve.
 func Load() (*Config, error) {
 	cfg := &Config{
 		ListenAddr:              DefaultListenAddr,
@@ -309,6 +324,9 @@ func Load() (*Config, error) {
 	}
 
 	applyEnvOverrides(cfg)
+	if err := resolveLocalAccess(cfg); err != nil {
+		return nil, err
+	}
 	if cp := cfg.Providers["neardirect"]; cp != nil {
 		if _, err := nearroute.ParseOrigin(cp.BaseURL); err != nil {
 			return nil, fmt.Errorf("neardirect configured origin: %w", err)
@@ -317,7 +335,6 @@ func Load() (*Config, error) {
 	if !cfg.maxConnsDefined {
 		logDefaultMaxConnsDiagnostics()
 	}
-	warnNonLoopback(cfg.ListenAddr)
 	if cfg.GlobalAllowFailDefined {
 		for _, factor := range cfg.AllowFail {
 			slog.Warn("security factor in global allow_fail; failures will not block requests", "factor", factor)
@@ -329,6 +346,22 @@ func Load() (*Config, error) {
 		}
 	}
 	return cfg, nil
+}
+
+// The decoder matches field names without regard to case, but IsDefined
+// requires an exact match. Check every spelling, including duplicate variants.
+func validateTOMLKeys(meta *toml.MetaData) error {
+	if undecoded := meta.Undecoded(); len(undecoded) > 0 {
+		return fmt.Errorf("unknown config keys: %v", undecoded)
+	}
+	for _, key := range meta.Keys() {
+		switch key[0] {
+		case "api_key", "api_key_env", "allowed_hosts", "providers", "max_conns", "allow_fail", "policy":
+		default:
+			return fmt.Errorf("unknown top-level config key %q", key[0])
+		}
+	}
+	return nil
 }
 
 // loadTOML parses the TOML file at path and merges its values into cfg.
@@ -344,9 +377,15 @@ func loadTOML(cfg *Config, path string) error {
 	if err != nil {
 		return fmt.Errorf("TOML decode: %w", err)
 	}
-	if undecoded := meta.Undecoded(); len(undecoded) > 0 {
-		return fmt.Errorf("unknown config keys: %v", undecoded)
+	if err := validateTOMLKeys(&meta); err != nil {
+		return err
 	}
+	hosts, err := f.validateLocalAccess(&meta)
+	if err != nil {
+		return err
+	}
+	cfg.tomlAPIKey, cfg.tomlAPIKeyEnv = f.APIKey, f.APIKeyEnv
+	cfg.AllowedHosts = hosts
 
 	if meta.IsDefined("max_conns") {
 		if f.MaxConns <= 0 {
@@ -740,21 +779,15 @@ func checkFilePermissions(path string) error {
 	return nil
 }
 
-// warnNonLoopback logs a warning to stderr if addr does not resolve to a
-// loopback interface. A misconfigured listen address that binds to all
-// interfaces exposes the proxy to the local network or internet.
-func warnNonLoopback(addr string) {
+// IsLoopbackAddr reports whether addr parses as host:port with a loopback IP
+// literal (such as 127.0.0.1:8337 or [::1]:8337).
+func IsLoopbackAddr(addr string) (bool, error) {
 	host, _, err := net.SplitHostPort(addr)
 	if err != nil {
-		// Unparseable address — warn rather than crash; server startup will
-		// catch the real error.
-		slog.Warn("cannot parse listen address", "addr", addr, "err", err)
-		return
+		return false, err
 	}
 	ip := net.ParseIP(host)
-	if ip == nil || !ip.IsLoopback() {
-		slog.Warn("listen address is not loopback; proxy is reachable from the network", "addr", addr)
-	}
+	return ip != nil && ip.IsLoopback(), nil
 }
 
 // RedactKey returns a redacted representation of an API key safe for logging.

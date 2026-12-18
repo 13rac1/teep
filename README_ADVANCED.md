@@ -193,7 +193,7 @@ On AMD SEV-SNP, a failed certificate retrieval and a rejected certificate or rep
 | 28 | `nvswitch_binding` | NVSwitch fabric evidence hash verified in REPORTDATA. On multi-GPU NVLink nodes, authenticates the inter-GPU communication fabric. Skips when topology does not use NVSwitch. |
 | 29 | `measured_model_weights` | Attestation includes hashes of model weight files. Without this, a compromised provider could load a backdoored model. |
 | 30 | `build_transparency_log` | Checks retrieved component provenance and transparency evidence under provider policy. A pass does not establish a source audit or coverage of every image; see [teep publisher-verification defect](docs/providers/near/near_attestation.md#teep-publisher-verification-defect). |
-| 31 | `cpu_id_registry` | CPU PPID verified against the Proof of Cloud registry — a vendor-neutral, append-only log of hardware identities verified by alliance members. Uses threshold multisig across Secret Labs, Nillion, and iEx.ec. |
+| 31 | `cpu_id_registry` | CPU PPID verified against the Proof of Cloud registry — a vendor-neutral, append-only log of hardware identities verified by alliance members. Uses threshold multisig across Secret Labs, Nillion, and iEx.ec; teep asks all three but does not verify the JWT signature (#267). When fewer answer, teep cannot ask for the registration, and the factor is reported as SKIP (FAIL when it is enforced), with the number that answered first, then the error from each peer that failed. |
 | 32 | `compose_binding` | `sha256(app_compose)` matches TDX MRConfigID (encoded as `0x01 + sha256`). Binds the docker-compose deployment manifest to hardware attestation. `app_compose` must be a JSON object without a duplicate member or a member that differs from a defined one only in letter case, so that teep reads the `docker_compose_file` that dstack runs. |
 | 33 | `sigstore_verification` | Checks whether compose-listed image digests occur in the transparency log, with policy exceptions. Presence alone does not verify a publisher signature. teep's NEAR policy allows this factor to fail for the two DeepSeek models; the exception also covers other models and gateway images. See [affected models and prior GLM evidence](docs/attestation_gaps/near_image_provenance.md#scope-and-evidence). The default policy for Venice dstack models allows the same failure, for the same launcher image. |
 | 34 | `sigstore_code_verified` | Tinfoil-specific: Sigstore DSSE bundle code measurements match live enclave's SEV-SNP MEASUREMENT or TDX RTMRs. Skipped for non-Tinfoil providers. |
@@ -313,6 +313,41 @@ persistence and operator decisions are specified in the
 ## TOML Configuration
 
 Config file path is set via `TEEP_CONFIG`. File should have `0600` permissions — teep warns on startup if it is group- or world-readable.
+
+### Local Access Controls
+
+Teep listens for HTTP on loopback by default. For remote clients, use a
+protected connection such as a TLS reverse proxy on the same host. Keep
+the HTTP listener on loopback to protect the local API key and prompts
+in transit between hosts.
+
+Use the exact lowercase names shown below for top-level TOML keys.
+Teep rejects other spellings and empty access settings at startup.
+Before updating an existing file, `--update-config` and `--config-out`
+check its access settings. They preserve environment variable references
+without resolving them in the output file. `--config-out` reads settings
+from the destination. A new file inherits no settings from `$TEEP_CONFIG`.
+
+```toml
+# Optional local API key for inference endpoints (mutually exclusive with api_key).
+# Overridden by TEEP_API_KEY. Clients send: Authorization: Bearer <key>
+api_key_env = "TEEP_API_KEY"
+
+# Optional Host header allowlist enforced on all routes (overridden by TEEP_ALLOWED_HOSTS).
+# Matches host or host:port exactly (case-insensitive hostname, bracketed IPv6).
+allowed_hosts = ["localhost:8337", "127.0.0.1:8337", "teep.example.com"]
+```
+
+- `api_key` / `api_key_env` / `TEEP_API_KEY`: protects all `/v1/*` inference `POST` endpoints and `POST /explore/infer` from any caller (browsers, DNS rebinding, other local processes, or network clients) that does not send a single valid `Authorization: Bearer <key>` header (the `Bearer` scheme name is matched case-insensitively per RFC 7235 §2.1). Unauthorized requests receive HTTP `401 Unauthorized` with `WWW-Authenticate: Bearer`. Monitoring and metadata routes (`/`, `/health`, `/events`, `/metrics`, `/v1/`, `/v1/models`, `/v1/tee/report`, `/explore`, `/explore/attest`) remain accessible without the key. When a local API key is configured, the `/explore` web page's inference button receives `401` because the page does not embed the key. Note that `teep verify` also loads `$TEEP_CONFIG`, so an `api_key_env` reference must be set in the environment (or overridden by `TEEP_API_KEY`) when sharing a config file.
+- `allowed_hosts` / `TEEP_ALLOWED_HOSTS`: enforced on every route (including monitoring, metadata, and unmatched paths) to stop DNS rebinding attacks. Go's HTTP server can reject a missing or malformed `Host` header with HTTP `400 Bad Request` before teep handles the request. If the request reaches teep, a missing, malformed, or unlisted host results in HTTP `403 Forbidden`. Include `:port` when clients send a port (such as `localhost:8337`), or omit the port for default HTTP/HTTPS ports (`teep.example.com`).
+- Built-in cross-origin protection (`http.CrossOriginProtection`): always enabled on the proxy server. It blocks cross-site browser state-changing requests (such as `POST` with `Sec-Fetch-Site: cross-site` or a foreign `Origin`) with HTTP `403 Forbidden` across all routes — stopping malicious web pages from triggering blind inference billing or `POST /explore/attest` fetches. Safe methods (`GET`, `HEAD`, `OPTIONS`), same-origin `/explore` requests, and non-browser clients (CLI tools, SDKs, reverse proxies) without browser headers are allowed.
+- Why these three controls work together:
+  - Built-in cross-origin protection stops direct cross-site browser `POST` requests, but cannot stop DNS rebinding (where a rebound domain appears `same-origin` to the browser).
+  - `allowed_hosts` rejects requests to unlisted hosts on every route. For an allowed host, cross-site browser requests can still reach monitoring routes such as `GET /health`. The host check does not authenticate callers.
+  - `api_key` restricts inference to callers holding the key (including local processes and network clients).
+- Startup warnings (`teep serve`):
+  - On loopback listen addresses (`127.0.0.1`, `[::1]`): `teep serve` logs a `WARN` if neither a local API key nor `allowed_hosts` is configured.
+  - On non-loopback listen addresses (such as `0.0.0.0:8337` via `TEEP_LISTEN_ADDR`): `teep serve` logs a `WARN` unless **both** a local API key and `allowed_hosts` are configured.
 
 ```toml
 [providers.venice]

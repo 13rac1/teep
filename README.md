@@ -263,6 +263,8 @@ For full factor descriptions, run `teep help factors` or see [README_ADVANCED.md
 | `PHALA_API_KEY` | Phala Cloud API key |
 | `TINFOIL_API_KEY` | Tinfoil API key |
 | `TEEP_LISTEN_ADDR` | Listen address (default `127.0.0.1:8337`) |
+| `TEEP_API_KEY` | Optional local API key required on inference endpoints (`Authorization: Bearer <key>`); overrides TOML `api_key` / `api_key_env` |
+| `TEEP_ALLOWED_HOSTS` | Optional comma-separated `Host` header allowlist enforced on all routes (e.g. `localhost:8337,teep.internal`); overrides TOML `allowed_hosts` |
 | `TEEP_CONFIG` | Path to optional TOML config file |
 
 For TOML configuration, enforcement policies, and measurement allowlists, see [README_ADVANCED.md](README_ADVANCED.md#toml-configuration).

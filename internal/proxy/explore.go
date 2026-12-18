@@ -207,7 +207,7 @@ func (s *Server) loopbackInfer(ctx context.Context, model string, body []byte) e
 			usedReport, usedE2EE = report, encrypted
 		})(rec, inner)
 	} else {
-		s.ServeHTTP(rec, inner)
+		s.endpointHandler(&chatEndpoint, nil)(rec, inner)
 	}
 
 	result := rec.Result()

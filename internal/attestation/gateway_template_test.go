@@ -139,7 +139,7 @@ func newFakeGitHub(t *testing.T, published []string) *fakeGitHub {
 
 // sources returns a GatewaySources that asks f, with the clock now.
 func (f *fakeGitHub) sources(now func() time.Time) *GatewaySources {
-	return newGatewaySources(f.URL, f.Client(), false, now)
+	return newGatewaySources(nil, f.URL, f.Client(), false, now)
 }
 
 func hexSet(t *testing.T, values ...string) map[string]struct{} {
@@ -413,7 +413,7 @@ func TestGatewaySourcesCache(t *testing.T) {
 		t.Errorf("a transport error was kept: %v", err)
 	}
 
-	off := newGatewaySources(gh2.URL, gh2.Client(), true, tick)
+	off := newGatewaySources(nil, gh2.URL, gh2.Client(), true, tick)
 	if err := check(off, now.Commit); err == nil || !strings.Contains(err.Error(), "offline") || gh2.requests.Load() != 2 {
 		t.Errorf("offline: err %v, %d requests", err, gh2.requests.Load())
 	}
@@ -432,18 +432,27 @@ func TestGatewaySourcesRateLimit(t *testing.T) {
 	reset := func(d time.Duration) http.Header {
 		return http.Header{"X-Ratelimit-Remaining": {"0"}, "X-Ratelimit-Reset": {strconv.FormatInt(clock.Add(d).Unix(), 10)}}
 	}
+	const secondary = `{"message":"You have exceeded a secondary rate limit. Please wait a few minutes before you try again.","documentation_url":"https://docs.github.com/rest/overview/rate-limits-for-the-rest-api","status":"403"}`
 	for name, tc := range map[string]struct {
 		code   int
 		header http.Header
+		body   string
 		wait   time.Duration
 	}{
-		"Retry-After":              {http.StatusForbidden, http.Header{"Retry-After": {"120"}}, 120 * time.Second},
-		"429":                      {http.StatusTooManyRequests, http.Header{"Retry-After": {"120"}}, 120 * time.Second},
-		"x-ratelimit-reset":        {http.StatusForbidden, reset(120 * time.Second), 120 * time.Second},
-		"Retry-After over the cap": {http.StatusForbidden, http.Header{"Retry-After": {"9300000000"}}, gatewaySourceMaxBackoff},
-		"reset over the cap":       {http.StatusForbidden, reset(10 * time.Hour), gatewaySourceMaxBackoff},
-		"reset in the past":        {http.StatusForbidden, reset(-time.Hour), gatewaySourceFailureTTL},
-		"no header":                {http.StatusTooManyRequests, http.Header{}, gatewaySourceFailureTTL},
+		"Retry-After":                   {http.StatusForbidden, http.Header{"Retry-After": {"120"}}, "", 120 * time.Second},
+		"429":                           {http.StatusTooManyRequests, http.Header{"Retry-After": {"120"}}, "", 120 * time.Second},
+		"x-ratelimit-reset":             {http.StatusForbidden, reset(120 * time.Second), "", 120 * time.Second},
+		"Retry-After over the cap":      {http.StatusForbidden, http.Header{"Retry-After": {"9300000000"}}, "", gatewaySourceMaxBackoff},
+		"reset over the cap":            {http.StatusForbidden, reset(10 * time.Hour), "", gatewaySourceMaxBackoff},
+		"reset in the past":             {http.StatusForbidden, reset(-time.Hour), "", gatewaySourceFailureTTL},
+		"no header":                     {http.StatusTooManyRequests, http.Header{}, "", gatewaySourceFailureTTL},
+		"403 message names a limit":     {http.StatusForbidden, http.Header{}, secondary, gatewaySourceFailureTTL},
+		"403 message in other case":     {http.StatusForbidden, http.Header{}, `{"message":"API Rate Limit exceeded for 192.0.2.1."}`, gatewaySourceFailureTTL},
+		"Retry-After as a date":         {http.StatusForbidden, http.Header{"Retry-After": {clock.Add(300 * time.Second).UTC().Format(http.TimeFormat)}}, "", 300 * time.Second},
+		"Retry-After past int64":        {http.StatusForbidden, http.Header{"Retry-After": {"99999999999999999999"}}, "", gatewaySourceMaxBackoff},
+		"Retry-After 0":                 {http.StatusForbidden, http.Header{"Retry-After": {"0"}}, "", 0},
+		"Retry-After date in the past":  {http.StatusForbidden, http.Header{"Retry-After": {clock.Add(-time.Hour).UTC().Format(http.TimeFormat)}}, "", 0},
+		"Retry-After date over the cap": {http.StatusForbidden, http.Header{"Retry-After": {clock.Add(10 * time.Hour).UTC().Format(http.TimeFormat)}}, "", gatewaySourceMaxBackoff},
 	} {
 		t.Run(name, func(t *testing.T) {
 			var requests atomic.Int64
@@ -451,10 +460,11 @@ func TestGatewaySourcesRateLimit(t *testing.T) {
 				requests.Add(1)
 				maps.Copy(w.Header(), tc.header)
 				w.WriteHeader(tc.code)
+				_, _ = io.WriteString(w, tc.body)
 			}))
 			defer srv.Close()
 			c := clock
-			g := newGatewaySources(srv.URL, srv.Client(), false, func() time.Time { return c })
+			g := newGatewaySources(nil, srv.URL, srv.Client(), false, func() time.Time { return c })
 			ask := func(commit string) error {
 				compose := strings.Replace(now.compose, now.Commit, commit, 1)
 				return gatewayInput(t, g, &gatewayRelease{compose: compose, MRTD: now.MRTD, MRSeam: now.MRSeam, RTMR1: now.RTMR1, RTMR2: now.RTMR2}, policy).GatewaySource.Err
@@ -475,10 +485,73 @@ func TestGatewaySourcesRateLimit(t *testing.T) {
 	}
 }
 
+// An HTTP 403 that is not a rate limit (no Retry-After, x-ratelimit-remaining
+// not 0, a message that names no rate limit) refuses its own commit for
+// gatewaySourceFailureTTL and does not stop the request for another commit.
+func TestGatewaySourcesForbiddenNotRateLimit(t *testing.T) {
+	rels := loadGatewayReleases(t)
+	now := rels[len(rels)-1]
+	policy := gatewayRulePolicy(t, []string{gatewayTemplateNow}, rels[len(rels)-1:])
+	clock := time.Unix(1_800_000_000, 0)
+	for name, body := range map[string]string{
+		"no body":       "",
+		"other message": `{"message":"Resource not accessible by integration","status":"403"}`,
+		"not JSON":      "rate limit",
+	} {
+		t.Run(name, func(t *testing.T) {
+			var requests atomic.Int64
+			srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				requests.Add(1)
+				w.Header().Set("X-Ratelimit-Remaining", "59")
+				w.WriteHeader(http.StatusForbidden)
+				_, _ = io.WriteString(w, body)
+			}))
+			defer srv.Close()
+			c := clock
+			g := newGatewaySources(nil, srv.URL, srv.Client(), false, func() time.Time { return c })
+			ask := func(commit string) error {
+				compose := strings.Replace(now.compose, now.Commit, commit, 1)
+				return gatewayInput(t, g, &gatewayRelease{compose: compose, MRTD: now.MRTD, MRSeam: now.MRSeam, RTMR1: now.RTMR1, RTMR2: now.RTMR2}, policy).GatewaySource.Err
+			}
+			if err := ask(now.Commit); err == nil || !strings.Contains(err.Error(), "HTTP 403") {
+				t.Fatalf("first answer: %v", err)
+			}
+			if err := ask(strings.Repeat("1", 40)); err == nil || strings.Contains(err.Error(), "rate limit") || requests.Load() != 2 {
+				t.Fatalf("another commit: err %v, %d requests; want its own answer and 2 requests", err, requests.Load())
+			}
+			c = clock.Add(gatewaySourceFailureTTL - time.Second)
+			if err := ask(now.Commit); err == nil || requests.Load() != 2 {
+				t.Fatalf("same commit within the failure time: err %v, %d requests; want the kept refusal", err, requests.Load())
+			}
+		})
+	}
+}
+
+// retryAfterWait refuses a negative or unreadable Retry-After, so the header
+// counts as absent. A 403 with only such a header is then not a rate limit
+// (rateLimitRetryAt), and a 429 with it waits gatewaySourceFailureTTL.
+func TestRetryAfterWaitRefusesNegativeAndMalformed(t *testing.T) {
+	clock := time.Unix(1_800_000_000, 0)
+	for _, value := range []string{"-10", "invalid", "1.5", "", "-99999999999999999999"} {
+		if wait, ok := retryAfterWait(value, clock); ok {
+			t.Errorf("retryAfterWait(%q) = %v, true; want false", value, wait)
+		}
+		header := http.Header{"Retry-After": {value}}
+		forbidden := &http.Response{StatusCode: http.StatusForbidden, Header: header}
+		if got := rateLimitRetryAt(forbidden, nil, clock); !got.IsZero() {
+			t.Errorf("403 with Retry-After %q: block until %v, want no block", value, got)
+		}
+		tooMany := &http.Response{StatusCode: http.StatusTooManyRequests, Header: header}
+		if got, want := rateLimitRetryAt(tooMany, nil, clock), clock.Add(gatewaySourceFailureTTL); !got.Equal(want) {
+			t.Errorf("429 with Retry-After %q: block until %v, want %v", value, got, want)
+		}
+	}
+}
+
 // A shorter wait from a request already in progress does not end an active block early.
 func TestGatewaySourcesBlockNotShortened(t *testing.T) {
 	clock := time.Unix(1_800_000_000, 0)
-	g := newGatewaySources("", nil, false, func() time.Time { return clock })
+	g := newGatewaySources(nil, "", nil, false, func() time.Time { return clock })
 	key := gatewaySourceKey{repo: "Dstack-TEE/private-ai-gateway", commit: strings.Repeat("1", 40)}
 	for _, wait := range []time.Duration{50 * time.Minute, time.Minute} {
 		g.record(key, &githubAnswerError{err: errors.New("HTTP 403"), retryAt: clock.Add(wait)})
@@ -553,7 +626,7 @@ func TestGatewaySourcesCompareAnswer(t *testing.T) {
 				_, _ = io.WriteString(w, tc.body)
 			}))
 			defer srv.Close()
-			g := newGatewaySources(srv.URL, srv.Client(), false, time.Now)
+			g := newGatewaySources(nil, srv.URL, srv.Client(), false, time.Now)
 			err := gatewayInput(t, g, &now, policy).GatewaySource.Err
 			if (tc.want == "") != (err == nil) || (err != nil && !strings.Contains(err.Error(), tc.want)) {
 				t.Errorf("err = %v, want %q", err, tc.want)
@@ -585,4 +658,181 @@ func TestGatewaySourcesConcurrent(t *testing.T) {
 		})
 	}
 	wg.Wait()
+}
+
+// Concurrent first checks of one commit send one pair of GitHub compare
+// requests, and every check gets the answer. The fake GitHub holds each
+// request until all checks have started or 200 ms have passed, so checks
+// that do not share the requests each send their own.
+func TestGatewaySourcesConcurrentFirstChecksShareRequests(t *testing.T) {
+	const checks = 8
+	rels := loadGatewayReleases(t)
+	now := rels[len(rels)-1]
+	policy := gatewayRulePolicy(t, []string{gatewayTemplateNow}, rels[len(rels)-1:])
+	gh := newFakeGitHub(t, []string{now.Commit})
+	release := make(chan struct{})
+	var held atomic.Int64
+	next := gh.Config.Handler
+	gh.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if held.Add(1) == checks {
+			close(release)
+		}
+		select {
+		case <-release:
+		case <-time.After(200 * time.Millisecond):
+		}
+		next.ServeHTTP(w, r)
+	})
+	g := gh.sources(time.Now)
+	var wg sync.WaitGroup
+	for range checks {
+		wg.Go(func() {
+			if err := gatewayInput(t, g, &now, policy).GatewaySource.Err; err != nil {
+				t.Errorf("check: %v", err)
+			}
+		})
+	}
+	wg.Wait()
+	if n := gh.requests.Load(); n != 2 {
+		t.Fatalf("%d concurrent first checks sent %d GitHub requests, want 2", checks, n)
+	}
+}
+
+// A caller whose context ends stops waiting, but the shared requests go on
+// and another caller of the same key gets GitHub's answer. The test does not
+// show whether the second caller joined the shared call or read the answer
+// that it recorded; either way only the requests of the first caller are
+// sent, which shows that they were not ended with its context.
+func TestGatewaySourcesSharedCheckOutlivesCanceledCaller(t *testing.T) {
+	rels := loadGatewayReleases(t)
+	now := rels[len(rels)-1]
+	gh := newFakeGitHub(t, []string{now.Commit})
+	release := make(chan struct{})
+	arrived := make(chan struct{}, 8)
+	next := gh.Config.Handler
+	gh.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		arrived <- struct{}{}
+		<-release
+		next.ServeHTTP(w, r)
+	})
+	g := gh.sources(time.Now)
+	key := gatewaySourceKey{repo: "Dstack-TEE/private-ai-gateway", minCommit: now.Commit, commit: now.Commit}
+
+	ctx, cancel := context.WithCancel(t.Context())
+	canceled := make(chan error, 1)
+	go func() { canceled <- g.checkPublished(ctx, key) }()
+	<-arrived
+	waiting := make(chan error, 1)
+	go func() { waiting <- g.checkPublished(t.Context(), key) }()
+	cancel()
+	if err := <-canceled; !errors.Is(err, context.Canceled) {
+		t.Fatalf("canceled caller: err = %v, want context.Canceled", err)
+	}
+	close(release)
+	if err := <-waiting; err != nil {
+		t.Fatalf("other caller: %v", err)
+	}
+	if n := gh.requests.Load(); n != 2 {
+		t.Fatalf("%d GitHub requests, want 2", n)
+	}
+}
+
+// panicTransport panics on every request and counts the requests.
+type panicTransport struct{ n *atomic.Int64 }
+
+func (p panicTransport) RoundTrip(*http.Request) (*http.Response, error) {
+	p.n.Add(1)
+	panic("test: transport panic")
+}
+
+// A panic in the shared check becomes an error for the caller instead of
+// ending the process, and is not cached: the next check sends a request.
+func TestGatewaySourcesSharedCheckPanicIsError(t *testing.T) {
+	var requests atomic.Int64
+	g := newGatewaySources(nil, "https://github.invalid", &http.Client{Transport: panicTransport{&requests}}, false, time.Now)
+	key := gatewaySourceKey{repo: "Dstack-TEE/private-ai-gateway", minCommit: strings.Repeat("1", 40), commit: strings.Repeat("2", 40)}
+	for i := range 2 {
+		err := g.checkPublished(t.Context(), key)
+		if err == nil || !strings.Contains(err.Error(), "panicked: test: transport panic") {
+			t.Fatalf("check %d: err = %v, want the panic as an error", i, err)
+		}
+	}
+	if n := requests.Load(); n != 2 {
+		t.Fatalf("%d requests, want 2: a panic must not be cached", n)
+	}
+}
+
+// Closing the stop channel ends a shared check that is still waiting for
+// GitHub, and the caller gets an error.
+func TestGatewaySourcesStopEndsSharedCheck(t *testing.T) {
+	arrived := make(chan struct{}, 1)
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		arrived <- struct{}{}
+		<-r.Context().Done()
+	}))
+	t.Cleanup(srv.Close)
+	stop := make(chan struct{})
+	g := newGatewaySources(stop, srv.URL, srv.Client(), false, time.Now)
+	key := gatewaySourceKey{repo: "Dstack-TEE/private-ai-gateway", minCommit: strings.Repeat("1", 40), commit: strings.Repeat("2", 40)}
+	done := make(chan error, 1)
+	go func() { done <- g.checkPublished(t.Context(), key) }()
+	<-arrived
+	close(stop)
+	select {
+	case err := <-done:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("err = %v, want context.Canceled", err)
+		}
+	case <-time.After(gatewaySourceTimeout / 2):
+		t.Fatal("the shared check did not end when stop closed")
+	}
+}
+
+// countTransport answers every request with HTTP 404 and counts the requests.
+type countTransport struct{ n *atomic.Int64 }
+
+func (c countTransport) RoundTrip(r *http.Request) (*http.Response, error) {
+	c.n.Add(1)
+	return &http.Response{StatusCode: http.StatusNotFound, Body: http.NoBody, Header: http.Header{}, Request: r}, nil
+}
+
+// A caller whose context has already ended gets its context error and
+// starts no shared check, so no GitHub request is sent for it.
+func TestGatewaySourcesCanceledCallerSendsNoRequest(t *testing.T) {
+	var requests atomic.Int64
+	g := newGatewaySources(nil, "https://github.invalid", &http.Client{Transport: countTransport{&requests}}, false, time.Now)
+	key := gatewaySourceKey{repo: "Dstack-TEE/private-ai-gateway", minCommit: strings.Repeat("1", 40), commit: strings.Repeat("2", 40)}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if err := g.checkPublished(ctx, key); !errors.Is(err, context.Canceled) {
+		t.Fatalf("err = %v, want context.Canceled", err)
+	}
+	// Do joins a shared check of key that is still in progress and waits
+	// for it, so the count below includes the requests of such a check.
+	ran := false
+	_, _, _ = g.flight.Do(key.id(), func() (any, error) { ran = true; return true, nil })
+	if !ran {
+		t.Error("the canceled caller started a shared check")
+	}
+	if n := requests.Load(); n != 0 {
+		t.Fatalf("%d GitHub requests for a canceled caller, want 0", n)
+	}
+}
+
+// After the stop channel has closed, a check sends no GitHub request and
+// the caller gets an error.
+func TestGatewaySourcesStoppedSendsNoRequest(t *testing.T) {
+	var requests atomic.Int64
+	stop := make(chan struct{})
+	close(stop)
+	g := newGatewaySources(stop, "https://github.invalid", &http.Client{Transport: countTransport{&requests}}, false, time.Now)
+	key := gatewaySourceKey{repo: "Dstack-TEE/private-ai-gateway", minCommit: strings.Repeat("1", 40), commit: strings.Repeat("2", 40)}
+	for i := range 20 {
+		if err := g.checkPublished(t.Context(), key); !errors.Is(err, context.Canceled) {
+			t.Fatalf("check %d: err = %v, want context.Canceled", i, err)
+		}
+	}
+	if n := requests.Load(); n != 0 {
+		t.Fatalf("%d GitHub requests after stop closed, want 0", n)
+	}
 }

@@ -55,8 +55,11 @@ Flag any code that:
 - Converts an error into success or less strictly validated behavior (error fallback).
 - Uses a fallback, default, or degraded mode when a security check fails.
 - Introduces a "best-effort", "soft-fail", or "skip-on-error" code path.
-- Adds backwards-compatibility code for previous code revisions, provider API
-  versions, config formats, CLI commands, or internal API behaviors.
+- Adds backwards-compatibility code for retired code revisions, retired
+  provider API versions, old config formats, old CLI commands, or previous
+  internal API behaviors (supporting distinct formats that a provider actively
+  serves in production is permitted only when each format is strictly verified
+  with no silent downgrade between them).
 - Silently drops malformed elements instead of rejecting the whole input.
 - Forwards a request without authorization that satisfies the configured factor policy.
 - Uses an invalidated or failed authorization to avoid required
@@ -65,6 +68,7 @@ Flag any code that:
 - Accepts unknown, ambiguous, or semantically invalid configuration that should have been rejected at startup.
 - Uses special cases to handle the tests or test environment, including bypassing factor validation.
 - Adds exemptions to teeplint for new code.
+- Passes or silently ignores an unverified evidence type published for a served route, or adds handling for an evidence type without implementing full verification (ask for the verifier to be added to the PR when the PR introduces that gap). When a refusal is solely because teep has no verifier for an existing route's published evidence type, that is a missing verifier in teep rather than a provider verification failure — ask for a bug to be filed rather than proposing a bypass.
 
 Error paths MUST fail closed. They may also log, clean up, zero key material,
 invalidate caches, and record metrics, but must never silently continue or
@@ -201,7 +205,7 @@ on every attempt and that transport wrappers preserve idle-connection cleanup.
 - JSON unmarshalling MUST use the internal/jsonstrict parser.
 - All low-level parsers MUST return unknown field names to callers instead of logging or deduplicating them internally. Callers own the policy decision to fail, warn once per logical operation, or use lower-severity logging in hot paths.
 - Use `jsonstrict.Unmarshal` in low-level parsers. `jsonstrict.UnmarshalWarn` is appropriate only where the caller owns the diagnostic policy. Architectural checks must recognize nonlogging strict decoding; they must not require parsers to log.
-- Keep one commit per implementation phase after squashing phase fixups. The commit message explains the problem, why this change, its user-visible effect, and what a reviewer needs to verify it. The code and its comments explain how the code works. The owning reference document holds the contract. Review history and check output stay in the review and the check.
+- The commit message explains the problem, why this change, its user-visible effect, and what a reviewer needs to verify it. The code and its comments explain how the code works. The owning reference document holds the contract. Review history and check output stay in the review and the check.
 - Malformed attestation data MUST fail the entire response, not skip elements.
 - **Do not request fallback-based nil handling for internal objects and required
   arguments after validated construction**. A panic is acceptable for a
@@ -360,7 +364,12 @@ constraint, rather than requesting documentation without saying what is needed.
   a document without these source checks is not a review; check style last.
 - For a change to `docs/plans/`, check each statement about what teep does
   today against the code, and each statement about another plan or document
-  at the commit that the plan cites, and report findings the same way.
+  at the commit that the plan cites, and report findings the same way. A plan
+  pull request may include supporting evidence (such as redacted captures or
+  fixtures), documentation corrections, and other non-code material so current
+  provider behavior can be cited and verified; for live observations without a
+  committed capture yet, date the observation and note when its capture will be
+  added (see [planning workflow](../../docs/workflows/planning.md)).
 
 ## Writing Style Review
 
@@ -388,13 +397,30 @@ commit messages, and user-visible strings, and to your own review comments.
 - Be specific: cite the code location and explain the risk.
 - Prioritize fail-open and fallback defects above all other issues.
 - Flag any weakening of existing validation, even if "temporary".
-- A bug-fix pull request contains only the fix, its regression test, and the
-  documentation it corrects. In other work, a bug fix is its own commit with its own
-  test; ask for anything that preserves known wrong behavior to be removed.
+- Each bug fix is its own commit with a regression test that fails without the
+  fix and any documentation it corrects, without unrelated refactors or feature
+  changes mixed into that commit. Related bug fixes, bugs found during other
+  work, hardening, and multi-phase plan work may share a pull request when each
+  bug fix and logical change is its own commit. To reduce review friction and avoid
+  delaying uncontroversial work behind open decisions, split a change into its
+  own pull request when it promotes a factor from allowed to enforced (see
+  [AGENTS.md](../../AGENTS.md#enforcement-and-allow_fail)), requires its own
+  multi-phase plan, changes repository rules (`AGENTS.md`, `CONTRIBUTING.md`,
+  `docs/workflows/`, `.github/instructions/`), or raises a design question
+  (`Point of discussion`) that would delay merging unrelated work. Ask
+  for anything that preserves known wrong behavior to be removed.
 - Ground findings in a concrete input, execution path, or concurrency
-  interleaving and the violated contract. Separate demonstrated defects from
-  uncertainty or optional simplification; do not propose a bypass for a provider
-  that correctly fails verification.
+  interleaving and the violated contract. Before claiming that a consumer lacks
+  a check, or asking for per-consumer tests on a struct field or config option,
+  name the read site. When no code reads a field or an option, say so: a parsed
+  member that carries evidence and is never verified, or a config option that no
+  code reads, is itself the finding. When a finding cites a repository policy
+  or workflow requirement, name the governing rule (document and section) so the
+  author and maintainers can verify whether the rule applies as intended. A
+  finding that asks teep to accept an input it currently refuses must name the
+  governing rule that requires the change, or be posed as a question. Separate
+  demonstrated defects from uncertainty or optional simplification; do not
+  propose a bypass for a provider that correctly fails verification.
 - A commit message explains the problem, the reason for the change, its effect, and what to verify. Ask for reasoning about how the code works to move to a comment at the decision point, and for a contract to move to the document that holds it.
 - A pull request body follows `.github/PULL_REQUEST_TEMPLATE.md`: Problem, Change, Effect and To verify, and a Point of discussion only for a design question that the reviewer must decide. A change to `docs/attestation_gaps/` or `docs/providers/` follows `.github/PULL_REQUEST_TEMPLATE/document.md`, and a change to `docs/plans/` follows `.github/PULL_REQUEST_TEMPLATE/plan.md`; the checklist of each holds its source checks.
 - After an amendment round, review the final change as a whole against this

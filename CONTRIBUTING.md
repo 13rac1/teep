@@ -24,9 +24,19 @@ plan.
 3. For a major feature, also run `make integration` and `make reports`. The live
    tests need provider API keys or a config file (see
    [README.md](README.md#environment-variables)).
-4. In a pull request for a bug fix, change only the defect, its regression test
-   and the documentation that described the old behavior. Put other
-   improvements in their own pull requests.
+4. Put each bug fix in its own commit, named as a fix in the subject, with a
+   regression test that fails without the fix and the documentation that
+   described the old behavior. Do not mix unrelated refactors or feature
+   changes into a bug-fix commit. Related bug fixes, bugs found during other
+   work, hardening, and multi-phase plan work may share a pull request when
+   each bug fix and logical change stays in its own commit. To reduce review
+   friction and avoid delaying uncontroversial work behind open decisions,
+   split a change into its own pull request when it promotes a factor from
+   allowed to enforced (see
+   [AGENTS.md](AGENTS.md#enforcement-and-allow_fail)), requires its own
+   multi-phase plan, changes repository rules (`AGENTS.md`, `CONTRIBUTING.md`,
+   `docs/workflows/`, `.github/instructions/`), or raises a design question
+   (`Point of discussion`) that would delay merging unrelated work.
 5. Update the documentation in the same change that alters behavior. AGENTS.md
    lists which document holds which subject.
 6. Stage only the files that you changed. Do not use `git add .` or
@@ -34,7 +44,9 @@ plan.
 
 ## Commits
 
-- Use one commit for each phase of a multi-phase change.
+- Organize multi-phase changes into clean, coherent commits (one commit per
+  logical change or isolated bug fix) to keep history reviewable and
+  bisectable.
 - Write the commit subject in the imperative, for example
   "Reject unknown fields in the Tinfoil report".
 - In the commit message, state the problem, why this change, its effect for
@@ -49,6 +61,14 @@ Technical English (ASD-STE100): active voice, one meaning per word, the plain
 word for the thing. [AGENTS.md](AGENTS.md#writing-style) gives the rule for
 metaphors, and [docs/writing_style.md](docs/writing_style.md) lists the
 approved terms.
+
+## Maintainer edits
+
+When a pull request allows maintainer edits, a maintainer may add a commit to
+finish small items named in review (such as documentation wording, a rebase
+conflict, or a test rename), notes the addition in a comment, and does not
+rewrite the author's commits. Design decisions stay with the author or are
+decided openly on the pull request.
 
 ## Licensing of contributions
 

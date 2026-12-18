@@ -104,11 +104,18 @@ logs, create commit noise, or conflict during boundary squashes:
   superseded next actions from `#### Open findings and next action` once
   verified. Keep concise review dispositions, root causes, and commit references
   in the checkpoint row or a short review summary section.
-- **Keep raw evidence out of Git:** Do not commit verbose test logs, temporary
-  captures, or unredacted provider responses. Record only a brief outcome
-  summary and any local path in the checkpoint row. Unavailable checks (such as
-  `make integration` or `make reports` without API keys) count as missing
-  coverage, never passes.
+- **Keep temporary logs and secrets out of Git; allow supporting plan material:**
+  Do not commit verbose test logs, scratch outputs, or unredacted provider
+  responses. Record only a brief outcome summary and any local path in the
+  checkpoint row. Plan pull requests may include redacted supporting evidence
+  (such as captures or fixtures), documentation corrections, and other non-code
+  material that supports the plan so current provider behavior can be cited and
+  verified. Redaction removes API keys, account identifiers, and inference
+  content while leaving attestation evidence and signed bytes intact so `teep`
+  can verify the capture. A live observation without a committed capture states
+  its date and when its capture will be added; a review notes it as unverified
+  until the capture is committed. Unavailable checks (such as `make integration`
+  or `make reports` without API keys) count as missing coverage, never passes.
 - **Keep plan history accurate until cleanup:**
   - Later edits to reviewed work invalidate prior review evidence; reopen
     matching checkpoint rows and revalidate affected checks.
@@ -125,9 +132,10 @@ logs, create commit noise, or conflict during boundary squashes:
   phase SHAs and boundary review outcome **after** the boundary squash
   completes — either in the first phase commit of the next group, or in a
   standalone checkpoint commit when pausing mid-phase or handing off.
-  "One commit per phase" governs implementation commits; distinct plan creation,
-  pause/handoff checkpoint, and cleanup commits remain on the branch so Git
-  history preserves the plan and review record.
+  Clean, coherent implementation commits keep history reviewable and
+  bisectable; distinct plan creation, pause/handoff checkpoint, and cleanup
+  commits remain on the branch so Git history preserves the plan and review
+  record.
 
 ### Planned pauses and multi-stage transitions
 
