@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -482,6 +483,36 @@ func TestFindIndexResponseForm(t *testing.T) {
 			}
 			if index != "" || err == nil || !strings.Contains(err.Error(), tc.wantErr) {
 				t.Fatalf("index = %q, %v; want an error containing %q", index, err, tc.wantErr)
+			}
+		})
+	}
+}
+
+// Text that the registry chooses reaches the report escaped and bounded.
+func TestResolveSignedIndexesErrorText(t *testing.T) {
+	for _, tc := range []struct{ name, member, want string }{
+		{"control characters", "\x1b[2K\r\u202ePASS\n  [PASS] x", `\x1b[2K\r\u202ePASS;   [PASS] x`},
+		{"long member name", strings.Repeat("a", 900_000), "aaaa..."},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			member, err := json.Marshal(tc.member)
+			if err != nil {
+				t.Fatal(err)
+			}
+			index := []byte(`{` + string(member) + `:1,` + string(indexJSON(launcherManifest, "amd64")[1:]))
+			rc, reg := indexFixture{index, digestOf(index), realFulcioCertPEM}.serve(t)
+			digestToRepo := map[string]string{launcherManifest: launcherRepo}
+			results := []SigstoreResult{{Digest: launcherManifest, Status: http.StatusNotFound}}
+			results = NewSupplyChainMemo().ResolveSignedIndexes(t.Context(), rc, reg, results, digestToRepo, &launcherPolicy)
+			detail := evalSigstoreVerification(&ReportInput{Sigstore: results, DigestToRepo: digestToRepo, SupplyChainPolicy: &launcherPolicy})[0].Detail
+			if !strings.Contains(detail, "unknown fields") || !strings.Contains(detail, tc.want) {
+				t.Errorf("detail = %.300q, want it to contain %q", detail, tc.want)
+			}
+			if i := strings.IndexFunc(detail, func(r rune) bool { return !strconv.IsPrint(r) }); i >= 0 {
+				t.Errorf("detail has the raw character %q", detail[i:i+1])
+			}
+			if len(detail) > maxLookupErrorText+200 {
+				t.Errorf("detail has %d bytes", len(detail))
 			}
 		})
 	}

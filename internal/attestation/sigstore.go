@@ -77,7 +77,7 @@ func (rc *RekorClient) resolveSignedIndex(ctx context.Context, reg *RegistryClie
 		if cause := context.Cause(ctx); cause != nil && !errors.Is(err, cause) {
 			err = fmt.Errorf("%w: %w", cause, err)
 		}
-		return SigstoreResult{Digest: r.Digest, Status: r.Status, Err: fmt.Errorf("no Rekor entry, and no signed image index lists it: %w", err)}
+		return SigstoreResult{Digest: r.Digest, Status: r.Status, Err: &lookupError{fmt.Errorf("no Rekor entry, and no signed image index lists it: %w", err)}}
 	}
 	return SigstoreResult{Digest: r.Digest, OK: true, Status: http.StatusOK, Index: index, IndexProvenance: &prov}
 }

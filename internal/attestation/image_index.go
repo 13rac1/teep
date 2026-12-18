@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 
@@ -296,6 +297,35 @@ func (c *RegistryClient) get(ctx context.Context, u, token, accept string) ([]by
 		return nil, fmt.Errorf("HTTP %d", resp.StatusCode)
 	}
 	return body, nil
+}
+
+// maxLookupErrorText bounds the text of a lookupError, in bytes.
+const maxLookupErrorText = 2048
+
+// lookupError is the error of a signed image index lookup. Docker Hub, the
+// registry and Rekor choose parts of its text, such as a member name, and
+// the report prints it. Error therefore escapes each character that is not
+// printable, writes a line break as "; ", and limits the length.
+type lookupError struct{ err error }
+
+func (e *lookupError) Unwrap() error { return e.err }
+
+func (e *lookupError) Error() string {
+	var b strings.Builder
+	for _, r := range e.err.Error() {
+		switch {
+		case r == '\n':
+			b.WriteString("; ")
+		case strconv.IsPrint(r):
+			b.WriteRune(r)
+		default:
+			b.WriteString(strings.Trim(strconv.QuoteRuneToASCII(r), "'"))
+		}
+		if b.Len() > maxLookupErrorText {
+			return b.String() + "..."
+		}
+	}
+	return b.String()
 }
 
 func sameDigest(a, b string) bool {
