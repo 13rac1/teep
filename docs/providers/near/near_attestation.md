@@ -387,8 +387,8 @@ DeepSeek image-reference change.
 
 ### Temporary default enforcement
 
-To accommodate the two reported DeepSeek deployments while teep cannot
-resolve their chain,
+To accommodate the two reported DeepSeek deployments, whose image digest has
+no Rekor entry of its own and passes only through the index lookup above,
 `sigstore_verification` is in `NeardirectDefaultAllowFail` and
 `NearcloudDefaultAllowFail`: teep reports the failure, and it does not block
 requests. The exception applies to every model image for both providers
