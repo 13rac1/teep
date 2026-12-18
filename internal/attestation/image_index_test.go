@@ -440,6 +440,18 @@ func TestFindIndexTagPages(t *testing.T) {
 			t.Fatalf("err = %v, %d requests to the other host; want a refusal and no request", err, other.Load())
 		}
 	})
+	for _, field := range []string{"next", "results"} {
+		t.Run("page without "+field, func(t *testing.T) {
+			f := &registryFixture{token: "t", index: good, page: func(string, int) map[string]any {
+				page := map[string]any{"next": nil, "results": []map[string]any{tagFor(digestOf(good))}}
+				delete(page, field)
+				return page
+			}}
+			if index, err := f.find(t); index != "" || err == nil || !strings.Contains(err.Error(), "no next or results field") {
+				t.Fatalf("index = %q, %v; want the missing field", index, err)
+			}
+		})
+	}
 	t.Run("only tags of the manifest itself", func(t *testing.T) {
 		f := &registryFixture{token: "t", index: good, page: func(string, int) map[string]any {
 			return map[string]any{"next": nil, "results": []map[string]any{tagFor(launcherManifest)}}

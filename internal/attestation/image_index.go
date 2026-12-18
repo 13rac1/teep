@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -28,7 +29,8 @@ const indexLookupLimit = 20 * time.Second
 const (
 	maxHubTagPages = 20
 	// maxIndexCandidates bounds the candidates of one lookup. Each costs a
-	// manifest pull, which Docker Hub counts against its pull rate limit.
+	// manifest pull, which Docker Hub counts against its pull rate limit, and
+	// the HTTP client can send a pull that fails more than once.
 	maxIndexCandidates  = 10
 	maxRegistryBody     = 1 << 20
 	ociIndexMediaType   = "application/vnd.oci.image.index.v1+json"
@@ -146,11 +148,17 @@ func (c *RegistryClient) hubCandidates(ctx context.Context, repo, manifest strin
 		if err != nil {
 			return nil, fmt.Errorf("docker hub tags: %w", err)
 		}
-		// The listing only selects candidates, so fields it adds or drops
-		// do not matter here; checkIndex verifies each candidate.
+		// The listing only selects candidates, so fields it adds, or drops
+		// from a tag, do not matter here; checkIndex verifies each
+		// candidate. A page without next or results is not a tag listing:
+		// read as the last or an empty page, it would hide a candidate.
 		var p hubTagPage
-		if _, _, err := jsonstrict.Unmarshal(body, &p); err != nil {
+		_, missing, err := jsonstrict.Unmarshal(body, &p)
+		if err != nil {
 			return nil, fmt.Errorf("docker hub tags: %w", err)
+		}
+		if slices.Contains(missing, "next") || slices.Contains(missing, "results") {
+			return nil, errors.New("docker hub tags: the response has no next or results field")
 		}
 		for _, t := range p.Results {
 			if !listsImage(t.Images, manifest) {
