@@ -76,6 +76,7 @@ func TestVerifyRun_GatewayACI_Fixtures(t *testing.T) {
 				"gateway_tee_quote_signature",
 				"gateway_tee_debug_disabled",
 				"gateway_tee_measurement",
+				"gateway_tee_boot_config",
 				"gateway_tee_reportdata_binding",
 				"gateway_compose_binding",
 				"gateway_event_log_integrity",
@@ -117,8 +118,15 @@ func TestGatewayACI_PinsDecideCustody(t *testing.T) {
 				name string
 				pins aci.Pins
 			}{
-				{"other KMS root", aci.Pins{KMSRoots: []string{"03" + strings.Repeat("11", 32)}, GatewayAppIDs: pins.GatewayAppIDs}},
-				{"other app id", aci.Pins{KMSRoots: pins.KMSRoots, GatewayAppIDs: []string{strings.Repeat("22", 20)}}},
+				{"other KMS root", withIdentities(pins, func(id aci.GatewayIdentity) aci.GatewayIdentity {
+					id.KMSRoot = "03" + strings.Repeat("11", 32)
+					return id
+				})},
+				{"other app id", withIdentities(pins, func(id aci.GatewayIdentity) aci.GatewayIdentity {
+					id.AppID = strings.Repeat("22", 20)
+					return id
+				})},
+				{"root of another pair", crossPairs(pins)},
 			} {
 				t.Run(tc.name, func(t *testing.T) {
 					r := aci.VerifyKeyset(raw, at, tc.pins)
@@ -129,6 +137,26 @@ func TestGatewayACI_PinsDecideCustody(t *testing.T) {
 			}
 		})
 	}
+}
+
+// withIdentities returns pins with each identity changed by change.
+func withIdentities(pins aci.Pins, change func(aci.GatewayIdentity) aci.GatewayIdentity) aci.Pins {
+	out := aci.Pins{Identities: make([]aci.GatewayIdentity, len(pins.Identities))}
+	for i, id := range pins.Identities {
+		out.Identities[i] = change(id)
+	}
+	return out
+}
+
+// crossPairs returns pins that list each KMS root with the app id of the
+// next pair: every root and every app id is listed, but no pair is.
+func crossPairs(pins aci.Pins) aci.Pins {
+	n := len(pins.Identities)
+	out := aci.Pins{Identities: make([]aci.GatewayIdentity, n)}
+	for i, id := range pins.Identities {
+		out.Identities[i] = aci.GatewayIdentity{KMSRoot: id.KMSRoot, AppID: pins.Identities[(i+1)%n].AppID}
+	}
+	return out
 }
 
 // Concurrent verification of the Venice and NanoGPT ACI/1

@@ -24,7 +24,7 @@ Both the gateway and the model backend provide `app_compose` content that is bou
 
 In the gateway inference model, there are TWO compose binding checks:
 1. **Model backend compose binding**: `SHA-256(model app_compose)` → model TDX `MRConfigID` — enforcement factor: `compose_binding`
-2. **Gateway compose binding**: `SHA-256(gateway app_compose)` → gateway TDX `MRConfigID` — enforcement factor: `gateway_compose_binding`
+2. **Gateway compose binding**: `SHA-256(gateway app_compose)` → gateway TDX `MRConfigID` (version 1 directly, version 3 through the dstack launch document) — enforcement factor: `gateway_compose_binding`
 
 Both are hardware-attested via their respective TDX quotes. The compose binding is the primary supply-chain control — it proves the compose configuration measured by the TEE matches the expected software configuration.
 
@@ -44,7 +44,7 @@ Verify and report:
 
 The gateway's compose binding works the same way but with the gateway's own `app_compose` and `MRConfigID`. Verify and report:
 - that the gateway's `app_compose` extraction path correctly handles double-encoded JSON (the gateway's `tcb_info` may be a JSON string containing escaped JSON),
-- that the gateway compose binding uses the **same** `VerifyComposeBinding()` function as the model compose binding,
+- that the gateway compose binding (`VerifyGatewayComposeBinding()`) uses the same `VerifyComposeBinding()` function as the model compose binding for an `MRConfigID` of version 1, and for version 3 the dstack 0.6 launch document without `gpu_policy_hash` (a gateway runs without GPUs), and that it refuses every other version,
 - that the gateway compose binding check is a **separate** enforced factor (`gateway_compose_binding`) from the model compose binding (`compose_binding`),
 - that both factors are in the default enforced set.
 

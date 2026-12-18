@@ -274,14 +274,15 @@ func MergeComposeDigests(model, gateway ComposeDigests) (allDigests []string, di
 // json.Marshal writes the same bytes here: the members are in sorted order,
 // and every value is hex or a key provider name of lowercase letters.
 // init_script_hashes is a list of hex strings (init_script_hashes::option
-// in dstack-types src/lib.rs).
+// in dstack-types src/lib.rs). gpu_policy_hash is left out for a launch
+// without GPUs.
 // json.Marshal escapes '<', '>' and '&' and RFC 8785 does not, so a value
 // with those characters would give a different document, and the binding
 // would refuse the session.
 type mrConfigV3 struct {
 	AppID            string    `json:"app_id"`
 	ComposeHash      string    `json:"compose_hash"`
-	GPUPolicyHash    string    `json:"gpu_policy_hash"`
+	GPUPolicyHash    string    `json:"gpu_policy_hash,omitempty"`
 	InitScriptHashes *[]string `json:"init_script_hashes,omitempty"`
 	InstanceID       string    `json:"instance_id"`
 	KeyProvider      string    `json:"key_provider"`
@@ -309,14 +310,46 @@ const (
 	gpuPolicyHashLen = 32
 )
 
-// VerifyComposeBindingV3 checks a TDX MRConfigID of version 3: 0x03, then
+// VerifyModelCVMComposeBinding checks the MRConfigID of a GPU model CVM:
+// version 1 as VerifyComposeBinding, version 3 with the document of a launch
+// with GPUs. The caller must have checked that events reproduce the RTMRs of
+// the quote.
+func VerifyModelCVMComposeBinding(appCompose string, events []EventLogEntry, mrConfigID []byte) error {
+	return verifyComposeBindingVersion(appCompose, events, mrConfigID, true)
+}
+
+// VerifyGatewayComposeBinding checks the MRConfigID of a gateway CVM, which
+// runs without GPUs: version 1 as VerifyComposeBinding, version 3 with the
+// document of a launch without GPUs. The document holds sha256(appCompose),
+// so the binding to appCompose holds whatever the events say; the enforced
+// gateway_event_log_integrity factor checks that the events reproduce the
+// RTMRs of the quote.
+func VerifyGatewayComposeBinding(appCompose string, events []EventLogEntry, mrConfigID []byte) error {
+	return verifyComposeBindingVersion(appCompose, events, mrConfigID, false)
+}
+
+// verifyComposeBindingVersion verifies an MRConfigID of version 1 or 3 and
+// refuses every other version. The dstack guest also accepts version 2 and
+// an MRConfigID of zero bytes, which bind no compose that teep can check.
+func verifyComposeBindingVersion(appCompose string, events []EventLogEntry, mrConfigID []byte, gpus bool) error {
+	if len(mrConfigID) == 0 {
+		return errors.New("MRConfigID is empty")
+	}
+	switch mrConfigID[0] {
+	case 1:
+		return VerifyComposeBinding(appCompose, mrConfigID)
+	case 3:
+		return verifyComposeBindingV3(appCompose, events, mrConfigID, gpus)
+	}
+	return fmt.Errorf("MRConfigID version %d is not supported, only 1 and 3", mrConfigID[0])
+}
+
+// verifyComposeBindingV3 checks a TDX MRConfigID of version 3: 0x03, then
 // sha256("dstack-mr-config-v3:" || 0x00 || document), then 15 zero bytes.
-// The quote carries no document, so teep builds the one that the dstack
-// VMM builds (mrConfigV3Document) for a launch with GPUs; the only caller
-// audits GPU model CVMs. The caller must have checked that events reproduce
-// the RTMRs of the quote.
-func VerifyComposeBindingV3(appCompose string, events []EventLogEntry, mrConfigID []byte) error {
-	document, err := mrConfigV3Document(appCompose, events)
+// The quote carries no document, so teep builds the one that the dstack VMM
+// builds (mrConfigV3Document) for a launch with or without GPUs.
+func verifyComposeBindingV3(appCompose string, events []EventLogEntry, mrConfigID []byte, gpus bool) error {
+	document, err := mrConfigV3Document(appCompose, events, gpus)
 	if err != nil {
 		return err
 	}
@@ -331,13 +364,17 @@ func VerifyComposeBindingV3(appCompose string, events []EventLogEntry, mrConfigI
 }
 
 // mrConfigV3Document builds the document of prepare_mr_config_v3 (dstack
-// vmm/src/app/mr_config.rs, dstack c5df598f): compose_hash is
+// vmm/src/app/mr_config.rs, dstack cff41d01): compose_hash is
 // sha256(appCompose); key_provider, key_provider_id and, from manifest
 // version 3, the sha256 of each init script come from appCompose; app_id,
-// instance_id and gpu_policy_hash come from the RTMR3 events. dstack leaves
-// out gpu_policy_hash for a launch without GPUs; teep requires it. The VMM writes version 3 only for a compose with a
-// key_provider_id (mr_config_version), so teep requires one.
-func mrConfigV3Document(appCompose string, events []EventLogEntry) ([]byte, error) {
+// instance_id and, for a launch with GPUs, gpu_policy_hash come from the
+// RTMR3 events. dstack leaves out gpu_policy_hash for a launch without GPUs,
+// although the guest writes the gpu-policy-hash event for each launch. The
+// VMM writes version 3 only for a compose with a key_provider_id
+// (mr_config_version), so teep requires one.
+// teep does not build the app_epoch member of a launch with an app epoch
+// pin; the binding of such a launch fails.
+func mrConfigV3Document(appCompose string, events []EventLogEntry, gpus bool) ([]byte, error) {
 	var ac appComposeV3
 	_, missing, err := jsonstrict.Unmarshal([]byte(appCompose), &ac)
 	if err != nil {
@@ -378,8 +415,10 @@ func mrConfigV3Document(appCompose string, events []EventLogEntry) ([]byte, erro
 	if doc.InstanceID, err = runtimeEventPayload(events, "instance-id", instanceIDLen); err != nil {
 		return nil, err
 	}
-	if doc.GPUPolicyHash, err = runtimeEventPayload(events, "gpu-policy-hash", gpuPolicyHashLen); err != nil {
-		return nil, err
+	if gpus {
+		if doc.GPUPolicyHash, err = runtimeEventPayload(events, "gpu-policy-hash", gpuPolicyHashLen); err != nil {
+			return nil, err
+		}
 	}
 	document, err := json.Marshal(doc)
 	if err != nil {

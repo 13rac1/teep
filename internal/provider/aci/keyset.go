@@ -57,75 +57,96 @@ const e2eeCustodyPurpose = "aci.e2ee.v1"
 
 // Pins are the accepted identities of one ACI/1 gateway deployment.
 type Pins struct {
-	// KMSRoots lists accepted dstack-KMS root public keys (compressed
-	// secp256k1, hex).
-	KMSRoots []string
-	// GatewayAppIDs lists accepted dstack app ids (hex, the RTMR3 "app-id"
-	// event payload).
-	GatewayAppIDs []string
+	// Identities lists the accepted pairs of a dstack-KMS root and a gateway
+	// app id. A root is accepted only with an app id of its own pair.
+	Identities []GatewayIdentity
 }
 
-// gatewayKMSRootAllow lists accepted dstack-KMS root public keys for the
-// Phala private-ai-gateway deployment that Venice, Phala Cloud and NanoGPT
-// reach.
+// GatewayIdentity is one accepted gateway identity: a dstack-KMS root public
+// key (compressed secp256k1, hex) and a dstack app id (hex, the RTMR3
+// "app-id" event payload) that the KMS serves.
+type GatewayIdentity struct {
+	KMSRoot string
+	AppID   string
+}
+
+// gatewayIdentityAllow lists the accepted identities of the Phala
+// private-ai-gateway deployment that Venice, Phala Cloud and NanoGPT reach.
 //
-// The value was recovered from the custody signature chains of live Venice
-// attestations of two different models on 2026-08-25 and is trust-on-first-
-// use. Live Phala Cloud and NanoGPT attestations of 2026-10-27 give the same
-// value. DANGER: an attacker who controls this list controls which KMS —
-// and therefore which key-releasing authority — teep accepts for every
-// ACI/1 model. Corroborate against the dstack KmsAuth registry (Phala
-// publishes the KMS root on-chain) before extending it.
-// SEE: docs/attestation_gaps/aci_gateway.md.
-var gatewayKMSRootAllow = []string{
-	"0334c76e0c3f52ec64cbf9bbf5c910c272330166fd656c0a86bb330963e46910e1",
-	// Observed on 2026-11-12 on the Phala Cloud, NanoGPT and Venice ACI/1
-	// routes, with the gateway MRTD 7fe60787. The KMS CA key in the RTMR3
-	// key-provider event of the gateway quote equals caPubkey in kmsInfo()
-	// of Phala's Base KMS contract 0x2f83172A49584C017F2B256F0FB2Dca14126Ba9C
-	// (address from docs.phala.com/phala-cloud/key-management/
-	// cloud-vs-onchain-kms) at block 56,649,485; kmsInfo() pairs it with the
-	// root 02a335ae..., and registeredApps() returns true for the app id
-	// 89c51ab8.... Phala administers the contract. Not checked: the KMS's own
-	// quote in kmsInfo(), and the contract's owner and upgrade history.
-	"02a335aea3df11d46ae0a373d3f26fbd1d208572ecc87e630e618dac693b7af721",
-}
-
-// gatewayAppIDAllow lists accepted dstack app ids for the same deployment.
 // The app id is the dstack-KMS application identity; pinning it is what says
 // "this key belongs to the private-ai-gateway", not merely to some tenant of
 // the same KMS. The value is authenticated: the RTMR3 event log replay
 // recomputes the app-id event digest, and gateway_event_log_integrity checks
-// the replay against the quote.
+// the replay against the quote. Each KMS contract is on one chain, and an
+// app address on one chain is not the same app on another, so a root is
+// accepted only with the app ids of its own contract.
 //
-// The value was observed on two Venice models of the live gateway on
-// 2026-08-25 and is trust-on-first-use; live Phala Cloud and NanoGPT
-// attestations of 2026-10-27 give the same value. DANGER: an attacker who
-// adds an app id here makes teep accept that dstack app as the gateway. The
-// gateway runs a dev-channel image, so the app id can change on redeploy — a
-// mismatch fails aci_key_custody closed, which is correct; refresh the pin
-// from a new capture. SEE: docs/attestation_gaps/aci_gateway.md.
-var gatewayAppIDAllow = []string{
-	"fdb7a14e5a6675f752e2cb69c9067a98ca402918",
+// DANGER: an attacker who adds a pair here makes teep accept that dstack app
+// of that KMS as the gateway, for every ACI/1 model. A new app id fails
+// aci_key_custody closed, which is correct; corroborate the pair against the
+// KMS contract (Phala publishes the KMS root on-chain) before adding it.
+// SEE: docs/attestation_gaps/aci_gateway.md.
+var gatewayIdentityAllow = []GatewayIdentity{
+	// Recovered from the custody signature chains of live Venice
+	// attestations of two different models on 2026-08-25, trust-on-first-use;
+	// live Phala Cloud and NanoGPT attestations of 2026-10-27 give the same
+	// pair. Not checked against a KMS contract.
+	{
+		KMSRoot: "0334c76e0c3f52ec64cbf9bbf5c910c272330166fd656c0a86bb330963e46910e1",
+		AppID:   "fdb7a14e5a6675f752e2cb69c9067a98ca402918",
+	},
 	// Observed on 2026-11-12 on the Phala Cloud, NanoGPT and Venice ACI/1
 	// routes, with the gateway MRTD 7fe60787. The KMS CA key in the RTMR3
 	// key-provider event of the gateway quote equals caPubkey in kmsInfo()
 	// of Phala's Base KMS contract 0x2f83172A49584C017F2B256F0FB2Dca14126Ba9C
 	// (address from docs.phala.com/phala-cloud/key-management/
-	// cloud-vs-onchain-kms) at block 56,649,485; kmsInfo() pairs it with the
-	// root 02a335ae..., and registeredApps() returns true for the app id
-	// 89c51ab8.... Phala administers the contract. Not checked: the KMS's own
-	// quote in kmsInfo(), and the contract's owner and upgrade history.
-	"89c51ab856bee41efe78c40309a4deb277a02a0f",
+	// cloud-vs-onchain-kms) at block 56,649,485; kmsInfo() pairs it with
+	// this root, and registeredApps() returns true for this app id. The
+	// quote in kmsInfo() is empty; rootEpoch(0) names the evidence of the
+	// KMS that generated the root (evidences/kms/base/epoch-0 on
+	// cloud-api.phala.com), which teep does not fetch. Not checked: the
+	// contract's owner and upgrade history.
+	{
+		KMSRoot: "02a335aea3df11d46ae0a373d3f26fbd1d208572ecc87e630e618dac693b7af721",
+		AppID:   "89c51ab856bee41efe78c40309a4deb277a02a0f",
+	},
+	// The dstack-0.6.7 gateways on the Fast Ethereum KMS of Phala, contract
+	// 0xe9C5ea4D434574a74b56e3F266738dcD3Bd8E72a on Ethereum mainnet
+	// (address from docs.phala.com/phala-cloud/key-management/
+	// cloud-vs-onchain-kms). At block 26,639,461, kmsInfo() returns this root
+	// and the CA key that is the key_provider_id of the two releases. The
+	// quote in kmsInfo() is empty; rootEpoch(0) names the evidence of the KMS
+	// that generated the root (evidences/kms/fast-eth/epoch-0 on
+	// cloud-api.phala.com), which teep does not fetch. Not checked: the
+	// contract's upgrade history.
+	//
+	// 62cd9121... is the app of the gateway-rapid-2026-12-14 and later rapid
+	// releases (rapid.inference.phala.com); the custody chain of live
+	// attestation recovered this root for it on 2026-12-16. 6d86f662... is
+	// the app of the gateway-stable-2026-12-19 release, which replaces
+	// 89c51ab8... on tee.redpill.ai, inference.phala.com and api.redpill.ai
+	// on 2026-12-20; no live attestation has shown it yet, and its source is
+	// the measurements.json of that release. At the same block, the app
+	// contract of each id has the owner
+	// 0x1F2309c1856B73821919Dc3fEe40845703C87D4C (a Safe with threshold 2 of
+	// 3), and allowedComposeHashes() is true for the compose hash of its
+	// release. registeredApps() of the KMS contract is also true for both,
+	// but any account can call registerApp (kms/auth-eth/contracts/
+	// DstackKms.sol, dstack cff41d01), so it shows no approval by Phala.
+	{
+		KMSRoot: "026f8ca0d039b0b110583a126420fbc738c5bea4870175a2247f8ea22044635bee",
+		AppID:   "62cd912177da86a54a98a01cab6a5425c96eb127",
+	},
+	{
+		KMSRoot: "026f8ca0d039b0b110583a126420fbc738c5bea4870175a2247f8ea22044635bee",
+		AppID:   "6d86f66284694c6aa0db98edcf538248aeb3f10f",
+	},
 }
 
 // GatewayPins returns a copy of the pins of the Phala private-ai-gateway
 // deployment, so that a caller cannot change the accepted identities.
 func GatewayPins() Pins {
-	return Pins{
-		KMSRoots:      slices.Clone(gatewayKMSRootAllow),
-		GatewayAppIDs: slices.Clone(gatewayAppIDAllow),
-	}
+	return Pins{Identities: slices.Clone(gatewayIdentityAllow)}
 }
 
 // ---------------------------------------------------------------------------
@@ -455,7 +476,7 @@ func VerifyKeyset(raw *attestation.RawAttestation, now time.Time, pins Pins) *at
 		now = time.Now()
 	}
 	return verifyKeyset(keyset, custody, raw.ACIWorkloadKeysetDigest, raw.SigningKey,
-		appID, now, pins.KMSRoots, pins.GatewayAppIDs)
+		appID, now, pins.Identities)
 }
 
 // appIDFromEventLog returns the payload of the single RTMR3 dstack-runtime
@@ -511,8 +532,7 @@ func verifyKeyset(
 	signingKeyHex string,
 	appID []byte,
 	now time.Time,
-	kmsRootAllow []string,
-	appIDAllow []string,
+	identities []GatewayIdentity,
 ) *attestation.ACIKeysetResult {
 	// Check 1: keyset digest recompute.
 	keysetValue, err := keyset.digestValue()
@@ -529,7 +549,7 @@ func verifyKeyset(
 	signingKeyInKeyset := keysetContainsE2EEKey(keyset, signingKeyHex)
 
 	// Check 3: dstack-KMS custody chain to an accepted root for an accepted app.
-	custodyDetail, custodyErr := verifyKeyCustody(custody, signingKeyHex, appID, kmsRootAllow, appIDAllow)
+	custodyDetail, custodyErr := verifyKeyCustody(custody, signingKeyHex, appID, identities)
 
 	// Check 4: a non-null subject must restate the accepted app id.
 	subjectErr := verifyKeysetSubject(keyset.Subject, appID)
@@ -652,7 +672,7 @@ func keysetContainsE2EEKey(keyset *aciWorkloadKeyset, signingKeyHex string) bool
 // entry (purpose e2eeCustodyPurpose) and returns a detail string on success.
 // SEE: the file comment for the chain definition and the reference
 // implementation.
-func verifyKeyCustody(custody *aciKeyCustody, signingKeyHex string, appID []byte, kmsRootAllow, appIDAllow []string) (string, error) {
+func verifyKeyCustody(custody *aciKeyCustody, signingKeyHex string, appID []byte, identities []GatewayIdentity) (string, error) {
 	if custody.Provider != "dstack-kms" {
 		return "", fmt.Errorf("unsupported key custody provider %q", custody.Provider)
 	}
@@ -660,7 +680,7 @@ func verifyKeyCustody(custody *aciKeyCustody, signingKeyHex string, appID []byte
 		return "", errors.New("no app-id event in the gateway event log")
 	}
 	appIDHex := hex.EncodeToString(appID)
-	if !hexInAllowlist(appIDHex, appIDAllow) {
+	if !appIDAccepted(appIDHex, identities) {
 		return "", fmt.Errorf("gateway app id %s is not an accepted private-ai-gateway app id", appIDHex)
 	}
 	entry, err := custodyEntryForPurpose(custody, e2eeCustodyPurpose)
@@ -699,8 +719,8 @@ func verifyKeyCustody(custody *aciKeyCustody, signingKeyHex string, appID []byte
 	}
 
 	rootHex := hex.EncodeToString(rootKey.SerializeCompressed())
-	if !hexInAllowlist(rootHex, kmsRootAllow) {
-		return "", fmt.Errorf("recovered KMS root %s is not an accepted dstack-KMS root", rootHex)
+	if !identityAccepted(GatewayIdentity{KMSRoot: rootHex, AppID: appIDHex}, identities) {
+		return "", fmt.Errorf("recovered KMS root %s is not an accepted dstack-KMS root for gateway app id %s", rootHex, appIDHex)
 	}
 	return fmt.Sprintf("e2ee key custody chain verified to accepted KMS root (%s...) for app %s...", rootHex[:16], appIDHex[:16]), nil
 }
@@ -752,16 +772,27 @@ func custodyKeyMatchesSigningKey(entry *aciCustodyKey, signingKeyHex string) err
 	return nil
 }
 
-// hexInAllowlist reports whether target (a hex string) is in allow, comparing
-// in constant time and without short-circuiting on the first match.
-func hexInAllowlist(target string, allow []string) bool {
-	accepted := false
-	for _, a := range allow {
-		if len(a) == len(target) && subtle.ConstantTimeCompare([]byte(a), []byte(target)) == 1 {
-			accepted = true
-		}
+// appIDAccepted reports whether appIDHex is the app id of an accepted
+// identity, comparing in constant time and without short-circuiting on the
+// first match.
+func appIDAccepted(appIDHex string, identities []GatewayIdentity) bool {
+	accepted := 0
+	for _, id := range identities {
+		accepted |= subtle.ConstantTimeCompare([]byte(id.AppID), []byte(appIDHex))
 	}
-	return accepted
+	return accepted == 1
+}
+
+// identityAccepted reports whether want is an accepted identity: its KMS
+// root and app id are those of one listed pair. It compares in constant
+// time and without short-circuiting on the first match.
+func identityAccepted(want GatewayIdentity, identities []GatewayIdentity) bool {
+	accepted := 0
+	for _, id := range identities {
+		accepted |= subtle.ConstantTimeCompare([]byte(id.KMSRoot), []byte(want.KMSRoot)) &
+			subtle.ConstantTimeCompare([]byte(id.AppID), []byte(want.AppID))
+	}
+	return accepted == 1
 }
 
 // recoverK256 recovers the secp256k1 public key from a 65-byte r||s||v

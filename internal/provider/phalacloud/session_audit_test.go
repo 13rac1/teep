@@ -254,7 +254,7 @@ func TestComposeBindingV3Refuses(t *testing.T) {
 		t.Fatal(err)
 	}
 	tdx := offlineAuditor(s).TDX(context.Background(), ev.raw.IntelQuote)
-	if err := attestation.VerifyComposeBindingV3(ev.raw.AppCompose, ev.raw.EventLog, tdx.MRConfigID); err != nil {
+	if err := attestation.VerifyModelCVMComposeBinding(ev.raw.AppCompose, ev.raw.EventLog, tdx.MRConfigID); err != nil {
 		t.Fatal(err)
 	}
 	event := func(name string) int {
@@ -285,7 +285,7 @@ func TestComposeBindingV3Refuses(t *testing.T) {
 		{"second app id", ev.raw.AppCompose, append(slices.Clone(ev.raw.EventLog), ev.raw.EventLog[event("app-id")]), "2 app-id events"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			err := attestation.VerifyComposeBindingV3(tc.appCompose, tc.events, tdx.MRConfigID)
+			err := attestation.VerifyModelCVMComposeBinding(tc.appCompose, tc.events, tdx.MRConfigID)
 			if err == nil || !strings.Contains(err.Error(), tc.want) {
 				t.Fatalf("err = %v, want %q", err, tc.want)
 			}
@@ -310,7 +310,7 @@ func TestComposeBindingV3Sessions(t *testing.T) {
 			if got := hex.EncodeToString(tdx.MRConfigID); got != tc.mrConfigID {
 				t.Fatalf("MRConfigID %s, want %s", got, tc.mrConfigID)
 			}
-			if err := attestation.VerifyComposeBindingV3(ev.raw.AppCompose, ev.raw.EventLog, tdx.MRConfigID); err != nil {
+			if err := attestation.VerifyModelCVMComposeBinding(ev.raw.AppCompose, ev.raw.EventLog, tdx.MRConfigID); err != nil {
 				t.Fatal(err)
 			}
 		})
@@ -326,7 +326,7 @@ func TestComposeBindingV3RefusalIsBounded(t *testing.T) {
 		t.Fatal(err)
 	}
 	tdx := offlineAuditor(s).TDX(context.Background(), ev.raw.IntelQuote)
-	err = attestation.VerifyComposeBindingV3(ev.raw.AppCompose+" ", ev.raw.EventLog, tdx.MRConfigID)
+	err = attestation.VerifyModelCVMComposeBinding(ev.raw.AppCompose+" ", ev.raw.EventLog, tdx.MRConfigID)
 	if err == nil {
 		t.Fatal("binding of a changed app_compose passed")
 	}
@@ -349,16 +349,16 @@ func TestModelCVMComposeBindingRefusesVersion(t *testing.T) {
 		t.Fatal(err)
 	}
 	tdx := offlineAuditor(s).TDX(context.Background(), ev.raw.IntelQuote)
-	if err := checkModelCVMComposeBinding(ev.raw, tdx.MRConfigID); err != nil {
+	if err := attestation.VerifyModelCVMComposeBinding(ev.raw.AppCompose, ev.raw.EventLog, tdx.MRConfigID); err != nil {
 		t.Fatal(err)
 	}
-	if err := checkModelCVMComposeBinding(ev.raw, nil); err == nil || err.Error() != "MRConfigID is empty" {
+	if err := attestation.VerifyModelCVMComposeBinding(ev.raw.AppCompose, ev.raw.EventLog, nil); err == nil || err.Error() != "MRConfigID is empty" {
 		t.Errorf("empty MRConfigID: err = %v", err)
 	}
 	for _, version := range []byte{0, 2, 4, 0xff} {
 		id := slices.Clone(tdx.MRConfigID)
 		id[0] = version
-		err := checkModelCVMComposeBinding(ev.raw, id)
+		err := attestation.VerifyModelCVMComposeBinding(ev.raw.AppCompose, ev.raw.EventLog, id)
 		want := fmt.Sprintf("MRConfigID version %d is not supported", version)
 		if err == nil || !strings.Contains(err.Error(), want) {
 			t.Errorf("version %d: err = %v, want %q", version, err, want)
@@ -452,5 +452,41 @@ func TestCheckSessionGPUResultRequiresVerifiedSignatures(t *testing.T) {
 	err := checkSessionGPUResult(&unverified, nonce)
 	if err == nil || !strings.Contains(err.Error(), "signatures were not verified") {
 		t.Fatalf("err = %v, want the unverified signatures refused", err)
+	}
+}
+
+// The ACI/1 gateway policy and the NearCloud gateway policy share one
+// gateway image, dstack-0.5.12: exactly one RTMR1 and one RTMR2 of the
+// NearCloud list are in the ACI/1 list.
+func TestACIGatewayRTMRsShareDstack0512WithNearCloud(t *testing.T) {
+	gw := aci.GatewayMeasurementPolicy()
+	near := nearcloud.DefaultGatewayMeasurementPolicy()
+	for _, i := range []int{1, 2} {
+		shared := 0
+		for v := range near.RTMRAllow[i] {
+			if _, ok := gw.RTMRAllow[i][v]; ok {
+				shared++
+			}
+		}
+		if shared != 1 {
+			t.Errorf("RTMR%d: %d values shared with the NearCloud gateway list, want 1 (dstack-0.5.12)", i, shared)
+		}
+	}
+}
+
+// The ACI/1 gateway policy accepts the RTMR1 and RTMR2 of the dstack-0.6.7
+// release image, which TestDstack06ImagesFromRelease computes from the
+// release.
+func TestACIGatewayRTMRsIncludeDstack067(t *testing.T) {
+	gw := aci.GatewayMeasurementPolicy()
+	img := dstack06Images()[2]
+	if img.name != "dstack-0.6.7" {
+		t.Fatalf("image %s, want dstack-0.6.7", img.name)
+	}
+	if _, ok := gw.RTMRAllow[1][img.rtmr1]; !ok {
+		t.Error("RTMR1 of dstack-0.6.7 is not in the ACI/1 gateway policy")
+	}
+	if _, ok := gw.RTMRAllow[2][img.rtmr2]; !ok {
+		t.Error("RTMR2 of dstack-0.6.7 is not in the ACI/1 gateway policy")
 	}
 }

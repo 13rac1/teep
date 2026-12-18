@@ -410,7 +410,7 @@ The gateway attestation also provides an app_compose via its tcb_info field. The
 
 The audit MUST verify:
 - that the gateway's app_compose extraction path correctly handles double-encoded JSON (the gateway's tcb_info may be a JSON string containing escaped JSON),
-- that the gateway compose binding uses the same verification function as the model compose binding,
+- that the gateway compose binding uses the same verification function as the model compose binding for an MRConfigID of version 1, accepts version 3 only with the launch document of a CVM without GPUs, and refuses every other version,
 - that the gateway compose binding check is a separate enforced factor from the model compose binding check.
 
 ### 4.9 CVM Image Component Verification (Sigstore/Rekor)

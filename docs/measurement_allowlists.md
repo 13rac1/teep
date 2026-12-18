@@ -134,11 +134,15 @@ gateway_rtmr2_allow = ["..."]
 ```
 
 The captured ACI/1 gateway evidence matches non-dev dstack releases:
-`dstack-0.5.12` for Venice and NanoGPT, and `dstack-0.5.15` for Phala Cloud.
+`dstack-0.5.12` for Venice and NanoGPT, `dstack-0.5.15` for Phala Cloud at
+`tee.redpill.ai`, and `dstack-0.6.7` for Phala Cloud at
+`rapid.inference.phala.com`.
 The Go defaults (`aci.GatewayMeasurementPolicy`) check MRTD/MRSEAM against
-the shared dstack gateway allowlist and omit RTMR0–2. `gateway_tee_measurement`,
+the shared dstack gateway allowlist, and RTMR1/RTMR2 against the values of
+the reproduced release images (below). They omit RTMR0, which depends on the
+CPU count and memory of the VM. `gateway_tee_measurement`,
 `gateway_tee_hardware_config`, and `gateway_tee_boot_config` are allowed to
-fail by default because the compiled allowlist changes only with a teep
+fail by default because the compiled allowlists change only with a teep
 release. An operator who wants RTMR enforcement pins the approved values in
 the policy section of each provider that uses the gateway (or in the global
 policy), omits the corresponding factor from `allow_fail`, and refreshes them
@@ -178,12 +182,12 @@ app_compose, fails):
 - the gateway MRTD, RTMR1 and RTMR2 are in `gateway_mrtd_allow`,
   `gateway_rtmr1_allow` and `gateway_rtmr2_allow`, which must be set. The host
   sets MRConfigID, so the compose runs as stated only on a known guest OS.
-  The default gateway policy has no RTMR1 or RTMR2 list; `teep verify
-  --update-config` records the observed values, which trusts them on first
-  use: a dev image recorded once passes the rule from then on. Set RTMR1 and
-  RTMR2 only to the values of a reproduced non-dev build of the guest OS
-  image, as `DstackGatewayMeasurementPolicy` does for MRTD. The rule checks these values
-  itself: `gateway_tee_measurement` and `gateway_tee_boot_config` stay in the
+  The default ACI/1 and NearCloud gateway policies list the RTMR1 and RTMR2
+  of reproduced non-dev release images. `teep verify --update-config`
+  records the observed values, which trusts them on first use: a dev image
+  recorded once passes the rule from then on. Set RTMR1 and RTMR2 only to
+  the values of a reproduced non-dev build of the guest OS image, as the
+  defaults do. The rule checks these values itself: `gateway_tee_measurement` and `gateway_tee_boot_config` stay in the
   default `allow_fail`. RTMR0 depends on the VM's CPU count and memory, so it
   is not checked.
 - the commit is on the default branch of the GitHub repository the compose
@@ -378,6 +382,7 @@ dstack-mr measure
 | `df4d77c857de652b...` | dstack-nvidia-0.5.11 and 0.5.12 |
 | `7fe60787222bd394...` | dstack-0.5.12 (`Dstack-TEE/meta-dstack` `v0.5.12`, `is_dev: false`, `os_image_hash` `8db40cb23008d621...`) |
 | `20038376b1450555...` | dstack-0.5.15 (`Dstack-TEE/meta-dstack` `v0.5.15`, `is_dev: false`, `os_image_hash` `4597735f1a38ad8e...`) |
+| `2a674327c50218db...` | dstack-0.6.7 with QEMU 8.2.2 (`Dstack-TEE/dstack` `mkosi-os-v0.6.7`, `is_dev: false`, `os_image_hash` `e6cd2f2dad00b908...`); gateway policy only |
 | `e107136c99ae1745...` | dstack-nvidia-0.5.15 (`Dstack-TEE/meta-dstack` `v0.5.15`, `is_dev: false`, `os_image_hash` `3bb7d262416f47db...`) |
 | `83baf004a06c83f6...` | dstack-0.6.3, 0.6.4 and 0.6.7 (`Dstack-TEE/dstack` `mkosi-os-v0.6.3`, `mkosi-os-v0.6.4` and `mkosi-os-v0.6.7`, `is_dev: false`, `os_image_hash` `38a6f97b60e47eb9...`, `feff3645893ad910...` and `e6cd2f2dad00b908...`); Phala Cloud session audit only |
 
@@ -389,7 +394,8 @@ with `dstack-mr measure` from `Dstack-TEE/dstack` `v0.6.5` on the published
 deployment parameters (`--cpu 4 --memory 8589934592 --qemu-version 8.2.2
 --pci-hole64-size 1125899906842624 --num-gpus 0 --num-nvswitches 0
 --hotplug-off true`). NearCloud and ACI/1 gateway policies include the
-reproduced MRTD. The NearCloud gateway policy also includes the reproduced
+reproduced MRTD, RTMR1 and RTMR2. The NearCloud gateway policy also includes
+the reproduced
 RTMR0, RTMR1, and RTMR2.
 
 For dstack-0.5.15, MRTD (`20038376b1450555...`), RTMR1 (`786417fa26b5d90d...`)
@@ -402,7 +408,38 @@ and RTMR2 (`255b32bf5ea23ac7...`) were reproduced with `dstack-mr measure` from
 the quote of the Phala Cloud gateway at `tee.redpill.ai` on 2026-12-10 and the
 `measurements.json` of the `gateway-stable-2026-12-07` release of
 `Dstack-TEE/private-ai-gateway`. The NearCloud and ACI/1 gateway policies
-include the MRTD.
+include the MRTD, and the ACI/1 gateway policy also includes RTMR1 and
+RTMR2.
+
+For the dstack-0.6.7 gateway, MRTD (`2a674327c50218db...`), RTMR0
+(`d6118f0eeb30e9d9...`), RTMR1 (`21d36d7a20650574...`) and RTMR2
+(`d234c5ee806a40c0...`) were reproduced with `dstack-mr` from
+`Dstack-TEE/dstack` `v0.6.7` (`cff41d01`) on the published
+`dstack-0.6.7.tar.gz` asset (`sha256:f76487a9fada25d7...`, `metadata.json`
+`is_dev: false`, `ovmf_variant: pre202505`):
+
+```sh
+dstack-mr measure --cpu 16 --memory 34359738368 --qemu-version 8.2.2 \
+  --pci-hole64-size 0 --num-gpus 0 --num-nvswitches 0 --hotplug-off false \
+  dstack-0.6.7/metadata.json
+dstack-mr diagnose --vm-config vm_config.json --image-dir dstack-0.6.7
+```
+
+`measure` gives the MRTD, RTMR1 and RTMR2. `diagnose` reads the `vm_config`
+of the attestation and gives all four values. The gateway runs QEMU 8.2.2,
+for which `dstack-mr` adds the firmware pages in two passes, so its MRTD
+differs from the single-pass value `83baf004...` of the same `ovmf.fd`
+below. RTMR1 and RTMR2 are those of the dstack-0.6.7 row of the image
+table below. The values match the quote of `rapid.inference.phala.com` on
+2026-12-16 and the `measurements.json` of the `gateway-rapid-2026-12-14`
+and `gateway-stable-2026-12-19` releases of
+`Dstack-TEE/private-ai-gateway`. The ACI/1 and NearCloud gateway policies
+include the MRTD, and the ACI/1 gateway policy also includes RTMR1 and
+RTMR2. Like `83baf004...`, this MRTD is also that of a dev image built from
+the same source; only RTMR2 distinguishes the two images. The NearCloud
+gateway policy lists only the RTMR1 and RTMR2 of dstack-0.5.12, so a
+NearCloud gateway on this image passes `gateway_tee_measurement` and fails
+`gateway_tee_boot_config` (allowed by default).
 
 For dstack-0.6.3, the MRTD `83baf004a06c83f6...` is reproduced from
 `ovmf.fd` (`sha256:ca9f1ac2ff25096f...`) of the published
