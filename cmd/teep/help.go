@@ -482,7 +482,10 @@ var factorRegistry = []factorInfo{
 		Summary: "Components in Sigstore transparency log",
 		Description: "Extracts component sha256 digests from the docker-compose " +
 			"manifest inside app_compose and checks each against the Sigstore " +
-			"transparency log (search.sigstore.dev). Sigstore entries prove " +
+			"transparency log (search.sigstore.dev). When the log has no entry " +
+			"for a digest and the image's policy names a signer, teep asks " +
+			"Docker Hub for a signed image index that lists the digest. " +
+			"Sigstore entries prove " +
 			"the components were built through a verifiable CI/CD pipeline with " +
 			"signed provenance. Skipped when no component digests are found.",
 	},

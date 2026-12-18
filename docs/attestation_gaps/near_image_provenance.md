@@ -356,8 +356,10 @@ separate [dstack boot-measurement gap](dstack_integrity.md).
   through the resolver: Docker Hub's tag `prod-20260702-8e07c35` named index
   `91fdff3c…`, which lists `079a14b4…` as its only `linux/amd64` manifest,
   and its Rekor record carries the `build.yml` identity.
-- **Report display:** Teep's report displays the empty Rekor lookup as
-  `"HTTP 404"`.
+- **Report display:** When the image's policy names a signer, as it does for
+  the launcher, the report shows an empty Rekor lookup without a signed index
+  as `"no Rekor entry, and no signed image index lists it: "` and the cause.
+  For another image, it shows `"HTTP 404"`.
 - **Signed-index test coverage:**
   [`TestNearIndexPinnedComposePassesEnforcedSigstore`](../../internal/attestation/sigstore_index_pin_test.go)
   checks that a compose pinning the signed index (`91fdff3c…`) passes the Rekor
