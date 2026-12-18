@@ -8,6 +8,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/13rac1/teep/internal/attestation"
@@ -193,41 +194,56 @@ func TestAuthorizationInvalidationPreventsLatePublication(t *testing.T) {
 	}
 }
 
+// TestAuthorizationVerificationAdmissionAndCancellation runs in a bubble that
+// ends only when each goroutine in it has ended, so the shared verification
+// cannot log during a later test.
 func TestAuthorizationVerificationAdmissionAndCancellation(t *testing.T) {
-	store := newAuthorizationStore(2, 1, time.Second)
-	defer store.close()
-	key, candidate := testAuthorizationCandidate(t, "model")
-	other, _ := testAuthorizationCandidate(t, "other")
-	started := make(chan struct{})
-	release := make(chan struct{})
-	ctx, cancel := context.WithCancel(t.Context())
-	done := make(chan error, 1)
-	var calls atomic.Int32
-	verify := func(verifyCtx context.Context) (authorizationVerification, error) {
-		calls.Add(1)
-		close(started)
-		<-release
-		return authorizationVerification{candidate: candidate}, verifyCtx.Err()
-	}
-	go func() { _, _, err := store.load(ctx, key, nil, nil, verify); done <- err }()
-	<-started
-	_, _, err := store.load(context.Background(), other, nil, nil, verify)
-	if _, ok := errors.AsType[*verificationOverloadError](err); !ok {
-		t.Fatalf("distinct key did not fail fast: %v", err)
-	}
-	cancel()
-	if err := <-done; !errors.Is(err, context.Canceled) {
-		t.Fatalf("caller cancellation: %v", err)
-	}
-	joined := make(chan error, 1)
-	go func() { _, _, err := store.load(context.Background(), key, nil, nil, verify); joined <- err }()
-	close(release)
-	if err := <-joined; err != nil {
-		t.Fatal(err)
-	}
-	if calls.Load() != 1 {
-		t.Fatal("cancellation restarted shared verification")
-	}
+	synctest.Test(t, func(t *testing.T) {
+		store := newAuthorizationStore(2, 1, time.Second)
+		defer store.close()
+		key, candidate := testAuthorizationCandidate(t, "model")
+		other, _ := testAuthorizationCandidate(t, "other")
+		started := make(chan struct{})
+		release := make(chan struct{})
+		unblock := sync.OnceFunc(func() { close(release) })
+		defer unblock() // A blocked verification would make a failed test panic.
+		ctx, cancel := context.WithCancel(t.Context())
+		done := make(chan error, 1)
+		var calls atomic.Int32
+		verify := func(verifyCtx context.Context) (authorizationVerification, error) {
+			calls.Add(1)
+			close(started)
+			<-release
+			return authorizationVerification{candidate: candidate}, verifyCtx.Err()
+		}
+		go func() { _, _, err := store.load(ctx, key, nil, nil, verify); done <- err }()
+		<-started
+		_, _, err := store.load(context.Background(), other, nil, nil, verify)
+		if _, ok := errors.AsType[*verificationOverloadError](err); !ok {
+			t.Fatalf("distinct key did not fail fast: %v", err)
+		}
+		cancel()
+		if err := <-done; !errors.Is(err, context.Canceled) {
+			t.Fatalf("caller cancellation: %v", err)
+		}
+		joined := make(chan error, 1)
+		var hit atomic.Bool
+		go func() {
+			_, _, err := store.load(context.Background(), key, nil, hit.Store, verify)
+			joined <- err
+		}()
+		synctest.Wait() // The load waits for the running verification.
+		unblock()
+		if err := <-joined; err != nil {
+			t.Fatal(err)
+		}
+		if hit.Load() {
+			t.Fatal("load used a published authorization, want it to join the running verification")
+		}
+		if calls.Load() != 1 {
+			t.Fatal("cancellation restarted shared verification")
+		}
+	})
 }
 
 func TestAuthorizationAgeAndEviction(t *testing.T) {
