@@ -57,7 +57,7 @@ There are **NO** acceptable workarounds, fallbacks, or error recoveries for secu
 - Encryption MUST be authenticated (AES-GCM, not AES-CTR/CBC alone).
 - Encryption keys MUST be bound to TEE attestation.
 - Nonce generation MUST use `crypto/rand`. If randomness fails, the code MUST panic or return an error — never use a weak source.
-- NEVER log or print API keys, inference request bodies, or response bodies.
+- NEVER log or print API keys or inference content. `AGENTS.md` ("Always Protect Sensitive Data") defines inference content and lists the only protocol metadata that may be logged; apply that rule as written.
 - Unknown or misspelled config values MUST be rejected at startup (not silently ignored).
 - JSON unmarshalling SHOULD use strict mode (reject unknown fields).
 - All reads from untrusted sources (HTTP bodies, JSON arrays) MUST be bounded.

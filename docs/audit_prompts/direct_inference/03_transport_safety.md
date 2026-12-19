@@ -80,7 +80,7 @@ Verify and report:
 - that ephemeral cryptographic key material (E2EE session keys) is zeroed after use, with acknowledgment of language-level limitations (GC may copy),
 - that attestation nonces are not reused across requests,
 - that error messages returned to clients do not leak internal server addresses, attestation state, or cryptographic material,
-- that debug/verbose logging modes do not inadvertently log full request/response bodies containing user inference data.
+- that debug/verbose logging modes do not inadvertently log full request/response bodies or other inference content, as `AGENTS.md` defines it.
 
 ## Best-Practice Audit Points
 
