@@ -117,17 +117,21 @@ var gatewayIdentityAllow = []GatewayIdentity{
 	// and the CA key that is the key_provider_id of the two releases. The
 	// quote in kmsInfo() is empty; rootEpoch(0) names the evidence of the KMS
 	// that generated the root (evidences/kms/fast-eth/epoch-0 on
-	// cloud-api.phala.com), which teep does not fetch. Not checked: the
-	// contract's upgrade history.
+	// cloud-api.phala.com), which teep does not fetch. owner() of the KMS
+	// contract returned 0x3926658a072f82baea5e5a15e1fed8a776f4a663 on
+	// 2026-12-16, another account than the owner of the two app contracts
+	// below. In DstackKms.sol (dstack cff41d01), only the owner sets
+	// allowedOsImages, the OS images that receive keys, and only the owner
+	// can upgrade the contract. Not checked: the contract's upgrade history.
 	//
 	// 62cd9121... is the app of the gateway-rapid-2026-12-14 and later rapid
 	// releases (rapid.inference.phala.com); the custody chain of live
 	// attestation recovered this root for it on 2026-12-16. 6d86f662... is
 	// the app of the gateway-stable-2026-12-19 release, which replaces
 	// 89c51ab8... on tee.redpill.ai, inference.phala.com and api.redpill.ai
-	// on 2026-12-20; no live attestation has shown it yet, and its source is
-	// the measurements.json of that release. At the same block, the app
-	// contract of each id has the owner
+	// on 2026-12-20; its source is the measurements.json of that release, and
+	// the custody chain of live attestation of tee.redpill.ai recovered this
+	// root for it on 2026-12-21. At the same block, the app contract of each id has the owner
 	// 0x1F2309c1856B73821919Dc3fEe40845703C87D4C (a Safe with threshold 2 of
 	// 3), and allowedComposeHashes() is true for the compose hash of its
 	// release. registeredApps() of the KMS contract is also true for both,
