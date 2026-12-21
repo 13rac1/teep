@@ -148,13 +148,30 @@ func withIdentities(pins aci.Pins, change func(aci.GatewayIdentity) aci.GatewayI
 	return out
 }
 
-// crossPairs returns pins that list each KMS root with the app id of the
-// next pair: every root and every app id is listed, but no pair is.
+// crossPairs returns pins that list each KMS root with the app id of a pair
+// of another root. Two pairs can share a root, so the app id of the next
+// pair can make a listed pair; crossPairs panics if a result pair is listed.
 func crossPairs(pins aci.Pins) aci.Pins {
-	n := len(pins.Identities)
-	out := aci.Pins{Identities: make([]aci.GatewayIdentity, n)}
-	for i, id := range pins.Identities {
-		out.Identities[i] = aci.GatewayIdentity{KMSRoot: id.KMSRoot, AppID: pins.Identities[(i+1)%n].AppID}
+	listed := make(map[aci.GatewayIdentity]bool, len(pins.Identities))
+	for _, id := range pins.Identities {
+		listed[id] = true
+	}
+	out := aci.Pins{Identities: make([]aci.GatewayIdentity, 0, len(pins.Identities))}
+	for _, id := range pins.Identities {
+		for _, other := range pins.Identities {
+			if other.KMSRoot != id.KMSRoot {
+				out.Identities = append(out.Identities, aci.GatewayIdentity{KMSRoot: id.KMSRoot, AppID: other.AppID})
+				break
+			}
+		}
+	}
+	for _, id := range out.Identities {
+		if listed[id] {
+			panic("crossPairs: a crossed pair is listed")
+		}
+	}
+	if len(out.Identities) != len(pins.Identities) {
+		panic("crossPairs: the pins have one KMS root only")
 	}
 	return out
 }
