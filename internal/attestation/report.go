@@ -792,9 +792,11 @@ var ACIDefaultAllowFail = []string{
 	FactorResponseSchema,
 	FactorTLSKeyBinding,
 
-	// Gateway waivers. hardware_config and boot_config cover RTMR churn on
-	// the dev-channel gateway image (the same treatment venice's dstack
-	// model tier gets); cpu_id_registry mirrors nearcloud — a Proof of
+	// Gateway waivers. hardware_config and boot_config: RTMR0 depends on
+	// the CPU count and memory of the gateway VM and has no list, and the
+	// RTMR1 and RTMR2 lists (aci.GatewayMeasurementPolicy) change only with a
+	// teep release, while the provider publishes new gateway images more
+	// often; cpu_id_registry mirrors nearcloud — a Proof of
 	// Cloud outage must not block. gateway_compose_binding is enforced: the
 	// gateway publishes its app_compose and the quote's MRConfigID measures
 	// it.
