@@ -27,25 +27,23 @@ func GatewayMeasurementPolicy() attestation.MeasurementPolicy {
 // source has another RTMR2. The values are reproduced with dstack-mr from
 // the published release (docs/measurement_allowlists.md) and equal the
 // rtmr1 and rtmr2 of the measurements.json of the gateway releases.
-var gatewayImageRTMRs = []struct{ name, rtmr1, rtmr2 string }{
+var gatewayImageRTMRs = []struct{ rtmr1, rtmr2 string }{
 	{
-		// gateway-prod-2026-11-05-2 to gateway-prod-2026-11-23; the
-		// NearCloud gateway runs the same image.
-		name:  "dstack-0.5.12",
+		// dstack-0.5.12: gateway-prod-2026-11-05-2 to
+		// gateway-prod-2026-11-23; the NearCloud gateway policy lists the
+		// same image.
 		rtmr1: "4ae609807c765916a31d724786ed74bcb97e168a9d937b04936aeef2015c907eba5ac352c6bcd749c246fd62ffb659ec",
 		rtmr2: "764489f277a8540189761e72b4238ba36d4d647e11bd958d8ab5522af2a4867b0ff63e06b0c4967f1857236244040a5d",
 	},
 	{
-		// gateway-stable-2026-12-01 to gateway-stable-2026-12-07.
-		name:  "dstack-0.5.15",
+		// dstack-0.5.15: gateway-stable-2026-12-01 to gateway-stable-2026-12-07.
 		rtmr1: "786417fa26b5d90d1289025506055e511ff09fd608f4727bb3cf159279a52af23117b6248024d0b186aceabebf6f86ec",
 		rtmr2: "255b32bf5ea23ac7f1d2b94926a500abb532d6f640d26dd5c07eff7011bac2f271420a433a4c0041cad889009296ffae",
 	},
 	{
-		// gateway-rapid-2026-12-14 and later, gateway-stable-2026-12-19; the
-		// Phala model CVMs on dstack-0.6.7 run the same image (dstack06Images
-		// in internal/provider/phalacloud).
-		name:  "dstack-0.6.7",
+		// dstack-0.6.7: gateway-rapid-2026-12-14 and later,
+		// gateway-stable-2026-12-19; the Phala model CVMs on dstack-0.6.7
+		// run the same image (dstack06Images in internal/provider/phalacloud).
 		rtmr1: "21d36d7a206505748362d8d6621add7d1ffd286f9f0621a9186f78f4cf83d7534453349f8ba88e4855e43c083628c33a",
 		rtmr2: "d234c5ee806a40c0290470f72eba805ef56d002a03b671b663370d9567a4fde7e0e9b16860a12bf4c5bbafa75f5a85a6",
 	},

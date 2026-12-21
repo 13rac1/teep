@@ -48,15 +48,15 @@ func TestGatewayMeasurementPolicyRTMRs(t *testing.T) {
 	if len(p.RTMRAllow[1]) != len(gatewayImageRTMRs) || len(p.RTMRAllow[2]) != len(gatewayImageRTMRs) {
 		t.Fatalf("RTMR1 list %d, RTMR2 list %d, want %d each", len(p.RTMRAllow[1]), len(p.RTMRAllow[2]), len(gatewayImageRTMRs))
 	}
-	for _, img := range gatewayImageRTMRs {
+	for i, img := range gatewayImageRTMRs {
 		if len(img.rtmr1) != 96 || len(img.rtmr2) != 96 {
-			t.Errorf("%s: RTMR1 or RTMR2 is not 48 bytes of hex", img.name)
+			t.Errorf("image %d: RTMR1 or RTMR2 is not 48 bytes of hex", i)
 		}
 		if _, ok := p.RTMRAllow[1][img.rtmr1]; !ok {
-			t.Errorf("%s: RTMR1 not in the policy", img.name)
+			t.Errorf("image %d: RTMR1 not in the policy", i)
 		}
 		if _, ok := p.RTMRAllow[2][img.rtmr2]; !ok {
-			t.Errorf("%s: RTMR2 not in the policy", img.name)
+			t.Errorf("image %d: RTMR2 not in the policy", i)
 		}
 	}
 	p.RTMRAllow[1]["changed"] = struct{}{}
