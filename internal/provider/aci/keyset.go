@@ -131,8 +131,9 @@ var gatewayIdentityAllow = []GatewayIdentity{
 	// 89c51ab8... on tee.redpill.ai, inference.phala.com and api.redpill.ai
 	// on 2026-12-20; its source is the measurements.json of that release, and
 	// the custody chain of live attestation of tee.redpill.ai recovered this
-	// root for it on 2026-12-21. At the same block, the app contract of each id has the owner
-	// 0x1F2309c1856B73821919Dc3fEe40845703C87D4C (a Safe with threshold 2 of
+	// root for it on 2026-12-21 (observed live; its capture comes with the
+	// next weekly capture). At the same block, the app contract of each id
+	// has the owner 0x1F2309c1856B73821919Dc3fEe40845703C87D4C (a Safe with threshold 2 of
 	// 3), and allowedComposeHashes() is true for the compose hash of its
 	// release. registeredApps() of the KMS contract is also true for both,
 	// but any account can call registerApp (kms/auth-eth/contracts/
