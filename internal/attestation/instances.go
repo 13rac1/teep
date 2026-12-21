@@ -50,10 +50,10 @@ func (m *GatewayMemo) Get(raw *RawAttestation, verify func() GatewayResults) Gat
 // the REPORTDATA verifiers: GatewayNonceHex, GatewaySigningAddress and
 // GatewayTLSFingerprint (nearcloud); SigningKey and SigningAddress
 // (venice); SigningKey, ACICanonicalReport and the ACI workload keyset
-// (aci). The memoised function does not read GatewayEventLog: the report
-// builder replays it for each instance from that instance's attestation.
-// The key holds it too, so equal keys mean equal gateway evidence. A field
-// that a gateway check starts to read must be added here.
+// (aci). VerifyGatewayComposeBinding reads GatewayEventLog for an MRConfigID
+// of version 3. The replay of the event log is not memoised: the report
+// builder does it for each instance from that instance's attestation. A
+// field that a gateway check starts to read must be added here.
 type gatewayMemoKey struct {
 	quote, compose, nonce, gatewayAddress, gatewayTLS string
 	signingKey, signingAddress                        string

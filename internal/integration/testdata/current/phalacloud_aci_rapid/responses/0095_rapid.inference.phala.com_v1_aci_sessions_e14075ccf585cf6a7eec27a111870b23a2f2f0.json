@@ -1,0 +1,36 @@
+{
+  "method": "GET",
+  "url": "https://rapid.inference.phala.com/v1/aci/sessions/e14075ccf585cf6a7eec27a111870b23a2f2f0376ec0215f87aff1a1e0a83b2d",
+  "status": 200,
+  "proto": "HTTP/1.1",
+  "tls_version": "TLS 1.3",
+  "tls_cipher": "TLS_AES_128_GCM_SHA256",
+  "peer_spki_der_base64": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEhRL9xAmrCpe0BF4lZXoMcXdHCcFzggQZUWDfjT+6efBTxLAxWgQWqVqQ2MZHA+g0cdaSXFBJHDDKkvoq4e0i6g==",
+  "headers": {
+    "Access-Control-Allow-Origin": [
+      "*"
+    ],
+    "Access-Control-Expose-Headers": [
+      "*"
+    ],
+    "Content-Length": [
+      "291495"
+    ],
+    "Content-Type": [
+      "application/json"
+    ],
+    "Date": [
+      "Wed, 16 Dec 2026 05:39:52 GMT"
+    ],
+    "Vary": [
+      "origin, access-control-request-method, access-control-request-headers"
+    ],
+    "X-Aci-Keyset-Digest": [
+      "sha256:7ff9ba10dddad3a48c440256371fdb273dcffebb239ca5e6f7e1172a323e12db"
+    ],
+    "X-Aci-Version": [
+      "aci/1"
+    ]
+  },
+  "duration_ms": 17
+}

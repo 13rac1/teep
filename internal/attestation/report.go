@@ -792,9 +792,11 @@ var ACIDefaultAllowFail = []string{
 	FactorResponseSchema,
 	FactorTLSKeyBinding,
 
-	// Gateway waivers. hardware_config and boot_config cover RTMR churn on
-	// the dev-channel gateway image (the same treatment venice's dstack
-	// model tier gets); cpu_id_registry mirrors nearcloud — a Proof of
+	// Gateway waivers. hardware_config and boot_config: RTMR0 depends on
+	// the CPU count and memory of the gateway VM and has no list, and the
+	// RTMR1 and RTMR2 lists (aci.GatewayMeasurementPolicy) change only with a
+	// teep release, while the provider publishes new gateway images more
+	// often; cpu_id_registry mirrors nearcloud — a Proof of
 	// Cloud outage must not block. gateway_compose_binding is enforced: the
 	// gateway publishes its app_compose and the quote's MRConfigID measures
 	// it.
@@ -3653,9 +3655,9 @@ func evalGatewayComposeBinding(in *ReportInput) []FactorResult {
 	case in.GatewayCompose.Err != nil:
 		return factor(TierGateway, FactorGWComposeBinding, Fail, fmt.Sprintf("gateway compose binding failed: %v", in.GatewayCompose.Err))
 	case !pinned:
-		return factor(TierGateway, FactorGWComposeBinding, Pass, "gateway sha256(app_compose) matches MRConfigID")
+		return factor(TierGateway, FactorGWComposeBinding, Pass, gatewayComposeBindingDetail(in.GatewayTDX))
 	}
-	detail := "gateway sha256(app_compose) matches MRConfigID"
+	detail := gatewayComposeBindingDetail(in.GatewayTDX)
 	if gp.HasComposeHashPolicy() {
 		sum := sha256.Sum256([]byte(in.Raw.GatewayAppCompose))
 		composeHash := hex.EncodeToString(sum[:])
@@ -3673,6 +3675,16 @@ func evalGatewayComposeBinding(in *ReportInput) []FactorResult {
 		detail += "; " + d
 	}
 	return factor(TierGateway, FactorGWComposeBinding, Pass, detail)
+}
+
+// gatewayComposeBindingDetail names what the passed gateway compose binding
+// checked: sha256(app_compose) in an MRConfigID of version 1, or in the
+// dstack launch document that an MRConfigID of version 3 hashes.
+func gatewayComposeBindingDetail(tdx *TDXVerifyResult) string {
+	if tdx != nil && len(tdx.MRConfigID) > 0 && tdx.MRConfigID[0] == 3 {
+		return "gateway MRConfigID (version 3) binds the dstack launch document with sha256(app_compose)"
+	}
+	return "gateway sha256(app_compose) matches MRConfigID"
 }
 
 // gatewayComposeRuleDetail renders the result of GatewaySources.Check, which

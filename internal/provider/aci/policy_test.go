@@ -37,3 +37,30 @@ func TestGatewayImages(t *testing.T) {
 		t.Fatal("gateway measurement policy has no MRSEAM allowlist")
 	}
 }
+
+// The gateway policy lists the RTMR1 and RTMR2 of each release image and no
+// RTMR0. Each call returns new maps.
+func TestGatewayMeasurementPolicyRTMRs(t *testing.T) {
+	p := GatewayMeasurementPolicy()
+	if p.HasRTMRPolicy(0) || p.HasRTMRPolicy(3) {
+		t.Fatal("gateway policy has an RTMR0 or RTMR3 list")
+	}
+	if len(p.RTMRAllow[1]) != len(gatewayImageRTMRs) || len(p.RTMRAllow[2]) != len(gatewayImageRTMRs) {
+		t.Fatalf("RTMR1 list %d, RTMR2 list %d, want %d each", len(p.RTMRAllow[1]), len(p.RTMRAllow[2]), len(gatewayImageRTMRs))
+	}
+	for i, img := range gatewayImageRTMRs {
+		if len(img.rtmr1) != 96 || len(img.rtmr2) != 96 {
+			t.Errorf("image %d: RTMR1 or RTMR2 is not 48 bytes of hex", i)
+		}
+		if _, ok := p.RTMRAllow[1][img.rtmr1]; !ok {
+			t.Errorf("image %d: RTMR1 not in the policy", i)
+		}
+		if _, ok := p.RTMRAllow[2][img.rtmr2]; !ok {
+			t.Errorf("image %d: RTMR2 not in the policy", i)
+		}
+	}
+	p.RTMRAllow[1]["changed"] = struct{}{}
+	if _, ok := GatewayMeasurementPolicy().RTMRAllow[1]["changed"]; ok {
+		t.Fatal("GatewayMeasurementPolicy returned a shared map")
+	}
+}
