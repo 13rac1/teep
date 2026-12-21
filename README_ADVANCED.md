@@ -252,8 +252,9 @@ teep prints factor results only.
 Supply-chain checks establish different properties. An allowed repository name
 identifies a permitted component; it does not authenticate an image. For dstack compose evidence, [compose binding](internal/attestation/compose.go)
 verifies `app_compose` against the quote's MRCONFIGID: `VerifyComposeBinding` (v1)
-compares MRCONFIGID with `0x01 || sha256(app_compose)`, and
-`VerifyComposeBindingV3` (v3) compares MRCONFIGID with
+compares MRCONFIGID with `0x01 || sha256(app_compose)`.
+`VerifyGatewayComposeBinding` (gateway CVM) and `VerifyModelCVMComposeBinding`
+(attested sessions of Phala Cloud) accept v1 and v3. For v3 they compare MRCONFIGID with
 `0x03 || sha256("dstack-mr-config-v3:\0" || document)` where the document is built
 from `app_compose` and RTMR3 events. This binds the manifest to the attested
 environment. A digest
