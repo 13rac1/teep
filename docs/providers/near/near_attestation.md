@@ -281,26 +281,59 @@ curl -s -H 'Content-Type: application/json' \
   https://rekor.sigstore.dev/api/v1/index/retrieve
 ```
 
-With the index pin in the GLM captures, teep can query Rekor directly for
-the measured digest. The reported DeepSeek platform manifest pin requires
-an additional discovery step:
-find a signed index that contains that manifest. One possible procedure is:
+With the index pin in the GLM captures, teep queries Rekor directly for
+the measured digest. For a platform manifest pin, such as the DeepSeek
+launcher, the Rekor search finds nothing, and teep looks for a signed index
+that lists the manifest ([`RegistryClient`](../../../internal/attestation/image_index.go)):
 
-1. List the candidate indexes of the image from the registry (its tags).
-2. Fetch each candidate index by digest and check that its bytes hash to
-   that digest, so that the registry needs no trust.
-3. Accept an index only if it lists the exact pinned manifest digest for
-   the platform of the measured compose.
-4. Obtain the complete signed statement or bundle for the index. Verify its
-   signature, certificate trust and workflow identity, its subject digest,
-   and its transparency evidence. A Rekor search result alone is insufficient.
+1. List the repository's tags from Docker Hub's tag listing, which reports the
+   platform images of each tag, and take as candidates the tags whose digest
+   differs from the manifest and whose images include it. The listing only
+   selects candidates.
+2. Fetch each candidate index from the registry by digest and require that its
+   bytes hash to that digest, so the registry needs no trust.
+3. Require the index to list the pinned digest as its only `linux/amd64`
+   manifest. A `linux/amd64` manifest with a variant, such as `v3`, counts
+   as a `linux/amd64` manifest. The attestation manifest that names the
+   pinned digest in an annotation, with platform `unknown/unknown`, does not
+   count.
+4. Fetch the index's Rekor provenance and require it to satisfy the image's
+   signer policy, the same check that a directly pinned digest gets.
 
-This would establish: measured compose → manifest digest → index membership
-and hash → independently verified signed index. Teep does not implement
-this procedure today. It would add tag enumeration and candidate-index
-retrievals to the existing provenance requests. Search work grows with the
-number of candidate tags and indexes; pagination, rate limits, outages and
-bounded search limits can prevent a new authorization.
+`sigstore_verification` then passes and names the index, and the provenance
+factors evaluate the index's record under the pinned digest. Any registry
+error, a missing candidate, a failed membership check, or a record from
+another signer fails the factor with the cause.
+
+All index lookups of one verification share a limit of 20 seconds
+(`indexLookupLimit`). A lookup that reaches it fails the factor. A slow
+Docker Hub therefore does not use up the time of the checks that follow,
+such as the Rekor provenance of the other images.
+
+Full authentication of the index needs its complete signed statement or
+bundle: its signature, certificate trust and workflow identity, its subject
+digest, and its transparency evidence. A Rekor search result alone is
+insufficient. Teep checks the index's record to the same standard as a
+directly pinned digest, so the
+[publisher-verification defect](#teep-publisher-verification-defect) applies
+to it as well. The lookup runs only when Rekor has no entry at all for the
+pinned digest; if anyone logs an entry for it, teep evaluates that entry
+directly and the signer factors fail. Only Docker Hub repositories with a namespace are looked up,
+and only for images whose policy names a signer. The search costs one tag
+listing per 100 tags, one anonymous token and one manifest pull per
+candidate. More than 10 candidates fail the lookup before the first pull. A
+registry or a Rekor that refuses or does not answer, for example with HTTP
+429, ends the lookup; teep goes on to the next candidate only when the
+registry has no such index or the index fails a check. When Rekor has
+several entries for an index and refuses one, teep still reads the others,
+and the index passes if one of them satisfies the policy. The HTTP client
+sends a request up to three times when the connection fails or the server
+answers with HTTP 5xx, so one lookup sends at most 30 manifest requests.
+Docker Hub counts a manifest GET against its pull rate limit,
+which for unauthenticated users is 100 pulls per 6 hours per IPv4 address
+or IPv6 /64 subnet
+([Docker Hub pull usage and limits](https://docs.docker.com/docker-hub/usage/pulls/),
+read on 2026-12-15). A repository with more than 20 pages of tags fails the lookup.
 
 Tags do not enumerate all stored indexes. A signed index can remain available
 by digest after its last tag moves, disappears, or is copied as a platform
@@ -345,7 +378,8 @@ For retrieved records, teep checks Rekor log evidence and expected identity
 metadata extracted from the certificate.
 [Rekor verifies envelope signatures on submission](https://github.com/sigstore/rekor/blob/2c0ee5be82d2b88ddf94d456a6d92f35d20fa45f/pkg/types/dsse/v0.0.1/entry.go#L282-L300),
 but its signed log record is not a substitute for the missing client checks.
-Parent-index discovery alone would retain this defect.
+The index lookup described above does not correct this defect: the Rekor
+record of an index gets the same checks as the record of a pinned digest.
 This can be corrected in teep by retrieving complete signed evidence,
 validating certificate trust and signing-time eligibility, and verifying the
 signature and subject digest. Rekor's record alone omits the payload needed
@@ -356,8 +390,8 @@ DeepSeek image-reference change.
 
 ### Temporary default enforcement
 
-To accommodate the two reported DeepSeek deployments while teep cannot
-resolve their chain,
+To accommodate the two reported DeepSeek deployments, whose image digest has
+no Rekor entry of its own and passes only through the index lookup above,
 `sigstore_verification` is in `NeardirectDefaultAllowFail` and
 `NearcloudDefaultAllowFail`: teep reports the failure, and it does not block
 requests. The exception applies to every model image for both providers

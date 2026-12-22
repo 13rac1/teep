@@ -2,8 +2,17 @@ package verify
 
 import (
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/sha256"
+	"crypto/x509"
+	"encoding/base64"
 	"encoding/hex"
+	"encoding/pem"
 	"errors"
+	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -744,5 +753,65 @@ func TestVerifyGatewayTDX_MRConfigIDVersion3(t *testing.T) {
 				t.Fatalf("compose binding = %+v, want pass=%v", compose, tc.pass)
 			}
 		})
+	}
+}
+
+// TestCheckSigstore_ResolvesSignedIndex: checkSigstore looks for a signed
+// image index when Rekor has no entry for a pinned digest, and returns the
+// provenance of the index under that digest.
+func TestCheckSigstore_ResolvesSignedIndex(t *testing.T) {
+	const (
+		repo     = "example/secure-app"
+		manifest = "1111111111111111111111111111111111111111111111111111111111111111"
+	)
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	der, err := x509.MarshalPKIXPublicKey(&key.PublicKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fingerprint := fmt.Sprintf("%x", sha256.Sum256(der))
+	entry := base64.StdEncoding.EncodeToString(fmt.Appendf(nil, `{"apiVersion":"0.0.1","kind":"dsse","spec":{"signatures":[{"verifier":%q}]}}`,
+		base64.StdEncoding.EncodeToString(pem.EncodeToMemory(&pem.Block{Type: "PUBLIC KEY", Bytes: der}))))
+	index := []byte(`{"schemaVersion":2,"mediaType":"application/vnd.oci.image.index.v1+json","manifests":[` +
+		`{"mediaType":"application/vnd.oci.image.manifest.v1+json","digest":"sha256:` + manifest + `","size":1,"platform":{"architecture":"amd64","os":"linux"}}]}`)
+	indexDigest := fmt.Sprintf("%x", sha256.Sum256(index))
+	ts := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/v1/index/retrieve":
+			body, _ := io.ReadAll(r.Body)
+			if strings.Contains(string(body), indexDigest) {
+				_, _ = w.Write([]byte(`["entry"]`))
+				return
+			}
+			_, _ = w.Write([]byte(`[]`))
+		case "/api/v1/log/entries/retrieve":
+			fmt.Fprintf(w, `[{"entry":{"body":%q}}]`, entry)
+		case "/v2/repositories/" + repo + "/tags":
+			fmt.Fprintf(w, `{"next":null,"results":[{"digest":"sha256:%s","images":[{"digest":"sha256:%s"}]}]}`, indexDigest, manifest)
+		case "/token":
+			_, _ = w.Write([]byte(`{"token":"t"}`))
+		case "/v2/" + repo + "/manifests/sha256:" + indexDigest:
+			_, _ = w.Write(index)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer ts.Close()
+	// Rekor, Docker Hub, its token service and the registry are one server.
+	client := &http.Client{Transport: &rekorProxyTransport{
+		targetScheme: "https", targetHost: strings.TrimPrefix(ts.URL, "https://"), inner: ts.Client().Transport,
+	}}
+	policy := &attestation.SupplyChainPolicy{Images: []attestation.ImageProvenance{{
+		Repo: repo, ModelTier: true, Provenance: attestation.SigstorePresent, KeyFingerprint: fingerprint,
+	}}}
+	sig, rekor := checkSigstore(t.Context(), []string{manifest}, map[string]string{manifest: repo}, policy, client, false, attestation.NewSupplyChainMemo())
+	if len(sig) != 1 || !sig[0].OK || sig[0].Index != indexDigest {
+		t.Fatalf("sigstore = %+v, want a pass through index %s", sig, indexDigest)
+	}
+	if len(rekor) != 1 || rekor[0].Digest != manifest || rekor[0].KeyFingerprint != fingerprint {
+		t.Fatalf("rekor = %+v, want the provenance of the index under the pinned digest", rekor)
 	}
 }

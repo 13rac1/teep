@@ -119,6 +119,11 @@ type RekorProvenance struct {
 	RunURL           string // 1.3.6.1.4.1.57264.1.21
 	Err              error  // non-fatal: provenance unavailable but digest exists
 
+	// requestErr is the first request to Rekor that failed, also when Err is
+	// nil because another entry was read. The entry that was not read could
+	// satisfy a policy that this one does not.
+	requestErr error
+
 	// SignatureVerified is true when the DSSE envelope signature was
 	// successfully verified against the Fulcio certificate's public key.
 	SignatureVerified bool
@@ -213,7 +218,8 @@ type rekorMatcher func(*RekorProvenance) rekorMatch
 func (rc *RekorClient) fetchRekorProvenance(ctx context.Context, digest string, matcher rekorMatcher) RekorProvenance {
 	uuids, err := rc.fetchRekorUUIDs(ctx, digest)
 	if err != nil {
-		return RekorProvenance{Digest: digest, Err: fmt.Errorf("search Rekor: %w", err)}
+		err = fmt.Errorf("search Rekor: %w", err)
+		return RekorProvenance{Digest: digest, Err: err, requestErr: err}
 	}
 	if len(uuids) == 0 {
 		return RekorProvenance{Digest: digest, Err: fmt.Errorf("no Rekor entries for sha256:%s", digest)}
@@ -226,11 +232,14 @@ func (rc *RekorClient) fetchRekorProvenance(ctx context.Context, digest string, 
 	var rawKeyFallback *RekorProvenance
 	var fulcioFallback *RekorProvenance
 	var policyFallback *RekorProvenance
-	var lastErr error
+	var lastErr, requestErr error
 	for _, uuid := range uuids {
 		entry, err := rc.fetchRekorEntry(ctx, uuid)
 		if err != nil {
 			lastErr = fmt.Errorf("fetch Rekor entry %s: %w", uuid, err)
+			if requestErr == nil {
+				requestErr = lastErr
+			}
 			continue
 		}
 
@@ -328,21 +337,16 @@ func (rc *RekorClient) fetchRekorProvenance(ctx context.Context, digest string, 
 		return *prov
 	}
 
-	if policyFallback != nil {
-		return *policyFallback
-	}
-
-	if fulcioFallback != nil {
-		return *fulcioFallback
-	}
-
 	// No Fulcio-backed entry found; return raw-key fallback if available.
-	if rawKeyFallback != nil {
-		return *rawKeyFallback
+	for _, fallback := range []*RekorProvenance{policyFallback, fulcioFallback, rawKeyFallback} {
+		if fallback != nil {
+			fallback.requestErr = requestErr
+			return *fallback
+		}
 	}
 
 	if lastErr != nil {
-		return RekorProvenance{Digest: digest, Err: lastErr}
+		return RekorProvenance{Digest: digest, Err: lastErr, requestErr: requestErr}
 	}
 	return RekorProvenance{Digest: digest, Err: fmt.Errorf("no usable Rekor entry for sha256:%s", digest)}
 }

@@ -2153,3 +2153,54 @@ func TestVerifySupplyChain_GatewayDigestsRequireVerifiedBinding(t *testing.T) {
 
 // CoversE2EE covers every endpoint, so the test reaches EncryptRequest.
 func (*mockRequestEncryptor) CoversE2EE(e2ee.EndpointType) bool { return true }
+
+// verifySupplyChain looks for a signed image index when Rekor has no entry
+// for a pinned digest, and the provenance of the index counts for the digest.
+func TestVerifySupplyChain_ResolvesSignedIndex(t *testing.T) {
+	const (
+		repo     = "example/secure-app"
+		manifest = "1111111111111111111111111111111111111111111111111111111111111111"
+	)
+	key := testPublicKeyMaterial(t)
+	index := []byte(`{"schemaVersion":2,"mediaType":"application/vnd.oci.image.index.v1+json","manifests":[` +
+		`{"mediaType":"application/vnd.oci.image.manifest.v1+json","digest":"sha256:` + manifest + `","size":1,"platform":{"architecture":"amd64","os":"linux"}}]}`)
+	indexDigest := fmt.Sprintf("%x", sha256.Sum256(index))
+	ts := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/v1/index/retrieve":
+			body, _ := io.ReadAll(r.Body)
+			if strings.Contains(string(body), indexDigest) {
+				_, _ = w.Write([]byte(`["entry"]`))
+				return
+			}
+			_, _ = w.Write([]byte(`[]`))
+		case "/api/v1/log/entries/retrieve":
+			_, _ = w.Write(proxyRekorEntryResponse("entry", proxyDSSEBody(key.pem)))
+		case "/v2/repositories/" + repo + "/tags":
+			fmt.Fprintf(w, `{"next":null,"results":[{"digest":"sha256:%s","images":[{"digest":"sha256:%s"}]}]}`, indexDigest, manifest)
+		case "/token":
+			_, _ = w.Write([]byte(`{"token":"t"}`))
+		case "/v2/" + repo + "/manifests/sha256:" + indexDigest:
+			_, _ = w.Write(index)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer ts.Close()
+
+	appCompose := mustAppComposeJSON(t, fmt.Sprintf("services:\n  app:\n    image: %s@sha256:%s\n", repo, manifest))
+	s := newMinimalServer()
+	s.rekorClient = attestation.NewRekorClientWithBase(ts.URL, ts.Client())
+	s.registryClient = attestation.NewRegistryClientWithBase(ts.URL, ts.URL, ts.URL+"/token", ts.Client())
+	policy := &attestation.SupplyChainPolicy{Images: []attestation.ImageProvenance{{
+		Repo: repo, ModelTier: true, Provenance: attestation.SigstorePresent, KeyFingerprint: key.fingerprint,
+	}}}
+	sc, _ := s.verifySupplyChain(t.Context(), &attestation.RawAttestation{AppCompose: appCompose},
+		&attestation.TDXVerifyResult{MRConfigID: mrConfigIDForAppCompose(appCompose)}, nil, policy, attestation.NewSupplyChainMemo())
+	if len(sc.Sigstore) != 1 || !sc.Sigstore[0].OK || sc.Sigstore[0].Index != indexDigest {
+		t.Fatalf("Sigstore = %+v, want a pass through index %s", sc.Sigstore, indexDigest)
+	}
+	if len(sc.Rekor) != 1 || sc.Rekor[0].Digest != manifest || sc.Rekor[0].KeyFingerprint != key.fingerprint {
+		t.Fatalf("Rekor = %+v, want the provenance of the index under the pinned digest", sc.Rekor)
+	}
+}
