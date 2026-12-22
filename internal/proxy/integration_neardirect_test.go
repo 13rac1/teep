@@ -126,6 +126,9 @@ func TestIntegration_NearDirect(t *testing.T) {
 	t.Run("GLMReasoning", func(t *testing.T) { runNearDirectGLMReasoning(t, plain.URL, encrypted.URL) })
 	t.Run("E2EEStreamingMultimodalContentArray", func(t *testing.T) { runNearDirectE2EEStreamingMultimodalContentArray(t, encrypted.URL) })
 	t.Run("E2EENonStreamMultimodalContentArray", func(t *testing.T) { runNearDirectE2EENonStreamMultimodalContentArray(t, encrypted.URL) })
+	t.Run("ToolResultJSONArray", func(t *testing.T) {
+		runToolResultJSONArrayTests(t, plain.URL, encrypted.URL, nearDirectIntegrationModel())
+	})
 }
 
 func runNearDirectGLMReasoning(t *testing.T, plainURL, e2eeURL string) {
