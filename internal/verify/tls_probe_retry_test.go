@@ -72,7 +72,7 @@ func testTLSOnlyConnectionRetry(t *testing.T, authority *testtls.Authority, name
 		t.Fatal(err)
 	}
 	defer client.CloseIdleConnections()
-	opts := &Options{ProviderName: name, Provider: &config.Provider{BaseURL: upstream.URL, APIKey: "test", E2EE: false}, ModelName: "model"}
+	opts := withProvider(t, &Options{ProviderName: name, Provider: &config.Provider{BaseURL: upstream.URL, APIKey: "test", E2EE: false}, ModelName: "model"})
 	attempts := 0
 	probe, err := tlsct.RunInferenceAttempts(t.Context(), func(ctx context.Context) (*standaloneProbe, bool, error) {
 		attempts++

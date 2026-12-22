@@ -83,7 +83,7 @@ func TestFetchAttestation_Success(t *testing.T) {
 func TestVerifyTDX_EmptyQuote(t *testing.T) {
 	ctx := context.Background()
 	raw := &attestation.RawAttestation{IntelQuote: ""}
-	result := verifyTDX(ctx, raw, attestation.Nonce{}, "venice", offlineTDXVerifier)
+	result := verifyTDX(ctx, raw, attestation.Nonce{}, testReportDataVerifier(t, "venice"), offlineTDXVerifier)
 	if result != nil {
 		t.Errorf("verifyTDX with empty quote: expected nil, got %v", result)
 	}
@@ -286,7 +286,7 @@ func TestCheckSigstore_Offline(t *testing.T) {
 func TestVerifyTDX_WithQuote_ParseError(t *testing.T) {
 	ctx := context.Background()
 	raw := &attestation.RawAttestation{IntelQuote: "not-a-real-tdx-quote"}
-	result := verifyTDX(ctx, raw, attestation.Nonce{}, "venice", offlineTDXVerifier)
+	result := verifyTDX(ctx, raw, attestation.Nonce{}, testReportDataVerifier(t, "venice"), offlineTDXVerifier)
 	if result == nil {
 		t.Fatal("verifyTDX with non-empty quote should return non-nil result")
 	}
@@ -297,7 +297,7 @@ func TestVerifyTDX_WithQuote_NoVerifier(t *testing.T) {
 	ctx := context.Background()
 	// "chutes" has no ReportDataVerifier — exercises the verifier==nil branch.
 	raw := &attestation.RawAttestation{IntelQuote: "not-a-real-tdx-quote"}
-	result := verifyTDX(ctx, raw, attestation.Nonce{}, "chutes", offlineTDXVerifier)
+	result := verifyTDX(ctx, raw, attestation.Nonce{}, testReportDataVerifier(t, "chutes"), offlineTDXVerifier)
 	if result == nil {
 		t.Fatal("verifyTDX with non-empty quote should return non-nil result")
 	}
@@ -419,7 +419,7 @@ func TestVerifyNVIDIA_GPUEvidence_Online_CanceledCtx(t *testing.T) {
 func TestVerifySEV_EmptyReport(t *testing.T) {
 	ctx := context.Background()
 	raw := &attestation.RawAttestation{SEVReportBytes: nil}
-	result := verifySEV(ctx, raw, attestation.Nonce{}, "tinfoil_v3_cloud", attestation.VerifySEVReportOffline)
+	result := verifySEV(ctx, raw, attestation.Nonce{}, testReportDataVerifier(t, "tinfoil_v3_cloud"), attestation.VerifySEVReportOffline)
 	if result != nil {
 		t.Errorf("verifySEV with nil report: expected nil, got %v", result)
 	}
@@ -428,7 +428,7 @@ func TestVerifySEV_EmptyReport(t *testing.T) {
 func TestVerifySEV_WithReport_ParseError(t *testing.T) {
 	ctx := context.Background()
 	raw := &attestation.RawAttestation{SEVReportBytes: []byte("not-a-real-sev-report")}
-	result := verifySEV(ctx, raw, attestation.Nonce{}, "tinfoil_v3_cloud", attestation.VerifySEVReportOffline)
+	result := verifySEV(ctx, raw, attestation.Nonce{}, testReportDataVerifier(t, "tinfoil_v3_cloud"), attestation.VerifySEVReportOffline)
 	if result == nil {
 		t.Fatal("verifySEV with non-empty report should return non-nil result")
 	}
@@ -440,7 +440,7 @@ func TestVerifySEV_WithReport_HasRDVerifier(t *testing.T) {
 	// A valid-length (but invalid content) SEV report — 1184 bytes.
 	report := make([]byte, 1184)
 	raw := &attestation.RawAttestation{SEVReportBytes: report}
-	result := verifySEV(ctx, raw, attestation.Nonce{}, "tinfoil_v3_cloud", attestation.VerifySEVReportOffline)
+	result := verifySEV(ctx, raw, attestation.Nonce{}, testReportDataVerifier(t, "tinfoil_v3_cloud"), attestation.VerifySEVReportOffline)
 	if result == nil {
 		t.Fatal("verifySEV with 1184-byte report should return non-nil result")
 	}
@@ -455,7 +455,7 @@ func TestVerifySEV_WithReport_HasRDVerifier(t *testing.T) {
 func TestVerifyTinfoilSupplyChain_NonTinfoilFormat(t *testing.T) {
 	ctx := context.Background()
 	raw := &attestation.RawAttestation{BackendFormat: attestation.FormatDstack}
-	result := verifyTinfoilSupplyChain(ctx, raw, nil, nil, "tinfoil_v3_direct", "model",
+	result := verifyTinfoilSupplyChain(ctx, raw, nil, nil, false, "model",
 		attestation.MeasurementPolicy{}, true, nil, tinfoil.NewSigstoreVerifier)
 	if result != nil {
 		t.Errorf("verifyTinfoilSupplyChain for non-Tinfoil format: expected nil, got %v", result)
@@ -465,7 +465,7 @@ func TestVerifyTinfoilSupplyChain_NonTinfoilFormat(t *testing.T) {
 func TestVerifyTinfoilSupplyChain_TinfoilFormat_Offline(t *testing.T) {
 	ctx := context.Background()
 	raw := &attestation.RawAttestation{BackendFormat: attestation.FormatTinfoil}
-	result := verifyTinfoilSupplyChain(ctx, raw, nil, nil, "tinfoil_v3_direct", "llama3-3-70b",
+	result := verifyTinfoilSupplyChain(ctx, raw, nil, nil, false, "llama3-3-70b",
 		attestation.MeasurementPolicy{}, true, nil, tinfoil.NewSigstoreVerifier)
 	if result == nil {
 		t.Fatal("verifyTinfoilSupplyChain offline: expected non-nil result")
@@ -480,7 +480,7 @@ func TestVerifyTinfoilSupplyChain_GPUBindingFromSEV(t *testing.T) {
 	sev := &attestation.SEVVerifyResult{
 		ReportDataBindingDetail: "gpu_bound=true, nvswitch_bound=true",
 	}
-	result := verifyTinfoilSupplyChain(ctx, raw, nil, sev, "tinfoil_v3_direct", "test-model",
+	result := verifyTinfoilSupplyChain(ctx, raw, nil, sev, false, "test-model",
 		attestation.MeasurementPolicy{}, true, nil, tinfoil.NewSigstoreVerifier)
 	if result == nil {
 		t.Fatal("expected non-nil result")
@@ -500,7 +500,7 @@ func TestVerifyTinfoilSupplyChain_GPUBindingFromTDX(t *testing.T) {
 		ReportDataBindingDetail: "gpu_bound=true",
 		ParseErr:                errors.New("not a real TDX quote"), // prevent TDX policy checks
 	}
-	result := verifyTinfoilSupplyChain(ctx, raw, tdx, nil, "tinfoil_v3_direct", "test-model",
+	result := verifyTinfoilSupplyChain(ctx, raw, tdx, nil, false, "test-model",
 		attestation.MeasurementPolicy{}, true, nil, tinfoil.NewSigstoreVerifier)
 	if result == nil {
 		t.Fatal("expected non-nil result")
@@ -574,7 +574,7 @@ func TestVerifyTDX_ParseOK_Tinfoil(t *testing.T) {
 		BackendFormat: attestation.FormatTinfoil,
 	}
 	tdxResult := &attestation.TDXVerifyResult{} // ParseErr == nil
-	result := verifyTDX(ctx, raw, attestation.Nonce{}, "tinfoil_v3_cloud", stubTDXVerifier(tdxResult))
+	result := verifyTDX(ctx, raw, attestation.Nonce{}, testReportDataVerifier(t, "tinfoil_v3_cloud"), stubTDXVerifier(tdxResult))
 	if result == nil {
 		t.Fatal("expected non-nil result")
 	}
@@ -591,7 +591,7 @@ func TestVerifyTDX_ParseOK_Venice(t *testing.T) {
 		BackendFormat: attestation.FormatDstack,
 	}
 	tdxResult := &attestation.TDXVerifyResult{} // ParseErr == nil
-	result := verifyTDX(ctx, raw, attestation.Nonce{}, "venice", stubTDXVerifier(tdxResult))
+	result := verifyTDX(ctx, raw, attestation.Nonce{}, testReportDataVerifier(t, "venice"), stubTDXVerifier(tdxResult))
 	if result == nil {
 		t.Fatal("expected non-nil result")
 	}
@@ -606,8 +606,8 @@ func TestVerifyTDX_ParseOK_NoVerifier(t *testing.T) {
 		BackendFormat: attestation.FormatDstack,
 	}
 	tdxResult := &attestation.TDXVerifyResult{} // ParseErr == nil
-	// "unknown_provider" has no ReportDataVerifier (returns nil from newReportDataVerifier).
-	result := verifyTDX(ctx, raw, attestation.Nonce{}, "unknown_provider", stubTDXVerifier(tdxResult))
+	// A provider without a ReportDataVerifier checks no REPORTDATA binding.
+	result := verifyTDX(ctx, raw, attestation.Nonce{}, nil, stubTDXVerifier(tdxResult))
 	if result == nil {
 		t.Fatal("expected non-nil result")
 	}
@@ -627,7 +627,7 @@ func TestVerifySEV_ParseOK_Tinfoil(t *testing.T) {
 		BackendFormat:  attestation.FormatTinfoil,
 	}
 	sevResult := &attestation.SEVVerifyResult{} // ParseErr == nil
-	result := verifySEV(ctx, raw, attestation.Nonce{}, "tinfoil_v3_cloud", stubSEVVerifier(sevResult))
+	result := verifySEV(ctx, raw, attestation.Nonce{}, testReportDataVerifier(t, "tinfoil_v3_cloud"), stubSEVVerifier(sevResult))
 	if result == nil {
 		t.Fatal("expected non-nil result")
 	}
@@ -642,8 +642,8 @@ func TestVerifySEV_ParseOK_NoVerifier(t *testing.T) {
 		BackendFormat:  attestation.FormatDstack,
 	}
 	sevResult := &attestation.SEVVerifyResult{} // ParseErr == nil
-	// "unknown_provider" has no ReportDataVerifier (returns nil from newReportDataVerifier).
-	result := verifySEV(ctx, raw, attestation.Nonce{}, "unknown_provider", stubSEVVerifier(sevResult))
+	// A provider without a ReportDataVerifier checks no REPORTDATA binding.
+	result := verifySEV(ctx, raw, attestation.Nonce{}, nil, stubSEVVerifier(sevResult))
 	if result == nil {
 		t.Fatal("expected non-nil result")
 	}
@@ -708,7 +708,7 @@ func TestVerifyTinfoilSupplyChain_TDXPolicyCheck(t *testing.T) {
 	tdxResult := &attestation.TDXVerifyResult{} // ParseErr == nil
 	// Use a model name that maps to a known repo. RepoForModel("gemma4-31b")
 	// returns "tinfoilsh/confidential-gemma4-31b".
-	result := verifyTinfoilSupplyChain(ctx, raw, tdxResult, nil, "tinfoil_v3_direct", "gemma4-31b", attestation.MeasurementPolicy{}, true, nil, tinfoil.NewSigstoreVerifier)
+	result := verifyTinfoilSupplyChain(ctx, raw, tdxResult, nil, false, "gemma4-31b", attestation.MeasurementPolicy{}, true, nil, tinfoil.NewSigstoreVerifier)
 	if result == nil {
 		t.Fatal("expected non-nil result")
 	}

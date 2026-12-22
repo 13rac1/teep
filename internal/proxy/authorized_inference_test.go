@@ -99,8 +99,8 @@ func TestAuthorizedEHBPConcurrentHTTP2(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		prov := &provider.Provider{Name: "tinfoil_v3_cloud", AuthorizationKey: provider.AuthorizationKeyEHBP, SEVCertsFromProvider: true, BaseURL: upstream.URL, StaticRoute: route, UsesTLSBinding: true, E2EE: true, Encryptor: tinfoil.NewE2EE(), Preparer: tinfoil.NewPreparer("test")}
-		key, err := route.AuthorizationKey(prov.Name, "model")
+		prov := &provider.Provider{Name: "tinfoil_v3_cloud", AuthorizationKey: provider.AuthorizationKeyEHBP, SEVCertsFromProvider: true, E2EEKeyBinding: provider.E2EEKeyBoundByGateway, RouterEvidence: true, BaseURL: upstream.URL, StaticRoute: route, UsesTLSBinding: true, E2EE: true, Encryptor: tinfoil.NewE2EE(), Preparer: tinfoil.NewPreparer("test")}
+		key, err := route.AuthorizationKey(prov, "model")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -181,7 +181,7 @@ func TestAuthorizedRejectionPreservesReplacement(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		key, err = route.AuthorizationKey("tinfoil_v3_cloud", "model")
+		key, err = route.AuthorizationKey(testCapabilityProvider("tinfoil_v3_cloud"), "model")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -196,7 +196,9 @@ func TestAuthorizedRejectionPreservesReplacement(t *testing.T) {
 		}
 		replacement.report.Metadata = map[string]string{"generation": "replacement"}
 		old = loadTestAuthorization(t, server.authorizations, key, candidate)
-		prov := &provider.Provider{Name: key.ProviderName(), BaseURL: upstream.URL, StaticRoute: route, UsesTLSBinding: true, E2EE: true, Encryptor: tinfoil.NewE2EE(), Preparer: tinfoil.NewPreparer("test")}
+		prov := testCapabilityProvider(key.ProviderName())
+		prov.BaseURL, prov.StaticRoute, prov.UsesTLSBinding, prov.E2EE = upstream.URL, route, true, true
+		prov.Encryptor, prov.Preparer = tinfoil.NewE2EE(), tinfoil.NewPreparer("test")
 		logs := captureAuthorizationDiagnostics(t, server.authorizations)
 		used, err := server.inferAuthorized(context.Background(), newInferenceRecorder(), &authorizedRequest{provider: prov, route: route, key: key, body: []byte(`{"model":"model"}`), path: "/v1/chat/completions", contentType: "application/json", endpoint: e2ee.EndpointChat})
 		if err != nil {
@@ -352,8 +354,8 @@ func TestAuthorizedDecryptFailureRequiresFreshAuthorization(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		prov := &provider.Provider{Name: "tinfoil_v3_cloud", AuthorizationKey: provider.AuthorizationKeyEHBP, SEVCertsFromProvider: true, BaseURL: upstream.URL, StaticRoute: route, UsesTLSBinding: true, E2EE: true, Encryptor: tinfoil.NewE2EE(), Preparer: tinfoil.NewPreparer("test")}
-		key, err := route.AuthorizationKey(prov.Name, "model")
+		prov := &provider.Provider{Name: "tinfoil_v3_cloud", AuthorizationKey: provider.AuthorizationKeyEHBP, SEVCertsFromProvider: true, E2EEKeyBinding: provider.E2EEKeyBoundByGateway, RouterEvidence: true, BaseURL: upstream.URL, StaticRoute: route, UsesTLSBinding: true, E2EE: true, Encryptor: tinfoil.NewE2EE(), Preparer: tinfoil.NewPreparer("test")}
+		key, err := route.AuthorizationKey(prov, "model")
 		if err != nil {
 			t.Fatal(err)
 		}

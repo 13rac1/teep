@@ -1476,6 +1476,10 @@ doesn't fit Nitro (no TDX REPORTDATA). Options:
 - Or: the `tee_reportdata_binding` evaluator handles Nitro directly by checking
   these conditions
 
+`registry.New` refuses a provider with a nil `ReportDataVerifier`, so the
+second option also sets a verifier; that verifier refuses any REPORTDATA,
+because a Maple AI attestation has no TDX quote.
+
 **Default measurement policy (`policy.go`):**
 
 ```go
@@ -1520,18 +1524,21 @@ needed if the enclave image has been updated. Consult:
 
 **Modified files:**
 
-`internal/proxy/proxy.go:fromConfig()` — Add `"mapleai"` case:
+`internal/provider/registry/registry.go:New()` — Add `"mapleai"` case:
 ```
 case "mapleai":
     p.ChatPath = "/v1/chat/completions"
     p.EmbeddingsPath = "/v1/embeddings"
     p.E2EE = true  // Always E2EE
-    p.Attester = mapleai.NewAttester(cp.BaseURL, cp.APIKey, s.attestClient)
+    p.Attester = mapleai.NewAttester(cp.BaseURL, cp.APIKey, config.NewAttestationClient(offline))
     p.Preparer = mapleai.NewPreparer(cp.APIKey)
-    p.Encryptor = mapleai.NewE2EE(cp.BaseURL, s.attestClient)
-    p.ReportDataVerifier = nil  // Nitro key binding is verified in the attestation document, not via the TDX REPORTDATA hook
-    p.SupplyChainPolicy = nil  // No supply chain attestation
-    p.ModelLister = provider.NewModelLister(cp.BaseURL, cp.APIKey, s.upstreamClient)
+    p.Encryptor = mapleai.NewE2EE(cp.BaseURL, config.NewAttestationClient(offline))
+    p.ReportDataVerifier = mapleai.ReportDataVerifier{}  // registry.New refuses nil; see the Nitro verifier options in Phase 4
+    p.SupplyChainPolicy = attestation.NoSupplyChainPolicy()  // No supply chain attestation; New refuses nil
+    p.ModelLister = provider.NewModelLister(cp.BaseURL, cp.APIKey, config.NewAttestationClient(offline))
+    // ... and each other field that teeplint requires in every case
+    // (checkProviderConstruction in cmd/teeplint/main.go), such as
+    // Inapplicable, E2EEKeyBinding, AuthorizationKey and UsesTLSBinding.
 ```
 
 **Proxy relay dispatch**: The proxy's `handleChat` function needs to detect MapleAI
@@ -1558,15 +1565,11 @@ This is analogous to the existing `if chutesE2EE != nil` check for Chutes.
 "mapleai": { model: mapleai.DefaultMeasurementPolicy() }
 ```
 
-`internal/verify/factory.go` — Add `"mapleai"` case to all switch functions:
-- `newAttester` → `mapleai.NewAttester`
-- `newReportDataVerifier` → `mapleai.ReportDataVerifier{}`
-- `supplyChainPolicy` → `nil`
-- `e2eeEnabledByDefault` → `true`
-- `chatPathForProvider` → `"/v1/chat/completions"`
+teep verify reads the fields that `registry.New` sets; it has no switch on the
+provider name.
 
-`internal/verify/e2ee.go` — Add `"mapleai"` case to the `testE2EE` switch
-(alongside venice/nearcloud/neardirect/chutes). The MapleAI E2EE test path must:
+`internal/verify/e2ee.go` — Add an `E2EETest` kind for MapleAI and its case
+to the `testE2EE` switch. The MapleAI E2EE test path must:
 - Perform attestation fetch + Nitro verification (reusing the verify report's attestation)
 - Execute the `/key_exchange` endpoint to establish a session
 - Send a test chat request with the `x-session-id` header
@@ -1584,7 +1587,7 @@ This is analogous to the existing `if chutesE2EE != nil` check for Chutes.
 **Test plan:**
 - Config parsing: TOML with `[providers.mapleai]` section parses correctly
 - Config env override: `MAPLEAI_API_KEY` env var creates provider
-- Unknown provider rejection: verify `fromConfig` still errors on unknown names
+- Unknown provider rejection: verify `registry.New` still errors on unknown names
 - Verify command: `teep verify mapleai` with mock transport
 
 ### Phase 6: Integration Tests
@@ -1661,10 +1664,11 @@ This is analogous to the existing `if chutesE2EE != nil` check for Chutes.
 - `internal/attestation/report.go` — `NitroVerifyResult`, evaluators, `MapleAIDefaultAllowFail`, `KnownFactors`
 - `internal/attestation/report_test.go` — Nitro factor tests
 - `internal/attestation/measurement_policy.go` — `PCR0Allow` etc. fields
-- `internal/proxy/proxy.go` — `fromConfig()` mapleai case, relay dispatch
+- `internal/provider/registry/registry.go` — `New()` mapleai case
+- `internal/proxy/proxy.go` — relay dispatch
 - `internal/config/config.go` — `applyEnvOverrides()` for MAPLEAI_API_KEY
 - `internal/defaults/defaults.go` — Registry entry
-- `internal/verify/factory.go` — All switch blocks
+- `internal/verify/factory.go` — `ProviderEnvVar` entry
 
 **Reference (read, do not modify):**
 - `internal/provider/chutes/` — Non-pinned provider pattern

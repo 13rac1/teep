@@ -80,7 +80,7 @@ func TestTestE2EE_ACIv2(t *testing.T) {
 				}))
 				defer ts.Close()
 				raw := &attestation.RawAttestation{BackendFormat: attestation.FormatACI1, SigningKey: gw.PubKeyHex()}
-				got := testE2EE(context.Background(), raw, "phalacloud", &config.Provider{APIKey: "key", BaseURL: ts.URL}, "TEE/m", false)
+				got := testE2EE(context.Background(), raw, testProvider(t, "phalacloud", ts.URL), &config.Provider{APIKey: "key", BaseURL: ts.URL}, "TEE/m", false)
 				if got == nil || !got.Attempted {
 					t.Fatalf("testE2EE = %+v", got)
 				}

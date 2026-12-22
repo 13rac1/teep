@@ -15,7 +15,7 @@ func TestOfflineRunSendsNoProbeAndSaysSo(t *testing.T) {
 	opts := &Options{ProviderName: "phalacloud", ModelName: "m", Offline: true,
 		Provider: &config.Provider{BaseURL: "https://127.0.0.1:1", APIKey: "secret-api-key", E2EE: true}}
 	raw := &attestation.RawAttestation{BackendFormat: attestation.FormatACI1, ACICanonicalReport: true, SigningKey: "04" + "ab"}
-	got := evidenceE2EEOutcome(t.Context(), opts, raw)
+	got := evidenceE2EEOutcome(t.Context(), withProvider(t, opts), raw)
 	if got == nil || got.Attempted || got.Err != nil {
 		t.Fatalf("offline outcome = %+v, want no probe", got)
 	}
