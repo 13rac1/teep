@@ -84,27 +84,30 @@ func TestTinfoilReplayWithoutNetwork(t *testing.T) {
 	}
 }
 
+// changeBundleValue changes one character inside the first string value of
+// key in b. The value starts after the key and its opening quote.
+func changeBundleValue(t *testing.T, b []byte, key string) []byte {
+	t.Helper()
+	i := bytes.Index(b, []byte(key))
+	if i < 0 {
+		t.Fatalf("bundle has no %s", key)
+	}
+	i = i + len(key) + bytes.IndexByte(b[i+len(key):], '"') + 20
+	if b[i] == 'A' {
+		b[i] = 'B'
+	} else {
+		b[i] = 'A'
+	}
+	return b
+}
+
 // A replay refuses a recorded bundle whose payload or signature was changed.
 // The checks that use the keys of the root: TestEmbeddedRootChecksRequired in
 // package tinfoil.
 func TestTinfoilReplayRefusesChangedBundle(t *testing.T) {
 	for _, key := range []string{`"sig":`, `"payload":`} {
 		t.Run(key, func(t *testing.T) {
-			dir := copyTinfoilCapture(t, func(b []byte) []byte {
-				i := bytes.Index(b, []byte(key))
-				if i < 0 {
-					t.Fatalf("bundle has no %s", key)
-				}
-				// The value starts after the key and its opening quote;
-				// change a character inside it.
-				i = i + len(key) + bytes.IndexByte(b[i+len(key):], '"') + 20
-				if b[i] == 'A' {
-					b[i] = 'B'
-				} else {
-					b[i] = 'A'
-				}
-				return b
-			})
+			dir := copyTinfoilCapture(t, func(b []byte) []byte { return changeBundleValue(t, b, key) })
 			got := tinfoilReplayFactors(t, dir)
 			if got[attestation.FactorSigstoreCode] != attestation.Fail {
 				t.Errorf("%s = %v, want Fail", attestation.FactorSigstoreCode, got[attestation.FactorSigstoreCode])
