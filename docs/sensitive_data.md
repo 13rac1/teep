@@ -96,10 +96,12 @@ for the verification report's probe diagnostic detail (`e2ee_usable` or
 1. Rejecting bodies over 64 KiB (omitting the body rather than silently
    truncating it), extracting a decoded JSON string error field
    (`error.message`, or `detail`, `message`, or string `error` when redacting
-   an API key) or a plain-text body (failing closed on undecoded JSON when an
-   API key is configured; plain-text bodies with wrapped or re-encoded JSON
-   escapes are not decoded), and replacing any occurrence of the configured
-   provider API key with `config.RedactKey(apiKey)`.
+   an API key, failing closed if the decoded field still contains JSON
+   backslash escape sequences) or a plain-text body (failing closed on
+   undecoded JSON, embedded JSON syntax, or JSON escape sequences when an API
+   key is configured), and
+   replacing any occurrence of the configured provider API key with
+   `config.RedactKey(apiKey)`.
 2. Stripping control and other non-printable runes, re-applying API-key
    redaction across stripped and whitespace-normalized characters so split keys
    are also removed, and bounding the output to at most 200 runes.

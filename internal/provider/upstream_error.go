@@ -20,9 +20,9 @@ const maxUpstreamRedactionBody = 64 << 10
 // for a diagnostic: the error.message member of a JSON body (or detail,
 // message, or string error when redacting an API key), else the start of a
 // plain-text body. When apiKey is non-empty, bodies larger than
-// maxUpstreamRedactionBody and JSON bodies without a decoded string error
-// field return "" instead of truncating or echoing raw undecoded JSON;
-// otherwise occurrences of apiKey are replaced with redacted (defaulting to
+// maxUpstreamRedactionBody and undecoded JSON bodies, embedded JSON syntax, or
+// JSON backslash escape sequences return "" instead of truncating or echoing
+// undecoded escapes; otherwise occurrences of apiKey are replaced with redacted (defaulting to
 // "****") both before and after sanitization and before applying the
 // 200-rune bound, so JSON-escaped, control-character-interleaved, or
 // boundary-straddling keys are redacted. It drops control and other
@@ -105,6 +105,9 @@ func extractUpstreamText(body []byte, apiKey string) (string, bool) {
 	// The unknown and missing member lists are not used: the body is a
 	// diagnostic, and a body without error.message falls back below.
 	if _, _, err := jsonstrict.Unmarshal(body, &nested); err == nil && nested.Error.Message != "" {
+		if apiKey != "" && hasJSONEscape([]byte(nested.Error.Message)) {
+			return "", false
+		}
 		return nested.Error.Message, true
 	}
 	if apiKey != "" {
@@ -114,9 +117,15 @@ func extractUpstreamText(body []byte, apiKey string) (string, bool) {
 		}
 		if _, _, err := jsonstrict.Unmarshal(body, &flat); err == nil {
 			if flat.Detail != "" {
+				if hasJSONEscape([]byte(flat.Detail)) {
+					return "", false
+				}
 				return flat.Detail, true
 			}
 			if flat.Message != "" {
+				if hasJSONEscape([]byte(flat.Message)) {
+					return "", false
+				}
 				return flat.Message, true
 			}
 		}
@@ -124,9 +133,12 @@ func extractUpstreamText(body []byte, apiKey string) (string, bool) {
 			Error string `json:"error"`
 		}
 		if _, _, err := jsonstrict.Unmarshal(body, &strErr); err == nil && strErr.Error != "" {
+			if hasJSONEscape([]byte(strErr.Error)) {
+				return "", false
+			}
 			return strErr.Error, true
 		}
-		if looksLikeJSON(body) {
+		if hasUndecodedJSONOrEscape(body) {
 			return "", false
 		}
 		return string(body), true
@@ -136,6 +148,30 @@ func extractUpstreamText(body []byte, apiKey string) (string, bool) {
 		body = body[:4*maxUpstreamMessage]
 	}
 	return string(body), true
+}
+
+func hasUndecodedJSONOrEscape(body []byte) bool {
+	if looksLikeJSON(body) || hasJSONEscape(body) {
+		return true
+	}
+	for _, b := range body {
+		if b == '{' || b == '[' {
+			return true
+		}
+	}
+	return false
+}
+
+func hasJSONEscape(body []byte) bool {
+	for i := range body {
+		if body[i] == '\\' && i+1 < len(body) {
+			switch body[i+1] {
+			case 'u', 'U', '"', '\\', '/', 'b', 'f', 'n', 'r', 't':
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func looksLikeJSON(body []byte) bool {
