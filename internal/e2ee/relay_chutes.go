@@ -51,6 +51,17 @@ func handleChutesChunk(encB64 json.RawMessage, streamKey []byte) ([]byte, error)
 // write an HTTP error response, allowing callers to retry with a different
 // instance. log receives the relay's diagnostics; it must not be nil.
 func RelayStreamChutes(ctx context.Context, log *slog.Logger, w http.ResponseWriter, body io.Reader, session *ChutesSession) (StreamStats, error) {
+	return relayStreamChutes(ctx, log, w, body, session, handleChutesInit)
+}
+
+func relayStreamChutes(
+	ctx context.Context,
+	log *slog.Logger,
+	w http.ResponseWriter,
+	body io.Reader,
+	session *ChutesSession,
+	initKey func(json.RawMessage, *ChutesSession) ([]byte, error),
+) (StreamStats, error) {
 	flusher, ok := w.(http.Flusher)
 	if !ok {
 		http.Error(w, "streaming not supported", http.StatusInternalServerError)
@@ -61,6 +72,7 @@ func RelayStreamChutes(ctx context.Context, log *slog.Logger, w http.ResponseWri
 	defer cleanup()
 
 	var streamKey []byte
+	defer func() { clear(streamKey) }()
 	var stats StreamStats
 	var firstChunk time.Time
 	headerWritten := false
@@ -93,8 +105,9 @@ func RelayStreamChutes(ctx context.Context, log *slog.Logger, w http.ResponseWri
 		}
 
 		if initB64, ok := event["e2e_init"]; ok {
+			clear(streamKey)
 			var err error
-			streamKey, err = handleChutesInit(initB64, session)
+			streamKey, err = initKey(initB64, session)
 			if err != nil {
 				log.ErrorContext(ctx, "chutes stream: init failed", "err", err)
 				return stats, fmt.Errorf("%w: init: %w", ErrDecryptionFailed, err)

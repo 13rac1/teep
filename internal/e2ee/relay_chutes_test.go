@@ -116,6 +116,95 @@ func TestRelayStreamChutes(t *testing.T) {
 	}
 }
 
+func TestRelayStreamChutes_ZerosStreamKey(t *testing.T) {
+	t.Parallel()
+
+	isAllZero := func(b []byte) bool {
+		for _, v := range b {
+			if v != 0 {
+				return false
+			}
+		}
+		return true
+	}
+
+	t.Run("zeros replaced key and final key on success", func(t *testing.T) {
+		t.Parallel()
+		session, err := NewChutesSession()
+		if err != nil {
+			t.Fatalf("NewChutesSession: %v", err)
+		}
+		defer session.Zero()
+
+		kem1, _ := simulateServerStreamInit(t, session)
+		kem2, key2 := simulateServerStreamInit(t, session)
+
+		init1, _ := json.Marshal(map[string]string{"e2e_init": kem1})
+		init2, _ := json.Marshal(map[string]string{"e2e_init": kem2})
+		enc, err := encryptStreamChunkChutes([]byte("data: {\"ok\":true}\n\n"), key2)
+		if err != nil {
+			t.Fatalf("encryptStreamChunkChutes: %v", err)
+		}
+		e2eEv, _ := json.Marshal(map[string]string{"e2e": base64.StdEncoding.EncodeToString(enc)})
+		sseInput := fmt.Sprintf("data: %s\n\ndata: %s\n\ndata: %s\n\ndata: [DONE]\n\n", init1, init2, e2eEv)
+
+		var derived [][]byte
+		rec := httptest.NewRecorder()
+		_, err = relayStreamChutes(context.Background(), slog.Default(), rec, strings.NewReader(sseInput), session, func(raw json.RawMessage, s *ChutesSession) ([]byte, error) {
+			if len(derived) == 1 && !isAllZero(derived[0]) {
+				t.Error("first stream key was not zeroed before replacing on second e2e_init")
+			}
+			k, derr := handleChutesInit(raw, s)
+			if derr == nil {
+				derived = append(derived, k)
+			}
+			return k, derr
+		})
+		if err != nil {
+			t.Fatalf("relayStreamChutes: %v", err)
+		}
+		if len(derived) != 2 {
+			t.Fatalf("derived %d keys, want 2", len(derived))
+		}
+		for i, k := range derived {
+			if !isAllZero(k) {
+				t.Errorf("stream key %d was not zeroed on return", i)
+			}
+		}
+	})
+
+	t.Run("zeros stream key on error return", func(t *testing.T) {
+		t.Parallel()
+		session, err := NewChutesSession()
+		if err != nil {
+			t.Fatalf("NewChutesSession: %v", err)
+		}
+		defer session.Zero()
+
+		kem1, _ := simulateServerStreamInit(t, session)
+		init1, _ := json.Marshal(map[string]string{"e2e_init": kem1})
+		errEv, _ := json.Marshal(map[string]string{"e2e_error": "boom"})
+		sseInput := fmt.Sprintf("data: %s\n\ndata: %s\n\n", init1, errEv)
+
+		var derived []byte
+		rec := httptest.NewRecorder()
+		_, err = relayStreamChutes(context.Background(), slog.Default(), rec, strings.NewReader(sseInput), session, func(raw json.RawMessage, s *ChutesSession) ([]byte, error) {
+			k, derr := handleChutesInit(raw, s)
+			derived = k
+			return k, derr
+		})
+		if err == nil {
+			t.Fatal("expected error for e2e_error event")
+		}
+		if len(derived) == 0 {
+			t.Fatal("expected stream key to be derived before error")
+		}
+		if !isAllZero(derived) {
+			t.Error("stream key was not zeroed on error return")
+		}
+	})
+}
+
 func TestRelayStreamChutes_MissingInit(t *testing.T) {
 	session, err := NewChutesSession()
 	if err != nil {
