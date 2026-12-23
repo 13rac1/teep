@@ -101,8 +101,8 @@ for the verification report's probe diagnostic detail (`e2ee_usable` or
    escapes are not decoded), and replacing any occurrence of the configured
    provider API key with `config.RedactKey(apiKey)`.
 2. Stripping control and other non-printable runes, re-applying API-key
-   redaction so keys interleaved with stripped characters are also removed, and
-   bounding the output to at most 200 runes.
+   redaction across stripped and whitespace-normalized characters so split keys
+   are also removed, and bounding the output to at most 200 runes.
 
 Proxy request paths (`teep serve`) never use `provider.UpstreamErrorMessage`
 and must never log or wrap upstream error prose.

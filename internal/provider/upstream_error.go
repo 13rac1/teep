@@ -46,8 +46,51 @@ func UpstreamErrorMessage(body []byte, apiKey, redacted string) string {
 	sanitized := sanitizeUpstreamText(text, 0)
 	if sanitizedKey := sanitizeUpstreamText(apiKey, 0); sanitizedKey != "" {
 		sanitized = strings.ReplaceAll(sanitized, sanitizedKey, replacement)
+		sanitized = redactKeyIgnoringSpaces(sanitized, sanitizedKey, replacement)
 	}
 	return truncateRunes(sanitized, maxUpstreamMessage)
+}
+
+// redactKeyIgnoringSpaces replaces every span in sanitized whose non-space
+// bytes match key (with spaces removed), catching keys split by whitespace
+// control characters (\n, \r, \t) that sanitizeUpstreamText normalized to ' '.
+func redactKeyIgnoringSpaces(sanitized, key, replacement string) string {
+	compactKey := strings.ReplaceAll(key, " ", "")
+	if compactKey == "" {
+		return sanitized
+	}
+	compact := make([]byte, 0, len(sanitized))
+	origPos := make([]int, 0, len(sanitized))
+	for i := range len(sanitized) {
+		if sanitized[i] == ' ' {
+			continue
+		}
+		compact = append(compact, sanitized[i])
+		origPos = append(origPos, i)
+	}
+	compactStr := string(compact)
+	pos := 0
+	lastCopied := 0
+	matched := false
+	var b strings.Builder
+	for {
+		idx := strings.Index(compactStr[pos:], compactKey)
+		if idx < 0 {
+			break
+		}
+		matched = true
+		matchStart := pos + idx
+		matchEnd := matchStart + len(compactKey)
+		b.WriteString(sanitized[lastCopied:origPos[matchStart]])
+		b.WriteString(replacement)
+		lastCopied = origPos[matchEnd-1] + 1
+		pos = matchEnd
+	}
+	if !matched {
+		return sanitized
+	}
+	b.WriteString(sanitized[lastCopied:])
+	return b.String()
 }
 
 func extractUpstreamText(body []byte, apiKey string) (string, bool) {

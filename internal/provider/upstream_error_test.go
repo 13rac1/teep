@@ -114,6 +114,22 @@ func TestUpstreamErrorMessageRedactsAPIKey(t *testing.T) {
 			forbid:   "probe-test",
 		},
 		{
+			name:     "JSON newline-split key straddling 200-rune bound",
+			body:     `{"error":{"message":"` + straddlePrefix + `sk-probe\n-test\r\n\t-key-0123456789"}}`,
+			apiKey:   "sk-probe-test-key-0123456789",
+			redacted: "sk-p****",
+			want:     straddlePrefix + "sk-p****",
+			forbid:   "probe",
+		},
+		{
+			name:     "plain-text tab and newline split key",
+			body:     "auth failed for sk-probe\r\n-test\t-key-0123456789 please retry",
+			apiKey:   "sk-probe-test-key-0123456789",
+			redacted: "sk-p****",
+			want:     "auth failed for sk-p**** please retry",
+			forbid:   "probe",
+		},
+		{
 			name:     "control-char interleaved raw text body beyond 800 bytes",
 			body:     strings.Repeat("\x00", 900) + straddlePrefix + "sk-probe\x00-test-key-0123456789",
 			apiKey:   "sk-probe-test-key-0123456789",
