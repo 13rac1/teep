@@ -54,7 +54,7 @@ func (s *Server) checkHost(w http.ResponseWriter, r *http.Request) bool {
 		s.log().WarnContext(ctx, "blocked request: invalid host header",
 			slog.String("method", logMethod(r.Method)), logPathAttr(r.URL.Path))
 	} else {
-		// norm is validated by config.NormalizeHost (printable ASCII hostname/IP + optional port).
+		// norm is validated by config.NormalizeHost (printable ASCII hostname or IP with optional port).
 		s.log().WarnContext(ctx, "blocked request: host not in allowlist",
 			slog.String("method", logMethod(r.Method)), logPathAttr(r.URL.Path), slog.String("host", norm))
 	}
@@ -87,8 +87,8 @@ func (s *Server) requireAPIKey(next http.HandlerFunc) http.HandlerFunc {
 		reason := s.verifyAPIKey(r)
 		if reason != "" {
 			ctx := reqid.WithID(r.Context(), reqid.New())
-			slog.WarnContext(ctx, "blocked request: unauthorized",
-				"method", r.Method, "path", r.URL.Path, "reason", reason)
+			s.log().WarnContext(ctx, "blocked request: unauthorized",
+				slog.String("method", logMethod(r.Method)), logPathAttr(r.URL.Path), slog.String("reason", reason))
 			w.Header().Set("WWW-Authenticate", "Bearer")
 			http.Error(w, "unauthorized", http.StatusUnauthorized)
 			return

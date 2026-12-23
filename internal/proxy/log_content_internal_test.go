@@ -290,3 +290,66 @@ func TestMultipartParseErrorLogsNoClientText(t *testing.T) {
 		})
 	}
 }
+
+// requireAPIKey logs through s.log(), logMethod, and logPathAttr so even if a
+// non-static route is ever wrapped, non-standard methods, query params, and
+// non-token paths are never logged verbatim.
+func TestRequireAPIKeyLogsSanitizedMetadata(t *testing.T) {
+	t.Parallel()
+	server, err := New(&config.Config{
+		Offline: true,
+		APIKey:  "local-proxy-secret-key",
+		Providers: map[string]*config.Provider{
+			"venice": {Name: "venice", BaseURL: "https://venice.test", APIKey: "test-key"},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(server.Close)
+	var buf bytes.Buffer
+	server.logger = slog.New(slog.NewTextHandler(&buf, nil))
+
+	handler := server.requireAPIKey(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	})
+
+	for _, tc := range []struct {
+		name, method, target, wantMethod, wantPath string
+		forbidden                                  []string
+	}{
+		{
+			name:       "valid token path strips query params",
+			method:     http.MethodPost,
+			target:     "/v1/chat/completions?key=secret-query",
+			wantMethod: "method=POST",
+			wantPath:   "path=/v1/chat/completions",
+			forbidden:  []string{"secret-query"},
+		},
+		{
+			name:       "non-standard method and non-token path fall back",
+			method:     "SECRETVERB",
+			target:     "/v1/secret%20path",
+			wantMethod: "method=other",
+			wantPath:   "path_bytes=15",
+			forbidden:  []string{"secret", "SECRETVERB"},
+		},
+	} {
+		buf.Reset()
+		rec := httptest.NewRecorder()
+		req := httptest.NewRequest(tc.method, tc.target, http.NoBody)
+		handler(rec, req)
+		logs := buf.String()
+		if rec.Code != http.StatusUnauthorized {
+			t.Fatalf("%s: status = %d, want 401", tc.name, rec.Code)
+		}
+		if !strings.Contains(logs, "blocked request: unauthorized") || !strings.Contains(logs, tc.wantMethod) || !strings.Contains(logs, tc.wantPath) {
+			t.Errorf("%s: log lacks expected unauthorized metadata:\n%s", tc.name, logs)
+		}
+		for _, bad := range tc.forbidden {
+			if strings.Contains(logs, bad) {
+				t.Errorf("%s: log holds forbidden text %q:\n%s", tc.name, bad, logs)
+			}
+		}
+	}
+}
