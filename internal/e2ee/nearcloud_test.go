@@ -5,9 +5,11 @@ import (
 	"crypto/ecdh"
 	"crypto/ed25519"
 	"crypto/rand"
+	"crypto/sha512"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"io"
 	"strings"
 	"testing"
 )
@@ -1988,5 +1990,49 @@ func TestEncryptParametersField_Null(t *testing.T) {
 	}
 	if string(fn["parameters"]) != "null" {
 		t.Error("null parameters should be unchanged")
+	}
+}
+
+func TestNearCloudEphemeralSecretsZeroed(t *testing.T) {
+	t.Parallel()
+
+	isAllZero := func(b []byte) bool {
+		for _, v := range b {
+			if v != 0 {
+				return false
+			}
+		}
+		return true
+	}
+
+	var capturedPriv ed25519.PrivateKey
+	var capturedHash *[64]byte
+	session, err := newNearCloudSession(
+		func(r io.Reader) (ed25519.PublicKey, ed25519.PrivateKey, error) {
+			pub, priv, gerr := ed25519.GenerateKey(r)
+			capturedPriv = priv
+			return pub, priv, gerr
+		},
+		func(seed []byte) (*ecdh.PrivateKey, error) {
+			return ed25519SeedToX25519WithHash(seed, func(b []byte) *[64]byte {
+				h := sha512.Sum512(b)
+				capturedHash = &h
+				return &h
+			})
+		},
+	)
+	if err != nil {
+		t.Fatalf("newNearCloudSession: %v", err)
+	}
+	defer session.Zero()
+
+	if len(capturedPriv) != ed25519.PrivateKeySize || !isAllZero(capturedPriv) {
+		t.Error("Ed25519 private key was not zeroed after NewNearCloudSession")
+	}
+	if capturedHash == nil || !isAllZero(capturedHash[:]) {
+		t.Error("SHA-512 seed digest was not zeroed after ed25519SeedToX25519")
+	}
+	if isAllZero(session.ed25519Pub) {
+		t.Error("session public key must remain intact after clearing private key")
 	}
 }
