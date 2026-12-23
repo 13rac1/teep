@@ -35,8 +35,9 @@ plan.
    allowed to enforced (see
    [AGENTS.md](AGENTS.md#enforcement-and-allow_fail)), requires its own
    multi-phase plan, changes repository rules (`AGENTS.md`, `CONTRIBUTING.md`,
-   `docs/workflows/`, `.github/instructions/`), or raises a design question
-   (`Point of discussion`) that would delay merging unrelated work.
+   `docs/workflows/`, `docs/writing_style.md`, `.github/instructions/`), or
+   raises a design question (`Point of discussion`) that would delay merging
+   unrelated work.
 5. Update the documentation in the same change that alters behavior. AGENTS.md
    lists which document holds which subject.
 6. Stage only the files that you changed. Do not use `git add .` or
@@ -52,15 +53,18 @@ plan.
 - In the commit message, state the problem, why this change, its effect for
   the user, and what a reviewer must check to verify it. Explain how the code
   works in the code and its comments, not in the commit message.
-- Do not put audit identifiers in code or commit messages.
+- Keep opaque audit or review finding identifiers and internal process terms
+  out of code, docs, commits, and pull request or issue drafts per
+  [docs/writing_style.md](docs/writing_style.md#concrete-prose-rules).
 
 ## Writing style
 
-Write comments, commit messages and user-visible strings in Simplified
-Technical English (ASD-STE100): active voice, one meaning per word, the plain
-word for the thing. [AGENTS.md](AGENTS.md#writing-style) gives the rule for
-metaphors, and [docs/writing_style.md](docs/writing_style.md) lists the
-approved terms.
+Write documentation, comments, commit messages, pull request and issue drafts,
+and user-visible strings in Simplified Technical English (ASD-STE100): active
+voice, one meaning per word, the plain word for the thing.
+[AGENTS.md](AGENTS.md#writing-style) gives the rule for metaphors, and
+[docs/writing_style.md](docs/writing_style.md) holds the documentation
+maintenance rules, concrete prose rules, metaphor rules, and approved terms.
 
 ## Maintainer edits
 

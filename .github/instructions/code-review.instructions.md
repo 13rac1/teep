@@ -174,23 +174,24 @@ behavior.
   deadlines still bound waiting, streaming, and downstream writes. Normal and
   offline reuse follow the same rule with their existing admission checks.
 - Approval withdrawal requires an updated package or admission policy and restart
-  of all affected instances; restarting with unchanged policy can reapprove the
+  of all matching instances; restarting with unchanged policy can reapprove the
   withdrawn state. See the transport reference for operational responsibility.
 - Provider or model routing MUST be unique and deterministic. Flag any selection logic that depends on map iteration order, unspecified ordering, or another non-deterministic mechanism.
-- For each new inference connection, verify TLS 1.3, WebPKI, CT, and applicable
+- For each new inference connection, verify TLS 1.3, WebPKI, CT, and required
   attested identity checks occur during the handshake before request bytes are
   sent. Each request must acquire valid authorization for that identity;
   authenticated connection reuse does not require a handshake per request.
 - Connection reuse MUST remain within the current attestation scope. Key TLS
-  pools by provider, authority, and applicable attestation scope.
+  pools by provider, authority, and matching attestation scope.
 - For TLS-SPKI providers, scope reuse to the SPKI pin, check the currently
   attested fingerprint before sending request bytes, and disable TLS session
   resumption for those pools. Elsewhere, resumption must not bypass
   attestation-bound identity checks.
-- For E2EE/router providers, identify the backend model endpoint and E2EE key
-  separately from the relay TLS identity. Independent relay reuse must still
+- For E2EE and router providers, identify the backend model endpoint and E2EE
+  key separately from the relay TLS identity. Independent relay reuse must still
   satisfy any attested gateway or relay SPKI requirement. Check both TLS-SPKI
-  and E2EE requirements when both apply; invalidate and re-attest on the precise trust/key failures in the retry contract.
+  and E2EE requirements when both apply; invalidate and re-attest on the precise
+  trust or key failures in the retry contract.
 - Rotate only connection pools whose trust depends on an evicted or changed
   attestation epoch. Prefer HTTP/2 multiplexing within these constraints.
   `Connection: close` is a last-resort HTTP/1.1 boundary mechanism, never a
@@ -204,7 +205,7 @@ tests. Flag any production outbound HTTP or TLS client constructed outside
 `http.Transport{}`). Review retries against
 [the retry contracts](../../docs/transport/retries.md): re-attestation alone
 does not authorize replay. Look for retries after ambiguous processing, reused
-encryption sessions, automatic encrypted POST replay, and ordinary I/O failures
+encryption sessions, automatic encrypted POST replay, and non-trust I/O failures
 incorrectly treated as trust failures. Verify response-body and session cleanup
 on every attempt and that transport wrappers preserve idle-connection cleanup.
 
@@ -234,9 +235,9 @@ from multiple consumers. Flag any code that:
   State that varies per-request or per-provider must live on a struct or be
   passed as a parameter. Check policy isolation as well as data races.
 - Exposes exported package-level `var` state for security policy or runtime behavior when callers can mutate the underlying value, especially maps, slices, or pointers.
-- Uses package-level `save/restore` mutation, including in tests without
-  `t.Parallel()`. Serial execution of one test does not establish that no other
-  caller can observe the mutation.
+- Uses package-level temporary save and restore mutation, including in tests
+  without `t.Parallel()`. Serial execution of one test does not establish that
+  no other caller can observe the mutation.
 - Shares mutable state (maps, slices, pointers) between goroutines without
   synchronization (`sync.Mutex`, `sync.Map`, channels, or `sync/atomic`).
 - Mutates a struct field that is read by concurrent request handlers without
@@ -255,7 +256,7 @@ Preferred patterns:
   cannot call `t.Parallel()` because they mutate a package-level variable
   are a signal to inject that dependency instead.
 - **Channels for coordination** — prefer channels for signaling between
-  goroutines; use `sync.Mutex`/`sync.RWMutex` for protecting shared data.
+  goroutines; use `sync.Mutex` or `sync.RWMutex` for protecting shared data.
   Use `sync.Once` for safe lazy initialization.
 - **Immutable state** — package-level state must not be written after `init()`;
   a constructor is not an exception for assigning globals. Constructor-owned
@@ -278,7 +279,7 @@ adds a read site adds it to the list.
 
 ## Go Conventions
 
-- Ensure Effective Go idioms and best practices are followed.
+- Ensure Effective Go idioms and conventions are followed.
 - All new code and bug fixes require unit test coverage.
 - New providers or major features require integration test coverage.
 - Bound all reads from untrusted sources (HTTP bodies, JSON arrays). Exceeding
@@ -349,13 +350,13 @@ In addition to ensuring that the code meets the above review requirements, verif
 
 ## Documentation Review
 
-For each behavior change, identify the affected maintained documentation and
+For each behavior change, identify the matching maintained documentation and
 check it in the same diff. Report the specific outdated claim or missing usage
 constraint, rather than requesting documentation without saying what is needed.
 
 - Check setup, CLI, and configuration examples in [README.md](../../README.md),
   architecture and attestation claims in [README_ADVANCED.md](../../README_ADVANCED.md),
-  and endpoint/encryption restrictions in [API support](../../docs/api_support.md).
+  and endpoint and encryption restrictions in [API support](../../docs/api_support.md).
 - For transport changes, check the shared transport reference and its retry,
   redirect, and testing documents. Verify linked tests still exist and cover
   the stated contract. Provider documentation should link to shared behavior
@@ -364,9 +365,10 @@ constraint, rather than requesting documentation without saying what is needed.
   `docs/providers/`. The goal is coverage of every supported provider, using
   [Tinfoil support](../../docs/providers/tinfoil/tinfoil_support.md) as the
   reference for structure and depth. Check configuration, endpoints, routing,
-  trust boundaries, evidence and key binding, TLS/E2EE, supply chain, factor
-  enforcement, limitations, and tests for the affected provider. Do not require
-  Tinfoil-specific mechanisms from providers with different protocols.
+  trust boundaries, evidence and key binding, TLS and E2EE behavior, supply
+  chain, factor enforcement, limitations, and tests for the changed provider.
+  Do not require Tinfoil-specific mechanisms from providers with different
+  protocols.
 - Cross-check changed validation claims with [measurement allowlists](../../docs/measurement_allowlists.md)
   and [attestation gaps](../../docs/attestation_gaps/README.md). Flag claims of
   independent verification when teep relies on a provider assertion or delegates
@@ -376,11 +378,17 @@ constraint, rather than requesting documentation without saying what is needed.
   links are updated, and the completed plan file is deleted from `docs/plans/`
   (without creating a completed-plan archive; see
   [planning workflow](../../docs/workflows/planning.md)).
-- When `AGENTS.md` changes, compare affected instructions in `.github/instructions`
-  with the new rules. Flag conflicting or weaker review requirements and missing
-  review checks, rather than requiring verbatim duplication.
-- Verify affected links, code references, and examples. Prefer correcting a
-  maintained explanation and its links over adding another copy.
+- When `AGENTS.md` changes, compare matching instructions in
+  `.github/instructions` with the new rules. Flag conflicting or weaker review
+  requirements and missing review checks, rather than requiring verbatim
+  duplication.
+- Verify changed links, code references, and examples. Prefer correcting a
+  maintained explanation and its links over adding another copy; flag
+  tail-appended topics, duplicate reference tables, test-internal narration in
+  permanent docs, merged CLI commands or operational modes that blur distinct
+  guarantees, and heading or diagnostic-string renames that break inbound
+  links or test assertions (see
+  [documentation maintenance](../../docs/writing_style.md#documentation-maintenance)).
 - For a change to security or architecture documentation
   (`docs/attestation_gaps/`, `docs/providers/`, `docs/transport/`,
   `README_ADVANCED.md`, `docs/measurement_allowlists.md`, or
@@ -403,7 +411,8 @@ constraint, rather than requesting documentation without saying what is needed.
 ## Writing Style Review
 
 Apply the writing rules in `AGENTS.md` to changed comments, documentation,
-commit messages, and user-visible strings, and to your own review comments.
+commit messages, pull request and issue drafts, and user-visible strings, and
+to your own review comments.
 
 - Look for active voice, precise verbs, one meaning per word, and concrete
   descriptions of behavior. Identify ambiguous wording and propose the plain
@@ -411,12 +420,19 @@ commit messages, and user-visible strings, and to your own review comments.
 - Flag decorative metaphors, idioms, invented compound words, and subjective
   labels such as "sanity check" or "generous timeout". Prefer "check" and a
   stated timeout duration. Use "gate" only for a physical fence.
-- Consult [approved terms](../../docs/writing_style.md) before requesting a
-  terminology change. An established technical term is allowed when it names
-  the thing accurately; do not mechanically replace terms such as "handshake"
-  or "trust boundary". For a new exception, check that the change adds the term
-  with an externally shared definition and explains why a plain word is insufficient.
-- Flag audit identifiers introduced into code or commit messages.
+- Consult [approved terms](../../docs/writing_style.md#approved-terms) before
+  requesting a terminology change. An established technical term is allowed
+  when it names the thing accurately; do not mechanically replace terms such as
+  "handshake" or "trust boundary". For a new exception, check that the change
+  adds the term with an externally shared definition and explains why a plain
+  word is insufficient.
+- Flag bureaucratic pseudo-legal phrasing, repeated defensive negative
+  disclaimers, filler qualifiers, dense noun-chains, ambiguous slash-joined
+  compounds, internal process terms in user-facing docs, code comments, commit
+  messages, or pull request and issue drafts (outside plan-lifecycle commits),
+  and opaque audit or review finding identifiers in permanent docs, user-facing
+  docs, code, commit messages, or pull request and issue drafts (see
+  [concrete prose rules](../../docs/writing_style.md#concrete-prose-rules)).
 - Keep findings proportional: misleading security claims warrant more attention
   than wording defects. Group related wording issues and do not turn a focused
   review into a rewrite of unchanged prose.
@@ -435,9 +451,10 @@ commit messages, and user-visible strings, and to your own review comments.
   own pull request when it promotes a factor from allowed to enforced (see
   [AGENTS.md](../../AGENTS.md#enforcement-and-allow_fail)), requires its own
   multi-phase plan, changes repository rules (`AGENTS.md`, `CONTRIBUTING.md`,
-  `docs/workflows/`, `.github/instructions/`), or raises a design question
-  (`Point of discussion`) that would delay merging unrelated work. Ask
-  for anything that preserves known wrong behavior to be removed.
+  `docs/workflows/`, `docs/writing_style.md`, `.github/instructions/`), or
+  raises a design question (`Point of discussion`) that would delay merging
+  unrelated work. Ask for anything that preserves known wrong behavior to be
+  removed.
 - Ground findings in a concrete input, execution path, or concurrency
   interleaving and the violated contract. Before claiming that a consumer lacks
   a check, or asking for per-consumer tests on a struct field or config option,

@@ -1,6 +1,103 @@
 # Writing Style and Approved Terms
 
-Metaphor rules and terms of art permitted as exceptions to the ASD-STE100 dictionary (see [AGENTS.md](../AGENTS.md#writing-style)).
+Documentation maintenance rules, concrete prose rules, metaphor rules, and terms
+of art permitted as exceptions to the ASD-STE100 dictionary (see
+[AGENTS.md](../AGENTS.md#writing-style)).
+
+## Documentation maintenance
+
+- **Human-facing vs. reference guides:** Keep [README.md](../README.md) and
+  [CONTRIBUTING.md](../CONTRIBUTING.md) task-oriented and readable without
+  implementation context (free of internal identifiers and agent-directed
+  instructions), linking to reference documents (`docs/transport/`,
+  `docs/providers/`, `docs/attestation_gaps/`, and `docs/api_support.md`) for
+  exact contracts and edge cases.
+- **Single ownership and in-place updates:** Place each rule, caveat, and detail
+  once in its owning section, integrated into the surrounding structure, and
+  link from elsewhere (a brief safety reminder linking to the owning section is
+  fine at the point of action). Never append new topics to the bottom of a file
+  or under an unrelated heading (readers miss them when looking under the owning
+  topic), and never duplicate reference tables across two guides (duplicated
+  copies drift out of sync). When a setting, default, policy, or contract
+  changes, search across maintained docs to remove every stale copy in the same
+  change.
+- **No test-internal narration or edit chronology:** Summarize testing
+  contracts, boundaries, and entrypoints rather than narrating individual unit
+  tests' internal mocks, fixtures, or assertion order; test internals churn
+  frequently and obscure the stable contract being verified (test source files
+  own their own mechanics). Keep changelogs, dated probe narratives, and retired
+  plan phase or checkpoint codes out of permanent docs. Runtime sequencing (such
+  as "the first request verifies the report; a later invalidation...") and
+  factual dates (provider commit pins, dated captures, and certificate validity
+  dates) remain valid where they state a current fact.
+- **Keep guides current, not backlogs:** Maintained guides state current
+  behavior and limitations, linking to an active plan or issue only when work is
+  scheduled. Record why a rejected proposal was declined instead of adding
+  perpetual revisit notes.
+- **Preserve contracts and commands when revising:** Preserve current
+  procedures, error conditions, security boundaries, and limitations while
+  removing superseded or redundant detail. When condensing prose, do not merge
+  distinct CLI commands (`teep verify` vs. `teep serve`), flags or modes
+  (`--offline`, `--force`, `allow_fail`, direct vs. gateway), or failure
+  behaviors into one generalized statement; keep every documented command
+  runnable with required flags or environment variables.
+- **Check consumers before renaming or rewording:** Before renaming headings,
+  editing code blocks, or changing exact diagnostic strings or config keys,
+  cross-check Markdown inbound links and any tests or scripts that assert on
+  those strings or keys.
+
+## Concrete prose rules
+
+- **Write directly without pseudo-legal phrasing:** State what the code does
+  ("blocks the request", "does not fall back", "requires valid attestation")
+  instead of vague shorthand or bureaucratic framing ("captured policy
+  eligibility", "historical completion authority", "does not certify"). Avoid
+  using protocol terms such as `"authority"`, `"claim"`, and `"proof"` as
+  bureaucratic filler (for example, `"historical completion authority"` or
+  asserting an unverified check `"proves"` safety); use them for concrete
+  cryptographic, certificate, JWT, or protocol mechanisms (plain English phrases
+  such as `"security claim"` or `"outdated claim"` remain fine when referring
+  to a stated guarantee).
+- **Lead with behavior, not repeated disclaimers:** State what a feature does
+  rather than piling up defensive negative disclaimers about what it does not do
+  or does not prove. State a shared scope limit or trust boundary once at the
+  top of a document or section rather than repeating the same boilerplate caveat
+  after every subsection; add inline caveats only to prevent concrete
+  misunderstandings or safety mistakes.
+- **Omit filler qualifiers:** Omit filler qualifiers (`"ordinary"`,
+  `"applicable"`, `"disposable"`, `"harmless"`, `"affected"`, `"actual"`,
+  `"deliberate"`, `"relevant"`, `"truthful"`, `"honest"`, `"real"`) that add
+  ambiguity without distinguishing concrete behavior. Use distinguishing
+  adjectives (`"selected"`, `"configured"`, `"existing"`, `"matching"`,
+  `"explicit"`, `"saved"`, `"current"`, `"retained"`) only when they separate
+  two concrete cases in context.
+- **Complete sentences, short paragraphs, and concise tables:** Write complete,
+  grammatical sentences with articles (`a`, `an`, `the`) and clear active
+  subjects. Avoid clipped telegram-style prose, dangling modifiers (write
+  "`teep` rejects the response rather than falling back to plaintext", not "the
+  response is rejected rather than falling back to plaintext"), and `+` used as
+  a prose conjunction (write `and` or `with`). Keep paragraphs short (generally
+  1–4 sentences, one idea per paragraph) and keep Markdown table cells concise.
+- **Avoid dense noun-chains:** Do not stack nouns or modifiers into dense
+  noun-chains (such as "shared transport cache attestation verification check")
+  that obscure which word modifies which; break them into clear subject-verb
+  clauses.
+- **Avoid ambiguous slash-joined compounds:** Do not pack multiple concepts into
+  slash-joined compounds (such as "policy/key/cache validation" or
+  "retry/invalidation") that blur whether items are alternatives, combinations,
+  or separate failure modes. Spell out separate items with commas and
+  conjunctions, or split them into bullets. Reserve slashes for file paths,
+  URLs, `owner/repo` names, and standard protocol or identifier forms such as
+  `HTTP/2`, `ACI/1`, `UID/GID`, or `IPv4/IPv6`.
+- **Keep internal process terms and opaque audit IDs out of prose:** Keep
+  internal process terms (review rounds, cleanup passes, or plan phases)
+  out of user-facing docs, code comments, commit messages, and pull request or
+  issue drafts (plan-lifecycle commits kept on the branch — plan creation, pause
+  or handoff checkpoints, and plan cleanup — may name the plan phase or cleanup
+  they record). Keep opaque audit or review finding identifiers (for example,
+  `F9`) out of permanent docs, user-facing docs, code, commit messages, and
+  pull request or issue drafts, because they lose all meaning once the review
+  thread or plan is gone.
 
 ## Allowed metaphors
 
@@ -18,6 +115,22 @@ Replace a metaphor when any of these is true:
 A term that is a name can still be wrong in one place. Use it only where its definition holds. Check the approved terms below before you replace a word.
 
 The word "gate" refers only to a physical fence. Do not use it for checks, conditions, or enforcement.
+
+## Target writing style examples
+
+- Avoid: "Applicable provider retry/invalidation policy eligibility does not
+  certify the affected cached authorization after a trust/key failure."
+  Prefer: "An E2EE decryption or SPKI binding failure invalidates the cached
+  authorization and forces a fresh attestation before the next request."
+- Avoid: "Shared verification cache admission time check enforcement preserves
+  ordinary client cancellation isolation without triggering fallback."
+  Prefer: "Shared verification runs under a server-owned context, so one
+  client's cancellation does not cancel verification for other waiters or
+  invalidate the cached authorization."
+- Avoid: "The actual endpoint/encryption restrictions are enforced rather than
+  falling back to plaintext."
+  Prefer: "`teep` enforces authenticated encryption on every supported route
+  and blocks requests instead of falling back to plaintext."
 
 ## Approved terms
 
