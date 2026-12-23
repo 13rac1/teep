@@ -54,6 +54,31 @@ plan.
   works in the code and its comments, not in the commit message. The owning
   reference document holds the contract. Review history and check output stay
   in the review and the check.
+- For commits written with coding-agent assistance, end the commit message with
+  two standard Git trailers: `Ruleset: AGENTS.md` followed by
+  `Co-Authored-By: [Harness] [Model] <[email]>` — naming the harness without
+  its vendor or brand prefix (for example, `Antigravity`, `Codex`, or
+  `Claude Code`), the model, and the harness email address (with no comma, no
+  reasoning field, and no trailing text after `>` so GitHub parses the
+  co-author cleanly). Use `<antigravity@google.com>` for Antigravity,
+  `<noreply@openai.com>` for Codex, and `<noreply@anthropic.com>` for Claude
+  Code — for example:
+
+  ```text
+  Ruleset: AGENTS.md
+  Co-Authored-By: Antigravity Gemini Neon <antigravity@google.com>
+  ```
+
+  When a harness hides the exact model sub-version, report only what the
+  harness exposes (such as
+  `Co-Authored-By: Codex GPT-6-Class <noreply@openai.com>`) rather than
+  guessing an unexposed version. When a different agent writes a fixup for an
+  existing commit, include a second `Co-Authored-By:` trailer and append it to
+  the original commit message when squashing (keeping one `Ruleset: AGENTS.md`
+  trailer) so cross-agent review fixups stay clearly tracked. Separating
+  `Ruleset: AGENTS.md` onto its own trailer keeps `Co-Authored-By:` valid for
+  GitHub attribution while letting reviewers confirm that an agent-assisted
+  commit followed `AGENTS.md` and its linked ruleset docs.
 - Keep opaque audit or review finding identifiers and internal process terms
   out of code, docs, commits, and pull request or issue drafts per
   [docs/writing_style.md](docs/writing_style.md#concrete-prose-rules).

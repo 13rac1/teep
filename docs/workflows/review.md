@@ -135,7 +135,10 @@ review methods; `planning.md` links here rather than duplicating these rules.
   unpublished working branch. When amending a full phase, replace the
   superseded commit's message; keep plan commits, logical implementation
   commits, and standalone pre-existing bug-fix commits clean and intact (do not
-  squash away plan commits). Then verify tree parity
+  squash away plan commits). When a different agent authored a fixup commit,
+  preserve and append its `Co-Authored-By:` trailer to the original commit
+  message when squashing so cross-agent review fixups stay clearly tracked.
+  Then verify tree parity
   (`git diff <pre-squash-HEAD> HEAD` is empty), rerun invalidated checks
   (`make check` for code changes, or link checks and `git diff --check` for
   doc-only changes), and run a fresh independent **post-squash review** on the
@@ -219,6 +222,18 @@ review methods; `planning.md` links here rather than duplicating these rules.
   (attestation enforcement, TLS and E2EE binding, concurrency locks, routing,
   and documentation handoffs), concurrency interactions, cited captures, pinned
   `go.mod` dependencies, and test coverage directly.
+- **Commit messages, `Ruleset:`, and `Co-Authored-By:` trailers:** Verify that
+  every reviewed non-fixup commit follows
+  [CONTRIBUTING.md](../../CONTRIBUTING.md#commits) (problem, why, effect, what
+  to verify, and for agent-assisted commits `Ruleset: AGENTS.md` followed by
+  `Co-Authored-By: [Harness] [Model] <[email]>` naming the short harness name
+  without vendor prefix, known model or model family without guessing unexposed
+  versions, and harness email — `<antigravity@google.com>` for Antigravity,
+  `<noreply@openai.com>` for Codex, `<noreply@anthropic.com>` for Claude Code —
+  with no comma, reasoning field, or trailing text after `>`, plus an appended
+  second `Co-Authored-By:` trailer when a different agent authored a squashed
+  fixup) so local review catches missing attribution or ruleset confirmation
+  before upstream pull request review.
 - **Verify read sites:** Before claiming that a consumer lacks a check, or
   asking for per-consumer tests on a struct field or config option, name the
   read site. When no code reads a field or an option, say so: a parsed member
