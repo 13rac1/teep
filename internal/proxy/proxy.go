@@ -729,10 +729,40 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	if _, pattern := s.mux.Handler(r); pattern == "" {
 		ctx := reqid.WithID(r.Context(), reqid.New())
-		// The client chooses the method and the path: the log names a
-		// standard method or "other", and the length of the path.
-		s.log().WarnContext(ctx, "unmatched route", "method", logMethod(r.Method), "path_bytes", len(r.URL.Path))
+		// Log a standard method or "other", and the query-stripped path when it
+		// is a bounded printable non-space ASCII token (else its byte length).
+		s.log().WarnContext(ctx, "unmatched route",
+			slog.String("method", logMethod(r.Method)), logPathAttr(r.URL.Path))
 	}
+}
+
+// maxLogMetadataTokenBytes caps client-supplied path and unrouted model tokens
+// logged for operator diagnostics.
+const maxLogMetadataTokenBytes = 128
+
+// logMetadataToken reports whether s is a non-empty printable non-space ASCII
+// token within maxLogMetadataTokenBytes, so prose, control characters, and
+// oversized values are logged by length only.
+func logMetadataToken(s string) (string, bool) {
+	if s == "" || len(s) > maxLogMetadataTokenBytes {
+		return "", false
+	}
+	for i := range len(s) {
+		if s[i] < 0x21 || s[i] > 0x7e {
+			return "", false
+		}
+	}
+	return s, true
+}
+
+// logPathAttr returns path as a "path" attribute when it is a bounded
+// printable non-space ASCII token (r.URL.Path excludes query parameters), or
+// falls back to "path_bytes" otherwise.
+func logPathAttr(path string) slog.Attr {
+	if tok, ok := logMetadataToken(path); ok {
+		return slog.String("path", tok)
+	}
+	return slog.Int("path_bytes", len(path))
 }
 
 // logMethod returns method when it is a method that RFC 9110 or RFC 5789
@@ -1695,9 +1725,14 @@ func (s *Server) endpointHandler(ep *endpointConfig, observe func(*attestation.V
 			}
 		}
 		if !ok {
-			// A model string that routes nowhere is client text, not a
-			// routing model name: the log names only its length.
-			s.logInferenceBlock(ctx, "resolve_model", ep.name, "", "", http.StatusBadRequest, fmt.Errorf("unknown model (%d bytes)", len(model)))
+			// Log an unrouted model token when it is bounded printable
+			// non-space ASCII; log only its byte length for prose, control
+			// characters, or oversized values.
+			if tok, valid := logMetadataToken(model); valid {
+				s.logInferenceBlock(ctx, "resolve_model", ep.name, "", tok, http.StatusBadRequest, fmt.Errorf("unknown model %q", tok))
+			} else {
+				s.logInferenceBlock(ctx, "resolve_model", ep.name, "", "", http.StatusBadRequest, fmt.Errorf("unknown model (%d bytes)", len(model)))
+			}
 			http.Error(w, fmt.Sprintf("unknown model %q: use provider:model format (e.g. venice:qwen3-5b)", model), http.StatusBadRequest)
 			return
 		}

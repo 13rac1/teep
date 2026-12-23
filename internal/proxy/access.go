@@ -50,12 +50,13 @@ func (s *Server) checkHost(w http.ResponseWriter, r *http.Request) bool {
 	}
 	ctx := reqid.WithID(r.Context(), reqid.New())
 	if err != nil {
-		// Do not log client-chosen Host, method, or path text.
+		// Do not log malformed Host headers.
 		s.log().WarnContext(ctx, "blocked request: invalid host header",
-			"method", logMethod(r.Method), "path_bytes", len(r.URL.Path))
+			slog.String("method", logMethod(r.Method)), logPathAttr(r.URL.Path))
 	} else {
+		// norm is validated by config.NormalizeHost (printable ASCII hostname/IP + optional port).
 		s.log().WarnContext(ctx, "blocked request: host not in allowlist",
-			"method", logMethod(r.Method), "path_bytes", len(r.URL.Path), "host_bytes", len(norm))
+			slog.String("method", logMethod(r.Method)), logPathAttr(r.URL.Path), slog.String("host", norm))
 	}
 	http.Error(w, "host not allowed", http.StatusForbidden)
 	return false
@@ -69,7 +70,7 @@ func (s *Server) checkCrossOrigin(w http.ResponseWriter, r *http.Request) bool {
 	if err := s.crossOrigin.Check(r); err != nil {
 		ctx := reqid.WithID(r.Context(), reqid.New())
 		s.log().WarnContext(ctx, "blocked request: cross-origin state-changing request",
-			"method", logMethod(r.Method), "path_bytes", len(r.URL.Path), "err", err)
+			slog.String("method", logMethod(r.Method)), logPathAttr(r.URL.Path), slog.Any("err", err))
 		http.Error(w, "cross-origin request blocked", http.StatusForbidden)
 		return false
 	}

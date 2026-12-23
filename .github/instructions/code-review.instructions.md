@@ -192,9 +192,14 @@ behavior.
   `e2ee_usable` or `tls_inference` report details. Proxy paths (`teep serve`)
   never use that exception.
 - From client inference requests and upstream inference responses, only this
-  protocol metadata may be logged: the endpoint, the provider, model selection
-  metadata (the model name that routes the request; an unrouted model string on
-  an inference endpoint is logged only by byte length), schema and protocol
+  protocol metadata may be logged: the endpoint, the provider, the
+  query-stripped request URL path when it is a bounded printable non-space
+  ASCII token (at most 128 bytes; otherwise byte length only), a validated
+  `Host` header value (after hostname or IP normalization; malformed `Host`
+  headers are not logged), model selection metadata (the routed model name, or
+  an unrouted model string when it is a bounded printable non-space ASCII token
+  of at most 128 bytes; prose, control characters, or oversized values are
+  logged by byte length only), schema and protocol
   field names (such as unknown or missing JSON field names reported by
   `jsonstrict`, provided parsing cannot confuse untrusted values, inference
   content, or API keys for field-name metadata), the HTTP status, the parsed
