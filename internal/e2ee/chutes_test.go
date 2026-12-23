@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"io"
+	"strings"
 	"testing"
 
 	"golang.org/x/crypto/chacha20poly1305"
@@ -578,4 +579,21 @@ func TestChutesEphemeralSecretsZeroed(t *testing.T) {
 			}
 		}
 	})
+}
+
+func TestDecryptPayloadChaCha20_RejectsOversizeDecompressedPayload(t *testing.T) {
+	t.Parallel()
+	key := make([]byte, 32)
+	oversize := make([]byte, (10<<20)+1)
+	encrypted, err := encryptPayloadChaCha20(oversize, key)
+	if err != nil {
+		t.Fatalf("encryptPayloadChaCha20: %v", err)
+	}
+	_, err = decryptPayloadChaCha20(encrypted, key)
+	if err == nil {
+		t.Fatal("expected error for decompressed payload exceeding 10 MiB")
+	}
+	if !strings.Contains(err.Error(), "exceeds") {
+		t.Errorf("error = %q, want oversize error", err)
+	}
 }

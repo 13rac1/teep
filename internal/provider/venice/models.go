@@ -72,9 +72,13 @@ func (l *ModelLister) ListModels(ctx context.Context) ([]json.RawMessage, error)
 	}
 	defer resp.Body.Close()
 
-	body, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	const maxModelsBodyBytes = 1 << 20
+	body, err := io.ReadAll(io.LimitReader(resp.Body, maxModelsBodyBytes+1))
 	if err != nil {
 		return nil, fmt.Errorf("venice: read models response: %w", err)
+	}
+	if len(body) > maxModelsBodyBytes {
+		return nil, fmt.Errorf("venice: models response exceeds %d bytes", maxModelsBodyBytes)
 	}
 
 	if resp.StatusCode != http.StatusOK {

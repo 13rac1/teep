@@ -548,3 +548,25 @@ func TestRelayStreamChutes_UsageWithTokens(t *testing.T) {
 		t.Errorf("stats.Tokens = %d, want 42", stats.Tokens)
 	}
 }
+
+func TestRelayNonStreamChutes_RejectsOversizeBlob(t *testing.T) {
+	t.Parallel()
+	session, err := NewChutesSession()
+	if err != nil {
+		t.Fatalf("NewChutesSession: %v", err)
+	}
+	defer session.Zero()
+
+	oversize := bytes.NewReader(make([]byte, (10<<20)+1))
+	rec := httptest.NewRecorder()
+	_, err = RelayNonStreamChutes(context.Background(), rec, oversize, session)
+	if !errors.Is(err, ErrRelayFailed) {
+		t.Fatalf("err = %v, want ErrRelayFailed", err)
+	}
+	if !strings.Contains(err.Error(), "exceeds") {
+		t.Errorf("err = %q, want oversize message", err)
+	}
+	if rec.Code != http.StatusBadGateway {
+		t.Errorf("status = %d, want 502", rec.Code)
+	}
+}

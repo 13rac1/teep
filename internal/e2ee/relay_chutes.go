@@ -176,11 +176,17 @@ func relayStreamChutes(
 // Decryption errors do NOT write an HTTP error response, allowing callers
 // to retry with a different instance.
 func RelayNonStreamChutes(ctx context.Context, w http.ResponseWriter, body io.Reader, session *ChutesSession) (StreamStats, error) {
-	blob, err := io.ReadAll(io.LimitReader(body, 10<<20))
+	const maxChutesBlobBytes = 10 << 20
+	blob, err := io.ReadAll(io.LimitReader(body, maxChutesBlobBytes+1))
 	if err != nil {
 		slog.ErrorContext(ctx, "chutes E2EE non-stream read failed", "err", err)
 		http.Error(w, "response read failed", http.StatusBadGateway)
 		return StreamStats{}, fmt.Errorf("%w: read response blob: %w", ErrRelayFailed, err)
+	}
+	if len(blob) > maxChutesBlobBytes {
+		slog.ErrorContext(ctx, "chutes E2EE non-stream response exceeds limit", "max_bytes", maxChutesBlobBytes)
+		http.Error(w, "response too large", http.StatusBadGateway)
+		return StreamStats{}, fmt.Errorf("%w: response blob exceeds %d bytes", ErrRelayFailed, maxChutesBlobBytes)
 	}
 	result, err := session.DecryptResponseBlobChutes(blob)
 	if err != nil {

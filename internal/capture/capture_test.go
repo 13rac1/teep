@@ -864,6 +864,24 @@ type errReader struct{ err error }
 
 func (e errReader) Read(_ []byte) (int, error) { return 0, e.err }
 
+// dataWithErrReader delivers all of data and returns err alongside the final chunk.
+type dataWithErrReader struct {
+	data []byte
+	err  error
+}
+
+func (r *dataWithErrReader) Read(p []byte) (int, error) {
+	if len(r.data) == 0 {
+		return 0, r.err
+	}
+	n := copy(p, r.data)
+	r.data = r.data[n:]
+	if len(r.data) == 0 {
+		return n, r.err
+	}
+	return n, nil
+}
+
 // A response body that stops with a read error is recorded with the bytes
 // that arrived and the error. The caller reads the same bytes and then the
 // error, live and in replay, so a reset stream is not turned into a request
@@ -941,3 +959,73 @@ func TestReplayTransport_GetQueryMismatch(t *testing.T) {
 type roundTripFunc func(*http.Request) (*http.Response, error)
 
 func (f roundTripFunc) RoundTrip(req *http.Request) (*http.Response, error) { return f(req) }
+
+func TestCaptureTransports_RejectOversizeBodies(t *testing.T) {
+	t.Parallel()
+	oversize := make([]byte, maxRecordBody+1)
+
+	t.Run("RecordingTransport rejects oversize request body", func(t *testing.T) {
+		t.Parallel()
+		rec := WrapRecording(roundTripFunc(func(_ *http.Request) (*http.Response, error) {
+			t.Fatal("base RoundTrip must not be called for oversize request")
+			return nil, errors.New("unexpected call")
+		}))
+		req, _ := http.NewRequest(http.MethodPost, "https://example.test/v1/chat", bytes.NewReader(oversize))
+		resp, err := rec.RoundTrip(req)
+		if resp != nil {
+			resp.Body.Close()
+		}
+		if err == nil || !strings.Contains(err.Error(), "exceeds") {
+			t.Fatalf("err = %v, want oversize request error", err)
+		}
+	})
+
+	t.Run("RecordingTransport rejects oversize response body", func(t *testing.T) {
+		t.Parallel()
+		rec := WrapRecording(roundTripFunc(func(_ *http.Request) (*http.Response, error) {
+			return &http.Response{
+				StatusCode: http.StatusOK,
+				Body:       io.NopCloser(bytes.NewReader(oversize)),
+			}, nil
+		}))
+		req, _ := http.NewRequest(http.MethodGet, "https://example.test/v1/models", http.NoBody)
+		resp, err := rec.RoundTrip(req)
+		if resp != nil {
+			resp.Body.Close()
+		}
+		if err == nil || !strings.Contains(err.Error(), "exceeds") {
+			t.Fatalf("err = %v, want oversize response error", err)
+		}
+	})
+
+	t.Run("RecordingTransport rejects oversize response body even with trailing read error", func(t *testing.T) {
+		t.Parallel()
+		rec := WrapRecording(roundTripFunc(func(_ *http.Request) (*http.Response, error) {
+			return &http.Response{
+				StatusCode: http.StatusOK,
+				Body:       io.NopCloser(&dataWithErrReader{data: oversize, err: errors.New("stream reset")}),
+			}, nil
+		}))
+		req, _ := http.NewRequest(http.MethodGet, "https://example.test/v1/models", http.NoBody)
+		resp, err := rec.RoundTrip(req)
+		if resp != nil {
+			resp.Body.Close()
+		}
+		if err == nil || !strings.Contains(err.Error(), "exceeds") {
+			t.Fatalf("err = %v, want oversize response error", err)
+		}
+	})
+
+	t.Run("ReplayTransport rejects oversize request body", func(t *testing.T) {
+		t.Parallel()
+		rt := NewReplayTransport(nil)
+		req, _ := http.NewRequest(http.MethodPost, "https://example.test/v1/chat", bytes.NewReader(oversize))
+		resp, err := rt.RoundTrip(req)
+		if resp != nil {
+			resp.Body.Close()
+		}
+		if err == nil || !strings.Contains(err.Error(), "exceeds") {
+			t.Fatalf("err = %v, want oversize request error", err)
+		}
+	})
+}

@@ -277,9 +277,13 @@ func (r *DirectResolver) refresh(ctx context.Context) error {
 	}
 	defer resp.Body.Close()
 
-	body, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
+	const maxResolverBodyBytes = 4 << 20
+	body, err := io.ReadAll(io.LimitReader(resp.Body, maxResolverBodyBytes+1))
 	if err != nil {
 		return fmt.Errorf("read response: %w", err)
+	}
+	if len(body) > maxResolverBodyBytes {
+		return fmt.Errorf("response exceeds %d bytes", maxResolverBodyBytes)
 	}
 
 	if resp.StatusCode != http.StatusOK {

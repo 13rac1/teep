@@ -179,9 +179,13 @@ func decryptPayloadChaCha20(encrypted, key []byte) ([]byte, error) {
 	}
 	defer gz.Close()
 
-	plaintext, err := io.ReadAll(io.LimitReader(gz, 10<<20)) // 10 MiB max decompressed
+	const maxDecompressedBytes = 10 << 20 // 10 MiB max decompressed
+	plaintext, err := io.ReadAll(io.LimitReader(gz, maxDecompressedBytes+1))
 	if err != nil {
 		return nil, fmt.Errorf("gzip decompress: %w", err)
+	}
+	if len(plaintext) > maxDecompressedBytes {
+		return nil, fmt.Errorf("gzip decompress: payload exceeds %d bytes", maxDecompressedBytes)
 	}
 	return plaintext, nil
 }
