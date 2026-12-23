@@ -45,7 +45,7 @@ This repository is managed by Git and hosted on GitHub.
 - Put each bug fix in its own commit, named as a fix in the subject, with a regression test that fails without the fix and the documentation that described the old behavior. Do not mix unrelated refactors or feature changes into a bug-fix commit.
 - Related bug fixes, bugs found during other work, hardening, and multi-phase plan work may share a pull request when each bug fix and logical change stays in its own commit. To reduce review friction and avoid delaying uncontroversial work behind open decisions, split a change into its own pull request when it promotes a factor from allowed to enforced (see [Enforcement and allow_fail](#enforcement-and-allow_fail)), requires its own multi-phase plan, changes repository rules (`AGENTS.md`, `CONTRIBUTING.md`, `docs/workflows/`, `.github/instructions/`), or raises a design question (`Point of discussion`) that would delay merging unrelated work. Never add code that preserves known wrong behavior so that other work can proceed; fix the bug or record it in an issue.
 - Ensure new code has unit test coverage before committing.
-  - Run `make check` before each code commit (for doc-only commits, check links and `git diff --check`).
+  - Run `make check` before each code commit (for doc-only commits, check links and `git diff --check`). When running filtered `go test -run` commands, verify nonzero tests executed (`go test -run` silently exits 0 when no test name matches).
   - Stage only specific files you modified. Do not use `git add .` or `git add -A`. Preserve unrelated tracked, untracked, and ignored files; leave unexpected edits in unrelated files untouched (ask the user if they collide with your task), and keep `.env`, local secret configs, and unredacted captures untracked and out of default unit tests.
   - Do not push, merge, publish, or rewrite pre-baseline, shared, pushed, or open-PR history without explicit user instructions (plan or review recommendations alone do not authorize this). Existing task authorization remains valid (do not repeatedly ask for approval on already-authorized local work), and delegating work to subagents never grants extra access, live-API-key, dependency, or publication permission. Follow [report state at handoff](docs/workflows/planning.md#report-state-at-handoff) when summarizing completed or paused work.
 - Ensure major features have integration test coverage upon plan completion.
@@ -110,10 +110,10 @@ Failing closed is a FEATURE, not a BUG. It is more important to protect confiden
 - Never trust provider-asserted "verified" fields without independent cryptographic verification.
 - Provider and model routing MUST ensure uniqueness and determinism.
 - Resolve an immutable route before verification or encryption. Do not change a shared provider's endpoint for an individual request.
-- Every inference TLS handshake must use TLS-1.3, pass WebPKI, and CT validation must remain enforced, before sending the request.
+- All production outbound HTTP and TLS clients (for inference, attestation, discovery, NRAS, Rekor, Sigstore, TUF, and Proof of Cloud) MUST be built through `internal/tlsct` so TLS 1.3, WebPKI, CT, and redirect policy cannot be bypassed — including forms `teeplint` does not catch (`http.DefaultClient`, `http.Get`, `http.Post`, `new(http.Client)`, or ad-hoc `http.Transport{}`). Every inference TLS handshake must use TLS-1.3, pass WebPKI, and CT validation must remain enforced, before sending the request.
 - An attestation cache miss MUST initiate or join full re-attestation; never pass through unverified.
 - Publish the report, authenticated encryption key, and transport identity as one authorization; do not maintain an independent pin cache with a different lifetime.
-- All connection reuse, TLS-SPKI / E2EE pool scoping, HTTP/2 multiplexing, `Connection: close` restrictions, cache eviction, ACI/1 keyset `not_after` lifetimes, NRAS admission rechecks, approval withdrawal, and retry/invalidation rules are normative and maintained in [docs/transport/README.md](docs/transport/README.md) and [docs/transport/retries.md](docs/transport/retries.md). Read and enforce both documents for any transport, caching, or provider change.
+- All connection reuse, TLS-SPKI / E2EE pool scoping, HTTP/2 multiplexing, `Connection: close` restrictions, cache eviction, ACI/1 keyset `not_after` lifetimes, NRAS admission rechecks, approval withdrawal, redirect policy, and retry/invalidation rules are normative and maintained in [docs/transport/README.md](docs/transport/README.md), [docs/transport/retries.md](docs/transport/retries.md), and [docs/transport/redirects.md](docs/transport/redirects.md). Read and enforce these documents for any transport, caching, or provider change.
 
 ### Always Ensure Cryptographic Safety
 
@@ -126,7 +126,7 @@ Failing closed is a FEATURE, not a BUG. It is more important to protect confiden
   - Never set custom roots or `InsecureSkipVerify` on the production transport.
 - Tests of cryptographic behavior MUST exercise the production cryptographic pathway rather than replacing it with plaintext or unauthenticated mocks.
 - Nonce generation MUST use `crypto/rand`. Fail on error; never use a weak source.
-- Zero ephemeral key material after use.
+- Zero ephemeral key material after use on success, failure, cancellation, and retry paths.
 
 ### Always Ensure Concurrency Safety
 
@@ -141,8 +141,8 @@ Failing closed is a FEATURE, not a BUG. It is more important to protect confiden
 
 ### Always Protect Sensitive Data
 
-- NEVER log or print API keys, inference request data, or inference response data.
-- Redact API keys in logs to first few characters only.
+- NEVER log, print, wrap into error outputs, include in metrics, headers, or URLs, or persist API keys, inference request or response data, or unredacted upstream error prose (provider 4xx and 5xx error bodies can echo prompts or credentials).
+- Redact API keys in logs to first few characters only, and never inspect or print live API keys unnecessarily.
 - Config files containing secrets should have permission checks.
 
 ### Always Ensure Low Cyclomatic Complexity
@@ -175,9 +175,12 @@ Reference implementations to mirror when adding providers or verification logic:
 ### Follow Go Conventions
 
 - Follow Effective Go idioms and best practices.
+- Before adding new state, caches, configuration options, or abstractions, justify the concrete requirement and check Go standard library or existing package guarantees rather than building speculative frameworks or wrapper enforcement.
 - When uncertain, prefer DEFENSE IN DEPTH validation: a check of a different kind, not the same property re-checked in a second place (SEE: `docs/writing_style.md` § Security).
-- Bound all reads from untrusted sources (HTTP bodies, JSON arrays).
-- Prefer mocks over live tests: any live-network test must require the `TEEP_LIVE_TESTS` environment variable or API keys.
+- Bound all reads from untrusted sources (HTTP bodies, JSON arrays). Exceeding a read bound MUST fail closed (for example, by reading `max+1` bytes and rejecting oversize input), never silently truncate attestation, collateral, JSON, or response data through a bare `io.LimitReader`.
+- Do not introduce arbitrary local caps, queues, timers, or failure switches: before adding or tightening a limit or timeout, identify the concrete resource, external contract, or security invariant and check existing guards (generic caution and existing limits are not precedent). Do not stack whole-work deadlines or replace removed timers with huge durations; keep timeout and lifetime contracts distinct (connection setup, shared verification, caller inference deadlines, and cryptographic or keyset `not_after` lifetimes; see [the transport reference](docs/transport/README.md)), let valid streaming work finish while making progress, and never conflate transport timeouts with attestation or keyset validity.
+- Prefer mocks over live tests: any live-network test must require the `TEEP_LIVE_TESTS` environment variable or API keys. Offline capture or replay fixtures and test timeouts never establish runtime deadlines or live fleet-wide factor qualification.
+- Security and verification changes require both allowed-path and forbidden-path test evidence (including verifier and upstream failure behavior); static inspection alone is insufficient. Fail-closed, retry, and failure-policy tests must assert forbidden side effects stay absent (such as upstream bytes sent, unverified cache publication, or eviction of a replacement generation), and timeout or failure-policy changes must cover slow progress vs. stalls and unrelated concurrent progress.
 - ALWAYS add regression test coverage for code review issues and audit findings.
 
 ### Maintain Documentation
@@ -187,7 +190,7 @@ Reference implementations to mirror when adding providers or verification logic:
 - Keep shared HTTP and TLS behavior in [the transport reference](docs/transport/README.md), including its retry, redirect, and testing documents. Update linked regression tests and test names when behavior or coverage changes. Provider documents should link to these shared contracts rather than duplicate them.
 - Expand [provider documentation](docs/providers/) to cover every supported provider, using [Tinfoil provider support](docs/providers/tinfoil/tinfoil_support.md) as the reference for structure and depth. When adding or changing a provider, add or update its documentation for configuration, supported endpoints, routing, trust boundaries, attestation evidence and binding, TLS and E2EE behavior, supply-chain verification, factor enforcement, known limitations, and test coverage. Describe each provider's actual guarantees, including differences between direct and gateway modes.
 - Keep [measurement allowlists](docs/measurement_allowlists.md) and [attestation gaps](docs/attestation_gaps/README.md) consistent with validation and known limitations. Distinguish what teep independently verifies from provider assertions and verification delegated to a gateway.
-- A document in `docs/attestation_gaps/` or `docs/providers/` states security facts, so its review is a technical review, not a style review. Before approval, check each statement about what teep verifies, allows, retries or pins in the code, with file and function; check each statement about a provider's code or service at the commit or dated capture that the document cites; and have an adversarial reader check the attacker, the gain and the control of each Impact item. A finding names the source line that contradicts the text. Check style last. A plan in `docs/plans/` gets the same review: check each statement about what teep does today in the code, and each statement about another plan or document at the commit that the plan cites. A plan pull request may include supporting evidence (such as redacted captures or fixtures), documentation corrections, and other non-code material so current provider behavior can be cited and verified; for live observations without a committed capture yet, date the observation and note when its capture will be added (see [docs/workflows/planning.md](docs/workflows/planning.md)).
+- Security and architecture documents (`docs/attestation_gaps/`, `docs/providers/`, `docs/transport/`, `README_ADVANCED.md`, `docs/measurement_allowlists.md`, and `docs/api_support.md`) state security facts, so their review is a technical review, not a style review. Before approval, check each statement about what teep verifies, allows, retries, or pins in the code, with file and function; check each statement about a provider's code or service at the commit or dated capture that the document cites; and have an adversarial reader check the attacker, the gain, and the control of each security impact item. A finding names the source line that contradicts the text. Check style last. A plan in `docs/plans/` gets the same review: check each statement about what teep does today in the code, and each statement about another plan or document at the commit that the plan cites (see [updating progress in place](docs/workflows/planning.md#updating-progress-in-place) for redacted captures and live-observation rules).
 - Active implementation plans live in `docs/plans/` and follow [docs/workflows/planning.md](docs/workflows/planning.md). Before completing a plan, move all enduring rules, contracts, and limitations into their owning maintained documentation, update inbound links, and delete the completed plan from the working tree (Git history preserves it; do not create a completed-plan archive).
 - The commit message explains the problem, why this change, its user-visible effect, and what a reviewer needs to verify it. The code and its comments explain how the code works. The owning reference document holds the contract. Review history and check output stay in the review and the check.
 - Keep the code-review instructions in [.github/instructions](.github/instructions/) in sync with `AGENTS.md` and its security rules. When these rules change, update the affected review instructions in the same change; do not retain conflicting or weaker security requirements.
@@ -204,6 +207,6 @@ A metaphor is allowed only when it is the externally defined name of the thing, 
 - NEVER weaken or bypass factor validation, unless it has been explicitly disabled via `--offline`, `--force`, or an `allow_fail` policy.
 - NEVER fall back to plaintext, accept or use empty keys, or perform unauthenticated cryptography.
 - NEVER convert an error into successful or less strictly validated behavior through a fallback path.
-- NEVER add exemptions to teeplint for new code.
-- Tests MUST NOT special-case production code to bypass security behavior.
+- NEVER add exemptions to `teeplint` or `golangci-lint` (`//nolint`) for new code.
+- Tests verify contracts, not vice versa: NEVER loosen security contracts, weaken `go.mod` or CI toolchain checks, trim contract documentation to make checks pass, or special-case production code to bypass security behavior.
 - To avoid carrying dead code, compatibility wrappers, or unverified downgrade paths, teep does NOT preserve backwards compatibility with retired code revisions, retired provider API versions, old config file formats, old CLI commands, or previous internal API behaviors. Supporting distinct formats that a provider actively serves in production is permitted only when each format is strictly verified with no silent downgrade between them.

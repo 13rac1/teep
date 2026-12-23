@@ -67,7 +67,9 @@ Flag any code that:
   reuse alone is not evidence that re-attestation is required.
 - Accepts unknown, ambiguous, or semantically invalid configuration that should have been rejected at startup.
 - Uses special cases to handle the tests or test environment, including bypassing factor validation.
-- Adds exemptions to teeplint for new code.
+- Adds exemptions to `teeplint` or `golangci-lint` (`//nolint`) for new code,
+  loosens security contracts, weakens `go.mod` or CI toolchain checks, or trims
+  contract documentation to make checks pass.
 - Passes or silently ignores an unverified evidence type published for a served route, or adds handling for an evidence type without implementing full verification (ask for the verifier to be added to the PR when the PR introduces that gap). When a refusal is solely because teep has no verifier for an existing route's published evidence type, that is a missing verifier in teep rather than a provider verification failure — ask for a bug to be filed rather than proposing a bypass.
 
 Error paths MUST fail closed. They may also log, clean up, zero key material,
@@ -103,11 +105,17 @@ Flag any test code that:
 - Special-cases the harness so `serve` and `verify` diverge in factor
   enforcement, request blocking, diagnostics, or cache behavior.
 - Replaces a failed factor with a canned success result without exercising the
-  cryptographic, attestation, or supply-chain verification path relevant to the
-  change.
+  cryptographic, attestation, or supply-chain verification path for the change.
 
-Regression tests for review findings and audit findings must exercise the
-production security pathway relevant to the finding and preserve fail-closed
+Security and verification changes require both allowed-path and forbidden-path
+test evidence (including verifier and upstream failure behavior); static
+inspection alone is insufficient. Fail-closed, retry, and failure-policy tests
+must assert forbidden side effects stay absent (such as upstream bytes sent,
+unverified cache publication, or eviction of a replacement generation), timeout
+or failure-policy changes must cover slow progress vs. stalls and unrelated
+concurrent progress, and filtered `go test -run` commands must execute nonzero
+tests. Regression tests for review findings and audit findings must exercise
+the production security pathway for the finding and preserve fail-closed
 behavior.
 
 ## Cryptographic Safety
@@ -132,8 +140,10 @@ behavior.
 
 ## Sensitive Data Handling
 
-- Check logs, errors, and metrics for API keys and inference request or response
-  data, including headers and URLs; protecting only bodies is insufficient.
+- Check logs, errors, metrics, and persisted files, caches, or captures for API
+  keys, inference request or response data, and unredacted upstream error prose
+  (provider 4xx and 5xx error bodies can echo prompts or credentials), including
+  headers and URLs; protecting only bodies is insufficient.
 - API keys in logs must be redacted (first few characters only).
 - Verify ephemeral key material is zeroed on success, failure, cancellation,
   and retry paths.
@@ -187,7 +197,11 @@ behavior.
   per-request default; HTTP/2 forbids it.
 
 For transport changes, follow [the transport reference](../../docs/transport/README.md),
-including redirect policy and provider migration tests. Review retries against
+[the redirect policy](../../docs/transport/redirects.md), and provider migration
+tests. Flag any production outbound HTTP or TLS client constructed outside
+`internal/tlsct` — including bypass forms `teeplint` does not catch
+(`http.DefaultClient`, `http.Get`, `http.Post`, `new(http.Client)`, or ad-hoc
+`http.Transport{}`). Review retries against
 [the retry contracts](../../docs/transport/retries.md): re-attestation alone
 does not authorize replay. Look for retries after ambiguous processing, reused
 encryption sessions, automatic encrypted POST replay, and ordinary I/O failures
@@ -267,10 +281,22 @@ adds a read site adds it to the list.
 - Ensure Effective Go idioms and best practices are followed.
 - All new code and bug fixes require unit test coverage.
 - New providers or major features require integration test coverage.
-- Bound all reads from untrusted sources (HTTP bodies, JSON arrays).
+- Bound all reads from untrusted sources (HTTP bodies, JSON arrays). Exceeding
+  a read bound must fail closed (for example, by reading `max+1` bytes and
+  rejecting oversize input), never silently truncate via bare `io.LimitReader`.
+- Flag arbitrary local caps, queues, timers, or failure switches that lack a
+  concrete resource, external contract, or security invariant (generic caution
+  and existing limits are not precedent). Also flag stacked whole-work
+  deadlines, timers replaced with huge durations, limits that interrupt valid
+  streaming work while it makes progress, or logic that conflates transport
+  timeouts with attestation or keyset `not_after` lifetimes.
 - Ensure connection reuse stays within the attestation scope described above;
   do not require per-request `Connection: close`.
-- Default test paths should not depend on live external network access. Flag live-network tests unless they are explicitly opt-in via either TEEP_LIVE_TESTS and/or API key environment variable presence.
+- Default test paths should not depend on live external network access. Flag
+  live-network tests unless they are explicitly opt-in via either
+  `TEEP_LIVE_TESTS` or API key environment variable presence. Offline capture
+  or replay fixtures and test timeouts never qualify live fleet-wide factor
+  enforcement or runtime deadlines.
 - For major features, look for integration coverage and results from
   `make integration` and `make reports`. Treat provider validation failures as
   security outcomes to explain, not reasons to recommend weaker factor policy.
@@ -355,12 +381,15 @@ constraint, rather than requesting documentation without saying what is needed.
   review checks, rather than requiring verbatim duplication.
 - Verify affected links, code references, and examples. Prefer correcting a
   maintained explanation and its links over adding another copy.
-- For a change to `docs/attestation_gaps/` or `docs/providers/`, check each
-  statement about teep against the code, and each statement about a provider
-  against the commit or dated capture that the document cites. Report the
-  statement, the source line that contradicts it, and the correction. Check
-  the attacker, the gain and the control of each Impact item. A review of such
-  a document without these source checks is not a review; check style last.
+- For a change to security or architecture documentation
+  (`docs/attestation_gaps/`, `docs/providers/`, `docs/transport/`,
+  `README_ADVANCED.md`, `docs/measurement_allowlists.md`, or
+  `docs/api_support.md`), check each statement about teep against the code, and
+  each statement about a provider against the commit or dated capture that the
+  document cites. Report the statement, the source line that contradicts it,
+  and the correction. Check the attacker, the gain, and the control of each
+  security impact item. A review of such a document without these source checks
+  is not a review; check style last.
 - For a change to `docs/plans/`, check each statement about what teep does
   today against the code, and each statement about another plan or document
   at the commit that the plan cites, and report findings the same way. A plan
