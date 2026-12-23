@@ -368,7 +368,8 @@ constraint, rather than requesting documentation without saying what is needed.
   fixtures), documentation corrections, and other non-code material so current
   provider behavior can be cited and verified; for live observations without a
   committed capture yet, date the observation and note when its capture will be
-  added (see [planning workflow](../../docs/workflows/planning.md)).
+  added (reviewers note it as unverified until captured; see
+  [planning workflow](../../docs/workflows/planning.md#updating-progress-in-place)).
 
 ## Writing Style Review
 
