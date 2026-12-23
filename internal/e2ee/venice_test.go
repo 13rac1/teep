@@ -560,3 +560,68 @@ func TestAesgcmOpen_AuthFail(t *testing.T) {
 	}
 	t.Logf("aesgcmOpen auth fail: %v", err)
 }
+
+func TestVeniceEphemeralSecretsZeroed(t *testing.T) {
+	t.Parallel()
+
+	isAllZero := func(b []byte) bool {
+		for _, v := range b {
+			if v != 0 {
+				return false
+			}
+		}
+		return true
+	}
+
+	recipientPriv := mustPrivKey(t, testKeyAScalar())
+	defer recipientPriv.Zero()
+
+	var capturedPriv *secp256k1.PrivateKey
+	var capturedEncKey []byte
+	ctHex, err := encryptVenice([]byte("hello"), recipientPriv.PubKey(), func(priv *secp256k1.PrivateKey, pub *secp256k1.PublicKey) []byte {
+		capturedPriv = priv
+		k := deriveKeyVenice(priv, pub)
+		capturedEncKey = k
+		return k
+	})
+	if err != nil {
+		t.Fatalf("encryptVenice: %v", err)
+	}
+	if capturedPriv == nil || !capturedPriv.Key.IsZero() {
+		t.Error("ephemeral private key was not zeroed after encryptVenice")
+	}
+	if len(capturedEncKey) == 0 || !isAllZero(capturedEncKey) {
+		t.Error("AES key was not zeroed after encryptVenice")
+	}
+
+	for _, tc := range []struct {
+		name    string
+		ct      string
+		wantErr bool
+	}{
+		{"success", ctHex, false},
+		{"auth failure", ctHex[:len(ctHex)-2] + hex.EncodeToString([]byte{mustDecodeLastByte(t, ctHex) ^ 0xff}), true},
+	} {
+		var capturedDecKey []byte
+		_, err := decryptVenice(tc.ct, recipientPriv, func(priv *secp256k1.PrivateKey, pub *secp256k1.PublicKey) []byte {
+			k := deriveKeyVenice(priv, pub)
+			capturedDecKey = k
+			return k
+		})
+		if (err != nil) != tc.wantErr {
+			t.Fatalf("%s: err = %v, wantErr = %v", tc.name, err, tc.wantErr)
+		}
+		if len(capturedDecKey) == 0 || !isAllZero(capturedDecKey) {
+			t.Errorf("%s: AES key was not zeroed after decryptVenice", tc.name)
+		}
+	}
+}
+
+func mustDecodeLastByte(t *testing.T, hexStr string) byte {
+	t.Helper()
+	b, err := hex.DecodeString(hexStr[len(hexStr)-2:])
+	if err != nil || len(b) != 1 {
+		t.Fatalf("decode last byte: %v", err)
+	}
+	return b[0]
+}

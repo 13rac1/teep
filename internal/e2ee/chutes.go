@@ -96,6 +96,14 @@ const (
 // The client's ephemeral public key is embedded in the JSON before encryption
 // so the instance can encapsulate the response shared secret.
 func EncryptChatRequestChutes(body []byte, modelPubKeyBase64 string) ([]byte, *ChutesSession, error) {
+	return encryptChatRequestChutes(body, modelPubKeyBase64, deriveKeyMLKEM)
+}
+
+func encryptChatRequestChutes(
+	body []byte,
+	modelPubKeyBase64 string,
+	deriveKey func(sharedSecret, ciphertext []byte, info string) ([]byte, error),
+) ([]byte, *ChutesSession, error) {
 	session, err := NewChutesSession()
 	if err != nil {
 		return nil, nil, fmt.Errorf("create Chutes E2EE session: %w", err)
@@ -107,14 +115,16 @@ func EncryptChatRequestChutes(body []byte, modelPubKeyBase64 string) ([]byte, *C
 
 	// KEM encapsulate with the model's public key.
 	sharedSecret, kemCiphertext := session.modelMLKEMPub.Encapsulate()
+	defer clear(sharedSecret)
 	session.RequestCiphertext = kemCiphertext
 
 	// Derive request encryption key.
-	requestKey, err := deriveKeyMLKEM(sharedSecret, kemCiphertext, hkdfInfoChutesReq)
+	requestKey, err := deriveKey(sharedSecret, kemCiphertext, hkdfInfoChutesReq)
 	if err != nil {
 		session.Zero()
 		return nil, nil, fmt.Errorf("derive Chutes request key: %w", err)
 	}
+	defer clear(requestKey)
 
 	// Embed the client's ephemeral public key in the request body.
 	var full map[string]json.RawMessage
@@ -179,6 +189,14 @@ func decryptPayloadChaCha20(encrypted, key []byte) ([]byte, error) {
 // DecryptStreamInitChutes decapsulates a KEM ciphertext using the client's
 // decapsulation key and derives the stream key via HKDF.
 func (s *ChutesSession) DecryptStreamInitChutes(kemCiphertextBase64 string) ([]byte, error) {
+	return decryptStreamInitChutes(s, kemCiphertextBase64, deriveKeyMLKEM)
+}
+
+func decryptStreamInitChutes(
+	s *ChutesSession,
+	kemCiphertextBase64 string,
+	deriveKey func(sharedSecret, ciphertext []byte, info string) ([]byte, error),
+) ([]byte, error) {
 	ct, err := base64.StdEncoding.DecodeString(kemCiphertextBase64)
 	if err != nil {
 		return nil, fmt.Errorf("stream init: invalid base64: %w", err)
@@ -190,7 +208,8 @@ func (s *ChutesSession) DecryptStreamInitChutes(kemCiphertextBase64 string) ([]b
 	if err != nil {
 		return nil, fmt.Errorf("stream init: decapsulate: %w", err)
 	}
-	return deriveKeyMLKEM(sharedSecret, ct, hkdfInfoChutesStream)
+	defer clear(sharedSecret)
+	return deriveKey(sharedSecret, ct, hkdfInfoChutesStream)
 }
 
 // DecryptStreamChunkChutes decrypts a single stream chunk with ChaCha20-Poly1305.
@@ -220,6 +239,14 @@ func DecryptStreamChunkChutes(encrypted, streamKey []byte) ([]byte, error) {
 // DecryptResponseBlobChutes decrypts a non-streaming Chutes response blob.
 // Wire format: mlkem_ct(1088) + nonce(12) + ciphertext + tag(16).
 func (s *ChutesSession) DecryptResponseBlobChutes(blob []byte) ([]byte, error) {
+	return decryptResponseBlobChutes(s, blob, deriveKeyMLKEM)
+}
+
+func decryptResponseBlobChutes(
+	s *ChutesSession,
+	blob []byte,
+	deriveKey func(sharedSecret, ciphertext []byte, info string) ([]byte, error),
+) ([]byte, error) {
 	if len(blob) < mlkem.CiphertextSize768+chacha20poly1305.NonceSize+chacha20poly1305.Overhead {
 		return nil, fmt.Errorf("response blob too short: %d bytes", len(blob))
 	}
@@ -230,10 +257,12 @@ func (s *ChutesSession) DecryptResponseBlobChutes(blob []byte) ([]byte, error) {
 	if err != nil {
 		return nil, fmt.Errorf("response: decapsulate: %w", err)
 	}
-	responseKey, err := deriveKeyMLKEM(sharedSecret, ct, hkdfInfoChutesResp)
+	defer clear(sharedSecret)
+	responseKey, err := deriveKey(sharedSecret, ct, hkdfInfoChutesResp)
 	if err != nil {
 		return nil, fmt.Errorf("response: derive key: %w", err)
 	}
+	defer clear(responseKey)
 	return decryptPayloadChaCha20(encrypted, responseKey)
 }
 
