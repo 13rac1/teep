@@ -25,20 +25,20 @@ The Teep proxy receives an OpenAI-compatible chat request → resolves its provi
 and route → acquires valid cached authorization or fetches and validates
 attestation per policy → forwards (or blocks) the request.
 
-The proxy receives concurrent API inference requests to multiple models from multiple client API consumers simultaneously, and should support expansion to handle multiple concurrent providers. All code paths from the HTTP handler inward must be safe for concurrent use. All attestation caches, key pinning, connection pinning, supply chain validation, and supply chain caches must also be safe for concurrent use via multiple clients performing simultaneous access of multiple providers and models.
+The proxy serves concurrent API inference requests to multiple models and providers from multiple client API consumers simultaneously. All code paths from the HTTP handler inward — including attestation caches, key pinning, connection pinning, supply-chain validation, and supply-chain caches — must be safe for concurrent use across simultaneous clients, providers, and models.
 
 ## Key Code Directories
 
 - `cmd/teep/` — CLI entry point, subcommands (`serve`, `verify`), flag definitions.
 - `internal/proxy/` — HTTP handler that accepts OpenAI-compatible requests and routes to providers.
-- `internal/provider/` — Per-provider attestation and connection logic (subdirs: `nearcloud/`, `neardirect/`, `chutes/`, `venice/`, `nanogpt/`, `phalacloud/`, `tinfoil/`).
+- `internal/provider/` — Provider interface, `registry/` construction, shared protocol packages (`aci/`, `nearparse/`, `nearroute/`), and per-provider packages (`chutes/`, `nanogpt/`, `nearcloud/`, `neardirect/`, `phalacloud/`, `tinfoil/`, `venice/`).
 - `internal/attestation/` — TDX, NVIDIA, sigstore, Rekor, and supply-chain verification.
 - `internal/e2ee/` — End-to-end encryption sessions and relay logic.
 - `internal/config/` — Configuration parsing and strict validation.
 - `internal/jsonstrict/` — Strict JSON parsing and unknown-field reporting.
 - `internal/tlsct/` — TLS, CT validation, transport identities, and connection pools.
 - `internal/verify/` — Orchestrates multi-factor verification and report generation.
-- `internal/multi/` — Concurrent multi-provider verification.
+- `internal/multi/` — Format-dispatching `ReportDataVerifier` for gateway providers with multiple backend formats.
 - `internal/integration/` and `internal/capture/` — Live and captured verification tests and HTTP replay support.
 
 ## Fail-Closed Policy (highest priority)
@@ -67,16 +67,22 @@ Flag any code that:
   reuse alone is not evidence that re-attestation is required.
 - Accepts unknown, ambiguous, or semantically invalid configuration that should have been rejected at startup.
 - Uses special cases to handle the tests or test environment, including bypassing factor validation.
-- Adds exemptions to `teeplint` or `golangci-lint` (`//nolint`) for new code,
-  loosens security contracts, weakens `go.mod` or CI toolchain checks, or trims
-  contract documentation to make checks pass.
+- Adds exemptions to `teeplint` or `golangci-lint` (`//nolint`) for new code
+  (exemptions silently disable mechanical security checks), loosens security
+  contracts, weakens `go.mod` or CI toolchain checks, or removes contract
+  documentation to make checks pass.
 - Passes or silently ignores an unverified evidence type published for a served route, or adds handling for an evidence type without implementing full verification (ask for the verifier to be added to the PR when the PR introduces that gap). When a refusal is solely because teep has no verifier for an existing route's published evidence type, that is a missing verifier in teep rather than a provider verification failure — ask for a bug to be filed rather than proposing a bypass.
 - Sends a request to an endpoint that the provider's E2EE protocol does not
   support while E2EE is enabled, instead of refusing it.
 - Compares a provider's name outside provider construction
-  (`internal/provider/registry`), instead of reading a field that every
-  provider sets. This includes the forms that teeplint does not see: a named
-  constant, a `strings` function, or a map keyed by the name.
+  (`internal/provider/registry`) to branch on behavior, instead of reading a
+  field that every provider sets, so new providers cannot silently miss
+  name-keyed branches (configuration, measurement, and environment-variable
+  defaults are the exception because each provider has distinct static
+  defaults; see
+  [provider-independent rules](../../docs/providers/README.md#provider-independent-rules)).
+  This includes the forms that `teeplint` does not see: a named constant, a
+  `strings` or `slices` function, or a map keyed by the name.
 
 Error paths MUST fail closed. They may also log, clean up, zero key material,
 invalidate caches, and record metrics, but must never silently continue or
@@ -89,6 +95,22 @@ path that skips or fails a factor because prerequisites are missing, malformed,
 or unexpectedly unavailable without a clear non-secret diagnostic at warn level
 or stronger. An enforced failure must block; only the explicit policy exceptions
 above may change that outcome.
+
+## Enforcement and allow_fail
+
+- No provider passes every factor today. `allow_fail` lets a provider serve
+  while every factor it fails stays in its report.
+- Enforce a factor when the provider controls it and every instance in its
+  fleet passes it. Allow a factor to fail when its value changes by hardware
+  class or host, or when the values it needs come from a list the provider does
+  not publish.
+- When a provider cannot pass a factor, allow the factor to fail; flag any code
+  that passes a factor on other evidence.
+- A failed allowed factor is a finding: report it and record it in the
+  provider's attestation gap document.
+- Change a factor from allowed to enforced in its own pull request stating live
+  fleet data showing every instance passes it (offline captures or replay
+  fixtures never qualify live fleet-wide enforcement).
 
 ## Factor Enforcement in Tests
 
@@ -127,8 +149,9 @@ behavior.
 ## Cryptographic Safety
 
 - All comparisons of secrets, keys, fingerprints, nonces, or hashes MUST use
-  `subtle.ConstantTimeCompare`. Flag any use of `==`, `!=`, `bytes.Equal`,
-  or `strings.EqualFold` on security-sensitive values.
+  `subtle.ConstantTimeCompare` to prevent timing side channels. Flag any use of
+  `==`, `!=`, `bytes.Equal`, or `strings.EqualFold` on security-sensitive
+  values.
 - Encryption keys MUST be bound to TEE attestation.
 - Authenticated encryption MUST always be used. Plaintext, empty-key, and
   unauthenticated-cryptography fallbacks are unacceptable.
@@ -147,25 +170,50 @@ behavior.
 ## Sensitive Data Handling
 
 - Check logs, errors, metrics, and persisted files, caches, or captures,
-  including headers and URLs, against this rule from `AGENTS.md`: NEVER log,
-  print, wrap into error outputs, include in metrics, headers, or URLs, or
-  persist API keys, inference content, or unredacted upstream error prose
-  (provider 4xx and 5xx error bodies can echo prompts or credentials).
+  including headers and URLs, against `AGENTS.md` and
+  [sensitive data and loggable metadata](../../docs/sensitive_data.md):
+  NEVER log, print, wrap into error outputs, include in metrics, headers, or
+  URLs, or persist API keys, inference content, or unredacted upstream error
+  prose (provider 4xx and 5xx error bodies can echo prompts or credentials).
   Inference content is every value that a client sends to a model or that the
-  model returns, in a body, header or URL, other than the protocol metadata
-  listed below. It includes prompts and messages, completion, delta and
+  model returns, in a body, header, or URL, other than the protocol metadata
+  listed below. It includes prompts and messages, completion, delta, and
   reasoning text, embeddings, tool definitions, tool-call names and arguments,
-  audio and image bytes, and the message and param of an upstream error
-  object. The rule also holds for the requests that `teep verify` sends.
-- Only this protocol metadata may be logged: the endpoint, the provider, the
-  model name that routes the request, the HTTP status, the response media
-  type, a standard request method or "other", whether the request streams, the
-  boolean flags and message indexes that teep reads from a request's
-  structure, timings, byte lengths and counts, message role names from a fixed
-  set, and the type and code of an upstream error object when each is a string
-  of 1 to 64 characters from `[a-z0-9_.-]`. The code checks that limit before
-  it logs them, and a test covers the check.
-- API keys in logs must be redacted (first few characters only).
+  audio and image bytes, and the `message` and `param` fields of an upstream
+  error object. Because `teep verify` is an operator-run diagnostic command
+  handling only synthetic probe traffic and API keys (no user inference
+  content), it has wider latitude for bounded, printable, API-key-redacted
+  error diagnostics while still prohibiting API-key leaks and raw unredacted
+  probe payloads or headers: `standaloneInferenceError`
+  (`internal/verify/tls_inference.go`) may report bounded (at most 200
+  printable runes), API-key-redacted upstream probe error text via
+  `provider.UpstreamErrorMessage` (`internal/provider/upstream_error.go`) for
+  `e2ee_usable` or `tls_inference` report details. Proxy paths (`teep serve`)
+  never use that exception.
+- From client inference requests and upstream inference responses, only this
+  protocol metadata may be logged: the endpoint, the provider, model selection
+  metadata (the model name that routes the request; an unrouted model string on
+  an inference endpoint is logged only by byte length), schema and protocol
+  field names (such as unknown or missing JSON field names reported by
+  `jsonstrict`, provided parsing cannot confuse untrusted values, inference
+  content, or API keys for field-name metadata), the HTTP status, the parsed
+  response media type (`type/subtype` without parameters, at most 64 bytes, or
+  `"other"`), a standard request method or `"other"`, whether the request
+  streams, the boolean flags and message indexes that teep reads from a
+  request's structure, timings, byte lengths and counts, message role names
+  from a fixed set (or `"other"`), and the `type` and `code` fields of an
+  upstream error object when each is a string of 1 to 64 characters from
+  `[a-z0-9_.-]`. The code checks that limit before it logs them, and a test
+  covers the check. Values from inference requests or responses outside this
+  list must not be logged; never log raw unparsed headers, paths, or bodies
+  where a parsing failure could expose inference content or API keys as
+  metadata. Proxy-generated transport, attestation, and authorization
+  diagnostics follow
+  [inference diagnostics](../../docs/transport/README.md#inference-diagnostics),
+  and all logs go to `stderr` (`stdout` is reserved for CLI reports and command
+  output).
+- API keys in logs must be redacted with `config.RedactKey` (first few
+  characters only).
 - Verify ephemeral key material is zeroed on success, failure, cancellation,
   and retry paths.
 - Config files containing secrets should have permission checks.
@@ -305,7 +353,8 @@ adds a read site adds it to the list.
 - New providers or major features require integration test coverage.
 - Bound all reads from untrusted sources (HTTP bodies, JSON arrays). Exceeding
   a read bound must fail closed (for example, by reading `max+1` bytes and
-  rejecting oversize input), never silently truncate via bare `io.LimitReader`.
+  rejecting oversize input), never silently truncate via bare `io.LimitReader`
+  (preventing memory exhaustion and silent data corruption).
 - Flag arbitrary local caps, queues, timers, or failure switches that lack a
   concrete resource, external contract, or security invariant (generic caution
   and existing limits are not precedent). Also flag stacked whole-work
@@ -383,26 +432,32 @@ constraint, rather than requesting documentation without saying what is needed.
   the stated contract. Provider documentation should link to shared behavior
   instead of repeating it with different rules.
 - Provider additions and changes must add or update documentation under
-  `docs/providers/`. The goal is coverage of every supported provider, using
-  [Tinfoil support](../../docs/providers/tinfoil/tinfoil_support.md) as the
-  reference for structure and depth. Check configuration, endpoints, routing,
-  trust boundaries, evidence and key binding, TLS and E2EE behavior, supply
-  chain, factor enforcement, limitations, and tests for the changed provider.
-  Do not require Tinfoil-specific mechanisms from providers with different
-  protocols.
+  `docs/providers/` per [provider documentation requirements](../../docs/providers/README.md#provider-documentation-requirements),
+  using [Tinfoil support](../../docs/providers/tinfoil/tinfoil_support.md) as
+  the reference for structure and depth. Check configuration, endpoints,
+  routing, trust boundaries, evidence and key binding, TLS and E2EE behavior,
+  supply chain, factor enforcement, limitations, and tests for the changed
+  provider. Do not require Tinfoil-specific mechanisms from providers with
+  different protocols.
 - Cross-check changed validation claims with [measurement allowlists](../../docs/measurement_allowlists.md)
   and [attestation gaps](../../docs/attestation_gaps/README.md). Flag claims of
   independent verification when teep relies on a provider assertion or delegates
   verification to a gateway; distinguish direct and gateway guarantees.
 - When a plan completes, check that all enduring contracts, rules, and
-  limitations have moved into their owning maintained documentation, inbound
-  links are updated, and the completed plan file is deleted from `docs/plans/`
-  (without creating a completed-plan archive; see
-  [planning workflow](../../docs/workflows/planning.md)).
-- When `AGENTS.md` changes, compare matching instructions in
+  limitations have moved into their owning maintained documentation per
+  [the owning document map](../../docs/writing_style.md#owning-document-map),
+  inbound links are updated, and the completed plan file is deleted from
+  `docs/plans/` (without creating a completed-plan archive; see
+  [complete the plan and clean up](../../docs/workflows/planning.md#complete-the-plan-and-clean-up)).
+- When `AGENTS.md` or an owning rule document whose rules this file repeats
+  (`docs/sensitive_data.md`, `CONTRIBUTING.md`, `docs/providers/README.md`,
+  `docs/writing_style.md`) changes, compare matching instructions in
   `.github/instructions` with the new rules. Flag conflicting or weaker review
-  requirements and missing review checks, rather than requiring verbatim
-  duplication.
+  requirements, missing review checks, `AGENTS.md` exceeding 24,000 bytes (CI
+  limit so agent harnesses do not truncate it), and new or modified rule
+  restrictions, prohibitions, or exceptions that omit their intent inline (see
+  [documentation maintenance](../../docs/writing_style.md#documentation-maintenance)),
+  rather than requiring verbatim duplication.
 - Verify changed links, code references, and examples. Prefer correcting a
   maintained explanation and its links over adding another copy; flag
   tail-appended topics, duplicate reference tables, test-internal narration in
@@ -412,10 +467,10 @@ constraint, rather than requesting documentation without saying what is needed.
   [documentation maintenance](../../docs/writing_style.md#documentation-maintenance)).
 - For a change to security or architecture documentation
   (`docs/attestation_gaps/`, `docs/providers/`, `docs/transport/`,
-  `README_ADVANCED.md`, `docs/measurement_allowlists.md`, or
-  `docs/api_support.md`), check each statement about teep against the code, and
-  each statement about a provider against the commit or dated capture that the
-  document cites. Report the statement, the source line that contradicts it,
+  `docs/sensitive_data.md`, `README_ADVANCED.md`,
+  `docs/measurement_allowlists.md`, or `docs/api_support.md`), check each
+  statement about teep against the code, and each statement about a provider
+  against the commit or dated capture that the document cites. Report the statement, the source line that contradicts it,
   and the correction. Check the attacker, the gain, and the control of each
   security impact item. A review of such a document without these source checks
   is not a review; check style last.
@@ -449,10 +504,12 @@ to your own review comments.
   word is insufficient.
 - Flag bureaucratic pseudo-legal phrasing, repeated defensive negative
   disclaimers, filler qualifiers, dense noun-chains, ambiguous slash-joined
-  compounds, internal process terms in user-facing docs, code comments, commit
-  messages, or pull request and issue drafts (outside plan-lifecycle commits),
-  and opaque audit or review finding identifiers in permanent docs, user-facing
-  docs, code, commit messages, or pull request and issue drafts (see
+  compounds, internal process terms in maintained documentation (internal or
+  user-facing, outside workflow procedures under `docs/workflows/` and active
+  plans), code comments, commit messages (outside plan-lifecycle commits), or
+  pull request and issue drafts, and opaque audit or review finding identifiers
+  in all maintained documentation, code, commit messages, or pull request and
+  issue drafts (see
   [concrete prose rules](../../docs/writing_style.md#concrete-prose-rules)).
 - Keep findings proportional: misleading security claims warrant more attention
   than wording defects. Group related wording issues and do not turn a focused
@@ -472,10 +529,14 @@ to your own review comments.
   own pull request when it promotes a factor from allowed to enforced (see
   [AGENTS.md](../../AGENTS.md#enforcement-and-allow_fail)), requires its own
   multi-phase plan, changes repository rules (`AGENTS.md`, `CONTRIBUTING.md`,
-  `docs/workflows/`, `docs/writing_style.md`, `.github/instructions/`), or
-  raises a design question (`Point of discussion`) that would delay merging
-  unrelated work. Ask for anything that preserves known wrong behavior to be
-  removed.
+  `docs/sensitive_data.md`, `docs/workflows/`, `docs/writing_style.md`,
+  `.github/instructions/`), or raises a design question (`Point of discussion`)
+  that would delay merging unrelated work. A pull request that adds or changes
+  repository rules must also include the code, test, and documentation fixes
+  needed to bring the repository into compliance with those rules; flag any
+  ruleset pull request that leaves known violations unfixed (avoiding
+  aspirational rule drift). Ask for anything
+  that preserves known wrong behavior to be removed.
 - Ground findings in a concrete input, execution path, or concurrency
   interleaving and the violated contract. Before claiming that a consumer lacks
   a check, or asking for per-consumer tests on a struct field or config option,
@@ -489,7 +550,7 @@ to your own review comments.
   demonstrated defects from uncertainty or optional simplification; do not
   propose a bypass for a provider that correctly fails verification.
 - A commit message explains the problem, the reason for the change, its effect, and what to verify. Ask for reasoning about how the code works to move to a comment at the decision point, and for a contract to move to the document that holds it.
-- A pull request body follows `.github/PULL_REQUEST_TEMPLATE.md`: Problem, Change, Effect and To verify, and a Point of discussion only for a design question that the reviewer must decide. A change to `docs/attestation_gaps/` or `docs/providers/` follows `.github/PULL_REQUEST_TEMPLATE/document.md`, and a change to `docs/plans/` follows `.github/PULL_REQUEST_TEMPLATE/plan.md`; the checklist of each holds its source checks.
+- A pull request body follows `.github/PULL_REQUEST_TEMPLATE.md`: Problem, Change, Effect and To verify, and a Point of discussion only for a design question that the reviewer must decide. A documentation-only pull request for a security or architecture document (`docs/attestation_gaps/`, `docs/providers/`, `docs/transport/`, `docs/sensitive_data.md`, `README_ADVANCED.md`, `docs/measurement_allowlists.md`, or `docs/api_support.md`) follows `.github/PULL_REQUEST_TEMPLATE/document.md`, and a plan-only pull request under `docs/plans/` follows `.github/PULL_REQUEST_TEMPLATE/plan.md` (mixed code and plan pull requests follow `.github/PULL_REQUEST_TEMPLATE.md`); the checklist of each holds its source checks.
 - After an amendment round, review the final change as a whole against this
   document, with the enumeration in Concurrency Safety. The delta of the round
   shows what moved; the whole shows what the moves left open.
