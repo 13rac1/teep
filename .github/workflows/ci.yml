@@ -33,6 +33,15 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - name: Check AGENTS.md length (max 24000 bytes)
+        run: |
+          size=$(wc -c < AGENTS.md | tr -d '[:space:]')
+          if [ "$size" -gt 24000 ]; then
+            echo "AGENTS.md is $size bytes (maximum is 24000 bytes)" >&2
+            exit 1
+          fi
+          echo "AGENTS.md is $size / 24000 bytes"
+
       - uses: actions/setup-go@v5
         with:
           go-version: "1.26"
