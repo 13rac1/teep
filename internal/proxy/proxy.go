@@ -205,7 +205,7 @@ func fmtDur(d time.Duration) string {
 func extractMultipartField(contentType string, body []byte, fieldName string) (string, error) {
 	mediaType, params, err := mime.ParseMediaType(contentType)
 	if err != nil || !strings.HasPrefix(mediaType, "multipart/") {
-		return "", fmt.Errorf("not multipart content-type: %s", contentType)
+		return "", errors.New("not multipart content-type")
 	}
 	boundary := params["boundary"]
 	if boundary == "" {
@@ -218,17 +218,19 @@ func extractMultipartField(contentType string, body []byte, fieldName string) (s
 			if errors.Is(err, io.EOF) {
 				return "", fmt.Errorf("field %q not found in multipart body", fieldName)
 			}
-			return "", err
+			// Do not return raw mime/multipart or net/textproto errors, which
+			// can quote client-sent header or body lines.
+			return "", errors.New("invalid multipart body")
 		}
 		if p.FormName() == fieldName {
 			const maxFieldSize = 1024
 			val, err := io.ReadAll(io.LimitReader(p, maxFieldSize+1))
 			if err != nil {
 				_ = p.Close()
-				return "", err
+				return "", errors.New("invalid multipart body")
 			}
 			if err := p.Close(); err != nil {
-				return "", err
+				return "", errors.New("invalid multipart body")
 			}
 			if len(val) > maxFieldSize {
 				return "", fmt.Errorf("field %q exceeds %d bytes", fieldName, maxFieldSize)
@@ -236,7 +238,7 @@ func extractMultipartField(contentType string, body []byte, fieldName string) (s
 			return string(val), nil
 		}
 		if err := p.Close(); err != nil {
-			return "", err
+			return "", errors.New("invalid multipart body")
 		}
 	}
 }
@@ -312,12 +314,14 @@ func rewriteMultipartModel(contentType string, body []byte, upstreamModel string
 			break
 		}
 		if err != nil {
-			return nil, newRequestNormalizationError(fmt.Errorf("read multipart: %w", err))
+			// Do not wrap raw mime/multipart or net/textproto errors, which can
+			// quote client-sent header or body lines.
+			return nil, newRequestNormalizationError(errors.New("invalid multipart body"))
 		}
 		pw, err := mw.CreatePart(p.Header)
 		if err != nil {
 			_ = p.Close()
-			return nil, newRequestNormalizationError(fmt.Errorf("create part: %w", err))
+			return nil, newRequestNormalizationError(errors.New("failed to create multipart part"))
 		}
 		if p.FormName() == "model" {
 			_, err = pw.Write([]byte(upstreamModel))
@@ -326,7 +330,7 @@ func rewriteMultipartModel(contentType string, body []byte, upstreamModel string
 		}
 		_ = p.Close()
 		if err != nil {
-			return nil, newRequestNormalizationError(fmt.Errorf("write part: %w", err))
+			return nil, newRequestNormalizationError(errors.New("invalid multipart body"))
 		}
 	}
 	if err := mw.Close(); err != nil {
@@ -1707,7 +1711,7 @@ func (s *Server) endpointHandler(ep *endpointConfig, observe func(*attestation.V
 		body, err = rewriteModelInBody(r.Header.Get("Content-Type"), body, ep.contentType, upstreamModel)
 		if err != nil {
 			// This error log is the WARN+ block record for request normalization failures.
-			slog.ErrorContext(ctx, "rewrite model in body", "provider", prov.Name, "model", upstreamModel, "err", err)
+			s.log().ErrorContext(ctx, "rewrite model in body", "provider", prov.Name, "model", upstreamModel, "err", err)
 			http.Error(w, "failed to normalize request body", normalizationStatusCode(err))
 			return
 		}
