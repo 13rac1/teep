@@ -75,20 +75,30 @@ redacted API keys use `config.RedactKey`.
 
 ## Operator Diagnostic Exception for `teep verify`
 
-`teep verify` is an operator-run diagnostic command that sends teep's own
-synthetic probe request rather than user inference traffic. When an upstream
-returns an HTTP error to that probe, `standaloneInferenceError`
-([internal/verify/tls_inference.go](../internal/verify/tls_inference.go)) may
-extract `error.message` (or the start of the error body) through
-`provider.UpstreamErrorMessage`
+`teep verify` is an operator-run diagnostic command that handles only teep's own
+synthetic probe traffic and API keys (no user inference content). Because it
+does not process user inference traffic, `teep verify` has wider latitude for
+bounded, printable, API-key-redacted error diagnostics while still prohibiting
+API-key leaks and raw unredacted probe payloads or headers. When an upstream returns an HTTP error or Chutes `e2e_error` event to that
+probe, `standaloneInferenceError`
+([internal/verify/tls_inference.go](../internal/verify/tls_inference.go)) and
+`doE2EEChutesStreamTest`
+([internal/verify/e2ee.go](../internal/verify/e2ee.go)) may report upstream
+probe error text through `provider.UpstreamErrorMessage`
 ([internal/provider/upstream_error.go](../internal/provider/upstream_error.go))
 for the verification report's probe diagnostic detail (`e2ee_usable` or
 `tls_inference`), only after:
 
-1. Stripping control and other non-printable runes and bounding the output to
-   at most 200 runes.
-2. Replacing any occurrence of the configured provider API key with
-   `config.RedactKey(apiKey)`.
+1. Rejecting bodies over 64 KiB (omitting the body rather than silently
+   truncating it), extracting a decoded JSON string error field
+   (`error.message`, or `detail`, `message`, or string `error` when redacting
+   an API key) or a plain-text body (failing closed on undecoded JSON when an
+   API key is configured; plain-text bodies with wrapped or re-encoded JSON
+   escapes are not decoded), and replacing any occurrence of the configured
+   provider API key with `config.RedactKey(apiKey)`.
+2. Stripping control and other non-printable runes, re-applying API-key
+   redaction so keys interleaved with stripped characters are also removed, and
+   bounding the output to at most 200 runes.
 
 Proxy request paths (`teep serve`) never use `provider.UpstreamErrorMessage`
 and must never log or wrap upstream error prose.

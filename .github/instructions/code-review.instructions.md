@@ -185,8 +185,9 @@ behavior.
   content), it has wider latitude for bounded, printable, API-key-redacted
   error diagnostics while still prohibiting API-key leaks and raw unredacted
   probe payloads or headers: `standaloneInferenceError`
-  (`internal/verify/tls_inference.go`) may report bounded (at most 200
-  printable runes), API-key-redacted upstream probe error text via
+  (`internal/verify/tls_inference.go`) and `doE2EEChutesStreamTest`
+  (`internal/verify/e2ee.go`) may report bounded (at most 200 printable
+  runes), API-key-redacted upstream probe error text via
   `provider.UpstreamErrorMessage` (`internal/provider/upstream_error.go`) for
   `e2ee_usable` or `tls_inference` report details. Proxy paths (`teep serve`)
   never use that exception.

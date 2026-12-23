@@ -28,8 +28,8 @@ func TestMediaTypeForLog(t *testing.T) {
 		"a/" + strings.Repeat("b", 63):     "other",
 		"a/" + strings.Repeat("b", 64):     "other",
 	} {
-		if got := mediaTypeForLog(in); got != want {
-			t.Errorf("mediaTypeForLog(%q) = %q, want %q", in, got, want)
+		if got := MediaTypeForLog(in); got != want {
+			t.Errorf("MediaTypeForLog(%q) = %q, want %q", in, got, want)
 		}
 	}
 }

@@ -59,7 +59,7 @@ func (t *loggingTransport) RoundTrip(req *http.Request) (*http.Response, error) 
 		"host", host,
 		"path", path,
 		"status", resp.StatusCode,
-		"content_type", mediaTypeForLog(resp.Header.Get("Content-Type")),
+		"content_type", MediaTypeForLog(resp.Header.Get("Content-Type")),
 		"content_length", resp.ContentLength,
 		"elapsed", elapsed,
 	)
@@ -73,11 +73,11 @@ func (t *loggingTransport) log() *slog.Logger {
 	return slog.Default()
 }
 
-// mediaTypeForLog returns the type/subtype media type of a Content-Type value,
+// MediaTypeForLog returns the type/subtype media type of a Content-Type value,
 // without its parameters, when it parses as a media type and is at most 64
 // bytes; "" for an empty value; and "other" for any other value. The upstream
-// chooses the header, so the log names only the media type.
-func mediaTypeForLog(contentType string) string {
+// chooses the header, so logs and errors name only the sanitized media type.
+func MediaTypeForLog(contentType string) string {
 	if contentType == "" {
 		return ""
 	}

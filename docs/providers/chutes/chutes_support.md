@@ -60,7 +60,7 @@ Setting `CHUTES_API_KEY` alone registers the `chutes` provider with
   `Preparer` (`/e2e/invoke`), and `NoncePool`. `ModelResolver` is fixed to
   `https://llm.chutes.ai` in `chutes.NewAttester`, and `ModelLister` and the
   non-E2EE inference base URL are fixed to `https://llm.chutes.ai` in
-  `internal/proxy/proxy.go` (none are overridden by `base_url`).
+  `internal/provider/registry/registry.go` (none are overridden by `base_url`).
 - **Measurement and factor overrides:** Operators can override measurement
   allowlists under `[providers.chutes.policy]` (or top-level `[policy]`) using
   `mrtd_allow`, `mrseam_allow`, `rtmr0_allow`, `rtmr1_allow`, `rtmr2_allow`,
@@ -108,7 +108,7 @@ endpoint and E2EE matrices.
   5-minute TTL). If a model name is absent from a non-expired map, `Resolve`
   forces one refresh before returning an error. `Attester` and `NoncePool`
   share the same `ModelResolver` (`attester.Resolver()` in
-  `internal/proxy/proxy.go`).
+  `internal/provider/registry/registry.go`).
 - **Request targeting and headers (`Preparer.PrepareRequest` in
   [`internal/provider/chutes/chutes.go`](../../../internal/provider/chutes/chutes.go)):**
   Sets `Authorization: Bearer <api_key>` on every request. When E2EE is active
@@ -196,7 +196,7 @@ two-step attestation fetch.
 
 ### Attestation binding on the nonce-pool fast path
 
-Chutes sets `prov.SkipSigningKeyCache = true` in `internal/proxy/proxy.go`
+Chutes sets `prov.SkipSigningKeyCache = true` in `internal/provider/registry/registry.go`
 because each E2EE request requires a fresh single-use `E2ENonce` and
 `InstanceID`, not only a cached public key. However, `publishReport`
 ([`internal/proxy/report_verification.go`](../../../internal/proxy/report_verification.go))
@@ -376,8 +376,7 @@ Instance deprioritization (`MarkFailed`), response-header withholding in
     single streaming chat request to `{base_url}/e2e/invoke` with
     `Connection: close`, requires `e2e_init` and at least one decrypted `e2e`
     chunk with valid JSON (or `[DONE]` / empty separator), and records
-    cleartext `usage` counts and non-standard response headers in the factor
-    detail.
+    cleartext `usage` counts in the factor detail.
 
 ## Measurement pins, factor enforcement, and applicability
 
@@ -515,8 +514,8 @@ and inapplicable factors are defined in `chutes.InapplicableFactors`
   [`internal/proxy/nvidia_claims_test.go`](../../../internal/proxy/nvidia_claims_test.go);
   [`internal/proxy/nvidia_chutes_test.go`](../../../internal/proxy/nvidia_chutes_test.go)
   (`TestVerifyNVIDIAChutesGPUEvidence` on the proxy path).
-- **Verifier factory and captured GPU evidence:**
-  [`internal/verify/factory_test.go`](../../../internal/verify/factory_test.go),
+- **Registry construction and captured GPU evidence:**
+  [`internal/provider/registry/registry_test.go`](../../../internal/provider/registry/registry_test.go),
   [`internal/verify/nvidia_chutes_test.go`](../../../internal/verify/nvidia_chutes_test.go)
   (`TestVerifyNVIDIAChutesGPUEvidence`), and
   [`internal/verify/chutes_capture_test.go`](../../../internal/verify/chutes_capture_test.go)

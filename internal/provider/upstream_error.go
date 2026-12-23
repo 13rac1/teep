@@ -12,35 +12,105 @@ import (
 // UpstreamErrorMessage returns.
 const maxUpstreamMessage = 200
 
+// maxUpstreamRedactionBody bounds raw non-JSON bytes scanned when redacting
+// an API key, matching the 64 KiB diagnostic error body cap.
+const maxUpstreamRedactionBody = 64 << 10
+
 // UpstreamErrorMessage returns the error message of an upstream error body
-// for a diagnostic: the error.message member of a JSON body, else the start
-// of the body as text. It drops control and other non-printable runes and
-// returns at most maxUpstreamMessage runes, so the body cannot change the
-// terminal or the report layout. The body is untrusted provider text and can
-// quote the request; callers use it only where the request is teep's own.
-func UpstreamErrorMessage(body []byte) string {
-	var parsed struct {
+// for a diagnostic: the error.message member of a JSON body (or detail,
+// message, or string error when redacting an API key), else the start of a
+// plain-text body. When apiKey is non-empty, bodies larger than
+// maxUpstreamRedactionBody and JSON bodies without a decoded string error
+// field return "" instead of truncating or echoing raw undecoded JSON;
+// otherwise occurrences of apiKey are replaced with redacted (defaulting to
+// "****") both before and after sanitization and before applying the
+// 200-rune bound, so JSON-escaped, control-character-interleaved, or
+// boundary-straddling keys are redacted. It drops control and other
+// non-printable runes and returns at most maxUpstreamMessage runes, so the
+// body cannot change the terminal or the report layout. The body is untrusted
+// provider text and can quote the request; callers use it only where the
+// request is teep's own.
+func UpstreamErrorMessage(body []byte, apiKey, redacted string) string {
+	text, ok := extractUpstreamText(body, apiKey)
+	if !ok {
+		return ""
+	}
+	if apiKey == "" {
+		return sanitizeUpstreamText(text, maxUpstreamMessage)
+	}
+	replacement := sanitizeUpstreamText(redacted, 0)
+	if replacement == "" {
+		replacement = "****"
+	}
+	text = strings.ReplaceAll(text, apiKey, replacement)
+	sanitized := sanitizeUpstreamText(text, 0)
+	if sanitizedKey := sanitizeUpstreamText(apiKey, 0); sanitizedKey != "" {
+		sanitized = strings.ReplaceAll(sanitized, sanitizedKey, replacement)
+	}
+	return truncateRunes(sanitized, maxUpstreamMessage)
+}
+
+func extractUpstreamText(body []byte, apiKey string) (string, bool) {
+	if apiKey != "" && len(body) > maxUpstreamRedactionBody {
+		return "", false
+	}
+	var nested struct {
 		Error struct {
 			Message string `json:"message"`
 		} `json:"error"`
 	}
-	var text string
 	// The unknown and missing member lists are not used: the body is a
-	// diagnostic, and a body without error.message falls back to its text.
-	if _, _, err := jsonstrict.Unmarshal(body, &parsed); err == nil && parsed.Error.Message != "" {
-		text = parsed.Error.Message
-	} else {
-		// Bound the input before the rune scan: 4 bytes per rune at most.
-		if len(body) > 4*maxUpstreamMessage {
-			body = body[:4*maxUpstreamMessage]
-		}
-		text = string(body)
+	// diagnostic, and a body without error.message falls back below.
+	if _, _, err := jsonstrict.Unmarshal(body, &nested); err == nil && nested.Error.Message != "" {
+		return nested.Error.Message, true
 	}
+	if apiKey != "" {
+		var flat struct {
+			Detail  string `json:"detail"`
+			Message string `json:"message"`
+		}
+		if _, _, err := jsonstrict.Unmarshal(body, &flat); err == nil {
+			if flat.Detail != "" {
+				return flat.Detail, true
+			}
+			if flat.Message != "" {
+				return flat.Message, true
+			}
+		}
+		var strErr struct {
+			Error string `json:"error"`
+		}
+		if _, _, err := jsonstrict.Unmarshal(body, &strErr); err == nil && strErr.Error != "" {
+			return strErr.Error, true
+		}
+		if looksLikeJSON(body) {
+			return "", false
+		}
+		return string(body), true
+	}
+	// Bound the input before the rune scan: 4 bytes per rune at most.
+	if len(body) > 4*maxUpstreamMessage {
+		body = body[:4*maxUpstreamMessage]
+	}
+	return string(body), true
+}
+
+func looksLikeJSON(body []byte) bool {
+	for _, r := range string(body) {
+		if unicode.IsSpace(r) || r == utf8.RuneError || !unicode.IsPrint(r) {
+			continue
+		}
+		return r == '{' || r == '[' || r == '"'
+	}
+	return false
+}
+
+func sanitizeUpstreamText(text string, maxRunes int) string {
 	var b strings.Builder
 	n := 0
 	space := false
 	for _, r := range text {
-		if n == maxUpstreamMessage {
+		if maxRunes > 0 && n == maxRunes {
 			break
 		}
 		switch {
@@ -54,7 +124,7 @@ func UpstreamErrorMessage(body []byte) string {
 			continue
 		}
 		if space && b.Len() > 0 {
-			if n+1 == maxUpstreamMessage {
+			if maxRunes > 0 && n+1 == maxRunes {
 				break
 			}
 			b.WriteByte(' ')
@@ -65,4 +135,15 @@ func UpstreamErrorMessage(body []byte) string {
 		n++
 	}
 	return b.String()
+}
+
+func truncateRunes(s string, maxRunes int) string {
+	n := 0
+	for i := range s {
+		if n == maxRunes {
+			return strings.TrimRight(s[:i], " ")
+		}
+		n++
+	}
+	return s
 }

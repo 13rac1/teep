@@ -12,7 +12,6 @@ import (
 	"mime"
 	"net/http"
 	"sort"
-	"strings"
 	"time"
 
 	"github.com/13rac1/teep/internal/attestation"
@@ -161,7 +160,7 @@ func checkACIv2Response(resp *http.Response, raw *attestation.RawAttestation) er
 	// teep sends stream=true; any other response type is not the answer to
 	// the encrypted request.
 	if mediaType, _, err := mime.ParseMediaType(resp.Header.Get("Content-Type")); err != nil || mediaType != "text/event-stream" {
-		return fmt.Errorf("E2EE v2 response Content-Type %q is not text/event-stream", resp.Header.Get("Content-Type"))
+		return fmt.Errorf("E2EE v2 response Content-Type %q is not text/event-stream", tlsct.MediaTypeForLog(resp.Header.Get("Content-Type")))
 	}
 	return nil
 }
@@ -304,14 +303,14 @@ func testE2EEChutes(ctx context.Context, raw *attestation.RawAttestation, cp *co
 	req.Header.Set("Connection", "close")
 	tlsct.SetUserAgent(req)
 
-	return doE2EEChutesStreamTest(req, session)
+	return doE2EEChutesStreamTest(req, session, cp.APIKey)
 }
 
 // doE2EEChutesStreamTest sends an encrypted Chutes E2EE request and validates
 // the SSE response, which uses Chutes-specific envelope events (e2e_init,
 // e2e, e2e_error, usage) instead of the per-field encryption used by other
 // providers.
-func doE2EEChutesStreamTest(req *http.Request, session *e2ee.ChutesSession) *attestation.E2EETestResult {
+func doE2EEChutesStreamTest(req *http.Request, session *e2ee.ChutesSession, apiKey string) *attestation.E2EETestResult {
 	client := e2eeTestClient(req.Context())
 	resp, err := client.Do(req)
 	if err != nil {
@@ -329,27 +328,11 @@ func doE2EEChutesStreamTest(req *http.Request, session *e2ee.ChutesSession) *att
 		}
 	}
 
-	// Collect non-standard response headers for leak reporting.
-	var headerNotes []string
-	for name := range resp.Header {
-		switch strings.ToLower(name) {
-		case "content-type", "cache-control", "date", "server",
-			"transfer-encoding", "connection", "keep-alive",
-			"x-request-id", "x-trace-id",
-			"access-control-allow-origin", "access-control-allow-headers",
-			"access-control-allow-methods", "access-control-max-age",
-			"access-control-expose-headers",
-			"vary", "strict-transport-security", "x-content-type-options":
-			// Standard/infra headers — skip.
-		default:
-			headerNotes = append(headerNotes, fmt.Sprintf("%s: %s", name, strings.Join(resp.Header[name], ", ")))
-		}
-	}
-
 	scanner, cleanup := e2ee.NewSSEScanner(resp.Body)
 	defer cleanup()
 
 	var streamKey []byte
+	defer func() { clear(streamKey) }()
 	decryptedChunks := 0
 	usageEvents := 0
 
@@ -372,12 +355,13 @@ func doE2EEChutesStreamTest(req *http.Request, session *e2ee.ChutesSession) *att
 		if _, _, err := jsonstrict.UnmarshalWarn([]byte(data), &event, "e2ee SSE event"); err != nil {
 			return &attestation.E2EETestResult{
 				Attempted: true,
-				Err:       fmt.Errorf("parse SSE event: %w (prefix=%q)", err, safePrefix(data, 64)),
+				Err:       fmt.Errorf("parse SSE event (%d bytes): %w", len(data), err),
 			}
 		}
 
 		switch {
 		case event.E2EInit != nil:
+			clear(streamKey)
 			streamKey, err = session.DecryptStreamInitChutes(*event.E2EInit)
 			if err != nil {
 				return &attestation.E2EETestResult{Attempted: true, Err: fmt.Errorf("derive stream key: %w", err)}
@@ -408,12 +392,16 @@ func doE2EEChutesStreamTest(req *http.Request, session *e2ee.ChutesSession) *att
 			if !json.Valid(chunk) {
 				return &attestation.E2EETestResult{
 					Attempted: true,
-					Err:       fmt.Errorf("decrypted chunk %d is not valid JSON (prefix=%q)", decryptedChunks+1, safePrefix(string(plaintext), 64)),
+					Err:       fmt.Errorf("decrypted chunk %d (%d bytes) is not valid JSON", decryptedChunks+1, len(plaintext)),
 				}
 			}
 			decryptedChunks++
 		case event.E2EError != nil:
-			return &attestation.E2EETestResult{Attempted: true, Err: fmt.Errorf("server e2e_error: %s", *event.E2EError)}
+			msg := provider.UpstreamErrorMessage([]byte(*event.E2EError), apiKey, config.RedactKey(apiKey))
+			if msg != "" {
+				return &attestation.E2EETestResult{Attempted: true, Err: fmt.Errorf("server e2e_error: %s", msg)}
+			}
+			return &attestation.E2EETestResult{Attempted: true, Err: errors.New("server e2e_error event")}
 		case event.Usage != nil:
 			usageEvents++
 		}
@@ -432,10 +420,6 @@ func doE2EEChutesStreamTest(req *http.Request, session *e2ee.ChutesSession) *att
 	detail := fmt.Sprintf("E2EE chutes ML-KEM-768: %d encrypted chunks decrypted", decryptedChunks)
 	if usageEvents > 0 {
 		detail += fmt.Sprintf("; %d cleartext usage events (expected)", usageEvents)
-	}
-	if len(headerNotes) > 0 {
-		sort.Strings(headerNotes)
-		detail += "; non-standard response headers: " + strings.Join(headerNotes, "; ")
 	}
 	return &attestation.E2EETestResult{Attempted: true, Detail: detail}
 }
@@ -680,14 +664,6 @@ func verifyDeltaLeafEncryption(path string, val any, session e2ee.Decryptor) (in
 		}
 		return 0, nil
 	}
-}
-
-// safePrefix returns the first n characters of s, or s if shorter.
-func safePrefix(s string, n int) string {
-	if len(s) <= n {
-		return s
-	}
-	return s[:n]
 }
 
 // verifyEHBPStreamResponse authenticates EHBP frames and checks SSE completion.
