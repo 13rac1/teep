@@ -29,8 +29,8 @@ review methods; `planning.md` links here rather than duplicating these rules.
   building on that decision.
 - **Fresh, non-author isolation:** Every independent review or audit must run
   in a newly spawned subagent with a fresh conversation and no prior turns or
-  inherited history, so prior context and authorship do not anchor the reviewer
-  to the author's assumptions or hide blind spots. Give the subagent the
+  inherited history, so prior context and authorship do not bias the reviewer
+  toward the author's assumptions or hide missed defects. Give the subagent the
   parent's full inherited capability set (shell commands, Git history,
   scripting, MCP tools, and network access — not a limited "read-only"
   subagent type that blocks those capabilities), and instruct it in its brief
@@ -71,7 +71,7 @@ review methods; `planning.md` links here rather than duplicating these rules.
   uncommitted patch, then independently review the resulting commit SHA once
   committed; an uncommitted review does not replace reviewing the committed SHA
   because staging errors, omitted new files, or last-minute edits can change
-  what lands in Git.
+  what is committed in Git.
 
 ### Per-commit and fixup tracking
 
@@ -94,8 +94,8 @@ review methods; `planning.md` links here rather than duplicating these rules.
 - Keep `--fixup` commits unsquashed until the next **integration boundary** (a
   named intermediate integration boundary in a large multi-phase plan, the
   final integration boundary in a smaller plan, or before final handoff for
-  multi-commit standalone work) so the boundary reviewer can spot clustered
-  fragility and pattern-sweep recurring causes before history is folded.
+  multi-commit standalone work) so the boundary reviewer can identify clustered
+  defects and check for recurring causes before commits are squashed.
 
 ### Integration boundaries and simplification
 
@@ -130,10 +130,10 @@ review methods; `planning.md` links here rather than duplicating these rules.
   or open-PR branch without rewrite authorization, put fixes in normal
   follow-up commits rather than `--fixup` commits.
 - **Boundary squash and post-squash pass:** Once the integration-boundary
-  review converges, if any `--fixup` or `--fixup=amend` commits exist in the
-  boundary, squash them into their introducing or superseded commits (replacing
-  the superseded commit's message when amending a full phase) on the local
-  unpublished working branch, keeping plan commits, logical implementation
+  review converges, squash any `--fixup` or `--fixup=amend` commits in the
+  boundary into their introducing or superseded commits on the local
+  unpublished working branch. When amending a full phase, replace the
+  superseded commit's message; keep plan commits, logical implementation
   commits, and standalone pre-existing bug-fix commits clean and intact (do not
   squash away plan commits). Then verify tree parity
   (`git diff <pre-squash-HEAD> HEAD` is empty), rerun invalidated checks
@@ -141,7 +141,7 @@ review methods; `planning.md` links here rather than duplicating these rules.
   doc-only changes), and run a fresh independent **post-squash review** on the
   resulting clean squashed commits. Run both the pre-squash boundary review
   (over unsquashed `--fixup` commits for pattern matching) and the post-squash
-  review (over clean squashed commits) because each form surfaces different
+  review (over clean squashed commits) because each form reveals different
   bugs.
 - **Zero-fixup boundary:** If zero `--fixup` or `--fixup=amend` commits were
   produced in the boundary, no squash or post-squash review is needed.
@@ -149,25 +149,25 @@ review methods; `planning.md` links here rather than duplicating these rules.
   post-squash review, whole-changeset review, or plan-free cleanup review finds
   a material defect after the pre-squash boundary pass has already converged,
   resolve a defect introduced by the series with `--fixup` and squash into the
-  introducing or cleanup commit on the local unpublished branch (or use a
-  normal follow-up commit on a pushed or open-PR branch without rewrite
-  authorization; put a newly discovered pre-existing bug in its own standalone
-  fix commit per [per-commit and fixup tracking](#per-commit-and-fixup-tracking)),
-  verify tree parity (`git diff <pre-squash-HEAD> HEAD` is empty) when
-  squashing, rerun invalidated checks, and re-review the resulting clean diff
-  in one pass under the 3-review-round limit below. An optional late-stage
-  simplification may be accepted once (still following the same commit or
-  squash, tree-parity verification when squashing, invalidated check reruns,
-  and combined re-review); defer further optional simplifications on subsequent
-  rounds rather than re-triggering the loop.
+  introducing or cleanup commit on the local unpublished branch. On a pushed or
+  open-PR branch without rewrite authorization, use a normal follow-up commit
+  instead, and put any newly discovered pre-existing bug in its own standalone
+  fix commit per [per-commit and fixup tracking](#per-commit-and-fixup-tracking).
+  After resolving the defect, verify tree parity
+  (`git diff <pre-squash-HEAD> HEAD` is empty) when squashing, rerun
+  invalidated checks, and re-review the resulting clean diff in one pass under
+  the 3-review-round limit below. An optional late-stage simplification may be
+  accepted once (following the same commit or squash, tree-parity verification,
+  invalidated check reruns, and combined re-review); defer further optional
+  simplifications on subsequent rounds rather than re-triggering the loop.
 
 ### Convergence limits and combined-diff exceptions
 
 - **Convergence and escalation limit:** Base loop limits on **review rounds**
   (not `--fixup` commit count, since one review may produce multiple separate
   `--fixup` commits across different introducing commits). To prevent unbounded
-  agent churn and unresolved architectural tradeoffs from looping without human
-  judgment, cap automatic convergence loops at **3 review rounds** per design
+  repeated revisions and unresolved architectural tradeoffs from looping without
+  human judgment, cap automatic convergence loops at **3 review rounds** per design
   review, per phase, per standalone single-commit series, per integration
   boundary, per post-squash loop, per whole-changeset loop, or per cleanup
   loop. If unresolved material findings remain after 3 review rounds, or if
@@ -183,34 +183,34 @@ review methods; `planning.md` links here rather than duplicating these rules.
   - **Small single-commit standalone work:** One review may cover both the
     exact SHA and the combined state when its brief and inspection explicitly
     examine both. If Round 1 finds defects, commit the `--fixup` commit(s) and
-    review them in Round 2; if Round 2 is clean, squash into the introducing
+    review them in Round 2. If Round 2 is clean, squash into the introducing
     commit on the local unpublished branch, verify tree parity
     (`git diff <pre-squash-HEAD> HEAD` is empty), rerun invalidated checks
     (`make check` for code changes, or link checks and `git diff --check` for
     doc-only changes), and run one fresh post-squash review on the clean
-    squashed commit (without a separate pre-squash boundary pass). If Round 2
+    squashed commit without a separate pre-squash boundary pass. If Round 2
     still finds unresolved material defects, address them with `--fixup` or
     refactor and run the full integration-boundary simplification review as
-    Round 3; if Round 3 converges cleanly, finish with the boundary squash,
-    tree-parity check, invalidated check reruns, and post-squash review, and if
-    material findings still remain after Round 3 (or if reviewers oscillate),
+    Round 3. If Round 3 converges cleanly, finish with the boundary squash,
+    tree-parity check, invalidated check reruns, and post-squash review. If
+    material findings still remain after Round 3, or if reviewers oscillate,
     stop and escalate to the user.
-  - **Unchanged single-boundary diff:** If a post-squash (or zero-fixup) final
-    boundary review already examined the unchanged net diff
-    (`git diff <base>..HEAD`) as a single unit with no subsequent non-plan
-    edits — and already covered required plan-completion validation
-    (`make integration` and `make reports` when required), acceptance criteria,
-    dependent plans, and writing-style compliance — skip a duplicate
-    pre-cleanup whole-changeset review of the same unchanged diff (this does
-    not skip the post-deletion plan-free cleanup review in
-    [planning.md](planning.md#complete-the-plan-and-clean-up)).
+  - **Unchanged single-boundary diff:** Skip a duplicate pre-cleanup
+    whole-changeset review when a post-squash (or zero-fixup) final boundary
+    review already examined the unchanged net diff (`git diff <base>..HEAD`) as
+    a single unit with no subsequent non-plan edits. That prior review must
+    have covered required plan-completion validation (`make integration` and
+    `make reports` when required), acceptance criteria, dependent plans, and
+    writing-style compliance. This exception does not skip the post-deletion
+    plan-free cleanup review in
+    [planning.md](planning.md#complete-the-plan-and-clean-up).
 
 ## Review Method and Findings
 
 - **Independent assessment and source verification:** Record an initial
   assessment before consulting the author's rationale or prior findings (when
   supplied), then reconcile it with prior findings and fixups. Apply the
-  security, concurrency, and test checklists in
+  security, concurrency, test, and documentation checklists in
   [code-review.instructions.md](../../.github/instructions/code-review.instructions.md)
   alongside `AGENTS.md`. Treat commit messages, plan rationale, documentation
   statements, and prior approvals as statements to verify against the diff and
@@ -254,19 +254,15 @@ review methods; `planning.md` links here rather than duplicating these rules.
     inject broad `allow_fail`, substitute canned success results for production
     verification, or mutate package-level state via temporary save and restore
     (even without `t.Parallel()`).
-- **Pattern-sweep prior findings across the branch:** While individual
+- **Check prior findings across the branch for recurring causes:** Individual
   `--fixup` and standalone fix reviews check the touched package or document
-  and immediate siblings or callers for the same defect class,
-  integration-boundary reviews and final combined review trace all accumulated
-  prior findings (and any remaining unsquashed fixups) across the branch as a
-  collection for recurring causes, shared invalid assumptions, overly complex
-  or fragile design patterns that can be simplified or removed,
-  regression-coverage gaps elsewhere in the branch, and whether recurring
-  patterns require a wider audit, simplification, or design change.
-- **Documentation review:** Review substantive documentation changes using the
-  source-verification and adversarial checks in
-  [Maintain Documentation](../../AGENTS.md#maintain-documentation) and
-  [Writing Style](../../AGENTS.md#writing-style).
+  and immediate siblings or callers for the same defect class. At integration
+  boundaries and final combined review, examine all accumulated prior findings
+  and any remaining unsquashed fixups together. Look for recurring causes,
+  shared invalid assumptions, overly complex or fragile patterns that can be
+  simplified or removed, regression-coverage gaps elsewhere in the branch, and
+  whether recurring patterns require a wider audit, simplification, or design
+  change.
 - **Verification discipline:** Reviewers verify from the diff, source
   inspection, and recorded validation evidence. They must not re-run
   `make check`, `make integration`, or `make reports` unless explicitly asked
@@ -284,3 +280,29 @@ review methods; `planning.md` links here rather than duplicating these rules.
   separately; if subagent tooling or fresh conversations are unavailable, state
   which requirement could not be met, perform the available checks with their
   scope and limits, and never claim independent review occurred.
+
+### Documentation and plan review
+
+Security and architecture documents (`docs/attestation_gaps/`,
+`docs/providers/`, `docs/transport/`, `docs/sensitive_data.md`,
+`README_ADVANCED.md`, `docs/measurement_allowlists.md`, and
+`docs/api_support.md`) state security facts, so their review is a technical
+review, not a style review. Before approval, check each statement about what
+teep verifies, allows, retries, or pins against the code, citing file and
+function; check each statement about a provider's code or service against the
+commit or dated capture that the document cites; and run an adversarial check
+on the attacker, the gain, and the control of each security impact item. A
+finding names the source line that contradicts the text.
+
+For any substantive documentation change (including `README.md` and repository
+rules docs), verify technical, CLI, and factor statements against the code,
+confirm edits preserve current operational procedures, required flags, error
+conditions, and security boundaries, and check structure, single ownership,
+audience fit, and local links and anchors before checking prose style against
+[docs/writing_style.md](../writing_style.md).
+
+A plan in `docs/plans/` gets the same technical review: check each statement
+about what teep does today against the code, and each statement about another
+plan or document against the commit that the plan cites (see
+[updating progress in place](planning.md#updating-progress-in-place) for
+redacted captures and live-observation rules).

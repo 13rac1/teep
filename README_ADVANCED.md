@@ -2,7 +2,8 @@
 
 Detailed cryptographic and attestation documentation for security engineers. For an overview, see [README.md](README.md).
 
-For provider implementation and transport changes, see the
+For provider implementation and transport changes, see
+[provider architecture and documentation](docs/providers/README.md) and the
 [HTTP and TLS transport reference](docs/transport/README.md), including
 [retry contracts](docs/transport/retries.md),
 [redirect policy](docs/transport/redirects.md), and

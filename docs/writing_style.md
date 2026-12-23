@@ -6,24 +6,27 @@ of art permitted as exceptions to the ASD-STE100 dictionary (see
 
 ## Documentation maintenance
 
-- **Human-facing vs. reference guides:** Keep [README.md](../README.md) and
-  [CONTRIBUTING.md](../CONTRIBUTING.md) task-oriented and readable without
-  implementation context (free of internal identifiers and agent-directed
-  instructions), linking to reference documents (`docs/transport/`,
-  `docs/providers/`, `docs/attestation_gaps/`, and `docs/api_support.md`) for
-  exact contracts and edge cases.
+- **Human-facing vs. internal reference guides:** Writing-style rules apply to
+  all maintained documentation (both internal and user-facing) and commit
+  messages. User-facing guides ([README.md](../README.md) and
+  [CONTRIBUTING.md](../CONTRIBUTING.md)) carry the additional requirement to
+  stay task-oriented and readable at a user-appropriate level of technical
+  detail (free of internal Go identifiers and agent-directed instructions),
+  linking to reference documents (`docs/transport/`, `docs/providers/`,
+  `docs/sensitive_data.md`, `docs/attestation_gaps/`, and
+  `docs/api_support.md`) for exact contracts and edge cases.
 - **Single ownership and in-place updates:** Place each rule, caveat, and detail
   once in its owning section, integrated into the surrounding structure, and
   link from elsewhere (a brief safety reminder linking to the owning section is
   fine at the point of action). Never append new topics to the bottom of a file
   or under an unrelated heading (readers miss them when looking under the owning
   topic), and never duplicate reference tables across two guides (duplicated
-  copies drift out of sync). When a setting, default, policy, or contract
+  copies diverge). When a setting, default, policy, or contract
   changes, search across maintained docs to remove every stale copy in the same
   change.
 - **No test-internal narration or edit chronology:** Summarize testing
   contracts, boundaries, and entrypoints rather than narrating individual unit
-  tests' internal mocks, fixtures, or assertion order; test internals churn
+  tests' internal mocks, fixtures, or assertion order; test internals change
   frequently and obscure the stable contract being verified (test source files
   own their own mechanics). Keep changelogs, dated probe narratives, and retired
   plan phase or checkpoint codes out of permanent docs. Runtime sequencing (such
@@ -45,6 +48,60 @@ of art permitted as exceptions to the ASD-STE100 dictionary (see
   editing code blocks, or changing exact diagnostic strings or config keys,
   cross-check Markdown inbound links and any tests or scripts that assert on
   those strings or keys.
+- **State intent for rule restrictions and exceptions:** Every repository rule
+  restriction, prohibition, or exception states its intent (why the restriction
+  or exception exists and what risk or operational constraint it addresses)
+  inline in the rule, so contributors and agents enforce the intended boundary
+  instead of mechanically over-enforcing or under-enforcing it.
+
+### Owning document map
+
+Keep each subject in its owning document and link from related documents
+instead of repeating descriptions that can diverge:
+
+- [AGENTS.md](../AGENTS.md) — core security invariants, concurrency rules, and
+  agent constraints loaded at session start (kept at or under 24,000 bytes,
+  enforced by CI so agent harnesses do not truncate it).
+- [CONTRIBUTING.md](../CONTRIBUTING.md) — contributor workflow, commit rules,
+  pull request splitting, pull request templates, and Contributor License
+  Agreement instructions.
+- [README.md](../README.md) — setup, CLI usage, and configuration examples.
+- [README_ADVANCED.md](../README_ADVANCED.md) — architecture and attestation
+  overview.
+- [docs/api_support.md](api_support.md) — endpoint support matrices and E2EE
+  restrictions.
+- [docs/sensitive_data.md](sensitive_data.md) — repository-wide sensitive data
+  protection, definition of inference content, loggable metadata allowlist, and
+  the `teep verify` diagnostic exception.
+- [docs/transport/README.md](transport/README.md) (with
+  [retries.md](transport/retries.md), [redirects.md](transport/redirects.md),
+  and [testing.md](transport/testing.md)) — shared HTTP, TLS, authorization
+  caching, retry, redirect, and shared inference-diagnostic contracts. Update
+  linked regression tests and test names when behavior or coverage changes.
+- [docs/providers/README.md](providers/README.md) and per-provider files under
+  `docs/providers/` — provider architecture, construction (`registry.New`),
+  `teeplint` provider-name rules, reference entry points, and per-provider
+  support documentation.
+- [docs/measurement_allowlists.md](measurement_allowlists.md) and
+  [docs/attestation_gaps/README.md](attestation_gaps/README.md) — measurement
+  allowlists, validation coverage, and known attestation gaps (distinguish what
+  teep independently verifies from provider assertions and verification
+  delegated to a gateway).
+- [docs/workflows/review.md](workflows/review.md) — independent subagent review
+  workflow, `--fixup` tracking, squashing rules, convergence limits, and
+  technical-first documentation and plan review.
+- [docs/workflows/planning.md](workflows/planning.md) and `docs/plans/` —
+  multi-phase plan lifecycle, active plans, and handoff state reporting
+  (`Report state at handoff` for both planned and standalone work).
+- [docs/writing_style.md](writing_style.md) — documentation maintenance rules,
+  owning document map, concrete prose rules, metaphor rules, and approved
+  terms.
+- [.github/instructions/](../.github/instructions/) — self-contained GitHub
+  code-review instructions kept consistent with `AGENTS.md` and the owning rule
+  documents whose rules it repeats (`docs/sensitive_data.md`, `CONTRIBUTING.md`,
+  `docs/providers/README.md`, `docs/writing_style.md`); update matching review
+  instructions in the same change and never retain conflicting or weaker
+  security requirements.
 
 ## Concrete prose rules
 
@@ -59,7 +116,7 @@ of art permitted as exceptions to the ASD-STE100 dictionary (see
   such as `"security claim"` or `"outdated claim"` remain fine when referring
   to a stated guarantee).
 - **Lead with behavior, not repeated disclaimers:** State what a feature does
-  rather than piling up defensive negative disclaimers about what it does not do
+  rather than adding repeated negative disclaimers about what it does not do
   or does not prove. State a shared scope limit or trust boundary once at the
   top of a document or section rather than repeating the same boilerplate caveat
   after every subsection; add inline caveats only to prevent concrete
@@ -90,14 +147,15 @@ of art permitted as exceptions to the ASD-STE100 dictionary (see
   URLs, `owner/repo` names, and standard protocol or identifier forms such as
   `HTTP/2`, `ACI/1`, `UID/GID`, or `IPv4/IPv6`.
 - **Keep internal process terms and opaque audit IDs out of prose:** Keep
-  internal process terms (review rounds, cleanup passes, or plan phases)
-  out of user-facing docs, code comments, commit messages, and pull request or
-  issue drafts (plan-lifecycle commits kept on the branch — plan creation, pause
-  or handoff checkpoints, and plan cleanup — may name the plan phase or cleanup
-  they record). Keep opaque audit or review finding identifiers (for example,
-  `F9`) out of permanent docs, user-facing docs, code, commit messages, and
-  pull request or issue drafts, because they lose all meaning once the review
-  thread or plan is gone.
+  internal process terms (review rounds, cleanup passes, or plan phases) out of
+  all maintained documentation (internal and user-facing), code comments,
+  commit messages, and pull request or issue drafts (workflow documents under
+  `docs/workflows/` may define review and planning procedures, and active plans
+  and plan-lifecycle commits — plan creation, pause or handoff checkpoints, and
+  plan cleanup — may name the plan phase or cleanup they record). Keep opaque
+  audit or review finding identifiers (for example, `F9`) out of all maintained
+  documentation, code, commit messages, and pull request or issue drafts,
+  because they lose all meaning once the review thread or plan is gone.
 
 ## Allowed metaphors
 

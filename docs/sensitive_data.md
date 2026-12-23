@@ -1,0 +1,94 @@
+# Sensitive Data and Loggable Metadata
+
+This document owns the repository-wide rules for protecting sensitive data in
+logs, error outputs, metrics, headers, URLs, and persisted files, caches, or
+captures. It applies across every package in the repository (including
+`cmd/teep/`, `internal/proxy/`, `internal/tlsct/`, `internal/verify/`,
+`internal/e2ee/`, `internal/config/`, `internal/capture/`,
+`internal/attestation/`, `internal/jsonstrict/`, and all provider packages).
+When these rules change, update
+[.github/instructions/code-review.instructions.md](../.github/instructions/code-review.instructions.md)
+in the same change.
+
+All logs go to `stderr`; `stdout` is reserved for CLI reports and command
+output such as `teep verify` and `teep verify --reverify`.
+
+## Prohibited Data
+
+Teep never logs, prints, wraps into error outputs, includes in metrics,
+headers, or URLs, or persists:
+
+- API keys (redact API keys in logs to the first few characters only, and never
+  inspect or print live API keys unnecessarily; config files containing secrets
+  should have permission checks).
+- Inference content.
+- Unredacted upstream error prose (provider 4xx and 5xx error bodies can echo
+  prompts or credentials).
+
+Ephemeral key material must be zeroed after use on success, failure,
+cancellation, and retry paths.
+
+### Definition of Inference Content
+
+Inference content is every value that a client sends to a model or that the
+model returns, in a body, header, or URL, other than the protocol metadata
+listed below. It includes:
+
+- Prompts and messages
+- Completion, delta, and reasoning text
+- Embeddings
+- Tool definitions, tool-call names, and tool-call arguments
+- Audio and image bytes
+- The `message` and `param` fields of an upstream error object
+
+This rule also applies to the requests that `teep verify` sends, subject only
+to the operator diagnostic exception below.
+
+## Allowed Protocol Metadata
+
+From client inference requests and upstream inference responses, only this
+protocol metadata may be logged:
+
+- The endpoint, the provider, and model selection metadata (the model name that
+  routes the request; an unrouted model string on an inference endpoint is
+  logged only by byte length)
+- Schema and protocol field names (such as unknown or missing JSON field names
+  reported by `jsonstrict`), provided parsing does not allow untrusted values,
+  inference content, or API keys to be confused for field-name metadata
+- The HTTP status and the response media type (parsed `type/subtype` without
+  parameters, at most 64 bytes, or `"other"`)
+- A standard request method or `"other"`
+- Whether the request streams, and the boolean flags and message indexes that
+  teep reads from a request's structure
+- Timings, byte lengths, and counts
+- Message role names from a fixed set (or `"other"`)
+- The `type` and `code` fields of an upstream error object when each is a
+  string of 1 to 64 characters from `[a-z0-9_.-]` (code must check that limit
+  before logging them, and a test must cover the check)
+
+Values from inference requests or responses outside this list must not be
+logged. Never log raw unparsed headers, paths, or bodies where a parsing
+failure could expose inference content or API keys as metadata. Proxy-generated
+transport, attestation, and authorization diagnostic fields follow
+[inference diagnostics](transport/README.md#inference-diagnostics), and
+redacted API keys use `config.RedactKey`.
+
+## Operator Diagnostic Exception for `teep verify`
+
+`teep verify` is an operator-run diagnostic command that sends teep's own
+synthetic probe request rather than user inference traffic. When an upstream
+returns an HTTP error to that probe, `standaloneInferenceError`
+([internal/verify/tls_inference.go](../internal/verify/tls_inference.go)) may
+extract `error.message` (or the start of the error body) through
+`provider.UpstreamErrorMessage`
+([internal/provider/upstream_error.go](../internal/provider/upstream_error.go))
+for the verification report's probe diagnostic detail (`e2ee_usable` or
+`tls_inference`), only after:
+
+1. Stripping control and other non-printable runes and bounding the output to
+   at most 200 runes.
+2. Replacing any occurrence of the configured provider API key with
+   `config.RedactKey(apiKey)`.
+
+Proxy request paths (`teep serve`) never use `provider.UpstreamErrorMessage`
+and must never log or wrap upstream error prose.

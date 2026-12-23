@@ -8,6 +8,10 @@ and changes to shared HTTP clients. Read it with the security rules in
 - [Retry contracts](retries.md): when the client may repeat an inference request.
 - [Redirect policy](redirects.md): outbound clients and response handling.
 - [Transport testing](testing.md): provider migrations and Go upgrades.
+- [Sensitive data and loggable metadata](../sensitive_data.md): repository-wide
+  logging rules and the allowed metadata list.
+- [Provider architecture](../providers/README.md): `registry.New` capability
+  fields, `teeplint` checks, and per-provider docs.
 
 ## Reuse goals
 
@@ -435,9 +439,9 @@ clears ephemeral session material on every exit path. A decryption reader has
 its own cleanup; it must not replace the owned HTTP body. A parser that
 consumes and closes a response body must install the replacement body before
 returning, including on errors. Authenticate encrypted error responses before
-interpreting their content. Never log inference content or encryption keys; the
-protocol metadata that may be logged is listed in `AGENTS.md` ("Always Protect
-Sensitive Data").
+interpreting their content. Never log inference content or encryption keys;
+[sensitive data and loggable metadata](../sensitive_data.md) defines inference
+content and lists the only protocol metadata that may be logged.
 
 EHBP response EOF is valid only at a frame boundary after at least one
 authenticated frame. Empty encrypted responses and partial frame headers fail
@@ -541,8 +545,9 @@ discovery finishes; that operation must not race with capture collection.
 | --- | --- | --- |
 | NEAR direct | Attested TLS SPKI and NEAR request encryption | Immutable route, atomic authorization, shared pinned HTTP transport |
 | NEAR cloud | Attested gateway TLS SPKI plus backend encryption key | Immutable gateway route, gateway and backend verification, atomic authorization, shared pinned HTTP transport |
+| Phala Cloud | Attested gateway TLS SPKI, ACI/1 keyset `not_after`, and E2EE v2 | Immutable gateway route, canonical ACI/1 verification, atomic authorization, shared pinned HTTP transport |
 | Tinfoil direct and cloud | Attested TLS SPKI and EHBP encryption key | Immutable route, atomic authorization, shared pinned HTTP transport |
-| Other providers | Provider-specific attestation and E2EE mechanisms | Existing generic verification and cache path; does not use the atomic authorization implementation above |
+| Other providers (Venice, Chutes, NanoGPT) | Provider-specific attestation and E2EE mechanisms | Existing generic verification and cache path; does not use the atomic authorization implementation above |
 
 EHBP request and response handling belongs to the authorized inference path;
 the generic path rejects streaming request encryption.
@@ -586,8 +591,14 @@ proxy address, including tunnels for different origin authorities.
 
 ## Inference diagnostics
 
+All inference diagnostics and debug logs must follow the repository-wide
+logging contract in [sensitive data and loggable metadata](../sensitive_data.md).
+
+### Shared authorization and connection diagnostics
+
 These diagnostics apply to the shared TLS-bound authorization handler
-(`UsesTLSBinding`): NEAR Direct, NEAR Cloud, Tinfoil cloud, and Tinfoil direct.
+(`UsesTLSBinding`): NEAR Direct, NEAR Cloud, Phala Cloud, Tinfoil cloud, and
+Tinfoil direct.
 They apply with either HTTP/2 or HTTP/1.1. Other providers keep their existing
 relay diagnostics. A provider migrated to this handler inherits the diagnostics
 without provider-specific logging code. Authorization and inference diagnostic

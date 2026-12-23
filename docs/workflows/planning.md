@@ -14,7 +14,8 @@ Standalone non-trivial changes and substantive documentation updates use
 Trivial edits (typos, comment wording, or isolated minor test adjustments) need
 neither a plan nor an independent review.
 
-Follow [Writing Style](../../AGENTS.md#writing-style) in `AGENTS.md`.
+Follow [docs/writing_style.md](../writing_style.md) (and
+[AGENTS.md](../../AGENTS.md#writing-style)).
 
 ## Create and commit the active plan
 
@@ -48,14 +49,13 @@ up-to-date plan is already committed, do not duplicate it. A complete plan must:
   integration boundaries at major architecture or trust-boundary shifts (for
   large multi-phase plans), and the final integration and combined review. State
   each boundary's phase scope, required evidence, and exit criteria.
-- Identify the owning documentation files (`README.md`, `README_ADVANCED.md`,
-  `docs/api_support.md`, `docs/transport/`, `docs/providers/`,
-  `docs/measurement_allowlists.md`, `docs/attestation_gaps/`, and `AGENTS.md` or
-  `.github/instructions/`) that will hold enduring rules and contracts, and
-  include completed-plan cleanup in the final acceptance criteria. For shared
-  cross-provider plans, place shared protocol, transport, E2EE, allowlist, or
-  gap contracts once in their shared owning document (`docs/transport/`,
-  `docs/api_support.md`, `docs/attestation_gaps/`,
+- Identify the owning documentation files per
+  [the owning document map](../writing_style.md#owning-document-map) that will
+  hold enduring rules and contracts, and include completed-plan cleanup in the
+  final acceptance criteria. For shared cross-provider plans, place shared
+  protocol, transport, E2EE, allowlist, or gap contracts once in their shared
+  owning document (`docs/transport/`, `docs/api_support.md`,
+  `docs/sensitive_data.md`, `docs/attestation_gaps/`,
   `docs/measurement_allowlists.md`, or a dedicated `docs/<subsystem>/`
   directory such as `docs/cache/`) and have per-provider guides under
   `docs/providers/` link to them rather than duplicating them.
@@ -223,9 +223,9 @@ applies:
    starting baseline (`git diff <base>..HEAD`) as one unit**, along with the
    summary of prior findings across phases, verifying the plan's acceptance
    criteria, unchanged security boundaries, cross-phase defects, prior findings
-   for pattern sweeping across the branch, and maintained guides for factual
+   across the branch for recurring causes, and maintained guides for factual
    accuracy, consistency with dependent plans, and
-   [Writing Style](../../AGENTS.md#writing-style) compliance.
+   [writing style](../writing_style.md) compliance.
 2. Evaluate findings and documentation issues against authorized scope and
    preserved security invariants.
 3. Resolve material defects (and at most one optional late-stage
@@ -249,13 +249,10 @@ it as a reference, in which case keep it marked as a reference):
 
 1. **Ensure owning documentation is complete:** Verify that all enduring rules,
    trust boundaries, attestation guarantees, configuration options, and
-   limitations live in their owning maintained documents (`README.md`,
-   `README_ADVANCED.md`, `docs/api_support.md`, `docs/transport/`,
-   `docs/providers/`, `docs/measurement_allowlists.md`,
-   `docs/attestation_gaps/`, `AGENTS.md`, and `.github/instructions/`),
-   verified against the code and compliant with
-   [Writing Style](../../AGENTS.md#writing-style), without execution chronology
-   or retired phase or checkpoint codes.
+   limitations live in their owning maintained documents per
+   [the owning document map](../writing_style.md#owning-document-map), verified
+   against the code and compliant with [writing style](../writing_style.md),
+   without execution chronology or retired phase or checkpoint codes.
 2. **Separate unfinished work:** Move any genuinely deferred work into a focused
    active or deferred plan with a concrete next action and acceptance criteria.
    Deferring a finding never waives a security requirement or acceptance check.
@@ -275,10 +272,10 @@ it as a reference, in which case keep it marked as a reference):
 
 ## Report state at handoff
 
-When executing a plan, verify before handing off to the user that the opening
-status block, `### Execution checkpoints`, and
-`#### Open findings and next action` (for in-progress plans) match the
-checkout. Keep the summary proportional to the task and report:
+Before handing off completed or paused work (for an active plan, verify first
+that the opening status block, `### Execution checkpoints`, and
+`#### Open findings and next action` match the checkout), keep the summary
+proportional to the task and report:
 
 - What changed.
 - Working branch, baseline SHA, and reviewed HEAD SHA (or uncommitted snapshot).
