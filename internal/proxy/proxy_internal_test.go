@@ -163,6 +163,43 @@ func TestVerifyTinfoilSupplyChain_NonTinfoilFormat(t *testing.T) {
 	}
 }
 
+// offlineCountTransport counts requests and answers none of them.
+type offlineCountTransport struct{ n *atomic.Int64 }
+
+func (c offlineCountTransport) RoundTrip(*http.Request) (*http.Response, error) {
+	c.n.Add(1)
+	return nil, errors.New("offline test: no network")
+}
+
+// With --offline, the proxy sends no Sigstore request for Tinfoil, as
+// teep verify --offline does. The checks that need no network, the REPORTDATA
+// binding flags and the TDX policy, still run before it returns.
+func TestVerifyTinfoilSupplyChain_OfflineSendsNoRequest(t *testing.T) {
+	var requests atomic.Int64
+	s := &Server{
+		cfg:          &config.Config{Offline: true},
+		attestClient: &http.Client{Transport: offlineCountTransport{n: &requests}},
+	}
+	route, err := provider.NewResolvedRoute("https://inference.tinfoil.test", "tinfoilsh/confidential-model")
+	if err != nil {
+		t.Fatal(err)
+	}
+	prov := &provider.Provider{Name: "tinfoil", StaticRoute: route}
+	raw := &attestation.RawAttestation{BackendFormat: attestation.FormatTinfoil}
+	tdx := &attestation.TDXVerifyResult{ReportDataBindingDetail: "gpu_bound=true"}
+	result, _ := s.verifyTinfoilSupplyChain(t.Context(), raw, tdx, nil, prov, "model")
+	if n := requests.Load(); n != 0 {
+		t.Fatalf("offline supply chain check sent %d requests, want 0", n)
+	}
+	if result == nil || result.SigstoreVerified || result.SigstoreErr != nil {
+		t.Fatalf("result = %+v, want a result with no Sigstore verdict", result)
+	}
+	// The TDX result holds no measurements, so the policy fails.
+	if !result.GPUHashBound || result.TDXPolicyErr == nil || result.TDXPolicyDetail == "" {
+		t.Fatalf("GPUHashBound %v, TDX policy %v %q; want the binding flag and the policy result", result.GPUHashBound, result.TDXPolicyErr, result.TDXPolicyDetail)
+	}
+}
+
 // --------------------------------------------------------------------------
 // annotateModel
 // --------------------------------------------------------------------------

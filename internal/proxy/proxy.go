@@ -1450,6 +1450,11 @@ func (s *Server) verifyTinfoilSupplyChain(
 		}
 	}
 
+	if s.cfg.Offline {
+		slog.DebugContext(ctx, "Tinfoil supply chain: skipping Sigstore fetch (offline mode)")
+		return result, time.Since(start)
+	}
+
 	// Sigstore DSSE bundle verification.
 	sv := tinfoil.NewSigstoreVerifier(s.attestClient)
 	predicateBytes, predicateType, signer, err := sv.FetchAndVerify(ctx, sigstoreRepo)

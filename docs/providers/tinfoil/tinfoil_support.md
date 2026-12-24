@@ -1750,8 +1750,8 @@ client of sigstore-go on 2026-12-01, sha256
 - The self-check of `--capture` then fails after a live verification that
   passed, with "reverify report differs from capture".
 - A `--reverify` pass is not evidence that a key is still in the Sigstore root.
-- A live `teep verify --offline` sends no Sigstore request. Neither it nor
-  `teep serve` uses the embedded root.
+- A live `teep verify --offline` and `teep serve --offline` send no Sigstore
+  request. Neither `teep verify` nor `teep serve` uses the embedded root.
 - A replay logs a warning that it uses the embedded root.
 
 #### Step 4: Extract Code Measurements
