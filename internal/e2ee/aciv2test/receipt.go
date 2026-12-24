@@ -33,6 +33,7 @@ func (g *Gateway) ReceiptPublicKeyHex() string {
 func (g *Gateway) SignReceipt(r *Receipt) []byte {
 	g.t.Helper()
 	doc := map[string]any{
+		"private_receipt_member": true,
 		"api_version":            "aci/1",
 		"receipt_id":             r.ID,
 		"chat_id":                nil,

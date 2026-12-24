@@ -27,6 +27,7 @@ import (
 	"time"
 
 	"github.com/13rac1/teep/internal/jsonstrict"
+	"github.com/13rac1/teep/internal/tlsct"
 )
 
 // RecordedEntry holds metadata for one HTTP request/response pair.
@@ -92,10 +93,10 @@ type E2EEOutcome struct {
 // ReceiptOutcome records the result of the ACI/1 receipt check of a probe.
 // A replay restores it; it does not check the recorded receipt again.
 type ReceiptOutcome struct {
-	Failed  bool     `json:"failed,omitempty"`
-	ErrMsg  string   `json:"error,omitempty"`
-	Detail  string   `json:"detail,omitempty"`
-	Unknown []string `json:"unknown,omitempty"`
+	Failed       bool   `json:"failed,omitempty"`
+	ErrMsg       string `json:"error,omitempty"`
+	Detail       string `json:"detail,omitempty"`
+	UnknownCount int    `json:"unknown_count,omitempty"`
 }
 
 // TLSInferenceOutcome records a TLS-only probe independently of E2EE.
@@ -202,7 +203,7 @@ func (t *RecordingTransport) RoundTrip(req *http.Request) (*http.Response, error
 			Method:   req.Method,
 			URL:      req.URL.String(),
 			ReqBody:  reqBody,
-			Err:      err.Error(),
+			Err:      recordedError(req, err),
 			Duration: elapsed,
 		})
 		t.mu.Unlock()
@@ -219,7 +220,7 @@ func (t *RecordingTransport) RoundTrip(req *http.Request) (*http.Response, error
 	}
 	var bodyErr string
 	if err != nil {
-		bodyErr = err.Error()
+		bodyErr = recordedError(req, err)
 		resp.Body = errorAfter(body, err)
 		resp.ContentLength = -1
 	} else {
@@ -312,7 +313,7 @@ func (t *replayTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 			switch {
 			case len(e.ReqBody) == 0 && len(reqBody) == 0:
 				slog.WarnContext(req.Context(), "replay: POST match with both bodies empty",
-					"url", e.URL)
+					"url", replayURL(req))
 			case len(e.ReqBody) == 0 || len(reqBody) == 0:
 				continue // Asymmetric body — not a match.
 			default:
@@ -325,13 +326,13 @@ func (t *replayTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 		if e.Err != "" {
 			slog.DebugContext(req.Context(), "replay hit: recorded transport error",
 				"method", e.Method,
-				"url", e.URL,
+				"url", replayURL(req),
 			)
 			return nil, errors.New(e.Err)
 		}
 		slog.DebugContext(req.Context(), "replay hit",
 			"method", e.Method,
-			"url", e.URL,
+			"url", replayURL(req),
 			"status", e.Status,
 			"body_len", len(e.Body),
 		)
@@ -362,7 +363,7 @@ func (t *replayTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 		}
 		return resp, nil
 	}
-	return nil, fmt.Errorf("replay: no matching entry for %s %s", req.Method, req.URL)
+	return nil, fmt.Errorf("replay: no matching entry for %s %s", req.Method, replayURL(req))
 }
 
 // Save writes a capture to dir, creating a timestamped subdirectory.
@@ -597,4 +598,18 @@ func (t *RecordingTransport) CloseIdleConnections() {
 	if closer, ok := t.Base.(interface{ CloseIdleConnections() }); ok {
 		closer.CloseIdleConnections()
 	}
+}
+
+func replayURL(req *http.Request) string {
+	if tlsct.PrivateURL(req.Context()) {
+		return "[private]"
+	}
+	return req.URL.String()
+}
+
+func recordedError(req *http.Request, err error) string {
+	if tlsct.PrivateURL(req.Context()) {
+		return "private request failed"
+	}
+	return err.Error()
 }

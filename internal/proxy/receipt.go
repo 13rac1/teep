@@ -177,7 +177,7 @@ func (s *Server) checkReceipt(ctx context.Context, input *authorizedRequest, res
 //
 // The relayed content cannot be recalled.
 func (s *Server) checkReceiptAfterRelayFailure(clientCtx context.Context, input *authorizedRequest, result *authorizedResponse, rr *receiptRelay, ending relayEnding) {
-	attrs := []slog.Attr{slog.String("provider", input.provider.Name), slog.String("model", input.key.Model()), slog.String("receipt_id", rr.id)}
+	attrs := []slog.Attr{slog.String("provider", input.provider.Name), slog.String("model", input.key.Model())}
 	logCtx := context.WithoutCancel(clientCtx)
 	if ending.draining != nil && ending.draining() {
 		s.drainAndCheckReceipt(clientCtx, input, result, rr, attrs)
@@ -269,15 +269,15 @@ func (s *Server) verifyResponseReceipt(ctx context.Context, input *authorizedReq
 		}
 		return s.receiptFailed(ctx, input, result, "receipt_rejected", err, true)
 	}
-	// The signature covers these members; log them only for a receipt
+	// Log only the number of unknown members in a receipt
 	// that verified.
 	if len(receipt.Unknown) > 0 {
-		slog.WarnContext(ctx, "ACI receipt has members that teep does not define; they are not checked",
-			"provider", input.provider.Name, "receipt_id", receipt.ID, "members", receipt.Unknown)
+		s.authorizations.log().WarnContext(ctx, "ACI receipt has members that teep does not define; they are not checked",
+			"provider", input.provider.Name, "unknown_count", len(receipt.Unknown))
 	}
 	s.authorizations.log().LogAttrs(ctx, slog.LevelDebug, "receipt verified",
 		slog.String("provider", input.provider.Name), slog.String("model", input.key.Model()),
-		slog.String("receipt_id", receipt.ID), slog.Bool("request_hash_checked", check.RequestHash != nil))
+		slog.Bool("request_hash_checked", check.RequestHash != nil))
 	return nil
 }
 

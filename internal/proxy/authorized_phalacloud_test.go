@@ -147,6 +147,7 @@ func TestAuthorizedPhalaCloudACIv2(t *testing.T) {
 			{name: "no digest", wantErr: true, ended: true},
 			{name: "sessions refused", served: testKeysetA, refuse: true, wantErr: true, ended: true},
 			{name: "no receipt id", served: testKeysetA, noReceiptID: true, wantErr: true, ended: true},
+			{name: "receipt ID mismatch", served: testKeysetA, receipt: func(r *aciv2test.Receipt) { r.ID = "rcpt-wrong-body" }, wantErr: true, wantRelayed: true, ended: true},
 			{name: "receipt not served", served: testKeysetA, receiptMissing: true, wantErr: true, wantRelayed: true, ended: true},
 			{name: "receipt not served, non-stream", served: testKeysetA, plain: true, receiptMissing: true, wantErr: true},
 			{name: "receipt of other response", served: testKeysetA, receipt: otherResponse, wantErr: true, wantRelayed: true, ended: true},
@@ -558,6 +559,10 @@ func testAuthorizedPhalaCloud(t *testing.T, authority *testtls.Authority, tc *ph
 				t.Error("missing invalid keyset digest diagnostic")
 			}
 		})
+	} else {
+		receiptLog := aciv2test.CheckReceiptLogs(t)
+		server.logger = receiptLog
+		server.authorizations.logger = receiptLog
 	}
 	server.attemptTimeouts.stream = tc.attemptTimeout
 	server.drainBounds = drainBounds{timeout: tc.drainTimeout, bytes: tc.drainBytes}

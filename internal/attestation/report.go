@@ -980,8 +980,8 @@ type ACIReceiptResult struct {
 	Err error
 	// Detail describes a verified receipt.
 	Detail string
-	// Unknown holds the receipt members that teep does not define.
-	Unknown []string
+	// UnknownCount excludes untrusted member names from diagnostics.
+	UnknownCount int
 }
 
 // knownSigningAlgos is the allowlist of canonical algorithm names that may
@@ -2412,8 +2412,8 @@ func aciReceiptFactor(t *E2EETestResult, noProbe string) FactorResult {
 		return FactorResult{Tier: TierBinding, Name: FactorACIReceiptVerified, Status: Fail, Detail: fmt.Sprintf("receipt: %v", t.Receipt.Err)}
 	}
 	detail := t.Receipt.Detail
-	if len(t.Receipt.Unknown) > 0 {
-		detail += fmt.Sprintf("; members not checked: %q", t.Receipt.Unknown)
+	if t.Receipt.UnknownCount > 0 {
+		detail += fmt.Sprintf(". Unchecked members: %d", t.Receipt.UnknownCount)
 	}
 	return FactorResult{Tier: TierBinding, Name: FactorACIReceiptVerified, Status: Pass, Detail: detail}
 }

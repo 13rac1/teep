@@ -9,6 +9,7 @@ import (
 	"net"
 	"net/http/httptrace"
 	"net/url"
+	"strings"
 	"sync"
 	"syscall"
 	"testing"
@@ -109,5 +110,32 @@ func TestTransportReason(t *testing.T) {
 				t.Fatalf("TransportReason = %q, want %q", got, tc.want)
 			}
 		})
+	}
+}
+
+func TestPrivateTransportError(t *testing.T) {
+	marker := errors.New("private-url-marker")
+	for _, cause := range []error{
+		&tls.CertificateVerificationError{Err: marker}, &ctVerificationError{err: marker},
+		&proxyHandshakeError{cause: &ctVerificationError{err: marker}},
+		ErrSPKIMismatch, ErrConnectionCapacity, context.Canceled, context.DeadlineExceeded,
+		&net.DNSError{Err: marker.Error(), IsTimeout: true}, syscall.ECONNREFUSED,
+	} {
+		original := &url.Error{Op: "Get", URL: "https://example.com/" + marker.Error(), Err: cause}
+		safe := PrivateTransportError(original)
+		if safe.Error() != TransportReason(original) || TransportReason(safe) != TransportReason(original) || IsTrustFailure(safe) != IsTrustFailure(original) || IsOriginTrustFailure(safe) != IsOriginTrustFailure(original) {
+			t.Errorf("changed classification for %T", cause)
+		}
+		if errors.Is(safe, marker) || errors.Is(safe, original) || strings.Contains(safe.Error(), marker.Error()) {
+			t.Errorf("retained private error for %T", cause)
+		}
+		for _, sentinel := range []error{ErrSPKIMismatch, ErrConnectionCapacity, context.Canceled, context.DeadlineExceeded, syscall.ECONNREFUSED} {
+			if errors.Is(original, sentinel) != errors.Is(safe, sentinel) {
+				t.Errorf("lost sentinel for %T", cause)
+			}
+		}
+		if n, ok := errors.AsType[net.Error](safe); !ok || n.Timeout() != original.Timeout() {
+			t.Errorf("timeout classification changed for %T", cause)
+		}
 	}
 }

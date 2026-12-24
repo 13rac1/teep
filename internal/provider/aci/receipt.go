@@ -348,9 +348,9 @@ func VerifyReceipt(r *Receipt, c *ReceiptCheck) error {
 	}
 	switch {
 	case r.Endpoint != c.Endpoint || r.Method != c.Method:
-		return fmt.Errorf("%w: receipt is for %s %s, not %s %s", ErrReceiptRouteMismatch, r.Method, r.Endpoint, c.Method, c.Endpoint)
+		return fmt.Errorf("%w: method or endpoint mismatch", ErrReceiptRouteMismatch)
 	case r.Model != c.Model:
-		return fmt.Errorf("%w: receipt model is %q, not %q", ErrReceiptRouteMismatch, r.Model, c.Model)
+		return fmt.Errorf("%w: model mismatch", ErrReceiptRouteMismatch)
 	case c.RequestHash != nil && !hashEquals(r.RequestReceived, *c.RequestHash):
 		return fmt.Errorf("%w: request.received does not hash it", ErrReceiptRequestMismatch)
 	}
@@ -362,20 +362,20 @@ func verifyReceiptSignature(r *Receipt, keys []attestation.ACIReceiptKey) error 
 	for i := range keys {
 		if keys[i].KeyID == r.KeyID {
 			if key != nil {
-				return fmt.Errorf("keyset lists receipt key %s twice", r.KeyID)
+				return errors.New("keyset lists receipt key twice")
 			}
 			key = &keys[i]
 		}
 	}
 	if key == nil {
-		return fmt.Errorf("keyset has no receipt key %s", r.KeyID)
+		return errors.New("keyset has no receipt key for this signature")
 	}
 	if key.Algo != "ed25519" {
-		return fmt.Errorf("receipt key %s is %s, not ed25519", r.KeyID, key.Algo)
+		return errors.New("receipt key is not ed25519")
 	}
 	pub, err := hex.DecodeString(key.PublicKey)
 	if err != nil || len(pub) != ed25519.PublicKeySize {
-		return fmt.Errorf("receipt key %s is not a 32-byte ed25519 key", r.KeyID)
+		return errors.New("receipt key is not a 32-byte ed25519 key")
 	}
 	sig, err := hex.DecodeString(r.Signature)
 	if err != nil || len(sig) != ed25519.SignatureSize {
@@ -406,7 +406,7 @@ func checkUpstreamVerified(events []UpstreamVerified, pinned []attestation.ACIPi
 			}
 			// §9.3 step 6: established_at <= served_at < expires_at.
 			if servedAt < s.EstablishedAt || servedAt >= s.ExpiresAt {
-				outside = fmt.Errorf("receipt served_at %d is outside the period %d to %d of cited session %s", servedAt, s.EstablishedAt, s.ExpiresAt, s.ID)
+				outside = errors.New("receipt served_at is outside the period of the cited session")
 				continue
 			}
 			return nil

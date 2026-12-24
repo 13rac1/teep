@@ -1,6 +1,7 @@
 package tlsct
 
 import (
+	"context"
 	"crypto/tls"
 	"log/slog"
 	"mime"
@@ -10,6 +11,19 @@ import (
 	"sync"
 	"time"
 )
+
+type privateURLKey struct{}
+
+// WithPrivateURL marks a request whose path contains a private identifier.
+// Transport errors can repeat the URL.
+func WithPrivateURL(ctx context.Context) context.Context {
+	return context.WithValue(ctx, privateURLKey{}, true)
+}
+
+// PrivateURL reports whether transport and replay diagnostics must omit the URL.
+func PrivateURL(ctx context.Context) bool {
+	return ctx.Value(privateURLKey{}) != nil
+}
 
 // loggingTransport logs every outgoing HTTP request at DEBUG level.
 type loggingTransport struct {
@@ -39,6 +53,11 @@ func (t *loggingTransport) RoundTrip(req *http.Request) (*http.Response, error) 
 
 	host := req.URL.Host
 	path := req.URL.Path
+	var diagnostic any = err
+	if PrivateURL(req.Context()) {
+		path = "[private]"
+		diagnostic = "private request failed"
+	}
 
 	if err != nil {
 		if resp != nil && resp.Body != nil {
@@ -49,7 +68,7 @@ func (t *loggingTransport) RoundTrip(req *http.Request) (*http.Response, error) 
 			"host", host,
 			"path", path,
 			"elapsed", elapsed,
-			"err", err,
+			"err", diagnostic,
 		)
 		return nil, err
 	}

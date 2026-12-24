@@ -10,6 +10,9 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/13rac1/teep/internal/tlsct"
+	"github.com/13rac1/teep/internal/tlsct/testtls"
 )
 
 const liveReceiptID = "rcpt-4d87e97c0a65f672036637e7"
@@ -168,4 +171,77 @@ func TestFetchReceiptUntil(t *testing.T) {
 	if _, err := FetchReceiptUntil(ctx, never.Client(), never.URL, "key", liveReceiptID); !errors.Is(err, ErrReceiptNotServed) {
 		t.Fatalf("err = %v, want ErrReceiptNotServed at the bound", err)
 	}
+}
+
+func TestReceiptDiagnostics(t *testing.T) {
+	const marker = "rcpt-private-identifier"
+	for _, mode := range []string{"mismatch", "malformed", "missing", "abort", "cancel", "timeout"} {
+		t.Run(mode, func(t *testing.T) {
+			srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch mode {
+				case "mismatch":
+					b, err := os.ReadFile("testdata/receipt.json")
+					if err != nil {
+						t.Error("load receipt")
+					}
+					_, _ = w.Write(b)
+				case "malformed":
+					_, _ = w.Write([]byte(`{"receipt_id":"` + marker + `"}`))
+				case "missing":
+					w.WriteHeader(http.StatusNotFound)
+				case "abort":
+					panic(http.ErrAbortHandler)
+				default:
+					<-r.Context().Done()
+				}
+			}))
+			defer srv.Close()
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			var want error
+			switch mode {
+			case "cancel":
+				cancel()
+				want = context.Canceled
+			case "timeout":
+				var stop context.CancelFunc
+				ctx, stop = context.WithDeadline(ctx, time.Now().Add(-time.Second))
+				defer stop()
+				want = context.DeadlineExceeded
+			case "missing":
+				want = ErrReceiptNotServed
+			case "mismatch", "malformed":
+				want = ErrMalformedReceipt
+			}
+			_, err := FetchReceipt(ctx, srv.Client(), srv.URL, "key", marker)
+			if err == nil || (want != nil && !errors.Is(err, want)) || strings.Contains(err.Error(), marker) || strings.Contains(err.Error(), liveReceiptID) {
+				t.Error("unsafe or misclassified receipt error")
+			}
+		})
+	}
+}
+
+func TestReceiptPinFailure(t *testing.T) {
+	testtls.RunWithFallbackRoot(t, func(t *testing.T, a *testtls.Authority) {
+		t.Helper()
+		srv := a.NewTLSServer(t, http.HandlerFunc(func(http.ResponseWriter, *http.Request) { t.Error("sent receipt ID over rejected connection") }))
+		defer srv.Close()
+		authority, err := tlsct.HTTPSOriginAuthority(srv.URL)
+		if err != nil {
+			t.Fatal(err)
+		}
+		identity, err := tlsct.NewTransportIdentity(authority, strings.Repeat("ab", 32))
+		if err != nil {
+			t.Fatal(err)
+		}
+		client, err := tlsct.NewSPKIPinnedHTTPClientWithTransport(0, &http.Transport{Proxy: nil}, identity, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer client.CloseIdleConnections()
+		_, err = FetchReceipt(t.Context(), client, srv.URL, "test", "private-lookup")
+		if !errors.Is(err, tlsct.ErrSPKIMismatch) || !tlsct.IsOriginTrustFailure(err) || strings.Contains(err.Error(), "private-lookup") {
+			t.Error("lost pin failure classification or exposed URL")
+		}
+	})
 }

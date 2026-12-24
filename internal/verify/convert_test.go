@@ -2,6 +2,7 @@ package verify
 
 import (
 	"errors"
+	"strings"
 	"testing"
 
 	"github.com/13rac1/teep/internal/attestation"
@@ -144,9 +145,9 @@ func TestOutcomeE2EERoundTrip(t *testing.T) {
 // receipt is kept.
 func TestOutcomeReceiptRoundTrip(t *testing.T) {
 	failed := e2eeResultFromOutcome(outcomeFromE2EEResult(&attestation.E2EETestResult{
-		Attempted: true, Receipt: &attestation.ACIReceiptResult{Err: errors.New("signature"), Unknown: []string{"x"}},
+		Attempted: true, Receipt: &attestation.ACIReceiptResult{Err: errors.New("signature"), UnknownCount: 1},
 	}))
-	if failed.Err != nil || failed.Receipt == nil || failed.Receipt.Err == nil || failed.Receipt.Err.Error() != "signature" || len(failed.Receipt.Unknown) != 1 {
+	if failed.Err != nil || failed.Receipt == nil || failed.Receipt.Err == nil || failed.Receipt.Err.Error() != "recorded receipt failure" || failed.Receipt.UnknownCount != 1 {
 		t.Fatalf("failed receipt restored as %+v / %+v", failed, failed.Receipt)
 	}
 	verified := e2eeResultFromOutcome(outcomeFromE2EEResult(&attestation.E2EETestResult{
@@ -175,5 +176,17 @@ func TestOutcomeReceiptRoundTrip(t *testing.T) {
 	report.MarkACIReceipt(failed, "")
 	if !report.Blocked() {
 		t.Error("a replayed failed receipt does not block")
+	}
+}
+
+func TestReceiptReplayPrivacy(t *testing.T) {
+	const marker = "rcpt-captured-value"
+	for _, failed := range []bool{true, false} {
+		result := e2eeResultFromOutcome(&capture.E2EEOutcome{Attempted: true, Receipt: &capture.ReceiptOutcome{Failed: failed, ErrMsg: marker, Detail: marker}})
+		report := &attestation.VerificationReport{Factors: []attestation.FactorResult{{Name: attestation.FactorACIReceiptVerified, Status: attestation.Skip, Deferred: true, Enforced: true}}}
+		report.MarkACIReceipt(result, "")
+		if report.Blocked() != failed || strings.Contains(report.Factors[0].Detail, marker) {
+			t.Error("unsafe replay outcome")
+		}
 	}
 }

@@ -140,7 +140,7 @@ func TestVerifyReceiptRefuses(t *testing.T) {
 		{"unknown key", func(r *Receipt, _ *ReceiptCheck) { r.KeyID = "other" }, "no receipt key"},
 		{"other keyset", func(_ *Receipt, c *ReceiptCheck) { c.KeysetDigest = "sha256:" + strings.Repeat("ab", 32) }, "another workload keyset"},
 		{"other model", func(_ *Receipt, c *ReceiptCheck) { c.Model = "other" }, "model"},
-		{"other endpoint", func(_ *Receipt, c *ReceiptCheck) { c.Endpoint = "/v1/completions" }, "not POST"},
+		{"other endpoint", func(_ *Receipt, c *ReceiptCheck) { c.Endpoint = "/v1/completions" }, "method or endpoint mismatch"},
 		{"other response", func(_ *Receipt, c *ReceiptCheck) { c.ResponseHash[0] ^= 1 }, "response.returned"},
 		{"other request", func(_ *Receipt, c *ReceiptCheck) { c.RequestHash[0] ^= 1 }, "request.received"},
 		{"session not pinned", func(_ *Receipt, c *ReceiptCheck) { c.Sessions = withoutCited(c.Sessions) }, "no required, verified"},

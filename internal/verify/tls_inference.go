@@ -277,7 +277,7 @@ func testStandaloneInference(ctx context.Context, opts *Options, route provider.
 		pr := &probeReceipt{client: client, route: route, pinned: pinned, requestHash: provider.ReceiptRequestHash(encrypted)}
 		return &standaloneProbe{e2ee: verifyPhalaProbe(ctx, opts, raw, resp, v2, pr)}, false, nil
 	}
-	return &standaloneProbe{e2ee: verifyE2EEStreamResponse(resp, encrypted.Session, opts.ProviderName, slog.Default())}, false, nil
+	return &standaloneProbe{e2ee: verifyE2EEStreamResponse(resp, encrypted.Session, opts.ProviderName, opts.log())}, false, nil
 }
 
 func standaloneInferenceError(resp *http.Response, session *e2ee.EHBPSession, apiKey string) error {

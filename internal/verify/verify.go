@@ -45,6 +45,8 @@ type Options struct {
 	// during replay. Zero means use the verifier's live wall clock. It must
 	// not affect context deadlines, HTTP timeouts, cache TTLs, or timing logs.
 	VerificationTime time.Time
+	// Logger receives verification diagnostics when non-nil; nil uses slog.Default().
+	Logger *slog.Logger
 
 	capture     *verificationCapture
 	nearConfig  *capture.NearConfig
@@ -57,6 +59,13 @@ type Options struct {
 	// initializeClients only asks which clients it accepts, and each
 	// evidence attempt constructs and stops its own attester (runEvidence).
 	prov *provider.Provider
+}
+
+func (o *Options) log() *slog.Logger {
+	if o != nil && o.Logger != nil {
+		return o.Logger
+	}
+	return slog.Default()
 }
 
 // newProvider constructs the provider with registry.New, as teep serve does,

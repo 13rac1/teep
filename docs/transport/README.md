@@ -138,6 +138,16 @@ response of another keyset has a receipt that teep cannot verify. Every
 successful response must have a receipt that verifies. See the
 [Phala Cloud provider document](../providers/phalacloud/phalacloud_support.md).
 
+The ACI receipt GET uses the response identifier for lookup and comparison.
+Transport and replay logs omit the private path and any error that can
+repeat it. Receipt diagnostics retain HTTP status and failure category.
+The caller can distinguish origin trust failures, capacity errors,
+cancellation and deadlines. Replay reports give the recorded receipt
+outcome without repeating captured diagnostic text. Reports and logs
+give the count of unknown members without their names. Treat local synthetic
+captures as private because replay requires the original URL and response.
+See [sensitive data](../sensitive_data.md).
+
 Venice, Chutes, and NanoGPT do not use the authorization store.
 They keep a separate report cache and signing-key cache, each with an
 expiration time. On a report cache miss, concurrent requests for the same

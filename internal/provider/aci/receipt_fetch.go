@@ -2,6 +2,7 @@ package aci
 
 import (
 	"context"
+	"crypto/subtle"
 	"errors"
 	"fmt"
 	"io"
@@ -88,24 +89,28 @@ func fetchReceipt(ctx context.Context, client *http.Client, baseURL, apiKey, id 
 	if apiKey == "" {
 		return nil, errors.New("receipt fetch needs the API key of the request")
 	}
+	if id == "" || len(id) > maxReceiptIDLen || strings.IndexFunc(id, notReceiptIDChar) >= 0 {
+		return nil, ErrMalformedReceipt
+	}
+	ctx = tlsct.WithPrivateURL(ctx)
 	for attempt := 1; ; attempt++ {
 		body, status, err := getReceipt(ctx, client, baseURL+ReceiptsPath+"/"+id, apiKey)
 		switch {
 		case err != nil:
-			return nil, fmt.Errorf("receipt %s: %w", id, err)
+			return nil, tlsct.PrivateTransportError(err)
 		case status == http.StatusOK:
 			r, err := ParseReceipt(body)
 			if err != nil {
-				return nil, fmt.Errorf("%w: %w", ErrMalformedReceipt, err)
+				return nil, ErrMalformedReceipt
 			}
-			if r.ID != id {
-				return nil, fmt.Errorf("%w: receipt route %s served receipt %s", ErrMalformedReceipt, id, r.ID)
+			if subtle.ConstantTimeCompare([]byte(r.ID), []byte(id)) != 1 {
+				return nil, fmt.Errorf("%w: route served receipt with a different ID", ErrMalformedReceipt)
 			}
 			return r, nil
 		case status != http.StatusNotFound:
-			return nil, fmt.Errorf("%w: receipt %s: HTTP %d", ErrReceiptNotServed, id, status)
+			return nil, fmt.Errorf("%w: HTTP %d", ErrReceiptNotServed, status)
 		case attempt == attempts:
-			return nil, fmt.Errorf("%w: receipt %s: HTTP 404 after %d attempts %s apart", ErrReceiptNotServed, id, ReceiptAttempts, ReceiptRetryDelay)
+			return nil, fmt.Errorf("%w: HTTP 404 after %d attempts %s apart", ErrReceiptNotServed, ReceiptAttempts, ReceiptRetryDelay)
 		}
 		timer := time.NewTimer(wait(attempt))
 		select {
@@ -114,9 +119,9 @@ func fetchReceipt(ctx context.Context, client *http.Client, baseURL, apiKey, id 
 			if attempts == 0 {
 				// The gateway answered 404 until the bound: it did not
 				// serve the receipt.
-				return nil, fmt.Errorf("%w: receipt %s: HTTP 404 until the fetch bound (%w)", ErrReceiptNotServed, id, ctx.Err())
+				return nil, fmt.Errorf("%w: HTTP 404 until the fetch bound (%w)", ErrReceiptNotServed, ctx.Err())
 			}
-			return nil, fmt.Errorf("receipt %s: %w", id, ctx.Err())
+			return nil, ctx.Err()
 		case <-timer.C:
 		}
 	}
