@@ -247,8 +247,8 @@ serving inference exposes none, and the core tee_* factors state that. See
 | 54 | `gateway_compose_binding` | Gateway TDX MRConfigID binds sha256(app_compose) (version 1 holds it, version 3 holds the dstack launch document that contains it), and the hash is in `gateway_compose_hash_allow` when that list is set; with `gateway_compose_template_allow`, `gateway_launcher_digest_allow` and `gateway_min_commit` set, the compose also passes the [template rule](docs/measurement_allowlists.md#gateway-policy); not applicable to an SEV-SNP gateway, unless a compose policy is set, which fails |
 | 55 | `gateway_cpu_id_registry` | Gateway CPU PPID verified in Proof of Cloud registry; not applicable to an SEV-SNP gateway |
 | 56 | `gateway_event_log_integrity` | Gateway event log replayed; all 4 RTMRs match quote; not applicable to an SEV-SNP gateway, which exposes no event log |
-| 57 | `gateway_tee_tcb_current` | Gateway TCB SVNs (bootloader, TEE, SNP, microcode) meet the minimum thresholds (SEV-SNP) |
-| 58 | `gateway_tee_tcb_not_revoked` | Same check as `gateway_tee_tcb_current` (SEV-SNP); teep does not read the AMD CRL, so this factor does not test revocation |
+| 57 | `gateway_tee_tcb_current` | TDX requires `UpToDate` from Intel PCS. SEV-SNP requires minimum bootloader, TEE, SNP firmware and microcode versions. |
+| 58 | `gateway_tee_tcb_not_revoked` | TDX requires verified Intel PCS collateral, including the PCK revocation list, and a known status other than `Revoked`. Offline mode skips both TDX checks. SEV-SNP repeats the minimum version check without checking the AMD revocation list. |
 
 </details>
 

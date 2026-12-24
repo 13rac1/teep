@@ -9,6 +9,20 @@ import (
 	"github.com/13rac1/teep/internal/attestation"
 )
 
+func TestGatewayTCBHelp(t *testing.T) {
+	for _, tc := range []struct{ name, check string }{
+		{attestation.FactorGWTCBCurrent, "UpToDate"},
+		{attestation.FactorGWTCBNotRevoked, "PCK"},
+	} {
+		f, ok := findFactorByName(tc.name)
+		for _, term := range []string{"Intel PCS", tc.check, "SEV-SNP", "offline"} {
+			if !ok || !strings.Contains(f.Description, term) {
+				t.Errorf("%s omits %s", tc.name, term)
+			}
+		}
+	}
+}
+
 // Every allowlistable factor must be documented, in report order. The registry
 // may hold more: a factor kept out of KnownFactors so no allow_fail list can
 // reach it still blocks requests, so an operator must be able to look it up.

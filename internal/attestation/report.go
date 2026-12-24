@@ -4417,19 +4417,42 @@ func buildMetadata(in *ReportInput) map[string]string {
 	return m
 }
 
-// evalGatewayTCBCurrent and evalGatewayTCBNotRevoked check the gateway's
-// firmware and microcode patch levels.
-//
-// DANGER: without these, moving a report from the core fields to the gateway
-// fields drops TCB enforcement entirely — SEVVerifyResult.TCBErr would be
-// computed and never read, and a gateway running below the minimum patch level
-// would produce an all-pass tier. The gateway holds request plaintext.
-func evalGatewayTCBCurrent(in *ReportInput) []FactorResult {
-	if in.GatewaySEV == nil || in.GatewaySEV.ParseErr != nil {
-		if in.GatewayTDX != nil {
-			return factor(TierGateway, FactorGWTCBCurrent, NotApplicable,
-				"TCB minimums for a TDX gateway are checked by the Intel PCS collateral")
+// Online TDX verification checks the PCK revocation list before it
+// publishes a TCB status. A collateral error cannot establish either result.
+func gatewayTDXStatus(in *ReportInput, name string) []FactorResult {
+	q := in.GatewayTDX
+	switch {
+	case in.GatewaySEV != nil || q.ParseErr != nil:
+		return factor(TierGateway, name, Fail, "invalid or ambiguous gateway quote")
+	case q.CollateralErr != nil:
+		return factor(TierGateway, name, Fail, "gateway Intel PCS collateral verification failed")
+	case q.offline:
+		return factor(TierGateway, name, Skip, "offline verification omits gateway Intel PCS checks")
+	}
+	switch q.TcbStatus {
+	case pcs.TcbComponentStatusRevoked:
+		return factor(TierGateway, name, Fail, "Intel revoked the gateway TCB")
+	case pcs.TcbComponentStatusUpToDate:
+	case pcs.TcbComponentStatusSwHardeningNeeded, pcs.TcbComponentStatusConfigurationNeeded,
+		pcs.TcbComponentStatusConfigurationAndSWHardeningNeeded, pcs.TcbComponentStatusOutOfDate,
+		pcs.TcbComponentStatusOutOfDateConfigurationNeeded, pcs.TcbComponentStatusRelaunchAdvisedConfigurationNeeded:
+		if name == FactorGWTCBCurrent {
+			return factor(TierGateway, name, Fail, fmt.Sprintf("gateway TCB status %s", q.TcbStatus))
 		}
+	default:
+		return factor(TierGateway, name, Fail, "missing or unknown gateway Intel PCS status")
+	}
+	if name == FactorGWTCBCurrent {
+		return factor(TierGateway, name, Pass, "gateway TCB is UpToDate per Intel PCS")
+	}
+	return factor(TierGateway, name, Pass, "gateway TCB and PCK passed Intel revocation checks")
+}
+
+func evalGatewayTCBCurrent(in *ReportInput) []FactorResult {
+	if in.GatewayTDX != nil {
+		return gatewayTDXStatus(in, FactorGWTCBCurrent)
+	}
+	if in.GatewaySEV == nil || in.GatewaySEV.ParseErr != nil {
 		return factor(TierGateway, FactorGWTCBCurrent, Fail, "no parseable gateway report; TCB not extracted")
 	}
 	if in.GatewaySEV.TCBErr != nil {
@@ -4443,11 +4466,10 @@ func evalGatewayTCBCurrent(in *ReportInput) []FactorResult {
 }
 
 func evalGatewayTCBNotRevoked(in *ReportInput) []FactorResult {
+	if in.GatewayTDX != nil {
+		return gatewayTDXStatus(in, FactorGWTCBNotRevoked)
+	}
 	if in.GatewaySEV == nil || in.GatewaySEV.ParseErr != nil {
-		if in.GatewayTDX != nil {
-			return factor(TierGateway, FactorGWTCBNotRevoked, NotApplicable,
-				"TDX revocation is checked by the Intel PCS collateral")
-		}
 		return factor(TierGateway, FactorGWTCBNotRevoked, Fail, "no parseable gateway report")
 	}
 	if in.GatewaySEV.TCBErr != nil {

@@ -60,6 +60,8 @@ func TestVerifyRun_VeniceACI_Fixture(t *testing.T) {
 		"aci_key_custody",
 		"gateway_nonce_match",
 		"gateway_tee_quote_present",
+		"gateway_tee_tcb_current",
+		"gateway_tee_tcb_not_revoked",
 		"gateway_tee_quote_structure",
 		"gateway_tee_cert_chain",
 		"gateway_tee_quote_signature",

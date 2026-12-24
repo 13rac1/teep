@@ -679,19 +679,16 @@ var factorRegistry = []factorInfo{
 	{
 		Name:    attestation.FactorGWTCBCurrent,
 		Tier:    4,
-		Summary: "Gateway firmware and microcode meet minimum patch levels",
-		Description: "Checks the gateway's reported TCB version against the " +
-			"minimum bootloader, TEE, SNP firmware and microcode patch levels. " +
-			"A gateway holds request plaintext, so a host below these levels " +
-			"carries known vulnerabilities against the traffic it handles.",
+		Summary: "Gateway TCB meets the platform currency policy",
+		Description: "For TDX, teep checks Intel PCS collateral and requires UpToDate. " +
+			"The offline mode skips that check. For SEV-SNP, teep compares bootloader, TEE, SNP firmware and microcode versions with minimum levels.",
 	},
 	{
 		Name:    attestation.FactorGWTCBNotRevoked,
 		Tier:    4,
-		Summary: "Gateway TCB at or above minimum thresholds",
-		Description: "Confirms the gateway's TCB version is at or above the " +
-			"accepted minimum thresholds. For a SEV-SNP gateway no AMD CRL is " +
-			"fetched, so this is a threshold check rather than a revocation check.",
+		Summary: "Gateway TCB passes the platform revocation or version check",
+		Description: "For TDX, teep requires verified Intel PCS collateral including the PCK revocation list and a recognized TCB status other than Revoked. " +
+			"The offline mode skips that check. For SEV-SNP, teep checks minimum versions without consulting the AMD revocation list.",
 	},
 	{
 		Name:    attestation.FactorEvidenceVerified,
