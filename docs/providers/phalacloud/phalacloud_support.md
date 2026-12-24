@@ -391,10 +391,12 @@ anything, and the generation ends: teep checks the keyset digest, decrypts
 and checks the receipt only for 200, and a client takes any 2xx for
 success. The gateway passes the status of the model backend through.
 For a stream, a receipt that the gateway does not serve (HTTP 404 on 3
-attempts, another HTTP status, or a connection failure) ends the
+attempts, another HTTP status, or an ordinary connection failure) ends the
 generation too, because the content already went out. For a non-stream
 response, which teep holds until its receipt verifies and which the client
 does not get otherwise, it fails the request and keeps the generation.
+If TLS authentication of the origin fails on the receipt GET, teep removes
+the generation used in either mode. A replacement remains valid.
 
 teep checks the service's own statements (signature, keyset,
 `served_at`, response hash, cited session) before the statements about the
