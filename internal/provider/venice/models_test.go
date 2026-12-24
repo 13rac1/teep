@@ -178,48 +178,50 @@ func TestModelLister_CancelledContext(t *testing.T) {
 }
 
 func TestModelLister_HTTPErrorLongBody(t *testing.T) {
-	longBody := strings.Repeat("x", 500)
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	const secretKey = "venice-secret-key"
+	longBody := secretKey + "\n" + strings.Repeat("x", 500)
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusBadGateway)
 		_, _ = w.Write([]byte(longBody))
 	}))
 	defer srv.Close()
 
-	lister := venice.NewModelLister(srv.URL, "test-key", srv.Client())
+	lister := venice.NewModelLister(srv.URL, secretKey, srv.Client())
 	_, err := lister.ListModels(context.Background())
 	t.Logf("error: %v", err)
 	if err == nil {
 		t.Fatal("expected error for HTTP 502")
 	}
-	if !strings.Contains(err.Error(), "502") {
-		t.Errorf("error %q does not mention status code", err)
+	if !strings.Contains(err.Error(), "HTTP 502") {
+		t.Errorf("error %q does not mention HTTP 502", err)
 	}
-	// Body should be truncated to 256 chars + "..."
-	if !strings.Contains(err.Error(), "...") {
-		t.Errorf("error %q does not show truncation", err)
-	}
-	if strings.Contains(err.Error(), longBody) {
-		t.Errorf("error contains full 500-char body, should be truncated")
+	for _, forbidden := range []string{secretKey, "xxxx", "\n"} {
+		if strings.Contains(err.Error(), forbidden) {
+			t.Errorf("error %q leaked forbidden upstream text %q", err, forbidden)
+		}
 	}
 }
 
 func TestModelLister_HTTPError(t *testing.T) {
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	const secretKey = "venice-secret-key-500"
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusInternalServerError)
-		_, _ = w.Write([]byte(`{"error":"service unavailable"}`))
+		_, _ = w.Write([]byte("{\"error\":\"service unavailable " + secretKey + "\x1b[31m\"}"))
 	}))
 	defer srv.Close()
 
-	lister := venice.NewModelLister(srv.URL, "test-key", srv.Client())
+	lister := venice.NewModelLister(srv.URL, secretKey, srv.Client())
 	_, err := lister.ListModels(context.Background())
 	t.Logf("error: %v", err)
 	if err == nil {
 		t.Fatal("expected error for HTTP 500")
 	}
-	if !strings.Contains(err.Error(), "500") {
-		t.Errorf("error %q does not mention status code", err)
+	if !strings.Contains(err.Error(), "HTTP 500") {
+		t.Errorf("error %q does not mention HTTP 500", err)
 	}
-	if !strings.Contains(err.Error(), "service unavailable") {
-		t.Errorf("error %q does not include response body", err)
+	for _, forbidden := range []string{secretKey, "service unavailable", "\x1b"} {
+		if strings.Contains(err.Error(), forbidden) {
+			t.Errorf("error %q leaked forbidden upstream text %q", err, forbidden)
+		}
 	}
 }

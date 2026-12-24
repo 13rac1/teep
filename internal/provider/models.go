@@ -53,6 +53,10 @@ func (l *genericModelLister) ListModels(ctx context.Context) ([]json.RawMessage,
 	}
 	defer resp.Body.Close()
 
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("models: endpoint returned HTTP %d", resp.StatusCode)
+	}
+
 	const maxModelsBodyBytes = 1 << 20
 	body, err := io.ReadAll(io.LimitReader(resp.Body, maxModelsBodyBytes+1))
 	if err != nil {
@@ -60,10 +64,6 @@ func (l *genericModelLister) ListModels(ctx context.Context) ([]json.RawMessage,
 	}
 	if len(body) > maxModelsBodyBytes {
 		return nil, fmt.Errorf("models: response exceeds %d bytes", maxModelsBodyBytes)
-	}
-
-	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("models: endpoint returned HTTP %d: %s", resp.StatusCode, Truncate(string(body), 256))
 	}
 
 	var mr modelsResponse

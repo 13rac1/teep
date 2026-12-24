@@ -74,7 +74,7 @@ instead of repeating descriptions that can diverge:
   restrictions.
 - [docs/sensitive_data.md](sensitive_data.md) — repository-wide sensitive data
   protection, definition of inference content, loggable metadata allowlist, and
-  the `teep verify` diagnostic exception.
+  the diagnostic exception for `teep verify` and attestation fetches.
 - [docs/testing.md](testing.md) — repository-wide testing rules, factor
   enforcement in tests, security-boundary test helpers, TLS and cryptographic
   harnesses, parameterized scale bounds, live test opt-in (`-count=1`), and

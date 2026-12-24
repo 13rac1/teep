@@ -210,23 +210,26 @@ Also flag tests or verification evidence when:
   listed below. It includes prompts and messages, completion, delta, and
   reasoning text, embeddings, tool definitions, tool-call names and arguments,
   audio and image bytes, and the `message` and `param` fields of an upstream
-  error object. Because `teep verify` is an operator-run diagnostic command
-  handling only synthetic probe traffic and API keys (no user inference
-  content), it has wider latitude for bounded, printable, API-key-redacted
-  error diagnostics while still prohibiting API-key leaks and raw unredacted
-  probe payloads or headers: `standaloneInferenceError`
-  (`internal/verify/tls_inference.go`) and `doE2EEChutesStreamTest`
-  (`internal/verify/e2ee.go`) may report bounded (at most 200 printable
-  runes), API-key-redacted upstream probe error text via
-  `provider.UpstreamErrorMessage` (`internal/provider/upstream_error.go`) for
-  `e2ee_usable` or `tls_inference` report details — only after rejecting bodies
-  over 64 KiB (omitting oversize bodies rather than truncating), failing closed
-  on undecoded JSON, embedded JSON syntax, or JSON backslash escape sequences
-  when an API key is configured, stripping non-printable runes, and re-applying
-  API-key redaction across stripped and whitespace-normalized characters so
-  split keys are removed. Flag any proxy path
-  (`teep serve`) that uses `provider.UpstreamErrorMessage` or logs or wraps
-  upstream error prose.
+  error object. Because `teep verify` handles only synthetic probe traffic and
+  API keys, and attestation fetches (`FetchAttestationJSON` and
+  `FetchAttestationWithTLS` in `internal/provider/fetch.go`) send only model
+  names, client nonces, and API keys (no user inference content), those paths
+  have wider latitude for bounded, printable, API-key-redacted error
+  diagnostics while still prohibiting API-key leaks and raw unredacted payloads
+  or headers: `standaloneInferenceError` (`internal/verify/tls_inference.go`),
+  `doE2EEChutesStreamTest` (`internal/verify/e2ee.go`), and
+  `FetchAttestationJSON` and `FetchAttestationWithTLS`
+  (`internal/provider/fetch.go`) may report bounded (at most 200 printable
+  runes), API-key-redacted upstream non-200 or Chutes `e2e_error` text via
+  `provider.UpstreamErrorMessage` (`internal/provider/upstream_error.go`) —
+  only after rejecting bodies over 64 KiB (omitting oversize bodies rather than
+  truncating), failing closed on undecoded JSON, embedded JSON syntax, or JSON
+  backslash escape sequences when an API key is configured, stripping
+  non-printable runes, and re-applying API-key redaction across stripped and
+  whitespace-normalized characters so split keys are removed. Flag any proxy
+  inference path (`teep serve` forwarding client inference requests) or model
+  or discovery lister that uses `provider.UpstreamErrorMessage` or logs or
+  wraps upstream error prose.
 - Flag any value logged from client inference requests or upstream inference
   responses outside this allowlist: the endpoint, the provider, the
   query-stripped request URL path when it is a bounded printable non-space

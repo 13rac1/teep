@@ -93,22 +93,25 @@ printable non-space ASCII token check and SSE field-diagnostic caps) prevents
 accidental prose, control characters, or oversized payloads from reaching logs
 while keeping operator diagnostics usable.
 
-## Operator Diagnostic Exception for `teep verify`
+## Diagnostic Exception for `teep verify` and Attestation Fetches
 
 `teep verify` is an operator-run diagnostic command that handles only teep's own
-synthetic probe traffic and API keys (no user inference content). Because it
-does not process user inference traffic, `teep verify` has wider latitude for
-bounded, printable, API-key-redacted error diagnostics while still prohibiting
-API-key leaks and raw unredacted probe payloads or headers. When an upstream
-returns an HTTP error or Chutes `e2e_error` event to that probe,
-`standaloneInferenceError`
-([internal/verify/tls_inference.go](../internal/verify/tls_inference.go)) and
+synthetic probe traffic and API keys (no user inference content). Likewise,
+attestation fetches (`FetchAttestationJSON` and `FetchAttestationWithTLS` in
+[internal/provider/fetch.go](../internal/provider/fetch.go)) send only model
+names, client nonces, and API keys (no user inference content). Because neither
+path processes user inference traffic, they have wider latitude for bounded,
+printable, API-key-redacted error diagnostics while still prohibiting API-key
+leaks and raw unredacted payloads or headers: `standaloneInferenceError`
+([internal/verify/tls_inference.go](../internal/verify/tls_inference.go)),
 `doE2EEChutesStreamTest`
-([internal/verify/e2ee.go](../internal/verify/e2ee.go)) may report upstream
-probe error text through `provider.UpstreamErrorMessage`
-([internal/provider/upstream_error.go](../internal/provider/upstream_error.go))
-for the verification report's probe diagnostic detail (`e2ee_usable` or
-`tls_inference`), only after:
+([internal/verify/e2ee.go](../internal/verify/e2ee.go)), and
+`FetchAttestationJSON` and `FetchAttestationWithTLS`
+([internal/provider/fetch.go](../internal/provider/fetch.go)) may report
+upstream non-200 or Chutes `e2e_error` text through
+`provider.UpstreamErrorMessage`
+([internal/provider/upstream_error.go](../internal/provider/upstream_error.go)),
+only after:
 
 1. Rejecting bodies over 64 KiB (omitting the body rather than silently
    truncating it), extracting a decoded JSON string error field
@@ -117,10 +120,13 @@ for the verification report's probe diagnostic detail (`e2ee_usable` or
    backslash escape sequences) or a plain-text body (failing closed on
    undecoded JSON, embedded JSON syntax, or JSON escape sequences when an API
    key is configured), and replacing any occurrence of the configured provider
-   API key with `config.RedactKey(apiKey)`.
+   API key with `config.RedactKey(apiKey)` (or `"****"` when the caller omits
+   a prefix).
 2. Stripping control and other non-printable runes, re-applying API-key
    redaction across stripped and whitespace-normalized characters so split keys
    are also removed, and bounding the output to at most 200 runes.
 
-Proxy request paths (`teep serve`) never use `provider.UpstreamErrorMessage`
-and must never log or wrap upstream error prose.
+Proxy inference request paths (`teep serve` forwarding client inference
+requests) and model or discovery listers never use
+`provider.UpstreamErrorMessage` and must never log or wrap upstream error
+prose.
