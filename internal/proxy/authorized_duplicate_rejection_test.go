@@ -17,7 +17,7 @@ func TestAuthorizedDuplicateRejectionRetainsAuthorization(t *testing.T) {
 		private := authorizedTestKey(t)
 		var requests atomic.Int32
 		upstream := authority.NewTLSServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			requests.Add(1)
+			n := requests.Add(1)
 			encap, err := hex.DecodeString(r.Header.Get("Ehbp-Encapsulated-Key"))
 			if err != nil {
 				t.Error(err)
@@ -25,6 +25,12 @@ func TestAuthorizedDuplicateRejectionRetainsAuthorization(t *testing.T) {
 			}
 			_ = decryptAuthorizedTestRequest(t, private, encap, io.LimitReader(r.Body, 1<<20))
 			w.Header().Set("Content-Type", "application/problem+json")
+			if n%2 == 0 {
+				w.Header().Add("Content-Type", "text/plain")
+				w.WriteHeader(http.StatusUnprocessableEntity)
+				_, _ = io.WriteString(w, `{"type":"urn:ietf:params:ehbp:error:key-config"}`)
+				return
+			}
 			w.WriteHeader(http.StatusUnprocessableEntity)
 			_, _ = io.WriteString(w, `{"type":"other","type":"urn:ietf:params:ehbp:error:key-config"}`)
 		}))

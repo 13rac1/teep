@@ -31,31 +31,17 @@ func KeyRejection(resp *http.Response, prov *Provider, path string) (bool, error
 	isTinfoil := prov.AuthorizationKey == AuthorizationKeyEHBP
 	nearType, isNear := nearRejectionType(prov, path)
 	staleKey := prov.RoutesByModelKey && path == "/v1/chat/completions" && resp.StatusCode == http.StatusMisdirectedRequest
-	if staleKey && len(resp.Header.Values("Content-Type")) != 1 {
-		return false, errors.New("stale-key response requires one content type")
-	}
 	candidate := staleKey || isTinfoil && resp.StatusCode == http.StatusUnprocessableEntity || isNear && resp.StatusCode == http.StatusBadRequest
-	if !candidate || len(resp.Header.Values("Ehbp-Response-Nonce")) != 0 {
+	if !candidate || isTinfoil && len(resp.Header.Values("Ehbp-Response-Nonce")) != 0 {
 		return false, nil
 	}
-	media, _, err := mime.ParseMediaType(resp.Header.Get("Content-Type"))
-	if err != nil {
-		return false, errors.New("invalid rejection content type")
+	expected := "application/json"
+	if isTinfoil {
+		expected = "application/problem+json"
 	}
-	if isTinfoil && media != "application/problem+json" {
-		return false, nil
-	}
-	if isNear && media != "application/json" {
-		return false, nil
-	}
-	body, err := io.ReadAll(io.LimitReader(resp.Body, (64<<10)+1))
-	resp.Body.Close()
-	resp.Body = io.NopCloser(bytes.NewReader(body))
-	if err != nil {
-		return false, errors.New("read key rejection response")
-	}
-	if len(body) > 64<<10 {
-		return false, errors.New("key rejection response exceeds limit")
+	body, match, err := rejectionBody(resp, expected, isNear)
+	if err != nil || !match {
+		return false, err
 	}
 	if isTinfoil {
 		return ehbpKeyRejection(body)
@@ -66,27 +52,45 @@ func KeyRejection(resp *http.Response, prov *Provider, path string) (bool, error
 	return nearKeyRejection(body, nearType)
 }
 
+// A rejection can cause a second inference request. Require one
+// unambiguous media type before consuming the bounded envelope.
+func rejectionBody(resp *http.Response, expected string, excludeEncrypted bool) (body []byte, match bool, err error) {
+	values := resp.Header.Values("Content-Type")
+	if len(values) != 1 {
+		return nil, false, errors.New("rejection requires one content type")
+	}
+	if excludeEncrypted && len(resp.Header.Values("Ehbp-Response-Nonce")) != 0 {
+		return nil, false, nil
+	}
+	media, _, err := mime.ParseMediaType(values[0])
+	if err != nil {
+		return nil, false, errors.New("invalid rejection content type")
+	}
+	if media != expected {
+		return nil, false, nil
+	}
+	const limit = 64 << 10
+	body, err = io.ReadAll(io.LimitReader(resp.Body, limit+1))
+	resp.Body.Close()
+	resp.Body = io.NopCloser(bytes.NewReader(body))
+	if err != nil {
+		return nil, false, errors.New("read key rejection response")
+	}
+	if len(body) > limit {
+		return nil, false, errors.New("key rejection response exceeds limit")
+	}
+	return body, true, nil
+}
+
 // sessionRejection reports whether resp is the ACI/1 session_not_accepted
 // refusal. The body must be the OpenAI-compatible error object of ACI/1 §10.
 func sessionRejection(resp *http.Response) (bool, error) {
 	if resp == nil || resp.StatusCode != http.StatusPreconditionFailed {
 		return false, nil
 	}
-	media, _, err := mime.ParseMediaType(resp.Header.Get("Content-Type"))
-	if err != nil {
-		return false, errors.New("invalid rejection content type")
-	}
-	if media != "application/json" {
-		return false, nil
-	}
-	body, err := io.ReadAll(io.LimitReader(resp.Body, (64<<10)+1))
-	resp.Body.Close()
-	resp.Body = io.NopCloser(bytes.NewReader(body))
-	if err != nil {
-		return false, errors.New("read session rejection response")
-	}
-	if len(body) > 64<<10 {
-		return false, errors.New("session rejection response exceeds limit")
+	body, match, err := rejectionBody(resp, "application/json", false)
+	if err != nil || !match {
+		return false, err
 	}
 	var envelope struct {
 		Error struct {
@@ -126,8 +130,7 @@ func nearKeyRejection(body []byte, expected string) (bool, error) {
 	if err != nil || len(unknown) > 0 || len(missing) > 0 {
 		return false, errors.New("malformed NEAR error response")
 	}
-	// jsonstrict reports fields at one object level. Validate the nested
-	// protocol object separately before treating the response as retryable.
+	// Validate the raw error object before accepting a rejection.
 	var detail struct {
 		Type    *string `json:"type"`
 		Message *string `json:"message"`

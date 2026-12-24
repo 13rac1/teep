@@ -178,7 +178,10 @@ than 200 with or without E2EE (`refusesUncheckedSuccess`).
 Unknown provider names return an error from rejection parsing. Provider-wide
 TLS/E2EE flags do not establish an endpoint-specific rejection contract.
 
-The parser uses strict validation and a 64 KiB size limit. It rejects duplicate
+Each candidate rejection requires exactly one `Content-Type` header.
+Missing or repeated values fail the attempt before body parsing, even
+when both values are identical. The parser uses strict validation and a
+64 KiB size limit. It rejects duplicate
 object members at every depth, including names with equivalent JSON escapes.
 An ambiguous envelope must not invalidate authorization or authorize replay.
 It returns an error for unknown fields, missing required fields, invalid JSON,

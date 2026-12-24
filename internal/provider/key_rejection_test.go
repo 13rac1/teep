@@ -181,3 +181,28 @@ func keyRejectionProvider(name string) *Provider {
 	}
 	return p
 }
+
+func TestRejectionRequiresOneContentType(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		status      int
+		media, body string
+	}{
+		{"neardirect", 400, "application/json", `{"error":{"type":"bad_request","message":"Decryption failed"}}`},
+		{"nearcloud", 421, "application/json", `{"error":{"type":"provider_error","message":"` + nearStaleKeyMessage + `"}}`},
+		{"phalacloud", 412, "application/json", `{"error":{"type":"session_not_accepted","message":"none","code":null,"param":null}}`},
+		{"tinfoil_v3_cloud", 422, "application/problem+json", `{"type":"urn:ietf:params:ehbp:error:key-config"}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			for _, values := range [][]string{nil, {tc.media, tc.media}, {tc.media, "text/plain"}, {"text/plain", tc.media}} {
+				body := strings.NewReader(tc.body)
+				resp := &http.Response{StatusCode: tc.status, Header: http.Header{"Content-Type": values}, Body: io.NopCloser(body)}
+				rejected, err := KeyRejection(resp, keyRejectionProvider(tc.name), "/v1/chat/completions")
+				resp.Body.Close()
+				if err == nil || rejected || body.Len() != len(tc.body) {
+					t.Errorf("ambiguous media type %v authorized rejection or consumed the body", values)
+				}
+			}
+		})
+	}
+}

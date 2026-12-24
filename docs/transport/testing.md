@@ -84,7 +84,7 @@ the production encryption and decryption paths.
 | Concurrent key rejections run one shared full online re-attestation, create fresh retry sessions, and preserve replacement authorization against a delayed rejection | `TestIntegration_NearDirectKeyRecovery`, `TestIntegration_NearCloudKeyRecovery`, `TestIntegration_TinfoilKeyRecovery` |
 | Router verification is shared across models while report outcomes remain separate and bounded | `TestAuthorizationRouterSharesVerificationAcrossModels`, `TestAuthorizationRouterModelViewsBounded` |
 | TLS-only key-error envelopes (excluding the exact NearCloud 421) retain authorization without retry under concurrent use | `TestAuthorizedTLSOnlyKeyErrorsRetainAuthorization` |
-| Ambiguous rejection envelopes fail concurrent requests without replay or authorization invalidation | `TestAuthorizedDuplicateRejectionRetainsAuthorization` |
+| Ambiguous rejection headers and envelopes fail without replay or authorization invalidation | `TestRejectionRequiresOneContentType`, `TestAuthorizedDuplicateRejectionRetainsAuthorization` |
 | NEAR discovery uses the injected client's transport and releases idle connections with owner cleanup | `TestAttesterDiscoveryUsesOwnedClient` |
 | SEV report and certificate signature failures reject admission under concurrent verification | `TestSEVOnlineRequiresAuthenticatedEvidence` |
 | Attestation and collateral socket overload returns HTTP 503 with backoff without negative caching and permits subsequent verification | `TestAuthorizationAttestationCapacityRecovery`, `TestAuthorizationCollateralCapacityRecovery`, `TestAllowedCollateralCapacityFailure`, `TestCollateralCapacityNoRetry`, `TestSEVVerificationPreservesCapacityCause`, `TestTDXVerificationPreservesCapacityCause` |
