@@ -238,6 +238,9 @@ type RawAttestation struct {
 	ACIWorkloadKeysetDigest string `json:"-"` // top-level workload_keyset_digest
 	ACIDownstreamTLSDomain  string `json:"-"` // attestation.evidence.downstream_tls_binding.domain
 	ACIDownstreamTLSSPKI    string `json:"-"` // attestation.evidence.downstream_tls_binding.spki_sha256
+	// ACIQuoteReportData holds the decoded 64-byte attestation.evidence.quote_report_data
+	// echo when present, cross-checked against the signed quote's REPORTDATA.
+	ACIQuoteReportData []byte `json:"-"`
 	// ACIGatewayVariant is true for the gateway variant of an ACI/1 response:
 	// it carries all_attestations and defines no echoed nonce or model.
 	ACIGatewayVariant bool `json:"-"`

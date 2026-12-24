@@ -234,6 +234,14 @@ Teep rejects a conflicting, empty or null copy before it applies
 The [canonical report](../../internal/provider/aci/canonical.go) has no
 top-level echo.
 
+Teep checks the types of the optional `service_capabilities.tee_only`
+and `gpu_evidence_omitted` flags and the hexadecimal syntax of
+`attestation.source_provenance.build_output_sha256`. The GPU omission
+flag must agree with the presence of a nonempty payload. Neither flag
+proves that a TEE ran the model. Teep verifies GPU evidence separately.
+The gateway quote does not authenticate the claimed build output or
+establish [CPU and GPU binding](gpu_cpu_binding.md).
+
 Teep checks repository names for each tier under `component_recognition`.
 The report gives the gateway result even when model evidence is absent.
 Both Phala Cloud captures and the December Venice gateway compose include

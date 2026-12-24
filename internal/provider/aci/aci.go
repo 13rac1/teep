@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/subtle"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -16,6 +17,48 @@ import (
 	"github.com/13rac1/teep/internal/jsonstrict"
 )
 
+// Optional claims carry no verification credit. Distinguish absence from
+// null and false, since an explicit omission claim must match the payload.
+type optionalFlag uint8
+
+const (
+	flagAbsent optionalFlag = iota
+	flagTrue
+	flagFalse
+)
+
+func (f *optionalFlag) UnmarshalJSON(data []byte) error {
+	switch string(data) {
+	case "true":
+		*f = flagTrue
+	case "false":
+		*f = flagFalse
+	default:
+		return errors.New("expected a boolean claim")
+	}
+	return nil
+}
+
+// The quote does not bind this claim. Validate the syntax and discard it.
+type optionalBuildDigest bool
+
+func (present *optionalBuildDigest) UnmarshalJSON(data []byte) error {
+	var wrapper struct {
+		Digest string `json:"digest"`
+	}
+	if _, _, err := jsonstrict.Unmarshal(append(append([]byte(`{"digest":`), data...), '}'), &wrapper); err != nil {
+		return err
+	}
+	if len(wrapper.Digest) != 64 {
+		return errors.New("expected a SHA-256 build digest")
+	}
+	if _, err := hex.DecodeString(wrapper.Digest); err != nil {
+		return errors.New("invalid SHA-256 build digest")
+	}
+	*present = true
+	return nil
+}
+
 // aciResponse is the JSON structure of an ACI/1 attestation response
 // (api_version == "aci/1") of the private-ai-gateway. It has a nested
 // "attestation" block (workload keyset, source provenance, evidence) and
@@ -26,6 +69,7 @@ import (
 // SEE: spec/aci.md in https://github.com/Dstack-TEE/private-ai-gateway —
 // the attested workload named by attestation.source_provenance.repo_url.
 type aciResponse struct {
+	GPUOmitted optionalFlag `json:"gpu_evidence_omitted,omitempty"`
 	// ACI/1-specific fields.
 	APIVersion           string         `json:"api_version"`
 	WorkloadKeysetDigest string         `json:"workload_keyset_digest"`
@@ -121,9 +165,15 @@ type ServerVerification struct {
 	VerificationDurationMs int    `json:"verificationDurationMs"`
 }
 
-// aciServiceCaps holds service capability declarations. Serving is
-// "aggregator" when the service forwards to upstream inference hosts and
-// "direct" when inference runs inside the attested workload.
+// aciServiceCaps holds service capability declarations.
+//
+// TEEOnly: when explicitly false, teep fails closed because the gateway
+// declares non-TEE serving; true is schema-checked only and carries no
+// verification credit.
+//
+// SupportedE2EEVersions and Serving ("aggregator" or "direct") are advisory
+// gateway capability metadata; teep schema-checks them only and determines
+// E2EE suite support from the quote-bound workload keyset.
 //
 // SupportedMultipartConstraintEndpoints lists the paths that accept the
 // ACI/1 §5.3 serving constraints of a multipart request in the
@@ -132,9 +182,10 @@ type ServerVerification struct {
 // in a JSON request body (PinSessions), so it does not use the list; it
 // checks only its shape.
 type aciServiceCaps struct {
-	SupportedE2EEVersions                 []string `json:"supported_e2ee_versions"`
-	SupportedMultipartConstraintEndpoints []string `json:"supported_multipart_constraint_endpoints,omitempty"`
-	Serving                               string   `json:"serving"`
+	TEEOnly                               optionalFlag `json:"tee_only,omitempty"`
+	SupportedE2EEVersions                 []string     `json:"supported_e2ee_versions"`
+	SupportedMultipartConstraintEndpoints []string     `json:"supported_multipart_constraint_endpoints,omitempty"`
+	Serving                               string       `json:"serving"`
 }
 
 // servedKeyset returns attestation.workload_keyset of body as a generic
@@ -187,6 +238,9 @@ func checkMultipartConstraintEndpoints(paths []string) error {
 }
 
 // aciAttestation holds the nested "attestation" object in ACI/1 responses.
+// TEEType is an advisory platform label that is schema-checked only;
+// hardware verification reads the signed quote directly. ReportData is
+// cross-checked against evidence.quote_report_data in aciToRaw.
 type aciAttestation struct {
 	TEEType          string              `json:"tee_type"`
 	WorkloadKeyset   aciWorkloadKeyset   `json:"workload_keyset"`
@@ -222,18 +276,16 @@ type aciKey struct {
 }
 
 // aciSourceProvenance holds the source_provenance object in ACI/1 responses.
-// ACI/1's supply-chain provenance is a git repo + commit. image_provenance is
-// any JSON value: ACI/1 §4 says it "MAY carry policy-interpreted
-// build-attestation material" (SEE:
-// https://github.com/Dstack-TEE/private-ai-gateway/blob/21adafebd199b746051d3964681e0ece0e071e55/spec/aci.md).
-// teep reads neither image field. These fields are not bound into the quote;
-// the quote-bound provenance is the gateway app_compose (evidence.app_compose),
+// ACI/1's supply-chain provenance is a git repo + commit. RepoCommit,
+// ImageDigest, and ImageProvenance are unattested claims that teep
+// schema-checks only. Quote-bound provenance comes from evidence.app_compose,
 // whose hash the quote's MRConfigID and RTMR3 compose-hash event measure.
 type aciSourceProvenance struct {
-	RepoURL         string          `json:"repo_url"`
-	RepoCommit      string          `json:"repo_commit"`
-	ImageDigest     *string         `json:"image_digest"` // nullable
-	ImageProvenance json.RawMessage `json:"image_provenance"`
+	BuildOutput     optionalBuildDigest `json:"build_output_sha256,omitempty"`
+	RepoURL         string              `json:"repo_url"`
+	RepoCommit      string              `json:"repo_commit"`
+	ImageDigest     *string             `json:"image_digest"` // nullable
+	ImageProvenance json.RawMessage     `json:"image_provenance"`
 }
 
 // aciKeyCustody holds the key_custody object in ACI/1 responses: the
@@ -272,8 +324,10 @@ type aciTLSBinding struct {
 
 // aciEvidence holds the evidence object in ACI/1 responses. EventLog,
 // VMConfig, and AppCompose arrive as JSON-encoded strings; the event log is
-// decoded here, the compose manifest is passed through for the existing
-// dstack compose-binding verification.
+// decoded here, and the compose manifest feeds dstack compose-binding
+// verification. VMConfig is an unattested JSON echo that is schema-checked
+// only; CVM measurements and configuration are verified from the signed quote
+// and event log.
 type aciEvidence struct {
 	Quote                string        `json:"quote"`
 	QuoteReportData      string        `json:"quote_report_data"`
@@ -304,6 +358,9 @@ func Parse(ctx context.Context, body []byte, provider string) (*attestation.RawA
 	unknown, missing, err := jsonstrict.Unmarshal(body, &ar)
 	if err != nil {
 		return nil, fmt.Errorf("%s aci/1: unmarshal attestation response: %w", provider, err)
+	}
+	if ar.GPUOmitted != flagAbsent && (ar.GPUOmitted == flagTrue) != (ar.NvidiaPayload == "") {
+		return nil, fmt.Errorf("%s aci/1: inconsistent GPU evidence", provider)
 	}
 	gatewayVariant := ar.AllAttestations != nil
 	if gatewayVariant {
@@ -336,7 +393,7 @@ func Parse(ctx context.Context, body []byte, provider string) (*attestation.RawA
 	if !slices.Contains(missing, "intel_quote") && (ar.IntelQuote == "" || subtle.ConstantTimeCompare([]byte(ar.IntelQuote), []byte(ar.Attestation.Evidence.Quote)) != 1) {
 		return nil, fmt.Errorf("%s aci/1: intel_quote must match attestation.evidence.quote", provider)
 	}
-	raw, err := aciToRaw(ctx, &ar, unknown, missing, body, provider)
+	raw, err := aciToRaw(ctx, &ar, unknown, missing, body, provider, false)
 	if err != nil {
 		return nil, err
 	}
@@ -437,7 +494,7 @@ func LogEventLog(ctx context.Context, entries []attestation.EventLogEntry, provi
 // scheme dstack uses, so venice.ReportDataVerifier is reused unchanged for
 // the gateway quote — see the comment on ReportDataVerifier in
 // internal/provider/venice/reportdata.go.
-func aciToRaw(ctx context.Context, ar *aciResponse, unknown, missing []string, body []byte, provider string) (*attestation.RawAttestation, error) {
+func aciToRaw(ctx context.Context, ar *aciResponse, unknown, missing []string, body []byte, provider string, canonical bool) (*attestation.RawAttestation, error) {
 	// The gateway TDX quote is the whole of the CPU evidence for ACI/1 — the
 	// core tee_* factors are waived on the premise that Tier 4 carries it. An
 	// empty quote would build no gateway tier and produce a report with no
@@ -445,6 +502,13 @@ func aciToRaw(ctx context.Context, ar *aciResponse, unknown, missing []string, b
 	// depth: unverifiedEvidence also fails a nil GatewayTDX for ACI/1).
 	if ar.Attestation.Evidence.Quote == "" {
 		return nil, fmt.Errorf("%s aci/1: attestation.evidence.quote is empty", provider)
+	}
+	if ar.ServiceCapabilities.TEEOnly == flagFalse {
+		return nil, fmt.Errorf("%s aci/1: service_capabilities.tee_only is false", provider)
+	}
+	quoteReportData, err := checkACIReportDataMatch(ar.Attestation.ReportData, ar.Attestation.Evidence.QuoteReportData, canonical)
+	if err != nil {
+		return nil, fmt.Errorf("%s aci/1: %w", provider, err)
 	}
 	if err := checkMultipartConstraintEndpoints(ar.ServiceCapabilities.SupportedMultipartConstraintEndpoints); err != nil {
 		return nil, fmt.Errorf("%s aci/1: %w", provider, err)
@@ -501,6 +565,7 @@ func aciToRaw(ctx context.Context, ar *aciResponse, unknown, missing []string, b
 		ACIKeyCustody:           &ar.Attestation.Evidence.KeyCustody,
 		ACIDownstreamTLSDomain:  ar.Attestation.Evidence.DownstreamTLSBinding.Domain,
 		ACIDownstreamTLSSPKI:    ar.Attestation.Evidence.DownstreamTLSBinding.SPKISHA256,
+		ACIQuoteReportData:      quoteReportData,
 
 		UnknownFields: unknown,
 		MissingFields: missing,
@@ -524,4 +589,63 @@ func decodeEventLog(log string) ([]attestation.EventLogEntry, error) {
 		}
 	}
 	return entries, nil
+}
+
+// checkACIReportDataMatch cross-checks attestation.report_data against
+// attestation.evidence.quote_report_data and returns the decoded 64-byte
+// quote_report_data echo (or nil when both are omitted on compatibility
+// routes). Compatibility responses carry the full 64-byte REPORTDATA in both
+// fields; canonical responses carry the 32-byte statement digest in
+// attestation.report_data and its 64-byte zero-padded form in
+// evidence.quote_report_data. Wrong variant lengths, one-sided empty values,
+// non-hex inputs, bare "0x", and mismatches fail closed.
+func checkACIReportDataMatch(reportData, quoteReportData string, canonical bool) ([]byte, error) {
+	if reportData == "" && quoteReportData == "" {
+		if canonical {
+			return nil, errors.New("attestation.report_data and attestation.evidence.quote_report_data must not be empty")
+		}
+		return nil, nil
+	}
+	if reportData == "" || quoteReportData == "" {
+		return nil, errors.New("attestation.report_data and attestation.evidence.quote_report_data must both be set")
+	}
+	rd, err := decodeHexStripPrefix(reportData)
+	if err != nil {
+		return nil, errors.New("attestation.report_data is not valid hex")
+	}
+	qrd, err := decodeHexStripPrefix(quoteReportData)
+	if err != nil {
+		return nil, errors.New("attestation.evidence.quote_report_data is not valid hex")
+	}
+	if len(qrd) != 64 {
+		return nil, errors.New("attestation.evidence.quote_report_data must decode to 64 bytes")
+	}
+	if canonical {
+		if len(rd) != 32 {
+			return nil, errors.New("canonical attestation.report_data must decode to 32 bytes")
+		}
+		var padded [64]byte
+		copy(padded[:32], rd)
+		if subtle.ConstantTimeCompare(padded[:], qrd) == 1 {
+			return qrd, nil
+		}
+	} else {
+		if len(rd) != 64 {
+			return nil, errors.New("compatibility attestation.report_data must decode to 64 bytes")
+		}
+		if subtle.ConstantTimeCompare(rd, qrd) == 1 {
+			return qrd, nil
+		}
+	}
+	return nil, errors.New("attestation.report_data does not match attestation.evidence.quote_report_data")
+}
+
+func decodeHexStripPrefix(s string) ([]byte, error) {
+	if strings.HasPrefix(s, "0x") || strings.HasPrefix(s, "0X") {
+		s = s[2:]
+	}
+	if s == "" {
+		return nil, errors.New("empty hex value")
+	}
+	return hex.DecodeString(s)
 }

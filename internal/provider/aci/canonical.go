@@ -104,7 +104,7 @@ func ParseCanonical(ctx context.Context, body []byte, provider string) (*attesta
 		Attestation:          report.Attestation,
 		ServiceCapabilities:  report.ServiceCapabilities,
 		SigningKey:           key,
-	}, unknown, nil, body, provider)
+	}, unknown, nil, body, provider, true)
 	if err != nil {
 		return nil, err
 	}
@@ -173,6 +173,9 @@ func (StatementReportDataVerifier) VerifyReportData(reportData [64]byte, raw *at
 	copy(want[:32], sum[:])
 	if subtle.ConstantTimeCompare(reportData[:], want[:]) != 1 {
 		return "", errors.New("REPORTDATA is not sha256 of the ACI/1 statement over the keyset digest and the client nonce")
+	}
+	if len(raw.ACIQuoteReportData) > 0 && subtle.ConstantTimeCompare(raw.ACIQuoteReportData, reportData[:]) != 1 {
+		return "", errors.New("attestation.evidence.quote_report_data does not match quote REPORTDATA")
 	}
 	return fmt.Sprintf("REPORTDATA binds the keyset digest %s... and the client nonce (ACI/1 §3.2)", digest[:min(len(digest), 23)]), nil
 }

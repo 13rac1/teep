@@ -1,6 +1,7 @@
 package venice_test
 
 import (
+	"bytes"
 	"crypto/rand"
 	"encoding/hex"
 	"strings"
@@ -231,4 +232,29 @@ func TestReportDataVerifier_WrongNonce(t *testing.T) {
 		t.Error("expected error for mismatched nonce, got nil")
 	}
 	t.Logf("expected error: %v", err)
+}
+
+func TestReportDataVerifier_MismatchedACIQuoteReportDataEcho(t *testing.T) {
+	priv, err := secp256k1.GeneratePrivateKey()
+	if err != nil {
+		t.Fatalf("GeneratePrivateKey: %v", err)
+	}
+	pubKeyBytes := priv.PubKey().SerializeUncompressed()
+	addr := keccakAddress(pubKeyBytes)
+	nonce := randomNonce(t)
+	reportData := buildReportData(addr, nonce)
+
+	raw := &attestation.RawAttestation{
+		SigningKey:         hex.EncodeToString(pubKeyBytes),
+		ACIQuoteReportData: make([]byte, 64), // all zeros contradicting signed quote REPORTDATA
+	}
+	v := venice.ReportDataVerifier{}
+	if _, err := v.VerifyReportData(reportData, raw, nonce); err == nil || !strings.Contains(err.Error(), "quote_report_data") {
+		t.Fatalf("VerifyReportData = %v, want quote_report_data mismatch error", err)
+	}
+
+	raw.ACIQuoteReportData = bytes.Clone(reportData[:])
+	if _, err := v.VerifyReportData(reportData, raw, nonce); err != nil {
+		t.Fatalf("VerifyReportData with matching quote_report_data: %v", err)
+	}
 }

@@ -145,6 +145,17 @@ func TestStatementReportDataVerifier(t *testing.T) {
 	if _, err := v.VerifyReportData(quote.ReportData, tampered, nonce); err == nil || !strings.Contains(err.Error(), "is not the digest of the keyset") {
 		t.Errorf("changed keyset: err = %v", err)
 	}
+	zeroEchoes, err := aci.ParseCanonical(ctx, mutateCanonical(t, func(top map[string]any) {
+		att := top["attestation"].(map[string]any)
+		att["report_data"] = strings.Repeat("00", 32)
+		att["evidence"].(map[string]any)["quote_report_data"] = strings.Repeat("00", 64)
+	}), "phalacloud")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := v.VerifyReportData(quote.ReportData, zeroEchoes, nonce); err == nil || !strings.Contains(err.Error(), "quote_report_data") {
+		t.Errorf("zeroed echoes contradicting signed quote: err = %v, want quote_report_data mismatch", err)
+	}
 	gateway, err := aci.Parse(ctx, func() []byte {
 		b, err := os.ReadFile("testdata/gateway_variant.json")
 		if err != nil {
