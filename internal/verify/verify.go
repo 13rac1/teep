@@ -179,7 +179,7 @@ func runEvidence(ctx context.Context, opts *Options, route *provider.ResolvedRou
 	}
 	sevVerifier := attestation.NewSEVVerifier(opts.Offline, sevGetter)
 
-	if err := configureAttestationClient(attester, opts, client); err != nil {
+	if err := configureAttestationClient(ctx, attester, opts, client); err != nil {
 		return verificationOutcome{}, err
 	}
 	if setter, ok := attester.(interface{ SetMetadataClient(*http.Client) }); ok {
@@ -742,12 +742,12 @@ func nonceIsZero(nonce attestation.Nonce) bool {
 // (as runTLSVerification decides: replay, or a captured E2EE outcome)
 // answers from the capture through client, and the attester checks the
 // recorded TLS key of each response.
-func sessionClientFactory(opts *Options, client *http.Client) func(tlsct.TransportIdentity) (*http.Client, error) {
+func sessionClientFactory(ctx context.Context, opts *Options, client *http.Client) func(tlsct.TransportIdentity) (*http.Client, error) {
 	return func(identity tlsct.TransportIdentity) (*http.Client, error) {
 		if opts.replay || opts.CapturedE2EE != nil {
 			return client, nil
 		}
-		pinned, err := tlsct.NewSPKIPinnedHTTPClientWithTransport(config.AttestationTimeout, tlsct.NewPooledTransport(), identity, !opts.Offline)
+		pinned, err := tlsct.NewSPKIPinnedProbeClient(ctx, config.AttestationTimeout, identity, !opts.Offline)
 		if err != nil {
 			return nil, err
 		}
@@ -758,7 +758,7 @@ func sessionClientFactory(opts *Options, client *http.Client) func(tlsct.Transpo
 	}
 }
 
-func configureAttestationClient(attester provider.Attester, opts *Options, client *http.Client) error {
+func configureAttestationClient(ctx context.Context, attester provider.Attester, opts *Options, client *http.Client) error {
 	// Inject shared client into attester for capture/replay.
 	type clientSetter interface{ SetClient(*http.Client) }
 	if cs, ok := attester.(clientSetter); ok {
@@ -768,7 +768,7 @@ func configureAttestationClient(attester provider.Attester, opts *Options, clien
 	if setter, ok := attester.(interface {
 		SetSessionClientFactory(func(tlsct.TransportIdentity) (*http.Client, error))
 	}); ok {
-		setter.SetSessionClientFactory(sessionClientFactory(opts, client))
+		setter.SetSessionClientFactory(sessionClientFactory(ctx, opts, client))
 	}
 
 	if setter, ok := attester.(interface{ SetClientFactory(func() *http.Client) }); ok {

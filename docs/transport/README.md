@@ -435,7 +435,11 @@ caller deadlines, and session cleanup. Use
 [`InferenceAttempt.Context`](../../internal/tlsct/inference_retry.go), and
 [`ZeroSessions`](../../internal/e2ee/session.go) for each provider. Each retry
 creates a fresh encryption session. Encrypted inference requests have
-`GetBody == nil` to prevent transparent transport replay.
+`GetBody == nil` to prevent transparent transport replay. This includes
+report-cache POSTs and standalone probes. Each probe that creates a client
+retires its private pool after response cleanup or a send error. This closes
+sockets even when a canceled HTTP/2 stream still holds one. The probe does
+not request connection closure on the HTTP stream.
 
 The attempt owner closes the original HTTP response body exactly once and
 clears ephemeral session material on every exit path. A decryption reader has

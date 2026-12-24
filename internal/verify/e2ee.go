@@ -41,9 +41,10 @@ func withE2EERecorder(ctx context.Context, wrap func(http.RoundTripper) http.Rou
 }
 
 // e2eeTestClient returns the client of a live E2EE test request, with the
-// recording transport of ctx when the run captures.
+// recording transport when the run captures.
 func e2eeTestClient(ctx context.Context) *http.Client {
-	client := tlsct.NewHTTPClient(60 * time.Second)
+	// A canceled HTTP/2 stream can still hold its connection when Do returns.
+	client := tlsct.NewProbeClient(ctx, 60*time.Second)
 	if wrap, ok := ctx.Value(e2eeRecorderKey{}).(func(http.RoundTripper) http.RoundTripper); ok && wrap != nil {
 		client.Transport = wrap(client.Transport)
 	}
@@ -117,16 +118,9 @@ func testE2EEACIv2(ctx context.Context, raw *attestation.RawAttestation, cp *con
 	req.Header.Set("Authorization", "Bearer "+cp.APIKey)
 	tlsct.SetUserAgent(req)
 
-	client := e2eeTestClient(ctx)
-	resp, err := client.Do(req)
-	if err != nil {
-		return &attestation.E2EETestResult{Attempted: true, Err: fmt.Errorf("HTTP request: %w", err)}
-	}
-	defer func() {
-		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 1<<20))
-		resp.Body.Close()
-	}()
-	return verifyACIv2StreamResponse(resp, session, raw)
+	return sendE2EEProbe(req, func(resp *http.Response) *attestation.E2EETestResult {
+		return verifyACIv2StreamResponse(resp, session, raw)
+	})
 }
 
 // verifyACIv2StreamResponse decrypts every chunk of an E2EE v2 SSE response
@@ -245,7 +239,6 @@ func testE2EEVenice(ctx context.Context, raw *attestation.RawAttestation, cp *co
 	req.Header.Set("X-Venice-Tee-Model-Pub-Key", raw.SigningKey)
 	req.Header.Set("X-Venice-Tee-Signing-Algo", "ecdsa")
 	req.Header.Set("Authorization", "Bearer "+cp.APIKey)
-	req.Header.Set("Connection", "close")
 	tlsct.SetUserAgent(req)
 
 	return doE2EEStreamTest(req, session, "venice")
@@ -301,7 +294,6 @@ func testE2EEChutes(ctx context.Context, raw *attestation.RawAttestation, cp *co
 	req.Header["X-E2E-Stream"] = []string{"true"}
 	req.Header["X-E2E-Path"] = []string{chatPath}
 	req.Header.Set("Content-Type", "application/octet-stream")
-	req.Header.Set("Connection", "close")
 	tlsct.SetUserAgent(req)
 
 	return doE2EEChutesStreamTest(req, session, cp.APIKey)
@@ -316,16 +308,12 @@ func doE2EEChutesStreamTest(req *http.Request, session *e2ee.ChutesSession, apiK
 }
 
 func doE2EEChutesStreamTestWithLogger(req *http.Request, session *e2ee.ChutesSession, apiKey string, logger *slog.Logger) *attestation.E2EETestResult {
-	client := e2eeTestClient(req.Context())
-	resp, err := client.Do(req)
-	if err != nil {
-		return &attestation.E2EETestResult{Attempted: true, Err: fmt.Errorf("HTTP request: %w", err)}
-	}
-	defer func() {
-		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 1<<20))
-		resp.Body.Close()
-	}()
+	return sendE2EEProbe(req, func(resp *http.Response) *attestation.E2EETestResult {
+		return verifyChutesProbe(resp, session, apiKey, logger)
+	})
+}
 
+func verifyChutesProbe(resp *http.Response, session *e2ee.ChutesSession, apiKey string, logger *slog.Logger) *attestation.E2EETestResult {
 	if resp.StatusCode != http.StatusOK {
 		return &attestation.E2EETestResult{
 			Attempted: true,
@@ -488,7 +476,17 @@ func formatExtraHeaderNames(names []string, omitted int) string {
 // doE2EEStreamTest sends an E2EE chat completions request and validates
 // that the SSE response contains properly encrypted content fields.
 func doE2EEStreamTest(req *http.Request, session e2ee.Decryptor, version string) *attestation.E2EETestResult {
+	return sendE2EEProbe(req, func(resp *http.Response) *attestation.E2EETestResult {
+		return verifyE2EEStreamResponse(resp, session, version, slog.Default())
+	})
+}
+
+// sendE2EEProbe owns the client for one encrypted POST. Close the response
+// before retiring the pool, including any socket still active on cancellation.
+func sendE2EEProbe(req *http.Request, verify func(*http.Response) *attestation.E2EETestResult) *attestation.E2EETestResult {
 	client := e2eeTestClient(req.Context())
+	defer client.CloseIdleConnections()
+	req.GetBody = nil
 	resp, err := client.Do(req)
 	if err != nil {
 		return &attestation.E2EETestResult{Attempted: true, Err: fmt.Errorf("HTTP request: %w", err)}
@@ -498,7 +496,7 @@ func doE2EEStreamTest(req *http.Request, session e2ee.Decryptor, version string)
 		resp.Body.Close()
 	}()
 
-	return verifyE2EEStreamResponse(resp, session, version, slog.Default())
+	return verify(resp)
 }
 
 type e2eeSSEChunk struct {
