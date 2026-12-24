@@ -3,10 +3,11 @@ package venice
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
-	"log/slog"
 	"net/http"
+	"strings"
 
 	"github.com/13rac1/teep/internal/jsonstrict"
 	"github.com/13rac1/teep/internal/provider"
@@ -86,17 +87,18 @@ func (l *ModelLister) ListModels(ctx context.Context) ([]json.RawMessage, error)
 	}
 
 	var mr modelsResponse
-	if err := json.Unmarshal(body, &mr); err != nil {
-		return nil, fmt.Errorf("venice: unmarshal models response: %w", err)
+	if _, _, err := jsonstrict.UnmarshalWarn(body, &mr, "venice models response"); err != nil || mr.Data == nil {
+		return nil, errors.New("venice: cannot unmarshal models response")
 	}
 
 	var models []json.RawMessage
-	for _, raw := range mr.Data {
+	seen := make(map[string]bool, len(mr.Data))
+	for i, raw := range mr.Data {
 		var entry veniceModelEntry
-		if _, _, err := jsonstrict.UnmarshalWarn(raw, &entry, "venice model entry"); err != nil {
-			slog.WarnContext(ctx, "venice: skipping model entry", "err", err)
-			continue
+		if _, _, err := jsonstrict.UnmarshalWarn(raw, &entry, "venice model entry"); err != nil || entry.ID == "" || strings.TrimSpace(entry.ID) != entry.ID || seen[entry.ID] {
+			return nil, fmt.Errorf("venice: invalid or duplicate model entry at index %d", i)
 		}
+		seen[entry.ID] = true
 		if entry.ModelSpec.Capabilities.SupportsTeeAttestation || entry.ModelSpec.Capabilities.SupportsE2EE {
 			models = append(models, raw)
 		}
