@@ -96,12 +96,13 @@ instead of repeating descriptions that can diverge:
 - [docs/writing_style.md](writing_style.md) — documentation maintenance rules,
   owning document map, concrete prose rules, metaphor rules, and approved
   terms.
-- [.github/instructions/](../.github/instructions/) — self-contained GitHub
-  code-review instructions kept consistent with `AGENTS.md` and the owning rule
-  documents whose rules it repeats (`docs/sensitive_data.md`, `CONTRIBUTING.md`,
-  `docs/providers/README.md`, `docs/writing_style.md`); update matching review
-  instructions in the same change and never retain conflicting or weaker
-  security requirements.
+- [.github/instructions/](../.github/instructions/) — self-contained CI-side
+  GitHub code-review instructions (not for local self-review, which uses
+  [docs/workflows/review.md](workflows/review.md)), kept consistent with
+  `AGENTS.md` and the owning rule documents whose rules it repeats
+  (`docs/sensitive_data.md`, `CONTRIBUTING.md`, `docs/providers/README.md`,
+  `docs/writing_style.md`); update matching review instructions in the same
+  change and never retain conflicting or weaker security requirements.
 
 ## Concrete prose rules
 

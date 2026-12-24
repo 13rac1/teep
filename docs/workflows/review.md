@@ -4,10 +4,11 @@ Use independent subagents for design challenge, audits, and implementation
 review as a normal part of engineering work, without waiting for a separate
 delegation request. Scale review to the change.
 
-Use this workflow alongside [AGENTS.md](../../AGENTS.md),
-[the code-review checklist](../../.github/instructions/code-review.instructions.md),
-and, for staged multi-phase work, [the planning workflow](planning.md). This
-document owns review isolation, reviewer briefs, `--fixup` tracking,
+Use this workflow alongside [AGENTS.md](../../AGENTS.md), the owning rule
+documents listed in
+[the owning document map](../writing_style.md#owning-document-map), and, for
+staged multi-phase work, [the planning workflow](planning.md). This document
+owns local independent review isolation, reviewer briefs, `--fixup` tracking,
 integration-boundary review, squashing mechanics, convergence limits, and
 review methods; `planning.md` links here rather than duplicating these rules.
 
@@ -38,9 +39,10 @@ review methods; `planning.md` links here rather than duplicating these rules.
   Never reuse the implementation agent or a prior review conversation, and
   never have a reviewer review changes they suggested.
 - **Broad review scope and additive coordinator guidance:** Every independent
-  review verifies compliance with `AGENTS.md` and
-  [the code-review checklist](../../.github/instructions/code-review.instructions.md)
-  (which subagents do not auto-load) and inspects freely for any other bugs,
+  review verifies compliance with `AGENTS.md` and the owning rule documents
+  for the changed subsystems (such as `docs/sensitive_data.md`,
+  `CONTRIBUTING.md`, `docs/providers/README.md`, `docs/transport/README.md`,
+  and `docs/writing_style.md`) and inspects freely for any other bugs,
   concurrency races, security flaws, edge cases, or simpler alternate
   designs — never limiting the review to a fixed checklist. Pre-existing bugs,
   simplification opportunities, and documentation or writing-style issues
@@ -231,16 +233,18 @@ review methods; `planning.md` links here rather than duplicating these rules.
 
 - **Independent assessment and source verification:** Record an initial
   assessment before consulting the author's rationale or prior findings (when
-  supplied), then reconcile it with prior findings and fixups. Apply the
-  security, concurrency, test, and documentation checklists in
-  [code-review.instructions.md](../../.github/instructions/code-review.instructions.md)
-  alongside `AGENTS.md`. Treat commit messages, plan rationale, documentation
+  supplied), then reconcile it with prior findings and fixups. Check the
+  change against `AGENTS.md` and the owning rule documents for the touched
+  subsystems (such as `docs/sensitive_data.md`, `docs/transport/README.md`,
+  `docs/providers/README.md`, `CONTRIBUTING.md`, and `docs/writing_style.md`).
+  Treat commit messages, plan rationale, documentation
   statements, and prior approvals as statements to verify against the diff and
   codebase rather than evidence of correctness. Trace surrounding callers,
   complete call chains, failure paths, unchanged high-risk boundaries
   (attestation enforcement, TLS and E2EE binding, concurrency locks, routing,
   and documentation handoffs), concurrency interactions, cited captures, pinned
-  `go.mod` dependencies, and test coverage directly.
+  `go.mod` dependencies and supported Go versions in `.github/workflows/ci.yml`,
+  and test coverage directly.
 - **Commit messages, `Ruleset:`, and `Co-Authored-By:` trailers:** Verify that
   every reviewed non-fixup commit follows
   [CONTRIBUTING.md](../../CONTRIBUTING.md#commits) (problem, why, effect, what

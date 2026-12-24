@@ -6,9 +6,6 @@ captures. It applies across every package in the repository (including
 `cmd/teep/`, `internal/proxy/`, `internal/tlsct/`, `internal/verify/`,
 `internal/e2ee/`, `internal/config/`, `internal/capture/`,
 `internal/attestation/`, `internal/jsonstrict/`, and all provider packages).
-When these rules change, update
-[.github/instructions/code-review.instructions.md](../.github/instructions/code-review.instructions.md)
-in the same change.
 
 All logs go to `stderr`; `stdout` is reserved for CLI reports and command
 output such as `teep verify` and `teep verify --reverify`.
@@ -82,9 +79,9 @@ redacted API keys use `config.RedactKey`.
 These rules prevent teep from logging user prompts, messages, completions,
 configured credentials, or raw request and response payloads during normal API
 operation and expected error handling. They do not defend against an
-adversarial client deliberately placing secrets or prompts into protocol
+adversarial client placing secrets or prompts into protocol
 metadata fields (such as `model` or `URL.Path`), or against a malicious or
-malfunctioning provider smuggling secrets or PII inside JSON schema field names
+malfunctioning provider placing secrets or PII inside JSON schema field names
 or upstream error messages. Bounded metadata validation (such as the 128-byte
 printable non-space ASCII token check and SSE field-diagnostic caps) prevents
 accidental prose, control characters, or oversized payloads from reaching logs
