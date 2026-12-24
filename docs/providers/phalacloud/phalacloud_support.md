@@ -327,6 +327,10 @@ client only from positive evidence:
   cannot force a new verification for every client. An abandoned stream is
   read to its end within the bound, which uses upstream tokens, bandwidth
   and a connection.
+- In v2, teep compares response IDs on chunks with choices. Teep refuses a
+  changed ID and omits both values from the error because either can
+  contain private data. Teep also omits unrecognized delta member names
+  from v2 errors.
 - Every other relay error is the gateway's: a reset, also after `[DONE]`,
   a cut, a stream that does not parse (an error event, an error object,
   data that is not JSON, a line over 1 MiB, data after `[DONE]`), and

@@ -254,7 +254,7 @@ func (s *ACIv2Session) DecryptChunk(full map[string]json.RawMessage) error {
 	if s.responseID == nil {
 		s.responseID = &responseID
 	} else if *s.responseID != responseID {
-		return fmt.Errorf("%w: E2EE v2 chunk response id %q differs from the stream's id %q", ErrDecryptionFailed, responseID, *s.responseID)
+		return fmt.Errorf("%w: E2EE v2 stream response id changed", ErrDecryptionFailed)
 	}
 	for pos, choice := range choices {
 		if err := s.decryptChoice(choice, pos, responseID); err != nil {
@@ -358,7 +358,7 @@ func (s *ACIv2Session) decryptChoice(choice map[string]json.RawMessage, pos int,
 			continue
 		}
 		if !aciv2ResponseField(key) {
-			return fmt.Errorf("%w: choices.%d.delta.%s is not encrypted by E2EE v2", ErrDecryptionFailed, index, key)
+			return fmt.Errorf("%w: unsupported ACI v2 delta member", ErrDecryptionFailed)
 		}
 		field := fmt.Sprintf("choices.%d.delta.%s", index, key)
 		var ciphertext string
