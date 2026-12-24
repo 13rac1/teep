@@ -2,8 +2,8 @@
 
 This directory holds per-provider support and attestation documentation. This
 document owns the provider-construction contract, the `teeplint` provider-name
-checks, reference entry points, and the checklist for per-provider
-documentation. Shared HTTP, TLS, authorization caching, retry, and shared
+checks, routing and discovery invariants, reference entry points, and the
+checklist for per-provider documentation. Shared HTTP, TLS, authorization caching, retry, and shared
 inference-diagnostic contracts live in
 [the transport reference](../transport/README.md), and repository-wide
 sensitive-data logging rules live in
@@ -36,6 +36,30 @@ the rule to every provider that sets that field.
 - `teeplint` does not see a named constant, a `strings` or `slices` function,
   or a map keyed by the provider name. Do not use any of these forms to select
   behavior by provider name.
+
+## Routing and Discovery Invariants
+
+Every provider and model selection path must enforce deterministic,
+single-owner routing so security, attestation, and E2EE policy cannot vary
+across requests due to ambiguity:
+
+- Resolve every request or model to exactly one provider. Reject zero-provider
+  and multi-match configurations at startup rather than deferring to request
+  time so misconfigurations fail before serving traffic.
+- Resolve an immutable route before verification or encryption and retain it
+  for authorization, transport selection, and request preparation. Never mutate
+  a shared provider's endpoint or run a second discovery lookup midway through
+  a request, so concurrent requests cannot corrupt each other's endpoint or
+  switch backends after attestation.
+- Reject missing or ambiguous dynamic discovery mappings before verification or
+  encryption; startup validation does not verify the contents of later
+  discovery responses.
+- Never let provider or model selection depend on Go map iteration order or
+  another non-deterministic ordering.
+- Return a blocking error when routing prerequisites are missing instead of
+  skipping checks or selecting a fallback provider.
+- Cover valid single-route cases and invalid zero-route or multi-route
+  configurations in tests.
 
 ## Reference Entry Points
 

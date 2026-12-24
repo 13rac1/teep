@@ -80,8 +80,8 @@ instead of repeating descriptions that can diverge:
   linked regression tests and test names when behavior or coverage changes.
 - [docs/providers/README.md](providers/README.md) and per-provider files under
   `docs/providers/` — provider architecture, construction (`registry.New`),
-  `teeplint` provider-name rules, reference entry points, and per-provider
-  support documentation.
+  `teeplint` provider-name rules, routing and discovery invariants, reference
+  entry points, and per-provider support documentation.
 - [docs/measurement_allowlists.md](measurement_allowlists.md) and
   [docs/attestation_gaps/README.md](attestation_gaps/README.md) — measurement
   allowlists, validation coverage, and known attestation gaps (distinguish what

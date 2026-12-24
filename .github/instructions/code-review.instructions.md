@@ -14,6 +14,11 @@ instructions translate its rules into review checks; they must not weaken or
 override them. Assess correctness by how strictly teep authenticates providers,
 not by how many providers pass verification or remain available.
 
+Treat these instructions as a minimum baseline, not an exhaustive checklist:
+inspect freely for any other bugs, logic errors, security flaws, concurrency
+races, edge cases, or simpler alternate designs in touched or surrounding code
+so defects outside the listed categories are not missed.
+
 Use [go.mod](../../go.mod) and [CI](../workflows/ci.yml) to identify the supported
 Go versions. Verify unfamiliar language or library features against the selected
 toolchain before reporting a compatibility defect; do not rely on a remembered
