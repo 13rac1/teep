@@ -370,6 +370,23 @@ separate [dstack boot-measurement gap](dstack_integrity.md).
   lookup and passes `sigstore_verification` with the factor enforced (using a
   test-built Rekor response).
 
+### Rekor v1 shard order
+
+The signed entry timestamp (SET) covers a global log index, while the Merkle
+inclusion proof uses an index within one shard tree. A signed checkpoint
+identifies a tree and commits to its size and root, but does not state which
+trees preceded it or whether a reported size was final. An untrusted responder
+can therefore supply an incorrect shard order or omit a tree, so checking only
+the local proof does not establish inclusion at the global position named by
+the SET.
+
+The [production Rekor client](../../internal/attestation/rekor.go) does not
+yet authenticate checkpoints ([#167](https://github.com/13rac1/teep/issues/167))
+or verify an approved shard map, so a passing transparency factor does not
+establish the global position. [PR #190](https://github.com/13rac1/teep/pull/190)
+proposes signed allowlist updates that could distribute a reviewed shard map
+once tree order and finality are established independently before signing.
+
 ### Temporary teep policy
 
 The NEAR defaults and the Venice dstack default allow `sigstore_verification`
