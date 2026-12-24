@@ -1230,6 +1230,42 @@ func factor(tier, name string, status Status, detail string) []FactorResult {
 	return []FactorResult{{Tier: tier, Name: name, Status: status, Detail: detail}}
 }
 
+// A policy can also contain signed model images for a different format.
+// Only the pinned gateway images in this report determine its lookups.
+func (in *ReportInput) composeOnlyGateway() bool {
+	if len(in.Inventory.Images) == 0 || len(in.Inventory.Batches) != 0 || len(in.Rekor) != 0 || len(in.Sigstore) != 0 || in.Inventory.Err != nil {
+		return false
+	}
+	for _, img := range in.Inventory.Images {
+		rule := in.SupplyChainPolicy.LookupForTier(img.Repository, true)
+		if !img.Gateway || img.Digest == "" || rule == nil || rule.Provenance != ComposeBindingOnly {
+			return false
+		}
+	}
+	return true
+}
+
+// requireHostImages keeps the first gateway failure. A successful or
+// inapplicable gateway check cannot cover the missing ACI inference host.
+func requireHostImages(eval evaluatorFunc) evaluatorFunc {
+	return func(in *ReportInput) []FactorResult {
+		results := eval(in)
+		if in.Raw == nil || in.Raw.BackendFormat != FormatACI1 {
+			return results
+		}
+		for i := range results {
+			if results[i].Status == Fail && in.composeOnlyGateway() {
+				results[i].Detail = "ACI/1 publishes no image digests for the inference host. Gateway images require only compose binding."
+			}
+			if results[i].Status != Fail {
+				results[i].Detail = "ACI/1 publishes no image digests for the inference host. Gateway assessment: " + results[i].Detail
+				results[i].Status = Fail
+			}
+		}
+		return results
+	}
+}
+
 // BuildReport runs verification factors against the input and returns a
 // complete VerificationReport. The AllowFail field lists factors that are
 // allowed to fail without blocking. Every other factor is enforced.
@@ -1460,13 +1496,13 @@ func buildEvaluators(includeGateway bool) []evaluatorFunc {
 		evalCPUGPUChain,
 		evalNVSwitchBinding,
 		evalMeasuredModelWeights,
-		evalBuildTransparencyLog,
+		requireHostImages(evalBuildTransparencyLog),
 		evalComponentRecognition,
-		evalProviderSignerRecognition,
-		evalComponentSignatureRecognition,
+		requireHostImages(evalProviderSignerRecognition),
+		requireHostImages(evalComponentSignatureRecognition),
 		evalCPUIDRegistry,
 		evalComposeBinding,
-		evalSigstoreVerification,
+		requireHostImages(evalSigstoreVerification),
 		evalSigstoreCodeVerified,
 		evalEventLogIntegrity,
 		evalComposeManagerQuote,
@@ -2587,46 +2623,40 @@ func tinfoilBuildTransparencyResult(sc *TinfoilSupplyChainResult) FactorResult {
 	return f
 }
 
-// checkComponentRepoPolicy validates compose model and gateway component repos
-// against the supply chain policy. Returns (result, true) on policy violation.
-func checkComponentRepoPolicy(in *ReportInput, scPolicy *SupplyChainPolicy) (FactorResult, bool) {
-	fail := FactorResult{Tier: TierSupplyChain, Name: FactorComponentRecognition, Status: Fail}
-
-	if len(in.ImageRepos) == 0 {
-		fail.Detail = "no attested model component repositories extracted from compose"
-		return fail, true
-	}
-	for _, repo := range in.ImageRepos {
-		if !scPolicy.AllowedInModel(repo) {
-			fail.Detail = fmt.Sprintf("model component %q not recognized for provider/tier (%s)",
-				repo, strings.Join(scPolicy.ModelRepoNames(), ", "))
-			return fail, true
-		}
-	}
-	// Gateway repos are required only when this report carries gateway
-	// evidence: a provider can serve gateway and non-gateway formats under
-	// one name (venice dstack vs ACI/1), and a policy that lists gateway
-	// images must not fail the formats that have no gateway. A gateway
-	// quote supplied without verification is blocked by unverifiedEvidence
-	// before this factor matters.
-	if scPolicy.HasGatewayImages() && (in.GatewayTDX != nil || in.GatewaySEV != nil) {
-		if len(in.GatewayImageRepos) == 0 {
-			fail.Detail = "no attested gateway component repositories extracted from compose"
-			return fail, true
-		}
-		for _, repo := range in.GatewayImageRepos {
-			if !scPolicy.AllowedInGateway(repo) {
-				fail.Detail = fmt.Sprintf("gateway component %q not recognized for provider/tier (%s)",
-					repo, strings.Join(scPolicy.GatewayRepoNames(), ", "))
-				return fail, true
-			}
-		}
+// Check both tiers before applying the shared component_recognition policy.
+// A missing inference host must not hide unrecognized gateway services.
+func checkComponentRepoPolicy(in *ReportInput, policy *SupplyChainPolicy) (FactorResult, bool) {
+	model, modelOK := recognizeRepositories("model", in.ImageRepos, policy.AllowedInModel)
+	result := FactorResult{Tier: TierSupplyChain, Name: FactorComponentRecognition, Status: Pass, Detail: model}
+	gatewayOK := true
+	if policy.HasGatewayImages() && (in.GatewayTDX != nil || in.GatewaySEV != nil) {
+		var gateway string
+		gateway, gatewayOK = recognizeRepositories("gateway", in.GatewayImageRepos, policy.AllowedInGateway)
+		result.Detail += ". " + gateway
 	} else if len(in.GatewayImageRepos) > 0 {
-		fail.Detail = fmt.Sprintf("provider %q has no gateway components in policy but %d gateway component repos were extracted",
-			in.Provider, len(in.GatewayImageRepos))
-		return fail, true
+		gatewayOK = false
+		result.Detail += ". unexpected gateway components without applicable gateway evidence and policy"
 	}
-	return FactorResult{}, false
+	if !modelOK || !gatewayOK {
+		result.Status = Fail
+	}
+	return result, result.Status == Fail
+}
+
+func recognizeRepositories(tier string, repos []string, allowed func(string) bool) (string, bool) {
+	if len(repos) == 0 {
+		return "no attested " + tier + " component repositories extracted from compose", false
+	}
+	var unknown []string
+	for _, repo := range repos {
+		if !allowed(repo) {
+			unknown = append(unknown, repo)
+		}
+	}
+	if len(unknown) > 0 {
+		return fmt.Sprintf("%s component repositories not recognized %q", tier, unknown), false
+	}
+	return fmt.Sprintf("%d %s component(s) recognized", len(repos), tier), true
 }
 
 // buildTransparencyNoRekor handles the build_transparency_log factor when
@@ -2925,15 +2955,8 @@ func evalComponentRecognition(in *ReportInput) []FactorResult {
 }
 
 func evalComposeComponentRecognition(in *ReportInput) FactorResult {
-	if f, done := checkComponentRepoPolicy(in, in.SupplyChainPolicy); done {
-		return f
-	}
-	f := FactorResult{Tier: TierSupplyChain, Name: FactorComponentRecognition, Status: Pass}
-	f.Detail = fmt.Sprintf("%d model component(s) recognized", len(in.ImageRepos))
-	if len(in.GatewayImageRepos) > 0 {
-		f.Detail += fmt.Sprintf("; %d gateway component(s) recognized", len(in.GatewayImageRepos))
-	}
-	return f
+	result, _ := checkComponentRepoPolicy(in, in.SupplyChainPolicy)
+	return result
 }
 
 // evalTinfoilComponentRecognition checks that every Tinfoil supply chain
@@ -3412,15 +3435,6 @@ func sigstoreCoverage(in *ReportInput) []FactorResult {
 	})
 	if missing != "" {
 		return factor(TierSupplyChain, FactorSigstoreVerify, Fail, missing)
-	}
-	if in.Raw != nil && in.Raw.BackendFormat == FormatACI1 && len(in.Sigstore) == 0 {
-		// ACI/1 publishes no image digests for the inference host — a
-		// permanent structural absence. Fail rather than Skip so the gap
-		// stays visible when the factor is waived. When the gateway compose
-		// binding verified, its digest-pinned images populate in.Sigstore
-		// and evaluate below.
-		return factor(TierSupplyChain, FactorSigstoreVerify, Fail,
-			"ACI/1 publishes no image digests for the inference host; Sigstore verification is not possible")
 	}
 	if len(in.Inventory.Images) > 0 && len(in.Inventory.Batches) == 0 {
 		return factor(TierSupplyChain, FactorSigstoreVerify, NotApplicable, "image policy requires compose binding alone")

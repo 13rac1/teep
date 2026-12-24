@@ -43,6 +43,7 @@ func TestVerifyRun_PhalaCloudCanonical_Fixture(t *testing.T) {
 	}
 	logReportScore(t, report)
 	assertNoEnforcedFailures(t, report)
+	assertGatewayComponents(t, report)
 	assertMustPass(t, report, []string{
 		"signing_key_present",
 		"aci_key_custody",
@@ -196,6 +197,7 @@ func TestVerifyRun_PhalaCloudRapid_Fixture(t *testing.T) {
 	}
 	logReportScore(t, report)
 	assertNoEnforcedFailures(t, report)
+	assertGatewayComponents(t, report)
 	assertMustPass(t, report, []string{
 		"aci_key_custody",
 		"aci_session_verified",
@@ -251,5 +253,18 @@ func TestPhalaCloudRapid_PinsDecideCustody(t *testing.T) {
 	}
 	if r := aci.VerifyKeyset(raw, at, crossPairs(aci.GatewayPins())); r == nil || r.CustodyChainValid {
 		t.Fatalf("custody with the root of another pair passed: %+v", r)
+	}
+}
+
+func assertGatewayComponents(t *testing.T, report *attestation.VerificationReport) {
+	t.Helper()
+	f := findFactor(t, report, attestation.FactorComponentRecognition)
+	if f.Status != attestation.Fail || f.Enforced {
+		t.Fatalf("component recognition status=%v enforced=%t", f.Status, f.Enforced)
+	}
+	for _, part := range []string{"no attested model", "grafana/alloy", "ghcr.io/phala-network/cvm-log-collector"} {
+		if !strings.Contains(f.Detail, part) {
+			t.Errorf("missing component finding for %s", part)
+		}
 	}
 }

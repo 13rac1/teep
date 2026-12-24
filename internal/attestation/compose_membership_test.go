@@ -164,7 +164,7 @@ func TestComposeOnlyGatewayCoverage(t *testing.T) {
 	model := ComposeDigests{}
 	in := &ReportInput{Raw: &RawAttestation{BackendFormat: FormatACI1}, SupplyChainPolicy: policy, Inventory: ComposeComponents(&model, &gateway, policy)}
 	in.Inventory.LookUp(func(ImageBatch) ([]SigstoreResult, []RekorProvenance) { t.Fatal("diagnostic lookup"); return nil, nil })
-	got := evalSigstoreVerification(in)[0]
+	got := findFactor(t, BuildReport(in), FactorSigstoreVerify)
 	if got.Status != Fail || !strings.Contains(got.Detail, "inference host") {
 		t.Error("gateway hid missing host evidence")
 	}
@@ -184,7 +184,7 @@ func TestComposeOnlyGatewayCoverage(t *testing.T) {
 		t.Fatal("expected one required lookup and zero diagnostic requests")
 	}
 	in.Sigstore = []SigstoreResult{{Digest: digest, OK: true}}
-	got = evalSigstoreVerification(in)[0]
+	got = findFactor(t, BuildReport(in), FactorSigstoreVerify)
 	if got.Status != Pass || !strings.Contains(got.Detail, "not refreshed") {
 		t.Error("missing diagnostic status")
 	}
@@ -388,6 +388,51 @@ func TestWrongTierRepoDoesNotBorrowSignerPolicy(t *testing.T) {
 		f := findFactor(t, unlistedReport, name)
 		if f.Status != Fail {
 			t.Errorf("unlisted %s = %v (%s), want Fail for gateway-only signer on model tier", name, f.Status, f.Detail)
+		}
+	}
+}
+
+func TestGatewayImagesCannotSatisfyHostChecks(t *testing.T) {
+	digest, fp := strings.Repeat("a", 64), strings.Repeat("b", 64)
+	gateway := ExtractComposeDigests(composeDocument(t, "services:\n  proxy: {image: example/gateway@sha256:"+digest+"}"))
+	policy := &SupplyChainPolicy{Images: []ImageProvenance{{Repo: "example/gateway", GatewayTier: true, Provenance: SigstorePresent, KeyFingerprint: fp, ProviderSignerTrusted: true}}}
+	in := &ReportInput{Raw: &RawAttestation{}, SupplyChainPolicy: policy, Inventory: ComposeComponents(&ComposeDigests{}, &gateway, policy), Sigstore: []SigstoreResult{{Digest: digest, OK: true}}, Rekor: []RekorProvenance{{Digest: digest, KeyFingerprint: fp, SETVerified: true, InclusionVerified: true}}}
+	names := []string{FactorProviderSigner, FactorComponentSignature, FactorSigstoreVerify, FactorBuildTransparency}
+	check := func(want Status, enforced bool, reason string) {
+		t.Helper()
+		r := BuildReport(in)
+		for _, name := range names {
+			f := findFactor(t, r, name)
+			if f.Status != want || f.Enforced != enforced || !strings.Contains(f.Detail, reason) {
+				t.Errorf("%s got %v enforced=%v detail=%s", name, f.Status, f.Enforced, f.Detail)
+			}
+		}
+	}
+	check(Pass, true, "")
+	in.Raw.BackendFormat = FormatACI1
+	check(Fail, true, "inference host")
+	in.AllowFail = names
+	check(Fail, false, "inference host")
+	in.Sigstore[0].OK = false
+	in.Sigstore[0].Status = 404
+	in.Rekor = nil
+	f := findFactor(t, BuildReport(in), FactorSigstoreVerify)
+	if f.Status != Fail || !strings.Contains(f.Detail, "HTTP 404") {
+		t.Error("lost gateway lookup failure")
+	}
+	policy.Images[0].Provenance = ComposeBindingOnly
+	in.Inventory = ComposeComponents(&ComposeDigests{}, &gateway, policy)
+	in.Sigstore = nil
+	in.Rekor = nil
+	check(Fail, false, "inference host")
+	policy.Images = append(policy.Images, ImageProvenance{Repo: "example/model", ModelTier: true, Provenance: FulcioSigned})
+	in.Inventory = ComposeComponents(&ComposeDigests{}, &gateway, policy)
+	check(Fail, false, "inference host")
+	report := BuildReport(in)
+	for _, name := range names {
+		f := findFactor(t, report, name)
+		if strings.Contains(f.Detail, "Rekor") {
+			t.Errorf("%s claimed a lookup for a compose-only gateway", name)
 		}
 	}
 }
