@@ -81,7 +81,16 @@ review methods; `planning.md` links here rather than duplicating these rules.
   progresses. Each `--fixup` or standalone fix review verifies the fix (and
   its regression coverage for code or behavioral defects) and checks the
   touched package or document and immediate siblings or callers for the same
-  defect class.
+  defect class. When a `--fixup` or standalone fix corrects a defect at a split
+  or duplicated trust boundary (see
+  [Simplification and complexity challenge](#review-method-and-findings)), flag
+  the split boundary itself as a finding so recurring failure classes trigger
+  consolidation instead of another local patch. Treat a **third** `--fixup` or
+  standalone `fix` commit for the same failure class or split boundary on the
+  same branch as an immediate trigger to stop and consolidate: collapse the
+  shared boundary directly (or schedule a focused consolidation commit or
+  phase) instead of committing a fourth local patch, so repeated point fixes do
+  not hide a missing shared owner.
 - Address review findings for defects introduced by commits in the current
   series with `git commit --fixup=<introducing-SHA>`, including a regression
   test that fails without the fix (for code or behavioral defects). Put each
@@ -102,23 +111,33 @@ review methods; `planning.md` links here rather than duplicating these rules.
 - At each integration boundary, run a fresh independent review over the
   accumulated commits since the previous boundary (or baseline), the full
   unsquashed `--fixup` set, complete call chains, validation evidence, and all
-  prior findings to check for recurring causes, cross-phase interactions,
-  coverage gaps, and complexity, simplification, or alternate-design
-  opportunities.
-- Treat a large or clustered set of fixups as a strong signal that the approach
-  or implementation is too fragile or too complex. When that happens, the
-  reviewer must diagnose the underlying pattern and propose concrete, simpler
-  alternate designs (naming what state, checks, or branches can be removed or
-  collapsed while preserving security invariants).
+  prior findings, plus an **independent bugfix consolidation pass** over all
+  standalone `fix` commits (pre-existing or unrelated bugs found during testing
+  or review) accumulated in the boundary **and across the branch since the
+  starting baseline (`git log <base>..HEAD`)**. Grouping standalone `fix`
+  commits across boundaries identifies recurring structural causes that
+  accumulate across phases even when fewer than three occur inside one
+  boundary; check for recurring causes, cross-phase interactions, coverage
+  gaps, and complexity, simplification, or alternate-design opportunities.
+- Treat a large or clustered set of `--fixup` commits or standalone `fix`
+  commits touching the same boundary or failure class as a strong signal that
+  the approach or implementation is too fragile or too complex. When that
+  happens, the reviewer must diagnose the underlying pattern and propose
+  concrete, simpler alternate designs that collapse the shared boundary
+  (naming what state, checks, or branches can be removed or unified while
+  preserving security invariants).
 - When a simpler design removes the recurring failure class, refactor or
-  replace the fragile code (updating the plan if needed) instead of adding more
-  incremental fixups. In each boundary fix round, commit the boundary fixes or
-  refactors as `--fixup` commits targeting the introducing phase commit (or
-  `git commit --fixup=amend:<superseded-SHA>` when replacing an entire phase)
-  and run one fresh boundary re-review covering both the new fixup(s) and the
-  updated boundary diff until zero unresolved material findings remain. If the
-  coordinator declines a proposed alternate design, record why the current
-  design is necessary.
+  replace the fragile code (updating the plan or scheduling a focused
+  consolidation phase if needed) instead of adding more incremental fixups or
+  point fixes. In each boundary fix round, commit fixes or refactors for
+  series-introduced work as `--fixup` commits targeting the introducing phase
+  commit (or `git commit --fixup=amend:<superseded-SHA>` when replacing an
+  entire phase), and commit boundary consolidation for clustered pre-existing
+  standalone fixes as a dedicated consolidation commit or phase. Run one fresh
+  boundary re-review covering both the new commits and the updated boundary
+  diff until zero unresolved material findings remain. If the coordinator
+  declines a proposed alternate design, record why the current design is
+  necessary.
 
 ### Local-branch squashing and post-squash review
 
@@ -251,16 +270,31 @@ review methods; `planning.md` links here rather than duplicating these rules.
 - **Simplification and complexity challenge:** Look for simpler alternate
   designs, especially ones that rely on the Go standard library or existing
   package and dependency guarantees rather than new state, checks, or wrappers,
-  and especially when multiple fixups cluster in one area. Flag
-  over-engineering, double enforcement (re-checking the same property instead
-  of defense in depth), parallel state, fragile ownership, or high cyclomatic
-  complexity. Evaluate concrete simplifications against the security invariants
-  they must preserve without expanding into speculative redesign.
+  and especially when `--fixup` commits or standalone fixes cluster in one
+  area. Flag over-engineering, double enforcement (re-checking the same
+  property instead of defense in depth), duplicated validation across entry
+  points, parallel state, fragile ownership, or high cyclomatic complexity.
+  When callers of a shared trust boundary have legitimate differences (such as
+  provider capabilities, retry contracts, or endpoint policy), pass a small
+  explicit policy struct or capability field into the single owner rather than
+  creating per-caller wrappers or duplicated validators, so shared invariants
+  stay enforced in one place. Whenever consolidating a recurring trust boundary
+  (such as outbound TLS construction in `internal/tlsct`, strict JSON decoding
+  in `internal/jsonstrict`, or provider capability checks), pair the single
+  owner with a typed handle or `teeplint` check where practical so future
+  bypasses fail `make check` instead of relying on reviewers to catch drift.
+  Evaluate concrete simplifications against the security invariants they must
+  preserve without expanding into speculative redesign.
 - **Concrete failure scenarios and audits:** Exercise failure scenarios tied to
   the changed contracts (such as concurrent multi-provider and multi-model
   requests, cache eviction and re-attestation races, client cancellation of
   shared verification, TLS-SPKI rotation, keyset expiry, and fail-closed error
-  paths).
+  paths). Exercise byte, body, and size bounds through small parameterized
+  limits (KiB-scale rather than allocating multi-hundred-MiB payloads or files
+  under `-race`, which multiplies memory usage and slows unit runs), and
+  preserve existing regression tests during refactors rather than adding
+  duplicate suites, so prior defect coverage stays intact without redundant
+  test maintenance.
   - For changes touching shared state read under a lock, review by enumeration:
     list every read site, trace where the value is used after releasing the
     lock, and verify what protects the value between read and use (use under
@@ -269,15 +303,19 @@ review methods; `planning.md` links here rather than duplicating these rules.
     inject broad `allow_fail`, substitute canned success results for production
     verification, or mutate package-level state via temporary save and restore
     (even without `t.Parallel()`).
-- **Check prior findings across the branch for recurring causes:** Individual
-  `--fixup` and standalone fix reviews check the touched package or document
-  and immediate siblings or callers for the same defect class. At integration
-  boundaries and final combined review, examine all accumulated prior findings
-  and any remaining unsquashed fixups together. Look for recurring causes,
-  shared invalid assumptions, overly complex or fragile patterns that can be
-  simplified or removed, regression-coverage gaps elsewhere in the branch, and
-  whether recurring patterns require a wider audit, simplification, or design
-  change.
+- **Check prior findings and standalone bugfixes across the branch for
+  recurring causes:** Individual `--fixup` and standalone fix reviews check the
+  touched package or document and immediate siblings or callers for the same
+  defect class. At integration boundaries and whole-branch combined review,
+  inspect both accumulated prior findings (and any remaining unsquashed fixups)
+  and the full log of standalone `fix` commits from the starting baseline
+  (`git log <base>..HEAD`). A flattened `git diff <base>..HEAD` hides
+  commit-by-commit fix clusters; grouping standalone `fix` commits by root
+  structural cause identifies recurring split boundaries, shared invalid
+  assumptions, overly complex or fragile patterns that can be simplified or
+  removed, regression-coverage gaps elsewhere in the branch, and whether
+  recurring patterns require a consolidation commit or wider audit before
+  completion.
 - **Verification discipline:** Reviewers verify from the diff, source
   inspection, and recorded validation evidence. They must not re-run
   `make check`, `make integration`, or `make reports` unless explicitly asked

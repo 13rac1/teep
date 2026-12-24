@@ -65,10 +65,15 @@ up-to-date plan is already committed, do not duplicate it. A complete plan must:
 
 Run an independent design review before substantive implementation per
 [review.md](review.md#scope-isolation-and-briefs). Resolve material findings
-before building on those decisions; when findings cause substantive plan
-changes, commit the revised plan and run a fresh design review on the revision
-before starting implementation (subject to the
+before building on those decisions; commit the revised plan and re-run
+pre-implementation design review only when revisions change phase architecture,
+trust-boundary ownership, or security and transport invariants (subject to the
 [3-review-round escalation limit](review.md#convergence-limits-and-combined-diff-exceptions)).
+For localized factual corrections to a reviewed plan (such as pinned provider
+commits, exact field names, test filters, or tighter test bounds), commit the
+plan update without another pre-implementation design-review round because they
+do not alter architectural decisions; verify them during phase implementation
+review.
 
 ## Agent handoff and progress updates
 
@@ -221,11 +226,15 @@ applies:
 
 1. Have a fresh independent reviewer inspect the **net combined diff from the
    starting baseline (`git diff <base>..HEAD`) as one unit**, along with the
-   summary of prior findings across phases, verifying the plan's acceptance
-   criteria, unchanged security boundaries, cross-phase defects, prior findings
-   across the branch for recurring causes, and maintained guides for factual
-   accuracy, consistency with dependent plans, and
-   [writing style](../writing_style.md) compliance.
+   summary of prior findings across phases and an **independent bugfix
+   consolidation pass** over all standalone `fix` commits in
+   `git log <base>..HEAD` (per
+   [integration boundaries and simplification](review.md#integration-boundaries-and-simplification)
+   and [review method and findings](review.md#review-method-and-findings)),
+   verifying the plan's acceptance criteria, unchanged security boundaries,
+   cross-phase defects, recurring structural causes across both fixups and
+   standalone bugfixes, and maintained guides for factual accuracy, consistency
+   with dependent plans, and [writing style](../writing_style.md) compliance.
 2. Evaluate findings and documentation issues against authorized scope and
    preserved security invariants.
 3. Resolve material defects (and at most one optional late-stage

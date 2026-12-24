@@ -365,7 +365,13 @@ adds a read site adds it to the list.
 ## Go Conventions
 
 - Ensure Effective Go idioms and conventions are followed.
-- All new code and bug fixes require unit test coverage.
+- Flag new code or bug fixes lacking unit test coverage. Flag tests that
+  allocate multi-hundred-MiB payloads or files under `-race` instead of
+  exercising byte, body, and size bounds through small parameterized limits
+  (KiB-scale, because multi-hundred-MiB allocations multiply memory usage and
+  slow test runs), and flag refactors that delete or duplicate existing
+  regression test suites instead of preserving them (so prior defect coverage
+  stays intact without redundant test maintenance).
 - New providers or major features require integration test coverage.
 - Bound all reads from untrusted sources (HTTP bodies, JSON arrays). Exceeding
   a read bound must fail closed (for example, by reading `max+1` bytes and
@@ -398,8 +404,16 @@ adds a read site adds it to the list.
   enforcement of the same established property when it creates competing state
   or divergent policy; do not remove checks at distinct trust boundaries merely
   because they compare similar values.
-- Look for unused compatibility wrappers, independent caches for the same
-  authorization, and duplicate transport or retry paths. Recommend a specific
+- Flag unused compatibility wrappers, independent caches for the same
+  authorization, duplicated validation across entry points, and duplicate
+  transport or retry paths. Flag per-caller wrappers or duplicated validators
+  around a shared trust boundary when caller differences (such as provider
+  capabilities, retry contracts, or endpoint policy) can pass into one shared
+  owner through a small explicit policy struct or capability field (so shared
+  invariants stay enforced in one place). When a pull request consolidates a
+  recurring trust boundary without a typed handle or `teeplint` check where
+  practical, ask for one so future bypasses fail `make check` instead of
+  relying on reviewers to catch drift. Recommend a specific
   simplification only after tracing the invariant and tests that must remain.
 
 ## Provider Routing Checklist
