@@ -167,7 +167,7 @@ func unprobedDetail(kind string) string {
 // E2EE off, and in a replay with a captured probe outcome, the path does not
 // change.
 func markUnprobedModel(opts *Options, report *attestation.VerificationReport) bool {
-	if report == nil || report.Blocked() || !opts.Provider.E2EE || opts.CapturedE2EE != nil {
+	if report == nil || report.Blocked() || nearTLSOnly(opts) || opts.CapturedE2EE != nil {
 		return false
 	}
 	kind, ok := opts.prov.UnprobedModels(opts.ModelName)

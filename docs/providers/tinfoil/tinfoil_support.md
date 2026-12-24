@@ -234,20 +234,24 @@ so it gets the chat probe.)
 On 2026-11-14, the six of these ten models that received the chat probe
 (`nomic-embed-text`, `pii-filter`, `qwen3-tts`, `voxtral-mini-4b-realtime`,
 `voxtral-tts`, and `whisper-large-v3-turbo`) answered with HTTP 404. `teep
-verify` sends these ten models no probe and logs a warning. `e2ee_usable` stays
+verify` sends these ten models no probe. A blocked report keeps its
+failure. If the operator disables proxy encryption and allows
+`e2ee_usable` to fail, the verifier still skips the encrypted diagnostic
+for these models. With encryption enabled and an otherwise eligible
+report, teep logs a warning. `e2ee_usable` stays
 enforced with status `Skip` and detail `"not probed: the model serves <endpoint>;
 the verify probe sends a chat completion"`, and does not block. A model that is
 not in the table gets the probe, so a new model without chat completions fails
 `e2ee_usable` and is reported. The table is `unprobedKinds` in
 [`internal/provider/tinfoil/kinds.go`](../../../internal/provider/tinfoil/kinds.go),
-copied from the `endpoints` field of Tinfoil's model list of 2026-11-14. In
-`teep serve`, EHBP still encrypts the request body to the attested key for
+copied from the `endpoints` field of Tinfoil's model list of 2026-11-14. With
+E2EE enabled in `teep serve`, EHBP encrypts the request body to the attested key for
 supported endpoints (`nomic-embed-text`, `qwen3-tts`, `voxtral-tts`), where
 the first real request checks the encryption and a decryption failure blocks
 the request; `teep serve` refuses audio transcription while E2EE is enabled
 and has no route for `/redact`, `/v1/convert/file`, `/v1/realtime`, or
-`/v1/decisions`. No request to these models is sent unencrypted, but nothing
-confirms their encryption before use. To close this verifier limitation
+`/v1/decisions`. The proxy never falls back to plaintext on error. It cannot
+confirm encryption for these models before use. To close this verifier limitation
 ([#269](https://github.com/13rac1/teep/issues/269)), `teep verify` should
 read `endpoints` from Tinfoil's model list and probe each model on an endpoint
 it serves.
