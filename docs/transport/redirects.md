@@ -3,7 +3,9 @@
 TEE Proof (teep) HTTP clients return 3xx responses without requesting the redirect target.
 The policy includes redirects to the same authority. Fetch callers reject
 these responses. Proxy inference returns HTTP 502 without copying the upstream
-`Location` header. A redirect does not authorize inference replay.
+`Location` header. A redirect does not authorize inference replay (except
+Chutes E2EE pre-header retries in
+[Chutes E2EE instance failover](retries.md#chutes-e2ee-instance-failover)).
 
 Redirect following belongs to the client constructor; status handling belongs
 to the caller. These are different responsibilities: stopping the client from
@@ -15,7 +17,7 @@ following a redirect must not expose that redirect to an API consumer.
 | --- | --- | --- |
 | Attestation, discovery, model listing, NRAS, JWKS, Proof of Cloud, Rekor, GitHub releases | `tlsct.NewHTTPClient` or `tlsct.NewHTTPClientWithTransport` | Fetch callers reject non-success statuses |
 | Pinned inference | `tlsct.NewSPKIPinnedHTTPClientWithTransport`, through the common constructor | Authorized attempt closes rejected responses; proxy returns an error |
-| Ordinary inference | Common Teep client constructor | Proxy rejects redirects before copying response headers |
+| Unpinned inference | Common Teep client constructor | Proxy rejects redirects before copying response headers |
 | CT log list retrieval | `tlsct.NewChecker` | Fetch requires HTTP 200 |
 | Capture replay | `verify.Replay` client | Same redirect policy as network clients |
 | AMD KDS | Attestation client's separate TLS 1.2 transport | SEV getter rejects statuses of 300 or greater |
@@ -42,7 +44,9 @@ only the provider's main client is insufficient when the dependency creates
 another client internally.
 
 Implementation: [redirect helpers](../../internal/tlsct/redirect.go),
-[client constructors](../../internal/tlsct/transport.go), and
+[client constructors](../../internal/tlsct/checker.go) (with budgeted and
+pinned constructors in [pooled.go](../../internal/tlsct/pooled.go) and
+[pinned.go](../../internal/tlsct/pinned.go)), and
 [authorized inference](../../internal/proxy/authorized_inference.go). Tests:
 [outbound clients](../../internal/tlsct/redirect_test.go) and
 [inference responses](../../internal/proxy/redirect_internal_test.go).

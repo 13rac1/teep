@@ -37,7 +37,7 @@ Teep works with any OpenAI-compatible app. Change the base URL to `http://127.0.
 
 ## Quick Start
 
-Binary releases coming soon. For now, requires Go 1.25+.
+Binary releases coming soon. For now, requires Go 1.26+.
 
 ```bash
 # Install
@@ -268,12 +268,19 @@ For full factor descriptions, run `teep help factors` or see [README_ADVANCED.md
 | `TEEP_ALLOWED_HOSTS` | Optional comma-separated `Host` header allowlist enforced on all routes (e.g. `localhost:8337,teep.internal`); overrides TOML `allowed_hosts` |
 | `TEEP_CONFIG` | Path to optional TOML config file |
 
-For TOML configuration, enforcement policies, and measurement allowlists, see [README_ADVANCED.md](README_ADVANCED.md#toml-configuration).
+For TOML configuration, enforcement policies, and measurement allowlists, see
+[README_ADVANCED.md](README_ADVANCED.md#toml-configuration). For supported
+endpoints and E2EE coverage, see [docs/api_support.md](docs/api_support.md).
 
 ## Development
 
+See [CONTRIBUTING.md](CONTRIBUTING.md) for commit rules, pull request
+templates, and Contributor License Agreement instructions, and
+[docs/testing.md](docs/testing.md) for repository-wide testing rules.
+
 ```bash
-make           # build
+make help      # show available targets
+make build     # build the teep binary
 make test      # run tests with race detector
 make test-live # run live network tests (requires internet)
 make lint      # go mod tidy check, gofmt, go vet, golangci-lint, teeplint

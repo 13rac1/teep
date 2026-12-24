@@ -18,7 +18,7 @@ the production encryption and decryption paths.
 | --- | --- |
 | RFC 6962 and tiled CT logs verify signed SCTs during concurrent checks; unknown log IDs, invalid keys, and invalid signatures fail closed | `TestCheckTLSState_LogCollections` in [CT log tests](../../internal/tlsct/tiled_logs_test.go) |
 | An SCT counts only from a production log in a trusted state (not retired), within a complete temporal interval and with a timestamp in the allowed range, for RFC 6962 and tiled logs alike; a log entry that is listed twice, whose ID is not the hash of its key, that sets more than one state, or that is null does not count | `TestCheckTLSState_LogState`, `TestCheckTLSState_LogType`, `TestCheckTLSState_SCTTime`, `TestCheckTLSState_SCTTimestampRange`, `TestCheckTLSState_DuplicateLogID`, `TestCheckTLSState_MalformedLogEntry`, `TestCheckTLSState_NullLogListEntry` and `TestCheckTLSState_TiledLogSCT` in [CT checker tests](../../internal/tlsct/checker_test.go) |
-| Concurrent KDS retrieval uses TLS 1.3/HTTP2 and verifies signed evidence; retrieval failures are terminal; a certificate URL that the getter refuses is a rejection | `TestTinfoilKDS`, `TestTinfoilKDSEmbeddedChains` in [Tinfoil KDS tests](../../internal/provider/tinfoil/kds_test.go) |
+| Concurrent KDS retrieval uses TLS 1.3 and HTTP/2 and verifies signed evidence; retrieval failures are terminal; a certificate URL that the getter refuses is a rejection | `TestTinfoilKDS`, `TestTinfoilKDSEmbeddedChains` in [Tinfoil KDS tests](../../internal/provider/tinfoil/kds_test.go) |
 | Canceled discovery and capture collection do not race | `TestCanceledDiscoveryCapture` in [capture cancellation tests](../../internal/verify/capture_cancellation_test.go) |
 | Standalone EHBP rejects encrypted provider error events and malformed data without exposing response content | `TestStandaloneEHBPStreamCompletion` in [EHBP completion tests](../../internal/verify/ehbp_completion_test.go) |
 | Tinfoil report tests use separate model and authority parameters; explicit authority avoids discovery | `TestTinfoilIntegrationReportLookup` in [report lookup tests](../../internal/proxy/tinfoil_report_lookup_test.go) |
@@ -46,7 +46,7 @@ the production encryption and decryption paths.
 | Redirect targets receive zero requests; proxy omits `Location` | [Client redirect tests](../../internal/tlsct/redirect_test.go), [proxy redirect tests](../../internal/proxy/redirect_internal_test.go) |
 | Environment proxy selection and connection setup budgets remain effective | [Common transport tests](../../internal/tlsct/pooled_test.go) |
 | HTTPS proxies authenticate before CONNECT; origin pins reject before request transmission; HTTP/2 multiplexing and handshake budgets remain effective | [HTTPS proxy tests](../../internal/tlsct/pinned_proxy_test.go) |
-| Explore uses common endpoint guards and accounting, isolates reports across concurrent providers/models, and does not claim E2EE when request encryption is disabled | [Explore authorization test](../../internal/proxy/explore_authorization_test.go) |
+| Explore uses common endpoint guards and accounting, isolates reports across concurrent providers and models, and does not claim E2EE when request encryption is disabled | [Explore authorization test](../../internal/proxy/explore_authorization_test.go) |
 | The generic inference path rejects EHBP | [Generic encryption test](../../internal/proxy/generic_encryption_test.go) |
 | NEAR completion rejects missing markers, provider errors, trailing data, and read failures while retaining missing finish reasons | `TestNearSSECompletion`, `TestStandaloneNearSSECompletion`, `TestAuthorizedNearCompletionRetainsAuthorization` |
 | NRAS JWT validity allows exactly 10 seconds of leeway and failed claims do not refetch JWKS | `TestNVIDIAJWTLeeway` |
@@ -62,7 +62,7 @@ the production encryption and decryption paths.
 | Eviction uses recency, not authorization age; concurrent callers retain a recently used generation without re-attestation | `TestAuthorizationEvictionUsesRecency` in [eviction tests](../../internal/proxy/authorization_eviction_test.go) |
 | HTTPS forward-proxy WebPKI and CT failures block requests without retry or origin authorization invalidation, including concurrent models and replacement generations | `TestAuthorizedHTTPSProxyFailureRetainsAuthorization` in [proxy failure tests](../../internal/proxy/authorized_proxy_failure_test.go), `TestPinnedHTTPSProxyRejectsTrustFailures`, and `TestOriginTrustFailureClassification` |
 | Serve and verify share collateral retry policy; negative caching starts only after exhaustion of one shared verification's retries | `TestAuthorizationCollateralRetryPolicy`, `TestAuthorizationNegativeCacheAfterCollateralRetries` in [collateral retry tests](../../internal/proxy/collateral_retry_test.go) |
-| Cold concurrent clients verify independent provider/model scopes concurrently; warm clients reuse them without extra attestation | `TestIntegration_ConcurrentProviders` in [concurrent provider integration](../../internal/proxy/integration_concurrent_providers_test.go) |
+| Cold concurrent clients verify independent provider and model scopes concurrently; warm clients reuse them without extra attestation | `TestIntegration_ConcurrentProviders` in [concurrent provider integration](../../internal/proxy/integration_concurrent_providers_test.go) |
 
 | Additional regression | Tests |
 | --- | --- |
@@ -80,12 +80,12 @@ the production encryption and decryption paths.
 | Live eviction joins one full online verification without rediscovery or changing the selected route | `TestIntegration_NearDirectAuthorizationEviction` in [eviction integration](../../internal/proxy/integration_neardirect_eviction_test.go) |
 | Concurrent key rejections run one shared full online re-attestation, create fresh retry sessions, and preserve replacement authorization against a delayed rejection | `TestIntegration_NearDirectKeyRecovery`, `TestIntegration_NearCloudKeyRecovery`, `TestIntegration_TinfoilKeyRecovery` |
 | Router verification is shared across models while report outcomes remain separate and bounded | `TestAuthorizationRouterSharesVerificationAcrossModels`, `TestAuthorizationRouterModelViewsBounded` |
-| Ordinary TLS-only key-error envelopes (excluding the exact NearCloud 421) retain authorization without retry under concurrent use | `TestAuthorizedTLSOnlyKeyErrorsRetainAuthorization` |
+| TLS-only key-error envelopes (excluding the exact NearCloud 421) retain authorization without retry under concurrent use | `TestAuthorizedTLSOnlyKeyErrorsRetainAuthorization` |
 | Ambiguous rejection envelopes fail concurrent requests without replay or authorization invalidation | `TestAuthorizedDuplicateRejectionRetainsAuthorization` |
 | NEAR discovery uses the injected client's transport and releases idle connections with owner cleanup | `TestAttesterDiscoveryUsesOwnedClient` |
 | SEV report and certificate signature failures reject admission under concurrent verification | `TestSEVOnlineRequiresAuthenticatedEvidence` |
-| Attestation and collateral socket overload returns 503/backoff without negative caching and permits subsequent verification | `TestAuthorizationAttestationCapacityRecovery`, `TestAuthorizationCollateralCapacityRecovery`, `TestAllowedCollateralCapacityFailure`, `TestCollateralCapacityNoRetry`, `TestSEVVerificationPreservesCapacityCause`, `TestTDXVerificationPreservesCapacityCause` |
-| NEAR non-streaming reassembly bounds aggregate input and final content/tool-call output | `TestReassemblyInputLimit`, `TestReassemblyResponseLimit` |
+| Attestation and collateral socket overload returns HTTP 503 with backoff without negative caching and permits subsequent verification | `TestAuthorizationAttestationCapacityRecovery`, `TestAuthorizationCollateralCapacityRecovery`, `TestAllowedCollateralCapacityFailure`, `TestCollateralCapacityNoRetry`, `TestSEVVerificationPreservesCapacityCause`, `TestTDXVerificationPreservesCapacityCause` |
+| NEAR non-streaming reassembly bounds aggregate input and final content and tool-call output | `TestReassemblyInputLimit`, `TestReassemblyResponseLimit` |
 | Non-streaming EHBP rejects oversize and bad trailing frames; speech keeps its media type | `TestAuthorizedEHBPResponseBoundary` |
 | Explicit report authority selects only that cached scope without discovery | `TestAuthorizedReportLookup` |
 | Malformed SSE retains authorization while authentication failures invalidate the used generation | `TestAuthorizedSSEFailureClassification` |
@@ -93,9 +93,9 @@ the production encryption and decryption paths.
 
 For each provider migration, add provider-specific coverage for route
 discovery, the live attestation peer, separation of backend and gateway
-identities where applicable, and supported endpoints. A shared transport test
-does not prove that a provider supplies the correct identity or encryption
-key. Positive integration cases must use the same factor policy as
+identities for gateway providers, and supported endpoints. A shared transport
+test does not establish that a provider supplies the correct identity or
+encryption key. Positive integration cases must use the same factor policy as
 `teep serve` and `teep verify`.
 
 The shared proxy test server registers cleanup for both its inbound listener
@@ -156,11 +156,10 @@ responses without sending inference or invalidating shared authorization.
 
 ## Recorded TLS evidence
 
-Capture replay reconstructs `resp.TLS` from recorded peer SPKI data. A replayed
-TLS-binding PASS tests consistency between that data and the signed evidence;
-it does not prove a current handshake, WebPKI validation, CT validation, or
-possession of the peer private key. Live TLS tests provide those checks. Missing
-recorded peer data fails closed through the ordinary verifier.
+Capture replay reconstructs `resp.TLS` from recorded peer SPKI data (see
+[offline fixture limits](../testing.md#live-tests-captured-fixtures-and-validation-commands)
+for what replayed TLS-binding checks do and do not verify). Missing recorded
+peer data fails closed through the production verifier.
 
 `TestAuthorizedEHBPConcurrentHTTP2` exercises 64 simultaneous encrypted requests
 on one HTTP/2 connection. `TestAuthorizedEncryptedErrors` checks authenticated errors and concurrent
@@ -188,11 +187,13 @@ independent report snapshots.
 - [Stale-key tests](../../internal/proxy/nearcloud_stale_key_test.go) cover TLS-only invalidation without replay, late-generation isolation, and encrypted retries using an already-published replacement and fresh session.
 - [Image policy tests](../../internal/proxy/nearcloud_image_policy_test.go) retain authorization and gateway connections across generic failures.
 - [Mixed-key gateway tests](../../internal/proxy/nearcloud_affinity_test.go) exercise honored hints, disabled affinity, empty maps, and unknown groups with concurrent streaming and non-streaming clients. The production encryption path blocks decryption by the wrong backend key; unauthenticated responses fail without replay. TLS-only success does not establish E2EE success.
-- `TestIntegration_NearCloudKeyRecovery` exercises the exact 421 envelope with full online verification and real encrypted recovery.
+- `TestIntegration_NearCloudKeyRecovery` exercises the exact 421 envelope with full online verification and production encrypted recovery.
 
-NearCloud positive replay uses the capture from 2026-09-10, whose recorded TLS
-peer matches the reported fingerprint. The earlier capture from 2026-09-09 at
-20:40:25 records a mismatch and is retained for
+NearCloud positive replay uses
+`internal/integration/testdata/current/nearcloud_gateway` (captured
+`2026-11-13`), whose recorded TLS peer matches the reported fingerprint.
 `TestReverifyRejectsCapturedGatewaySPKIMismatch` in
-[reverify TLS tests](../../cmd/teep/reverify_tls_test.go). Production replay must
-reject that evidence before inference; fixture tests do not waive TLS binding.
+[reverify TLS tests](../../cmd/teep/reverify_tls_test.go) loads that capture
+and overwrites the gateway `PeerSPKIDER` with a freshly generated ECDSA P-256
+key to test mismatch rejection. Production replay must reject that evidence
+before inference; fixture tests do not waive TLS binding.

@@ -121,9 +121,8 @@ decoders retain duplicate-member checks, including decoded JSON strings.
 The schemas are defined in [shared NEAR decoders](../../../internal/provider/nearparse/),
 the [direct parser](../../../internal/provider/neardirect/parser.go), and the
 [gateway parser](../../../internal/provider/nearcloud/parser.go). Protocol evidence
-includes the pinned upstream response definitions referenced by the
-[NEAR backend-selection design](../../plans/near_backend_selection.md#investigation-and-evidence)
-and the current NEAR captures in [integration testdata](../../../internal/integration/testdata/current/).
+includes the current NEAR captures in
+[integration testdata](../../../internal/integration/testdata/current/).
 Captures describe the provider at capture time; replay cannot establish the
 current deployed schema or a current TLS handshake.
 
