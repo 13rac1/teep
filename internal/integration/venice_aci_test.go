@@ -30,7 +30,7 @@ func TestVerifyRun_VeniceACI_Fixture(t *testing.T) {
 	baseURL := extractBaseURL(t, env.entries)
 	t.Logf("base URL: %s", baseURL)
 
-	cfg, cp := buildVerifyRunConfig(env.manifest.Provider, baseURL)
+	cfg, cp := veniceReplayConfig(t, baseURL, false)
 
 	report, err := verify.Run(context.Background(), &verify.Options{
 		Config:           cfg,
@@ -192,7 +192,7 @@ func (f trustServerFailure) RoundTrip(req *http.Request) (*http.Response, error)
 func TestVerifyRun_VeniceACI_CaptureRecordsTransportFailure(t *testing.T) {
 	env := loadFixture(t, "venice_aci")
 	baseURL := extractBaseURL(t, env.entries)
-	cfg, cp := buildVerifyRunConfig(env.manifest.Provider, baseURL)
+	cfg, cp := veniceReplayConfig(t, baseURL, false)
 	const failingHost = "trust-server.scrtlabs.com"
 	client := &http.Client{Transport: trustServerFailure{host: failingHost, next: env.client.Transport}}
 

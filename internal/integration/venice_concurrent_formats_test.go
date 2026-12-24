@@ -14,13 +14,22 @@ import (
 // Different models of one provider must select policy and key binding from
 // their own evidence, even when verification shares the provider configuration.
 func TestVerifyRun_ConcurrentVeniceFormats(t *testing.T) {
+	for _, mode := range []string{"default", "disabled"} {
+		t.Run(mode, func(t *testing.T) {
+			testConcurrentVeniceFormats(t, mode == "disabled")
+		})
+	}
+}
+
+func testConcurrentVeniceFormats(t *testing.T, disabled bool) {
+	t.Helper()
 	dstack := loadFixture(t, "venice_dstack")
 	aci := loadFixture(t, "venice_aci")
 	baseURL := extractBaseURL(t, dstack.entries)
 	if extractBaseURL(t, aci.entries) != baseURL {
 		t.Fatal("fixtures must use the same provider origin")
 	}
-	cfg, cp := buildVerifyRunConfig("venice", baseURL)
+	cfg, cp := veniceReplayConfig(t, baseURL, disabled)
 	type result struct {
 		model   string
 		binding string
@@ -32,11 +41,11 @@ func TestVerifyRun_ConcurrentVeniceFormats(t *testing.T) {
 	var wg sync.WaitGroup
 	for range 2 {
 		for _, tc := range []struct {
-			env     fixtureEnv
+			env     *fixtureEnv
 			binding string
 		}{
-			{dstack, attestation.FactorTEEReportData},
-			{aci, attestation.FactorGWReportData},
+			{&dstack, attestation.FactorTEEReportData},
+			{&aci, attestation.FactorGWReportData},
 		} {
 			wg.Go(func() {
 				<-start
@@ -48,7 +57,7 @@ func TestVerifyRun_ConcurrentVeniceFormats(t *testing.T) {
 					Client:           &http.Client{Transport: capture.NewReplayTransport(tc.env.entries)},
 					Nonce:            tc.env.nonce,
 					CapturedE2EE:     fixtureE2EEResult(tc.env.manifest.E2EE),
-					VerificationTime: fixtureVerificationTime(&tc.env),
+					VerificationTime: fixtureVerificationTime(tc.env),
 				})
 				results <- result{tc.env.manifest.Model, tc.binding, report, err}
 			})
@@ -63,7 +72,7 @@ func TestVerifyRun_ConcurrentVeniceFormats(t *testing.T) {
 			continue
 		}
 		assertNoEnforcedFailures(t, got.report)
-		if got.report.Model != got.model || got.report.E2EEBindingFactor != got.binding {
+		if got.report.Model != got.model || got.report.E2EEBindingFactor != got.binding || !got.report.ReportDataBindingPassed() {
 			t.Errorf("%s: authorization used another model or binding factor", got.model)
 		}
 		core := findFactor(t, got.report, attestation.FactorTEEReportData)
