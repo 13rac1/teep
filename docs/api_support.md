@@ -254,7 +254,7 @@ Version 3 leaves two limits, which version 4 of the NEAR protocol closes. Teep d
 | `results[].document.text` | Yes | Reranking; other object metadata remains plaintext |
 | `results[].relevance_score` | Yes | Reranking. E2EE version 3 encrypts the score as a JSON number, and the backend sorts the results by score; a plaintext, null, empty or missing score fails |
 | `data[].score` | No | Score response is currently plaintext from upstream (known upstream NearAI limitation) |
-| `score` (top level) | Yes | Score. NEAR encrypts it as a JSON value ([inference-proxy `encrypt_response_fields`](https://github.com/nearai/inference-proxy/blob/71ab6d13564af960efd860eee5af53e2d7fb8e3f/src/encryption.rs#L952-L960)); a plaintext or empty score fails, and a missing or null score passes as absent |
+| `score` (top level) | Yes | Score. NEAR encrypts it as a JSON value ([inference-proxy `encrypt_response_fields`](https://github.com/nearai/inference-proxy/blob/71ab6d13564af960efd860eee5af53e2d7fb8e3f/src/encryption.rs#L952-L960)); a plaintext, empty or null score fails, and so does a decrypted value that is not a number; a missing score passes as absent |
 | `choices[].text` | Yes | Completions (NearDirect), JSON and streaming. Each choice must carry `text`; besides it only `index`, `finish_reason`, `stop_reason` and `matched_stop`, and `logprobs`, `prompt_logprobs`, `token_ids` and `prompt_token_ids` only as `null`. A NEAR completions stream must end with `[DONE]` |
 
 NEAR serializes `data[].embedding`, `results[].relevance_score`, the logprobs

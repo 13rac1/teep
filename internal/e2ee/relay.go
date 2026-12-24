@@ -979,7 +979,7 @@ func DecryptNonStreamResponseForEndpoint(body []byte, session Decryptor, endpoin
 	// Top-level score field: decrypt or fail-closed for any endpoint. For full-
 	// field sessions (e.g. NearCloud), the policy returns true for unknown leaves
 	// on non-score endpoints, so a stray plaintext score field is rejected.
-	c, err := decryptJSONValueField(full, EncFieldScore, session, EncFieldScore, EncFieldScore, endpoint)
+	c, err := decryptTopLevelScore(full, session, endpoint)
 	if err := setChanged(&changed, c, err); err != nil {
 		return nil, err
 	}
@@ -988,6 +988,28 @@ func DecryptNonStreamResponseForEndpoint(body []byte, session Decryptor, endpoin
 		return body, nil
 	}
 	return json.Marshal(full)
+}
+
+// decryptTopLevelScore decrypts the optional top-level score field. When the
+// session requires it encrypted, an explicit null is refused, and the
+// decrypted value must be a number, as for the rerank relevance_score. NEAR
+// serializes the score before it encrypts it, so it never sends a literal null
+// in this field.
+func decryptTopLevelScore(full map[string]json.RawMessage, session Decryptor, endpoint EndpointType) (bool, error) {
+	if raw, ok := full[EncFieldScore]; ok && IsJSONNull(raw) && session.IsResponseFieldEncrypted(EncFieldScore, endpoint) {
+		return false, fmt.Errorf("%w: %s: null in place of an encrypted value", ErrDecryptionFailed, EncFieldScore)
+	}
+	changed, err := decryptJSONValueField(full, EncFieldScore, session, EncFieldScore, EncFieldScore, endpoint)
+	if err != nil || !changed {
+		return changed, err
+	}
+	// json.Unmarshal of null into a float64 returns no error and leaves the
+	// value unchanged, so a decrypted null is refused before the decode.
+	var score float64
+	if IsJSONNull(full[EncFieldScore]) || json.Unmarshal(full[EncFieldScore], &score) != nil {
+		return false, fmt.Errorf("%w: %s: decrypted value is not a number", ErrDecryptionFailed, EncFieldScore)
+	}
+	return true, nil
 }
 
 // decryptResponseChoices decrypts content fields in choices[].message objects.
