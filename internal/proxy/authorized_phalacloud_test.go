@@ -1,12 +1,14 @@
 package proxy
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -31,12 +33,13 @@ const authorizedSessionID = "4d849e211f7078bd8d27a748a7ac0ddfe164d2ef5c0e29e6e30
 
 // phalaCase is one exchange of TestAuthorizedPhalaCloudACIv2.
 type phalaCase struct {
-	name     string
-	served   string // X-ACI-Keyset-Digest; "" for none
-	refuse   bool   // answer session_not_accepted
-	plain    bool   // the client asks for a non-stream response
-	explore  bool   // exercise the Explore handler with a non-stream request
-	roleOnly bool   // no encrypted response fields
+	duplicateDigest bool
+	name            string
+	served          string // X-ACI-Keyset-Digest; "" for none
+	refuse          bool   // answer session_not_accepted
+	plain           bool   // the client asks for a non-stream response
+	explore         bool   // exercise the Explore handler with a non-stream request
+	roleOnly        bool   // no encrypted response fields
 	// receipt changes the receipt that the gateway signs; noReceiptID
 	// leaves out X-Receipt-Id, and receiptMissing answers HTTP 404 on
 	// every receipt GET.
@@ -140,6 +143,7 @@ func TestAuthorizedPhalaCloudACIv2(t *testing.T) {
 			{name: "verified digest", served: testKeysetA, wantRelayed: true},
 			{name: "verified digest, non-stream", served: testKeysetA, plain: true, wantRelayed: true},
 			{name: "other digest", served: testKeysetB, wantErr: true, ended: true},
+			{name: "duplicate digest", served: testKeysetA, duplicateDigest: true, wantErr: true, ended: true, wantNoReceiptGET: true},
 			{name: "no digest", wantErr: true, ended: true},
 			{name: "sessions refused", served: testKeysetA, refuse: true, wantErr: true, ended: true},
 			{name: "no receipt id", served: testKeysetA, noReceiptID: true, wantErr: true, ended: true},
@@ -356,6 +360,9 @@ func phalaTestGateway(t *testing.T, gw *aciv2test.Gateway, tc *phalaCase, receip
 		if tc.served != "" {
 			w.Header().Set("X-Aci-Keyset-Digest", tc.served)
 		}
+		if tc.duplicateDigest {
+			w.Header().Add("X-Aci-Keyset-Digest", testKeysetB)
+		}
 		if !tc.noReceiptID {
 			w.Header().Set("X-Receipt-Id", "rcpt-1")
 		}
@@ -433,6 +440,9 @@ func checkPhalaResponse(t *testing.T, tc *phalaCase, rec *inferenceRecorder, rec
 	t.Helper()
 	if relayed := strings.Contains(rec.Body.String(), "Hel") && strings.Contains(rec.Body.String(), "lo"); relayed != tc.wantRelayed {
 		t.Errorf("decrypted content relayed = %v, want %v", relayed, tc.wantRelayed)
+	}
+	if tc.duplicateDigest && rec.Body.Len() != 0 {
+		t.Error("duplicate digest reached client delivery")
 	}
 	if strings.Contains(rec.Body.String(), "plaintext-answer") {
 		t.Error("a plaintext answer reached the client")
@@ -540,6 +550,15 @@ func testAuthorizedPhalaCloud(t *testing.T, authority *testtls.Authority, tc *ph
 	fingerprint := sha256.Sum256(upstream.Certificate().RawSubjectPublicKeyInfo)
 	server := newTLSBindingTestServerHandle()
 	server.authorizations = newAuthorizationStore(10, 2, time.Second)
+	if tc.duplicateDigest {
+		var logs bytes.Buffer
+		server.authorizations.logger = slog.New(slog.NewTextHandler(&logs, nil))
+		t.Cleanup(func() {
+			if !strings.Contains(logs.String(), "reason=keyset_digest_invalid") {
+				t.Error("missing invalid keyset digest diagnostic")
+			}
+		})
+	}
 	server.attemptTimeouts.stream = tc.attemptTimeout
 	server.drainBounds = drainBounds{timeout: tc.drainTimeout, bytes: tc.drainBytes}
 	if tc.hangUpBeforeTailClaim {

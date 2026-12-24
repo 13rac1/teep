@@ -291,7 +291,7 @@ func isUncheckedSuccess(status int) bool {
 // checkAuthorizedKeyset checks the X-ACI-Keyset-Digest of a successful
 // response against the keyset that the authorization's canonical ACI/1
 // report binds; an error response is relayed as on the unpinned path. A
-// response without the header, or of another digest, fails before teep
+// response without exactly one matching digest, fails before teep
 // relays it, and the authorization generation ends. ACI/1 §5.2 lets the
 // gateway finish a response in flight under a new keyset, but its receipt
 // is signed under keys that teep has not verified. The next send verifies
@@ -304,7 +304,7 @@ func (s *Server) checkAuthorizedKeyset(ctx context.Context, input *authorizedReq
 	}
 	removed := s.authorizations.deleteGeneration(input.key, value.generation)
 	if err != nil {
-		s.logAuthorizationRejection(ctx, input, value, "keyset_digest_missing", removed, false)
+		s.logAuthorizationRejection(ctx, input, value, "keyset_digest_invalid", removed, false)
 		return err
 	}
 	s.logAuthorizationRejection(ctx, input, value, "keyset_digest_changed", removed, false)

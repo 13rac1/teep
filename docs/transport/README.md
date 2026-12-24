@@ -132,7 +132,7 @@ verify again for the next request. Each
 request also uses a fresh E2EE v2 session to the authorized gateway key and
 pins the attested sessions that the authorization verified; a refusal of
 the pinned sessions (`session_not_accepted`) ends the generation.
-A successful response without `X-ACI-Keyset-Digest`, or of another digest,
+A successful response with a missing, repeated or different `X-ACI-Keyset-Digest`
 fails before it is relayed and ends the authorization generation: a
 response of another keyset has a receipt that teep cannot verify. Every
 successful response must have a receipt that verifies. See the

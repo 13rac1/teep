@@ -28,6 +28,7 @@ func TestTestE2EE_ACIv2ServedKeysetDigest(t *testing.T) {
 		}{
 			{"verified digest", verified, ""},
 			{"other digest", "sha256:cd", "another keyset digest"},
+			{"duplicate digest", verified, "multiple X-ACI-Keyset-Digest"},
 			{"no digest", "", "carries no X-ACI-Keyset-Digest"},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
@@ -42,6 +43,9 @@ func TestTestE2EE_ACIv2ServedKeysetDigest(t *testing.T) {
 					w.Header().Set("Content-Type", "text/event-stream")
 					if tc.served != "" {
 						w.Header().Set("X-Aci-Keyset-Digest", tc.served)
+					}
+					if tc.name == "duplicate digest" {
+						w.Header().Add("X-Aci-Keyset-Digest", "sha256:cd")
 					}
 					_, _ = io.WriteString(w, gw.Stream(r, "chatcmpl-1", []string{"Hi"}, true))
 				}))

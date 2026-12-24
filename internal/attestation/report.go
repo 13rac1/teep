@@ -233,11 +233,14 @@ func CheckServedKeysetDigest(header http.Header, report *VerificationReport) (di
 	if report == nil || report.ACIKeysetDigest == "" {
 		return false, nil
 	}
-	served := header.Get("X-Aci-Keyset-Digest")
-	if served == "" {
+	served := header.Values("X-Aci-Keyset-Digest")
+	if len(served) > 1 {
+		return false, errors.New("inference response carries multiple X-ACI-Keyset-Digest values")
+	}
+	if len(served) == 0 || served[0] == "" {
 		return false, errors.New("inference response carries no X-ACI-Keyset-Digest")
 	}
-	return subtle.ConstantTimeCompare([]byte(served), []byte(report.ACIKeysetDigest)) != 1, nil
+	return subtle.ConstantTimeCompare([]byte(served[0]), []byte(report.ACIKeysetDigest)) != 1, nil
 }
 
 // Blocked returns true if any enforced factor has failed. When Blocked is true,
