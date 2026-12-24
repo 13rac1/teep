@@ -195,16 +195,24 @@ app_compose, fails):
   defaults do. The rule checks these values itself: `gateway_tee_measurement` and `gateway_tee_boot_config` stay in the
   default `allow_fail`. RTMR0 depends on the VM's CPU count and memory, so it
   is not checked.
-- the commit is on the default branch of the GitHub repository the compose
+- the commit is on `refs/heads/main` of the GitHub repository the compose
   names and descends from `gateway_min_commit`, by GitHub's compare API
-  (`HEAD...<commit>` is `behind` or `identical`, and
-  `<gateway_min_commit>...<commit>` is `ahead` or `identical`).
+  (`refs/heads/main...<commit>` is `behind` or `identical`, and
+  `<commit>...<gateway_min_commit>` is `behind` or `identical`).
+  Commit IDs must use lowercase hexadecimal. Each merge base must equal
+  the expected ancestor. Teep checks the
+  candidate base in the second answer. Both answers must agree with the
+  reported distance and contain no forward commits or changed files.
+  This order avoids a large forward diff. Incomplete answers and responses
+  over 1 MiB fail the check.
   `gateway_min_commit` is a full commit id, required with the rule. This
-  proves that the commit is published on the default branch. It does not
+  proves that the commit is published on `main`. It does not
   prove that anyone reviewed the commit, or that it is the newest: every
-  commit on the default branch after the minimum passes, including each
+  commit on `main` after the minimum passes, including each
   intermediate commit of a pull request merged with a merge commit.
-  teep sends these requests only when every check above passed.
+  Teep requires `main` for each approved template. The [gateway release workflow](https://github.com/Dstack-TEE/private-ai-gateway/blob/a4b52d3838054dd913fc31648904c03d979491e0/.github/workflows/gateway-release.yml#L18-L20)
+  also permits tags. A tag alone does not establish ancestry. Teep sends
+  these requests only when every check above passed.
   Concurrent checks of one repository, minimum commit and commit share one
   pair of requests.
   A confirmed commit is kept for one hour; a refusal that GitHub answered is

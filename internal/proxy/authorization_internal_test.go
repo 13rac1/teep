@@ -273,8 +273,12 @@ func TestAuthorizationAgeAndEviction(t *testing.T) {
 func TestAuthorizationBlockedReportNotCached(t *testing.T) {
 	store := newAuthorizationStore(1, 1, time.Second)
 	defer store.close()
-	key, _ := testAuthorizationCandidate(t, "model")
-	blocked := &attestation.VerificationReport{Factors: []attestation.FactorResult{{Status: attestation.Fail, Enforced: true}}}
+	key, candidate := testAuthorizationCandidate(t, "model")
+	blocked := candidate.report.Clone()
+	blocked.Factors = []attestation.FactorResult{{Name: attestation.FactorGWComposeBinding, Status: attestation.Fail, Enforced: true}}
+	if value, err := newAuthorization(key, blocked, "", false, false, testKeyPolicy(key.ProviderName())); err == nil || value != nil {
+		t.Fatal("gateway refusal became authorization")
+	}
 	value, report, err := store.load(context.Background(), key, nil, nil, func(context.Context) (authorizationVerification, error) {
 		return authorizationVerification{blocked: blocked}, nil
 	})
