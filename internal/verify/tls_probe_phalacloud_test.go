@@ -272,6 +272,9 @@ func TestStandalonePhalaCloudProbe(t *testing.T) {
 			want      string
 			inReceipt bool
 		}{
+			{"no forwarding", func(p *probeGateway) { p.receipt = func(r *aciv2test.Receipt) { r.OmitForwarded = true } }, "request.forwarded", true},
+			{"wrong upstream model", func(p *probeGateway) { p.receipt = func(r *aciv2test.Receipt) { r.UpstreamModel = "other" } }, "upstream model", true},
+			{"two attempts", func(p *probeGateway) { p.receipt = func(r *aciv2test.Receipt) { r.ExtraAttempt = "before" } }, "ambiguous", true},
 			{"receipt of other response", func(p *probeGateway) { p.receipt = otherResponse }, "response.returned", true},
 			{"receipt of other request", func(p *probeGateway) { p.receipt = func(r *aciv2test.Receipt) { r.Request = []byte("{}") } }, "request.received", true},
 			{"served after the session", func(p *probeGateway) {

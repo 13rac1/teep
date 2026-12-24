@@ -2,6 +2,7 @@ package aci
 
 import (
 	"crypto/ed25519"
+	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/hex"
 	"encoding/json"
@@ -319,7 +320,7 @@ type ReceiptCheck struct {
 // VerifyReceipt checks r for one request (ACI/1 §9.3): the ed25519
 // signature over the JCS form without signature under the keyset key that
 // key_id names, the keyset digest, served_at earlier than the keyset's
-// not_after (which must be set), the response hash, a verified upstream
+// not_after (which must be set), the response hash, distinct request hashes and one verified upstream
 // event that is required and cites a pinned session whose period holds
 // served_at, then endpoint, method and model, and the request hash when
 // teep has it. The service's own statements come first, so a receipt for
@@ -343,7 +344,18 @@ func VerifyReceipt(r *Receipt, c *ReceiptCheck) error {
 	if !hashEquals(r.ResponseReturned, c.ResponseHash) {
 		return errors.New("response.returned does not hash the response that teep received")
 	}
-	if err := checkUpstreamVerified(r.Upstream, c.Sessions, r.ServedAt); err != nil {
+	// Each successful aggregate request carries session constraints. The
+	// gateway must consume them before forwarding (ACI/1 §5.3).
+	if hashEquals(r.RequestForwarded, sha256.Sum256(nil)) {
+		return errors.New("request.forwarded hashes an empty request")
+	}
+	if r.RequestForwarded == "" {
+		return errors.New("receipt has no request.forwarded event")
+	}
+	if subtle.ConstantTimeCompare([]byte(r.RequestReceived), []byte(r.RequestForwarded)) == 1 {
+		return errors.New("request.forwarded matches the pinned request hash")
+	}
+	if err := checkUpstreamVerified(r.Upstream, c.Sessions, r.ServedAt, r.Model); err != nil {
 		return err
 	}
 	switch {
@@ -390,30 +402,31 @@ func verifyReceiptSignature(r *Receipt, keys []attestation.ACIReceiptKey) error 
 // checkUpstreamVerified accepts the receipt when a required, verified
 // upstream event cites a pinned session whose period holds servedAt
 // (§9.3 step 6).
-func checkUpstreamVerified(events []UpstreamVerified, pinned []attestation.ACIPinnedSession, servedAt int64) error {
+func checkUpstreamVerified(events []UpstreamVerified, pinned []attestation.ACIPinnedSession, servedAt int64, model string) error {
+	// No attempt identifier links one of several events to the response.
 	if len(events) == 0 {
 		return errors.New("receipt has no upstream.verified event")
 	}
-	var outside error
-	for _, u := range events {
-		if u.Result != "verified" || !u.Required {
+	if len(events) != 1 {
+		return errors.New("receipt has ambiguous upstream attempts")
+	}
+	u := events[0]
+	if u.Result != "verified" || !u.Required {
+		return errors.New("receipt has no required, verified upstream session")
+	}
+	// No alias mapping is trusted for this protocol.
+	if u.ModelID == "" || u.ModelID != model {
+		return errors.New("receipt upstream model differs from the receipt model")
+	}
+	for i := range pinned {
+		s := &pinned[i]
+		if subtle.ConstantTimeCompare([]byte(s.ID), []byte(u.SessionID)) != 1 {
 			continue
 		}
-		for i := range pinned {
-			s := &pinned[i]
-			if subtle.ConstantTimeCompare([]byte(s.ID), []byte(u.SessionID)) != 1 {
-				continue
-			}
-			// §9.3 step 6: established_at <= served_at < expires_at.
-			if servedAt < s.EstablishedAt || servedAt >= s.ExpiresAt {
-				outside = errors.New("receipt served_at is outside the period of the cited session")
-				continue
-			}
-			return nil
+		if servedAt < s.EstablishedAt || servedAt >= s.ExpiresAt {
+			return errors.New("receipt served_at is outside the period of the cited session")
 		}
-	}
-	if outside != nil {
-		return outside
+		return nil
 	}
 	return errors.New("receipt cites no required, verified upstream session that the request pinned")
 }

@@ -7,6 +7,8 @@ import (
 	"encoding/json"
 
 	"github.com/cyberphone/json-canonicalization/go/src/webpki.org/jsoncanonicalizer"
+
+	"github.com/13rac1/teep/internal/jsonstrict"
 )
 
 // ReceiptKeyID is the key_id of the gateway's receipt signing key.
@@ -21,6 +23,10 @@ type Receipt struct {
 	// that the receipt hashes.
 	Request, Response []byte
 	ServedAt          int64
+	Forwarded         []byte
+	OmitForwarded     bool
+	UpstreamModel     string
+	ExtraAttempt      string
 }
 
 // ReceiptPublicKeyHex returns the receipt signing public key as hex.
@@ -32,6 +38,44 @@ func (g *Gateway) ReceiptPublicKeyHex() string {
 // the JCS form of the document without signature (§7.3).
 func (g *Gateway) SignReceipt(r *Receipt) []byte {
 	g.t.Helper()
+	model := r.UpstreamModel
+	if model == "" {
+		model = r.Model
+	}
+	forwarded := r.Forwarded
+	if forwarded == nil {
+		// Model a gateway that adds private cache metadata.
+		if err := jsonstrict.ValidateUniqueFields(r.Request); err != nil {
+			g.t.Error(err)
+			return nil
+		}
+		var fields map[string]json.RawMessage
+		if err := json.Unmarshal(r.Request, &fields); err != nil || fields == nil {
+			g.t.Error("expected request object")
+			return nil
+		}
+		delete(fields, "provider")
+		fields["cache_salt"] = json.RawMessage(`"synthetic"`)
+		var err error
+		forwarded, err = json.Marshal(fields)
+		if err != nil {
+			g.t.Error(err)
+			return nil
+		}
+	}
+	events := []map[string]any{{"type": "request.received", "body_hash": bodyHash(r.Request)}}
+	if !r.OmitForwarded {
+		events = append(events, map[string]any{"type": "request.forwarded", "body_hash": bodyHash(forwarded)})
+	}
+	failed := map[string]any{"type": "upstream.verified", "result": "failed", "required": true, "model_id": model, "reason": "unavailable"}
+	if r.ExtraAttempt == "before" {
+		events = append(events, failed)
+	}
+	events = append(events, map[string]any{"type": "upstream.verified", "result": "verified", "required": true, "model_id": model, "session_id": r.SessionID})
+	if r.ExtraAttempt == "after" {
+		events = append(events, failed)
+	}
+	events = append(events, map[string]any{"type": "response.returned", "body_hash": bodyHash(r.Response)})
 	doc := map[string]any{
 		"private_receipt_member": true,
 		"api_version":            "aci/1",
@@ -42,12 +86,8 @@ func (g *Gateway) SignReceipt(r *Receipt) []byte {
 		"endpoint":               "/v1/chat/completions",
 		"method":                 "POST",
 		"served_at":              r.ServedAt,
-		"event_log": []map[string]any{
-			{"type": "request.received", "body_hash": bodyHash(r.Request)},
-			{"type": "upstream.verified", "result": "verified", "required": true, "model_id": r.Model, "session_id": r.SessionID},
-			{"type": "response.returned", "body_hash": bodyHash(r.Response)},
-		},
-		"key_id": ReceiptKeyID,
+		"event_log":              events,
+		"key_id":                 ReceiptKeyID,
 	}
 	unsigned, err := json.Marshal(doc)
 	if err != nil {

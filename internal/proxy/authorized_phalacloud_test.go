@@ -150,6 +150,11 @@ func TestAuthorizedPhalaCloudACIv2(t *testing.T) {
 			{name: "receipt ID mismatch", served: testKeysetA, receipt: func(r *aciv2test.Receipt) { r.ID = "rcpt-wrong-body" }, wantErr: true, wantRelayed: true, ended: true},
 			{name: "receipt not served", served: testKeysetA, receiptMissing: true, wantErr: true, wantRelayed: true, ended: true},
 			{name: "receipt not served, non-stream", served: testKeysetA, plain: true, receiptMissing: true, wantErr: true},
+			{name: "empty forwarded body", wantReceiptGET: true, served: testKeysetA, plain: true, receipt: func(r *aciv2test.Receipt) { r.Forwarded = []byte{} }, wantErr: true, ended: true},
+			{name: "missing forwarding", wantReceiptGET: true, served: testKeysetA, plain: true, receipt: func(r *aciv2test.Receipt) { r.OmitForwarded = true }, wantErr: true, ended: true},
+			{name: "wrong upstream model", wantReceiptGET: true, served: testKeysetA, receipt: func(r *aciv2test.Receipt) { r.UpstreamModel = "other" }, wantErr: true, wantRelayed: true, ended: true},
+			{name: "two attempts", wantReceiptGET: true, served: testKeysetA, plain: true, receipt: func(r *aciv2test.Receipt) { r.ExtraAttempt = "after" }, wantErr: true, ended: true},
+			{name: "pinned body forwarded", wantReceiptGET: true, served: testKeysetA, plain: true, receipt: func(r *aciv2test.Receipt) { r.Forwarded = r.Request }, wantErr: true, ended: true},
 			{name: "receipt of other response", served: testKeysetA, receipt: otherResponse, wantErr: true, wantRelayed: true, ended: true},
 			{name: "receipt of other response, non-stream", served: testKeysetA, plain: true, receipt: otherResponse, wantErr: true, ended: true},
 			{name: "receipt of other request", served: testKeysetA, plain: true, receipt: func(r *aciv2test.Receipt) { r.Request = []byte("{}") }, wantErr: true},
@@ -467,7 +472,7 @@ func checkPhalaResponse(t *testing.T, tc *phalaCase, rec *inferenceRecorder, rec
 		t.Error("a refused response sent a gateway header to the client")
 	}
 	if tc.wantReceiptGET && receiptGETs == 0 {
-		t.Error("the stream failed after content went out, and its receipt was not checked")
+		t.Error("the expected receipt GET did not occur")
 	}
 }
 

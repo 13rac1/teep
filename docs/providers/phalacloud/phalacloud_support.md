@@ -279,13 +279,18 @@ apart. Then `aci.VerifyReceipt` checks:
    teep received.
 5. `request.received.body_hash` is the sha256 of the request that the
    gateway restored (E2EE v2 §8), when teep can reproduce it (see below).
-6. An `upstream.verified` event with `result: "verified"` and
-   `required: true` cites a pinned session whose period, `established_at`
-   to `expires_at`, holds `served_at`.
+6. Exactly one `upstream.verified` event states `result: "verified"`
+   and `required: true`. Its `model_id` matches the receipt model exactly
+   and its pinned session covers `served_at`. Teep has no trusted alias
+   mapping for this route. Multiple events cannot identify which attempt
+   served the response.
+7. The signed `request.forwarded` hash is present, excludes an empty body
+   and differs from
+   `request.received`. Every request pins sessions. The gateway must remove
+   the pin before forwarding. A difference alone cannot prove removal.
 
-`aci.VerifyReceipt` does not require a `request.forwarded` event and does
-not compare `chat_id` or the `model_id` of `upstream.verified` with the
-request or the pinned session.
+Teep does not compare `chat_id`. See [changes to the forwarded request](../../attestation_gaps/aci_gateway.md#changes-to-the-forwarded-request)
+for the limits of the signed hashes.
 
 A non-stream response reaches the client only after its receipt verifies.
 A stream is relayed to the client before its receipt is checked: teep
