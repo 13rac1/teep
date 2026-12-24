@@ -464,6 +464,12 @@ interpreting their content. Never log inference content or encryption keys;
 [sensitive data and loggable metadata](../sensitive_data.md) defines inference
 content and lists the only protocol metadata that may be logged.
 
+The proxy and standalone verifier require exactly one `Ehbp-Response-Nonce`
+header on encrypted EHBP responses. The EHBP decoder checks the 32-byte hex nonce
+before it reads the body. Capture can buffer the wire body first.
+Only a non-2xx response without the header can carry
+a plaintext diagnostic. It cannot establish E2EE success.
+
 EHBP response EOF is valid only at a frame boundary after at least one
 authenticated frame. Empty encrypted responses and partial frame headers fail
 the request and cannot promote E2EE success. Transport read failures retain

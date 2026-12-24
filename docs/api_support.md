@@ -505,7 +505,7 @@ Venice only exposes chat completions. No other endpoints are available.
 
 **Wire format:**
 - Request: Chunked EHBP frames (`[4-byte length][AEAD ciphertext]`), sent as `Content-Type: application/json` with `Ehbp-Encapsulated-Key` header carrying the HPKE encapsulated key
-- Response: Same chunked EHBP frames; `Ehbp-Response-Nonce` header carries the 32-byte response nonce for key derivation
+- Response: Encrypted replies use the same chunked EHBP frames and exactly one `Ehbp-Response-Nonce` header with a 32-byte nonce. See the [transport rules](transport/README.md) for plaintext error diagnostics.
 
 **Model listing:** `/v1/models` is listed through the router base URL and returned by teep's proxy-aggregated model endpoint with `tinfoil_v3_cloud:` prefixes.
 

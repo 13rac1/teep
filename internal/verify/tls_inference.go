@@ -282,8 +282,8 @@ func testStandaloneInference(ctx context.Context, opts *Options, route provider.
 
 func standaloneInferenceError(resp *http.Response, session *e2ee.EHBPSession, apiKey string) error {
 	var body io.Reader = resp.Body
-	if nonce := resp.Header.Get("Ehbp-Response-Nonce"); session != nil && len(resp.Header.Values("Ehbp-Response-Nonce")) != 0 {
-		plain, err := session.DecryptResponse(body, nonce)
+	if session != nil && e2ee.RequiresEHBPDecryption(resp) {
+		plain, err := session.DecryptResponse(body, resp.Header)
 		if err != nil {
 			return err
 		}

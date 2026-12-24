@@ -432,14 +432,12 @@ func (s *Server) relayAuthorized(clientCtx, ctx context.Context, w http.Response
 	}
 	// EHBP permits plaintext non-success diagnostics. Attested TLS still
 	// authenticates the peer; these errors do not establish E2EE success.
-	success := resp.StatusCode >= http.StatusOK && resp.StatusCode < http.StatusMultipleChoices
-	if ur.EHBP != nil && (success || len(resp.Header.Values("Ehbp-Response-Nonce")) != 0) {
-		nonce := resp.Header.Get("Ehbp-Response-Nonce")
-		if len(resp.Header.Values("Ehbp-Response-Nonce")) != 1 {
+	if ur.EHBP != nil && e2ee.RequiresEHBPDecryption(resp) {
+		plain, err := ur.EHBP.DecryptResponse(resp.Body, resp.Header)
+		if errors.Is(err, e2ee.ErrEHBPNonceCount) {
 			invalidate("response_nonce_count")
-			return errors.New("EHBP response must contain one response nonce")
+			return err
 		}
-		plain, err := ur.EHBP.DecryptResponse(resp.Body, nonce)
 		if err != nil {
 			invalidate("response_authentication")
 			return errors.New("EHBP response authentication failed")

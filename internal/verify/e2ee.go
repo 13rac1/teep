@@ -727,12 +727,7 @@ func verifyDeltaLeafEncryption(path string, val any, session e2ee.Decryptor) (in
 
 // verifyEHBPStreamResponse authenticates EHBP frames and checks SSE completion.
 func verifyEHBPStreamResponse(resp *http.Response, session *e2ee.EHBPSession) *attestation.E2EETestResult {
-	nonceHex := resp.Header.Get("Ehbp-Response-Nonce")
-	if len(nonceHex) != 64 {
-		return &attestation.E2EETestResult{Attempted: true, Err: fmt.Errorf("Ehbp-Response-Nonce header missing or wrong length (%d)", len(nonceHex))}
-	}
-
-	decrypted, err := session.DecryptResponse(resp.Body, nonceHex)
+	decrypted, err := session.DecryptResponse(resp.Body, resp.Header)
 	if err != nil {
 		return &attestation.E2EETestResult{Attempted: true, Err: fmt.Errorf("EHBP decrypt response: %w", err)}
 	}

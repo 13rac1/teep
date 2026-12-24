@@ -705,9 +705,9 @@ Link 1: Key Generation Inside Enclave
 │           │       the holder of the HPKE private key (the enclave).
 │           │       Corrupted or forged chunks → decryption failure → fail closed.
 │           │
-│           └── Link 6b: Missing Nonce = Fail Closed
-│                   If Ehbp-Response-Nonce header is absent, the response
-│                   cannot be authenticated. Treat as unverified. Reject.
+│           └── Link 6b: Response nonce
+│                   Reject 2xx responses without a nonce. A plaintext
+│                   error diagnostic cannot confirm encryption.
 ```
 
 **What teep must verify (enforcement checklist):**
@@ -726,8 +726,8 @@ Link 1: Key Generation Inside Enclave
    X25519_HKDF_SHA256 / HKDF_SHA256 / AES_256_GCM. → `e2ee_capable`
 5. Encrypt every request body via EHBP before sending. No plaintext POST
    requests. → `e2ee_usable`
-6. Require `Ehbp-Response-Nonce` header on every response. If absent, fail
-   closed. → `e2ee_usable`
+6. Require exactly one `Ehbp-Response-Nonce` header for each encrypted
+   reply. Reject any 2xx response without it. → `e2ee_usable`
 7. Decrypt and AEAD-verify every response chunk. On any auth failure, abort
    the response. → `e2ee_usable`
 
@@ -1987,12 +1987,12 @@ to [docs/plans/tinfoil_endpoints.md](../../plans/tinfoil_endpoints.md).
 4. On any decryption failure: fail closed, abort the response.
 
 Response mode detection:
-- If request body was encrypted, `Ehbp-Response-Nonce` is REQUIRED and the
-   response body is encrypted.
+- For an encrypted request, require an encrypted reply with one
+   `Ehbp-Response-Nonce` header. Only a non-2xx response without this
+   header can carry a plaintext diagnostic.
 - If request was bodyless by method/endpoint contract,
    `Ehbp-Response-Nonce` MUST be absent and the response body is plaintext.
-- Any mismatch (encrypted request with missing/invalid nonce, or bodyless
-   request with unexpected nonce) is a protocol failure; fail closed.
+- The EHBP decoder rejects any other mismatch before it reads the body.
 
 #### EHBP Header Validation
 
@@ -2365,8 +2365,8 @@ encryption and response decryption.
    - Set `Ehbp-Encapsulated-Key` header on the outgoing request.
    - Ensure encrypted requests have unknown content length (chunked transfer);
       never send encrypted body with fixed `Content-Length`.
-   - On response: read `Ehbp-Response-Nonce` header, pass to Decryptor.
-   - If `Ehbp-Response-Nonce` is missing: fail closed.
+   - Apply the [EHBP header rules](#ehbp-header-validation) before
+     decrypting a response.
    - If `Ehbp-Response-Nonce` appears on a bodyless request path, fail closed
       (header presence mismatch).
    - For bodyless requests, do not attach EHBP headers and do not attempt
@@ -2380,7 +2380,7 @@ encryption and response decryption.
    before allocation.
 - Test response key derivation: verify against known test vectors (derive key
   from a known HPKE context and nonce, compare expected output).
-- Test fail-closed: missing Ehbp-Response-Nonce, duplicate EHBP headers,
+- Test 2xx responses without Ehbp-Response-Nonce, duplicate EHBP headers,
   unexpected Ehbp-Response-Nonce on bodyless requests, corrupted ciphertext.
 
 ---
