@@ -218,6 +218,16 @@ behavior.
   [inference diagnostics](../../docs/transport/README.md#inference-diagnostics),
   and all logs go to `stderr` (`stdout` is reserved for CLI reports and command
   output).
+- **Threat model and scope:** These rules prevent teep from logging user
+  prompts, messages, completions, configured credentials, or raw request and
+  response payloads during normal API operation and expected error handling.
+  They do not defend against an adversarial client deliberately placing secrets
+  or prompts into protocol metadata fields (such as `model` or `URL.Path`), or
+  against a malicious or malfunctioning provider smuggling secrets or PII
+  inside JSON schema field names or upstream error messages. Do not flag
+  allowlisted bounded metadata (128-byte printable non-space ASCII path and
+  model tokens, or bounded `jsonstrict` schema field names) under an
+  adversarial-client or secret-smuggling-provider assumption.
 - API keys in logs must be redacted with `config.RedactKey` (first few
   characters only).
 - Verify ephemeral key material is zeroed on success, failure, cancellation,

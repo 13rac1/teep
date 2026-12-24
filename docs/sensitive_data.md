@@ -77,14 +77,28 @@ transport, attestation, and authorization diagnostic fields follow
 [inference diagnostics](transport/README.md#inference-diagnostics), and
 redacted API keys use `config.RedactKey`.
 
+### Threat Model and Scope
+
+These rules prevent teep from logging user prompts, messages, completions,
+configured credentials, or raw request and response payloads during normal API
+operation and expected error handling. They do not defend against an
+adversarial client deliberately placing secrets or prompts into protocol
+metadata fields (such as `model` or `URL.Path`), or against a malicious or
+malfunctioning provider smuggling secrets or PII inside JSON schema field names
+or upstream error messages. Bounded metadata validation (such as the 128-byte
+printable non-space ASCII token check and SSE field-diagnostic caps) prevents
+accidental prose, control characters, or oversized payloads from reaching logs
+while keeping operator diagnostics usable.
+
 ## Operator Diagnostic Exception for `teep verify`
 
 `teep verify` is an operator-run diagnostic command that handles only teep's own
 synthetic probe traffic and API keys (no user inference content). Because it
 does not process user inference traffic, `teep verify` has wider latitude for
 bounded, printable, API-key-redacted error diagnostics while still prohibiting
-API-key leaks and raw unredacted probe payloads or headers. When an upstream returns an HTTP error or Chutes `e2e_error` event to that
-probe, `standaloneInferenceError`
+API-key leaks and raw unredacted probe payloads or headers. When an upstream
+returns an HTTP error or Chutes `e2e_error` event to that probe,
+`standaloneInferenceError`
 ([internal/verify/tls_inference.go](../internal/verify/tls_inference.go)) and
 `doE2EEChutesStreamTest`
 ([internal/verify/e2ee.go](../internal/verify/e2ee.go)) may report upstream
@@ -99,9 +113,8 @@ for the verification report's probe diagnostic detail (`e2ee_usable` or
    an API key, failing closed if the decoded field still contains JSON
    backslash escape sequences) or a plain-text body (failing closed on
    undecoded JSON, embedded JSON syntax, or JSON escape sequences when an API
-   key is configured), and
-   replacing any occurrence of the configured provider API key with
-   `config.RedactKey(apiKey)`.
+   key is configured), and replacing any occurrence of the configured provider
+   API key with `config.RedactKey(apiKey)`.
 2. Stripping control and other non-printable runes, re-applying API-key
    redaction across stripped and whitespace-normalized characters so split keys
    are also removed, and bounding the output to at most 200 runes.
