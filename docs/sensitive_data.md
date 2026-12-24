@@ -6,6 +6,10 @@ captures. It applies across every package in the repository (including
 `cmd/teep/`, `internal/proxy/`, `internal/tlsct/`, `internal/verify/`,
 `internal/e2ee/`, `internal/config/`, `internal/capture/`,
 `internal/attestation/`, `internal/jsonstrict/`, and all provider packages).
+`teep verify --capture` persists synthetic probe exchanges locally for
+operator debugging; keep unredacted captures untracked and out of Git until
+redacted (see [AGENTS.md](../AGENTS.md#git-workflow) and
+[planning workflow](workflows/planning.md#updating-progress-in-place)).
 
 All logs go to `stderr`; `stdout` is reserved for CLI reports and command
 output such as `teep verify` and `teep verify --reverify`.
@@ -16,14 +20,17 @@ Teep never logs, prints, wraps into error outputs, includes in metrics,
 headers, or URLs, or persists:
 
 - API keys (redact API keys in logs to the first few characters only, and never
-  inspect or print live API keys unnecessarily; config files containing secrets
-  should have permission checks).
+  inspect or print live API keys unnecessarily; loaders of config files
+  containing secrets must check file permissions and emit a warning on `stderr`
+  when group or world read or write bits are set (`0o066`, recommending `0600`)
+  so operators notice unsafe permissions without blocking startup on shared
+  mounts).
 - Inference content.
 - Unredacted upstream error prose (provider 4xx and 5xx error bodies can echo
   prompts or credentials).
 
-Ephemeral key material must be zeroed after use on success, failure,
-cancellation, and retry paths.
+Zero ephemeral key material after use on success, failure, cancellation, and
+retry paths so private keys do not linger in process memory.
 
 ### Definition of Inference Content
 
@@ -67,10 +74,9 @@ protocol metadata may be logged:
   string of 1 to 64 characters from `[a-z0-9_.-]` (code must check that limit
   before logging them, and a test must cover the check)
 
-Values from inference requests or responses outside this list must not be
-logged. Never log raw unparsed headers, paths, or bodies where a parsing
-failure could expose inference content or API keys as metadata. Proxy-generated
-transport, attestation, and authorization diagnostic fields follow
+Never log values from inference requests or responses outside this list, and
+never log raw unparsed headers, paths, or bodies where a parsing failure could
+expose inference content or API keys as metadata. Proxy-generated transport, attestation, and authorization diagnostic fields follow
 [inference diagnostics](transport/README.md#inference-diagnostics), and
 redacted API keys use `config.RedactKey`.
 

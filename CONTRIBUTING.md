@@ -73,13 +73,14 @@ plan.
   When a harness hides the exact model sub-version, report only what the
   harness exposes (such as
   `Co-Authored-By: Codex GPT-6-Class <noreply@openai.com>`) rather than
-  guessing an unexposed version. When a different agent writes a fixup for an
-  existing commit, include a second `Co-Authored-By:` trailer and append it to
-  the original commit message when squashing (keeping one `Ruleset: AGENTS.md`
-  trailer) so cross-agent review fixups stay clearly tracked. Separating
-  `Ruleset: AGENTS.md` onto its own trailer keeps `Co-Authored-By:` valid for
-  GitHub attribution while letting reviewers confirm that an agent-assisted
-  commit followed `AGENTS.md` and its linked ruleset docs.
+  guessing an unexposed version. When squashing a follow-up fix written by a
+  different coding agent into an earlier commit (see
+  [local-branch squashing](docs/workflows/review.md#local-branch-squashing-and-post-squash-review)),
+  keep one `Ruleset: AGENTS.md` trailer and both `Co-Authored-By:` trailers so
+  each agent's contribution remains recorded. Separating `Ruleset: AGENTS.md`
+  onto its own trailer keeps `Co-Authored-By:` valid for GitHub attribution
+  while letting reviewers confirm that an agent-assisted commit followed
+  `AGENTS.md` and its linked ruleset docs.
 - Keep opaque audit or review finding identifiers and internal process terms
   out of code, docs, commits, and pull request or issue drafts per
   [docs/writing_style.md](docs/writing_style.md#concrete-prose-rules).
@@ -95,7 +96,9 @@ plan.
   [AGENTS.md](AGENTS.md#enforcement-and-allow_fail)), requires its own
   multi-phase plan, changes repository rules (`AGENTS.md`, `CONTRIBUTING.md`,
   `docs/sensitive_data.md`, `docs/testing.md`, `docs/workflows/`,
-  `docs/writing_style.md`, `.github/instructions/`), or raises a design
+  `docs/writing_style.md`, `.github/instructions/`, or rule sections of
+  `docs/providers/README.md` — updating its `Supported Providers` table stays
+  in the provider pull request), or raises a design
   question (`Point of discussion`)
   that would delay merging unrelated work. A pull request that adds or changes
   repository rules must also include the code, test, and documentation fixes
@@ -112,7 +115,8 @@ plan.
   [the document template](.github/PULL_REQUEST_TEMPLATE/document.md), and a
   plan-only pull request under `docs/plans/` uses
   [the plan template](.github/PULL_REQUEST_TEMPLATE/plan.md) (mixed code and
-  plan pull requests use the default pull request template). Choose a template
+  plan pull requests, non-security documentation pull requests, and ruleset
+  pull requests use the default pull request template). Choose a template
   with `gh pr create --template <name>.md` or `?template=<name>.md` on the
   compare URL.
 

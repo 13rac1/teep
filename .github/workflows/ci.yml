@@ -51,7 +51,7 @@ jobs:
         with:
           args: --help
 
-      - name: Run lint (gofmt + go vet + golangci-lint)
+      - name: Run lint (go mod tidy + gofmt + go vet + teeplint + golangci-lint)
         run: make lint
 
       - name: Run tests with coverage

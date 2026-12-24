@@ -17,11 +17,11 @@ Only provider construction (`registry.New` in
 selects code by provider name. Outside `internal/provider/registry`, no code
 compares a provider's name to branch on behavior, so adding a provider cannot
 silently miss name-keyed branches and every provider with the same capability
-receives identical enforcement. Configuration, measurement, and
-environment-variable defaults are the exception because each provider has
-distinct static defaults (`internal/config` provider defaults in
-`knownProviderDefaults`, default `allow_fail` lists, and `neardirect` origin
-validation; `internal/defaults` measurement defaults; and
+receives identical enforcement. Static provider defaults and startup
+provider-specific configuration validation are the exception because each
+provider has distinct defaults and origin formats (`internal/config` provider
+defaults in `knownProviderDefaults`, default `allow_fail` lists, and startup
+`neardirect` origin validation; `internal/defaults` measurement defaults; and
 `internal/verify/factory.go` `providerEnvVars`).
 
 When one provider needs a behavior or rule, add a field on `provider.Provider`

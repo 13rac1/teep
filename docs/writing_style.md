@@ -48,11 +48,13 @@ of art permitted as exceptions to the ASD-STE100 dictionary (see
   editing code blocks, or changing exact diagnostic strings or config keys,
   cross-check Markdown inbound links and any tests or scripts that assert on
   those strings or keys.
-- **State intent for rule restrictions and exceptions:** Every repository rule
-  restriction, prohibition, or exception states its intent (why the restriction
-  or exception exists and what risk or operational constraint it addresses)
-  inline in the rule, so contributors and agents enforce the intended boundary
-  instead of mechanically over-enforcing or under-enforcing it.
+- **State intent for rule restrictions and exceptions:** Every owning rule
+  document states the intent of each restriction, prohibition, or exception
+  (why it exists and what risk or operational constraint it addresses) inline
+  in the rule, so contributors and agents enforce the intended boundary instead
+  of mechanically over-enforcing or under-enforcing it. Compact summary bullets
+  in `AGENTS.md` either state concise inline intent or link directly to the
+  owning section so `AGENTS.md` stays within its 24,000-byte CI limit.
 
 ### Owning document map
 
@@ -156,13 +158,16 @@ instead of repeating descriptions that can diverge:
 - **Keep internal process terms and opaque audit IDs out of prose:** Keep
   internal process terms (review rounds, cleanup passes, or plan phases) out of
   all maintained documentation (internal and user-facing), code comments,
-  commit messages, and pull request or issue drafts (workflow documents under
-  `docs/workflows/` may define review and planning procedures, and active plans
-  and plan-lifecycle commits — plan creation, pause or handoff checkpoints, and
-  plan cleanup — may name the plan phase or cleanup they record). Keep opaque
-  audit or review finding identifiers (for example, `F9`) out of all maintained
-  documentation, code, commit messages, and pull request or issue drafts,
-  because they lose all meaning once the review thread or plan is gone.
+  commit messages, and pull request or issue drafts because process chronology
+  loses meaning once the change merges and obscures current contracts (workflow
+  documents under `docs/workflows/` and CI review instructions under
+  `.github/instructions/` may use these terms because they define review and
+  planning procedures, and active plans and plan-lifecycle commits — plan
+  creation, pause or handoff checkpoints, and plan cleanup — may name the plan
+  phase or cleanup they record). Keep opaque audit or review finding identifiers
+  (for example, `F9`) out of all maintained documentation, code, commit
+  messages, and pull request or issue drafts, because they lose all meaning
+  once the review thread or plan is gone.
 
 ## Allowed metaphors
 

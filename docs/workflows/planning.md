@@ -129,7 +129,8 @@ logs, create commit noise, or conflict during boundary squashes:
   fixups, and prior findings via the reviewer brief and Git history.
 - **Keep temporary logs and secrets out of Git; allow supporting plan material:**
   Do not commit verbose test logs, scratch outputs, or unredacted provider
-  responses. Record only a brief outcome summary and any local path in the
+  responses so large logs and unredacted captures never bloat history or leak
+  secrets. Record only a brief outcome summary and any local path in the
   checkpoint row. Plan pull requests may include redacted supporting evidence
   (such as captures or fixtures), documentation corrections, and other non-code
   material that supports the plan so current provider behavior can be cited and
@@ -149,9 +150,10 @@ logs, create commit noise, or conflict during boundary squashes:
   - Update maintained guides alongside the implementation they describe; plan
     notes never replace maintained documentation.
 - **Batch checkpoint commits around integration boundaries:** Never include
-  checkpoint updates in `--fixup` commits, and avoid recording provisional phase
-  SHAs in later phase commits before a boundary squash (autosquash rewrites
-  those SHAs and can conflict on `docs/plans/*.md`). Record the final squashed
+  checkpoint updates in `--fixup` commits (so checkpoint progress is not
+  silently folded into an unrelated code commit when squashing), and avoid
+  recording provisional phase SHAs in later phase commits before a boundary
+  squash (autosquash rewrites those SHAs and can conflict on `docs/plans/*.md`). Record the final squashed
   phase SHAs and boundary review outcome **after** the boundary squash
   completes — either in the first phase commit of the next group or in a
   standalone checkpoint commit after the final boundary. When pausing

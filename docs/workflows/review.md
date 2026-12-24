@@ -34,23 +34,28 @@ review methods; `planning.md` links here rather than duplicating these rules.
   toward the author's assumptions or hide missed defects. Give the subagent the
   parent's full inherited capability set (shell commands, Git history,
   scripting, MCP tools, and network access — not a limited "read-only"
-  subagent type that blocks those capabilities), and instruct it in its brief
-  to perform a read-only review without modifying files or repository state.
-  Never reuse the implementation agent or a prior review conversation, and
-  never have a reviewer review changes they suggested.
+  subagent type that blocks those capabilities — so the reviewer can run
+  `git diff`, inspect history, and verify source claims directly), and instruct
+  it in its brief to perform a read-only review without modifying files or
+  repository state. Never reuse the implementation agent or a prior review
+  conversation, and never have a reviewer review changes they suggested.
 - **Broad review scope and additive coordinator guidance:** Every independent
   review verifies compliance with `AGENTS.md` and the owning rule documents
-  for the changed subsystems (such as `docs/sensitive_data.md`,
-  `docs/testing.md`, `CONTRIBUTING.md`, `docs/providers/README.md`,
-  `docs/transport/README.md`, and `docs/writing_style.md`) and inspects freely
-  for any other bugs,
-  concurrency races, security flaws, edge cases, or simpler alternate
-  designs — never limiting the review to a fixed checklist. Pre-existing bugs,
-  simplification opportunities, and documentation or writing-style issues
-  encountered in touched or surrounding code are valid findings (existing code
-  is not precedent). Significant pre-existing bugs or rule violations noticed
-  elsewhere in the repository are also valid findings; do not expand reviews to
-  search unrelated code for minor edge cases or minor style issues.
+  for the changed subsystems (such as
+  [docs/sensitive_data.md](../sensitive_data.md),
+  [docs/testing.md](../testing.md),
+  [CONTRIBUTING.md](../../CONTRIBUTING.md),
+  [docs/providers/README.md](../providers/README.md),
+  [docs/transport/README.md](../transport/README.md), and
+  [docs/writing_style.md](../writing_style.md)) and inspects freely for any
+  other bugs, concurrency races, security flaws, edge cases, or simpler
+  alternate designs — never limiting the review to a fixed checklist.
+  Pre-existing bugs, simplification opportunities, and documentation or
+  writing-style issues encountered in touched or surrounding code are valid
+  findings (existing code is not precedent). Significant pre-existing bugs or
+  rule violations noticed elsewhere in the repository are also valid findings;
+  do not expand reviews to search unrelated code for minor edge cases or minor
+  style issues so reviews stay focused and proportional to the change.
   Coordinators are encouraged to add targeted review questions, risk areas, or
   audit angles to the brief as suggestive, additive focus areas without
   restricting what the reviewer may examine or report. When running parallel or
@@ -157,7 +162,8 @@ review methods; `planning.md` links here rather than duplicating these rules.
   unpublished working branch. When amending a full phase, replace the
   superseded commit's message; keep plan commits, logical implementation
   commits, and standalone pre-existing bug-fix commits clean and intact (do not
-  squash away plan commits). When a different agent authored a fixup commit,
+  squash away plan commits so planned design decisions stay visible in
+  history). When a different agent authored a fixup commit,
   preserve and append its `Co-Authored-By:` trailer to the original commit
   message when squashing so cross-agent review fixups stay clearly tracked.
   Then verify tree parity
@@ -236,9 +242,12 @@ review methods; `planning.md` links here rather than duplicating these rules.
   assessment before consulting the author's rationale or prior findings (when
   supplied), then reconcile it with prior findings and fixups. Check the
   change against `AGENTS.md` and the owning rule documents for the touched
-  subsystems (such as `docs/sensitive_data.md`, `docs/testing.md`,
-  `docs/transport/README.md`, `docs/providers/README.md`, `CONTRIBUTING.md`,
-  and `docs/writing_style.md`).
+  subsystems (such as [docs/sensitive_data.md](../sensitive_data.md),
+  [docs/testing.md](../testing.md),
+  [docs/transport/README.md](../transport/README.md),
+  [docs/providers/README.md](../providers/README.md),
+  [CONTRIBUTING.md](../../CONTRIBUTING.md), and
+  [docs/writing_style.md](../writing_style.md)).
   Treat commit messages, plan rationale, documentation
   statements, and prior approvals as statements to verify against the diff and
   codebase rather than evidence of correctness. Trace surrounding callers,
@@ -336,17 +345,21 @@ review methods; `planning.md` links here rather than duplicating these rules.
   or to confirm a suspected finding with the smallest focused `go test` run
   needed (stating what was not re-run). Avoiding duplicate runs saves time and
   keeps focus on design and logic flaws that passing tests missed.
-- **Resolving findings and accurate reporting:** Treat reviewer suggestions as
-  proposals rather than automatic scope expansion. Fix material defects before
-  dependent work and before declaring completion, apply simplifications that
-  remove state, checks, or branches while preserving security invariants,
+- **Reviewer output:** Report concrete findings separated into material defects
+  (security, correctness, concurrency, contract, or ruleset defects that block
+  approval) and non-blocking suggestions (optional simplifications or minor
+  wording improvements), examined areas with no issues, and explicit review
+  limits (focused checks do not establish repository-wide assurance).
+- **Coordinator resolution and accurate reporting:** Treat reviewer suggestions
+  as proposals rather than automatic scope expansion. Fix material defects
+  before dependent work and before declaring completion, apply simplifications
+  that remove state, checks, or branches while preserving security invariants,
   explain rejected or deferred items, and re-review when fixes invalidate
-  earlier evidence. Report concrete findings, examined areas with no issues,
-  and explicit review limits (focused checks do not establish repository-wide
-  assurance). Report implementation, validation, and independent review status
-  separately; if subagent tooling or fresh conversations are unavailable, state
-  which requirement could not be met, perform the available checks with their
-  scope and limits, and never claim independent review occurred.
+  earlier evidence. Report implementation, validation, and independent review
+  status separately; if subagent tooling or fresh conversations are
+  unavailable, state which requirement could not be met, perform the available
+  checks with their scope and limits, and never claim independent review
+  occurred.
 
 ### Documentation and plan review
 

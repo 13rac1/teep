@@ -9,10 +9,11 @@ Teep is a TEE attestation proxy for private LLM inference. It is **critical
 infrastructure security software** — protecting confidential traffic is more
 important than providing service. Failing closed is a feature, not a bug.
 
-Read the current [AGENTS.md](../../AGENTS.md) before reviewing. These
-instructions translate its rules into review checks; they must not weaken or
-override them. Assess correctness by how strictly teep authenticates providers,
-not by how many providers pass verification or remain available.
+These instructions are self-contained for GitHub pull request review; when
+[AGENTS.md](../../AGENTS.md) is also available, read the current version and
+treat these instructions as review checks that must not weaken or override it.
+Assess correctness by how strictly teep authenticates providers, not by how
+many providers pass verification or remain available.
 
 Treat these instructions as a minimum baseline, not an exhaustive checklist:
 inspect freely for any other bugs, logic errors, security flaws, concurrency
@@ -34,7 +35,7 @@ The proxy serves concurrent API inference requests to multiple models and provid
 
 ## Key Code Directories
 
-- `cmd/teep/` — CLI entry point, subcommands (`serve`, `verify`), flag definitions.
+- `cmd/teep/` — CLI entry point, subcommands (`serve`, `verify`, `self-check`), flag definitions.
 - `internal/proxy/` — HTTP handler that accepts OpenAI-compatible requests and routes to providers.
 - `internal/provider/` — Provider interface, `registry/` construction, shared protocol packages (`aci/`, `nearparse/`, `nearroute/`), and per-provider packages (`chutes/`, `nanogpt/`, `nearcloud/`, `neardirect/`, `phalacloud/`, `tinfoil/`, `venice/`).
 - `internal/attestation/` — TDX, NVIDIA, sigstore, Rekor, and supply-chain verification.
@@ -62,15 +63,19 @@ Flag any code that:
 - Introduces a "best-effort", "soft-fail", or "skip-on-error" code path.
 - Adds backwards-compatibility code for retired code revisions, retired
   provider API versions, old config formats, old CLI commands, or previous
-  internal API behaviors (supporting distinct formats that a provider actively
-  serves in production is permitted only when each format is strictly verified
-  with no silent downgrade between them).
-- Silently drops malformed elements instead of rejecting the whole input.
+  internal API behaviors, which expands attack surface and creates silent
+  downgrade paths (supporting distinct formats that a provider actively serves
+  in production is permitted only when each format is strictly verified with no
+  silent downgrade between them).
+- Silently drops malformed elements instead of rejecting the whole input (partial
+  acceptance hides tampering or schema drift).
 - Forwards a request without authorization that satisfies the configured factor policy.
 - Uses an invalidated or failed authorization to avoid required
   re-attestation. A currently valid cached authorization is permitted; connection
   reuse alone is not evidence that re-attestation is required.
-- Accepts unknown, ambiguous, or semantically invalid configuration that should have been rejected at startup.
+- Accepts unknown, ambiguous, or semantically invalid configuration that should
+  have been rejected at startup (catching misconfiguration before serving
+  traffic).
 - Uses special cases to handle the tests or test environment, including bypassing factor validation.
 - Adds exemptions to `teeplint` or `golangci-lint` (`//nolint`) for new code
   (exemptions silently disable mechanical security checks), loosens security
@@ -82,9 +87,9 @@ Flag any code that:
 - Compares a provider's name outside provider construction
   (`internal/provider/registry`) to branch on behavior, instead of reading a
   field that every provider sets, so new providers cannot silently miss
-  name-keyed branches (configuration, measurement, and environment-variable
-  defaults are the exception because each provider has distinct static
-  defaults; see
+  name-keyed branches (static provider defaults and startup provider-specific
+  configuration validation such as `neardirect` origin validation are the
+  exception because each provider has distinct defaults and origin formats; see
   [provider-independent rules](../../docs/providers/README.md#provider-independent-rules)).
   This includes the forms that `teeplint` does not see: a named constant, a
   `strings` or `slices` function, or a map keyed by the name.
@@ -92,9 +97,11 @@ Flag any code that:
 Flag any error path that silently continues or returns success instead of
 failing closed (error paths may log, clean up, zero key material, invalidate
 caches, and record metrics). Flag request-time or untrusted-input failures that
-panic instead of returning blocking errors; do not flag panics for startup
-failures or violated internal invariants after validated construction, such as
-nil required parameters or members.
+panic instead of returning blocking errors (preventing untrusted traffic from
+crashing the proxy); do not flag panics for startup failures or violated
+internal invariants after validated construction, such as nil required
+parameters or members (so internal programming errors fail loudly at the bug
+site).
 
 Expected factors or verification steps must fail loudly, not silently. Flag any
 path that skips or fails a factor because prerequisites are missing, malformed,
@@ -177,7 +184,8 @@ Also flag tests or verification evidence when:
   or unauthenticated-cryptography fallback (teep requires authenticated
   encryption and prohibits empty keys and plaintext fallbacks).
 - Flag nonce generation that uses a source other than `crypto/rand` or falls
-  back instead of returning an error or panicking when randomness fails.
+  back instead of returning an error or panicking when randomness fails (weak
+  randomness enables replay and key compromise).
 - Flag tests of TLS clients or network trust that use plain HTTP instead of a
   TLS test server (normally `httptest.NewTLSServer()`), unless plaintext
   behavior is the subject of the test and the existing lint policy allows it.
@@ -211,7 +219,12 @@ Also flag tests or verification evidence when:
   (`internal/verify/e2ee.go`) may report bounded (at most 200 printable
   runes), API-key-redacted upstream probe error text via
   `provider.UpstreamErrorMessage` (`internal/provider/upstream_error.go`) for
-  `e2ee_usable` or `tls_inference` report details. Flag any proxy path
+  `e2ee_usable` or `tls_inference` report details — only after rejecting bodies
+  over 64 KiB (omitting oversize bodies rather than truncating), failing closed
+  on undecoded JSON, embedded JSON syntax, or JSON backslash escape sequences
+  when an API key is configured, stripping non-printable runes, and re-applying
+  API-key redaction across stripped and whitespace-normalized characters so
+  split keys are removed. Flag any proxy path
   (`teep serve`) that uses `provider.UpstreamErrorMessage` or logs or wraps
   upstream error prose.
 - Flag any value logged from client inference requests or upstream inference
@@ -252,9 +265,12 @@ Also flag tests or verification evidence when:
 - Flag API keys logged without `config.RedactKey` (redacted to the first few
   characters only).
 - Verify ephemeral key material is zeroed on success, failure, cancellation,
-  and retry paths; flag any path that leaves ephemeral key material unzeroed.
+  and retry paths so private keys do not linger in process memory; flag any
+  path that leaves ephemeral key material unzeroed.
 - Flag config-file loaders that read files containing secrets without checking
-  file permissions.
+  file permissions and warning loudly on `stderr` when group or world read or
+  write bits are set (`0o066`, recommending `0600` so operators notice unsafe
+  permissions without blocking startup on shared mounts).
 
 ## Attestation Integrity
 
@@ -279,7 +295,7 @@ Also flag tests or verification evidence when:
   explicit invalidation, eviction, or process exit. Flag evidence-expiration
   renewal or connection-loss invalidation. An ACI/1 keyset `not_after` is a key
   lifetime, not evidence expiry: flag a new send under a keyset at or after its
-  `not_after`. Do not request NRAS time eligibility rechecks after initial
+  `not_after`. Do not request NRAS time validity rechecks after initial
   publication (code rechecks it only before initial publication). Verify caller
   deadlines still bound waiting, streaming, and downstream writes, and that
   normal and offline reuse follow the same rule with their existing admission
@@ -298,8 +314,9 @@ Also flag tests or verification evidence when:
   keyed by provider, authority, and matching attestation scope.
 - For TLS-SPKI providers, flag pools that do not scope reuse to the SPKI pin,
   fail to check the currently attested fingerprint before sending request
-  bytes, or allow TLS session resumption. Elsewhere, flag TLS session
-  resumption that can bypass attestation-bound identity checks.
+  bytes, or allow TLS session resumption (resumption can skip full certificate
+  verification). Elsewhere, flag TLS session resumption that can bypass
+  attestation-bound identity checks.
 - For E2EE and router providers, verify the backend model endpoint and E2EE
   key are identified separately from the relay TLS identity, and flag
   independent relay reuse that bypasses an attested gateway or relay SPKI
@@ -307,10 +324,10 @@ Also flag tests or verification evidence when:
   flag missing invalidation or re-attestation on the trust or key failures
   defined in the retry contract.
 - Flag rotation of unrelated connection pools whose trust does not depend on an
-  evicted or changed attestation epoch, and flag per-request `Connection: close`
-  defaults (teep prefers HTTP/2 multiplexing within these constraints;
-  `Connection: close` is a last-resort HTTP/1.1 boundary mechanism and HTTP/2
-  forbids it).
+  evicted or changed attestation epoch (preventing unnecessary connection
+  churn), and flag per-request `Connection: close` defaults (teep prefers
+  HTTP/2 multiplexing within these constraints; `Connection: close` is a
+  last-resort HTTP/1.1 boundary mechanism and HTTP/2 forbids it).
 
 Check transport changes against [the transport reference](../../docs/transport/README.md),
 [the redirect policy](../../docs/transport/redirects.md), and
@@ -335,7 +352,8 @@ on every attempt and that transport wrappers preserve idle-connection cleanup.
   provider matches, and flag dynamic route resolution that fails to reject
   missing or ambiguous mappings before verification or encryption (startup
   validation does not verify the contents of later discovery responses).
-- Flag JSON unmarshalling that bypasses `internal/jsonstrict`.
+- Flag JSON unmarshalling that bypasses `internal/jsonstrict` (preventing
+  unnoticed schema drift or silent unknown-field acceptance).
 - Flag low-level parsers that call `jsonstrict.UnmarshalWarn` or log or
   deduplicate unknown field names internally instead of calling
   `jsonstrict.Unmarshal` and returning unknown field names to callers (callers
@@ -371,8 +389,9 @@ from multiple consumers. Flag any code that:
   bounded server-owned context, so one cancellation interrupts other waiters.
 - Invalidates shared authorization because one client cancels, or lets a late
   outcome from generation A remove or promote replacement generation B.
-- Publishes shared verification results without rechecking initial NRAS admission time eligibility and
-  invalidation. Trace invalidation during verification as well as after publication.
+- Publishes shared verification results without rechecking initial NRAS
+  admission time validity and invalidation. Trace invalidation during
+  verification as well as after publication.
 
 Additional concurrency checks and recommendations:
 
@@ -431,11 +450,14 @@ adds a read site adds it to the list.
   request per-request `Connection: close`.
 - Flag default test paths that depend on live external network access unless
   explicitly opt-in via either `TEEP_LIVE_TESTS` or API key environment
-  variable presence, and flag live `go test` invocations that omit `-count=1`
-  (cached Go test successes do not establish live validation; see
-  [docs/testing.md](../../docs/testing.md)). Flag any claim that offline
-  capture or replay fixtures or test timeouts qualify live fleet-wide factor
-  enforcement or runtime deadlines.
+  variable presence, flag committed `.env` files, local secret configs, or
+  unredacted captures (or default unit tests that read them), and flag live
+  `go test` invocations that omit `-count=1` (cached Go test successes do not
+  establish live validation; see [docs/testing.md](../../docs/testing.md)).
+  Flag any claim that offline capture or replay fixtures or test timeouts
+  qualify live fleet-wide factor enforcement or runtime deadlines (recorded
+  captures verify historical consistency, not live fleet coverage or production
+  latencies).
 - For major features, look for integration coverage and results from
   `make integration` and `make reports`. Treat provider validation failures as
   security outcomes to explain, not reasons to recommend weaker factor policy.
@@ -584,8 +606,9 @@ apply those rules to your own review comments.
 - Flag bureaucratic pseudo-legal phrasing, repeated defensive negative
   disclaimers, filler qualifiers, dense noun-chains, ambiguous slash-joined
   compounds, internal process terms in maintained documentation (internal or
-  user-facing, outside workflow procedures under `docs/workflows/` and active
-  plans), code comments, commit messages (outside plan-lifecycle commits), or
+  user-facing, outside workflow procedures under `docs/workflows/`, CI review
+  instructions under `.github/instructions/`, and active plans), code comments,
+  commit messages (outside plan-lifecycle commits), or
   pull request and issue drafts, and opaque audit or review finding identifiers
   in all maintained documentation, code, commit messages, or pull request and
   issue drafts (see
@@ -610,7 +633,9 @@ apply those rules to your own review comments.
   [AGENTS.md](../../AGENTS.md#enforcement-and-allow_fail)), requires its own
   multi-phase plan, changes repository rules (`AGENTS.md`, `CONTRIBUTING.md`,
   `docs/sensitive_data.md`, `docs/testing.md`, `docs/workflows/`,
-  `docs/writing_style.md`, `.github/instructions/`), or raises a design
+  `docs/writing_style.md`, `.github/instructions/`, or rule sections of
+  `docs/providers/README.md` — updating its `Supported Providers` table stays
+  in the provider pull request), or raises a design
   question (`Point of discussion`)
   that would delay merging unrelated work. Flag any ruleset pull request that
   leaves known code, test, or documentation violations unfixed (avoiding
@@ -646,17 +671,21 @@ apply those rules to your own review comments.
   fixups. Ask for
   reasoning about how the code works to move to a comment at the decision
   point, and for a contract to move to the document that holds it.
-- Flag pull request bodies that do not follow `.github/PULL_REQUEST_TEMPLATE.md`
-  (Problem, Change, Effect, and To verify, with a Point of discussion only for
-  a design question that the reviewer must decide). A documentation-only pull
-  request for a security or architecture document (`docs/attestation_gaps/`,
+- Flag pull request bodies that do not follow
+  [the pull request template](../PULL_REQUEST_TEMPLATE.md) (Problem, Change,
+  Effect, and To verify, with a Point of discussion only for a design question
+  that the reviewer must decide). A documentation-only pull request for a
+  security or architecture document (`docs/attestation_gaps/`,
   `docs/providers/`, `docs/transport/`, `docs/sensitive_data.md`,
   `README_ADVANCED.md`, `docs/measurement_allowlists.md`, or
-  `docs/api_support.md`) uses `.github/PULL_REQUEST_TEMPLATE/document.md`, and
-  a plan-only pull request under `docs/plans/` uses
-  `.github/PULL_REQUEST_TEMPLATE/plan.md` (mixed code and plan pull requests
-  use `.github/PULL_REQUEST_TEMPLATE.md`); check that the checklist of each
-  holds its source checks.
+  `docs/api_support.md`) uses
+  [the document template](../PULL_REQUEST_TEMPLATE/document.md), and a
+  plan-only pull request under `docs/plans/` uses
+  [the plan template](../PULL_REQUEST_TEMPLATE/plan.md) (mixed code and plan
+  pull requests, non-security documentation pull requests, and ruleset pull
+  requests use [the pull request template](../PULL_REQUEST_TEMPLATE.md)); check
+  that the checklist of each holds its source checks. See
+  [CONTRIBUTING.md](../../CONTRIBUTING.md#pull-requests).
 - After an amendment round, review the final change as a whole against this
   document, with the enumeration in Concurrency Safety. The delta of the round
   shows what moved; the whole shows what the moves left open.
