@@ -52,6 +52,7 @@ depth; any other format, also the variants of the compatibility route
   digest from the keyset, so the quote binds every keyset field: the E2EE,
   receipt and TLS keys and `not_after`.
 - The E2EE key is the single keyset entry of the E2EE v2 secp256k1 suite.
+  teep rejects duplicate entries even if the first entry has an empty key.
 - The report echoes no nonce: `nonce_match` and `gateway_nonce_match` fail
   and are allowed. Freshness rests on `gateway_tee_reportdata_binding`.
 - `aci_key_custody` verifies the dstack-KMS custody chain of the E2EE key to
@@ -67,7 +68,8 @@ depth; any other format, also the variants of the compatibility route
 - `aci_backend_named` fails: the report binds no backend for the requested
   model.
 - `tls_key_binding` (enforced): the keyset must list exactly one TLS key
-  for the base URL host, `downstream_tls_binding` must name the same host
+  for the base URL host. An empty fingerprint still counts as an entry.
+  `downstream_tls_binding` must name the same host
   and key, and the certificate key of the connection that carried the
   report must equal it (`aci.TLSKeyForDomain`). A report fetched over a
   connection of another key, or over plain HTTP, fails.

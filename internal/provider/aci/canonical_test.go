@@ -3,6 +3,7 @@ package aci_test
 import (
 	"context"
 	"encoding/json"
+	"maps"
 	"os"
 	"strings"
 	"testing"
@@ -89,6 +90,12 @@ func TestParseCanonicalRefusesMalformedReports(t *testing.T) {
 		{"two secp256k1 keys", func(top map[string]any) {
 			keys := keysetMap(top)["e2ee_public_keys"].([]any)
 			keysetMap(top)["e2ee_public_keys"] = append(keys, keys[0])
+		}, "more than one"},
+		{"empty first secp256k1 key", func(top map[string]any) {
+			keys := keysetMap(top)["e2ee_public_keys"].([]any)
+			first := maps.Clone(keys[0].(map[string]any))
+			first["public_key"] = ""
+			keysetMap(top)["e2ee_public_keys"] = append([]any{first}, keys...)
 		}, "more than one"},
 		{"empty quote", func(top map[string]any) {
 			attestationMap(top)["evidence"].(map[string]any)["quote"] = ""
