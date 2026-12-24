@@ -468,8 +468,8 @@ func TestRecordTokPerSec_Positive(t *testing.T) {
 	ms := &modelStats{}
 	ss := e2ee.StreamStats{Duration: 2 * time.Second, Chunks: 10}
 	recordTokPerSec(ms, ss)
-	if ms.lastTokDurMs.Load() != 2000 {
-		t.Errorf("lastTokDurMs = %d, want 2000", ms.lastTokDurMs.Load())
+	if got := ms.lastThroughput.Load(); got == nil || got.tokens != 10 || got.durationMs != 2000 {
+		t.Errorf("throughput = %+v, want 10 tokens in 2000 ms", got)
 	}
 }
 
@@ -477,8 +477,8 @@ func TestRecordTokPerSec_ZeroDuration(t *testing.T) {
 	ms := &modelStats{}
 	ss := e2ee.StreamStats{Duration: 0, Chunks: 10}
 	recordTokPerSec(ms, ss)
-	if ms.lastTokDurMs.Load() != 0 {
-		t.Errorf("lastTokDurMs should be 0 for zero duration, got %d", ms.lastTokDurMs.Load())
+	if got := ms.lastThroughput.Load(); got != nil {
+		t.Errorf("zero duration produced a throughput measurement: %+v", got)
 	}
 }
 

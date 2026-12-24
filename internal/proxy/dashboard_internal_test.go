@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -13,6 +14,7 @@ import (
 
 	"github.com/13rac1/teep/internal/attestation"
 	"github.com/13rac1/teep/internal/config"
+	"github.com/13rac1/teep/internal/e2ee"
 	"github.com/13rac1/teep/internal/provider"
 )
 
@@ -167,9 +169,8 @@ func TestBuildDashboardData_NonZeroModelStats(t *testing.T) {
 	ms := &modelStats{}
 	ms.requests.Store(5)
 	ms.errors.Store(1)
-	ms.lastVerifyMs.Store(250)                                       // 250ms verify time
-	ms.lastTokDurMs.Store(2000)                                      // 2s token duration
-	ms.lastTokCount.Store(100)                                       // 100 tokens in 2 seconds = 50 tok/s
+	ms.lastVerifyMs.Store(250) // 250ms verify time
+	recordTokPerSec(ms, e2ee.StreamStats{Tokens: 100, Duration: 2 * time.Second})
 	ms.lastRequestAt.Store(time.Now().Add(-30 * time.Second).Unix()) // "30s ago"
 	s.stats.modelsMu.Lock()
 	s.stats.models["venice/test-model"] = ms
@@ -203,11 +204,40 @@ func TestBuildDashboardData_NonZeroModelStats(t *testing.T) {
 	if model.VerifyMs == "—" {
 		t.Error("model.VerifyMs should not be '—' when lastVerifyMs > 0")
 	}
-	if model.TokPerSec == "—" {
-		t.Error("model.TokPerSec should not be '—' when lastTokDurMs > 0")
+	if model.TokPerSec != "50.0" {
+		t.Errorf("model.TokPerSec = %q, want 50.0", model.TokPerSec)
 	}
 	if model.LastRequest == "—" {
 		t.Error("model.LastRequest should not be '—' when lastRequestAt > 0")
+	}
+}
+
+func TestDashboardConcurrentThroughput(t *testing.T) {
+	s := newTestServer(t)
+	ms := s.stats.getModelStats("test", "model")
+	samples := []e2ee.StreamStats{
+		{Tokens: 10, Duration: time.Second},
+		{Tokens: 60, Duration: 2 * time.Second},
+	}
+	recordTokPerSec(ms, samples[0])
+
+	start := make(chan struct{})
+	var writers sync.WaitGroup
+	for _, sample := range samples {
+		writers.Go(func() {
+			<-start
+			for range 10000 {
+				recordTokPerSec(ms, sample)
+			}
+		})
+	}
+	defer writers.Wait()
+	close(start)
+	for range 1000 {
+		got := s.buildDashboardData().Models["test/model"].TokPerSec
+		if got != "10.0" && got != "30.0" {
+			t.Fatalf("dashboard throughput = %s, want 10.0 or 30.0 tokens per second", got)
+		}
 	}
 }
 
@@ -329,8 +359,7 @@ func newPopulatedServer(t *testing.T) *Server {
 	ms.requests.Store(10)
 	ms.errors.Store(1)
 	ms.lastVerifyMs.Store(200)
-	ms.lastTokDurMs.Store(1000)
-	ms.lastTokCount.Store(50)
+	recordTokPerSec(ms, e2ee.StreamStats{Tokens: 50, Duration: time.Second})
 	ms.lastRequestAt.Store(time.Now().Add(-10 * time.Second).Unix())
 	s.stats.modelsMu.Lock()
 	s.stats.models["venice/test-model"] = ms

@@ -156,12 +156,16 @@ func (n *notCoveredStats) get(name string) int64 {
 
 // modelStats holds per-model counters.
 type modelStats struct {
-	requests      atomic.Int64
-	errors        atomic.Int64
-	lastVerifyMs  atomic.Int64 // last verification duration in ms
-	lastRequestAt atomic.Int64 // unix timestamp
-	lastTokCount  atomic.Int64 // effective tokens from last request
-	lastTokDurMs  atomic.Int64 // stream duration in milliseconds
+	requests       atomic.Int64
+	errors         atomic.Int64
+	lastVerifyMs   atomic.Int64 // last verification duration in ms
+	lastRequestAt  atomic.Int64 // unix timestamp
+	lastThroughput atomic.Pointer[throughputSample]
+}
+
+type throughputSample struct {
+	tokens     int
+	durationMs int64
 }
 
 // getModelStats returns (or creates) the modelStats for a provider/model key.
@@ -190,8 +194,10 @@ func recordTokPerSec(ms *modelStats, ss e2ee.StreamStats) {
 	if ss.Duration <= 0 {
 		return
 	}
-	ms.lastTokCount.Store(int64(ss.EffectiveTokens()))
-	ms.lastTokDurMs.Store(ss.Duration.Milliseconds())
+	ms.lastThroughput.Store(&throughputSample{
+		tokens:     ss.EffectiveTokens(),
+		durationMs: ss.Duration.Milliseconds(),
+	})
 }
 
 // fmtDur formats a duration as seconds with 3 decimal places (e.g. "4.200s").

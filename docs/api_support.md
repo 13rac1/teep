@@ -62,6 +62,10 @@ Operational endpoints are intended for local monitoring and process supervision.
 
 Not all providers support all endpoints. If a provider has no path configured for an endpoint, the proxy returns HTTP 400 with an error indicating that the named provider does not support the requested endpoint (for example, `provider "venice" does not support embeddings`).
 
+The dashboard and `/events` use the token count and duration from the
+same stream to calculate tokens per second for each model, even when
+several requests finish at the same time.
+
 ### Chat Completions Reasoning Diagnostics and Repairs
 
 For `/v1/chat/completions`, teep inspects OpenAI-compatible `messages[]` metadata for reasoning-field preservation before forwarding the request upstream. This applies across providers. The inspection is limited to structured metadata: roles, message counts, reasoning field presence, reasoning string lengths, tool-call/tool-result shape, and known chat-template control flags. Teep does not log message text, tool arguments, or reasoning text.
