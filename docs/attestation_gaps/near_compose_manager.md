@@ -150,6 +150,14 @@ Compose-manager can execute new `compose_up` and `compose_stage` actions at any 
 
 ## Teep Status
 
+The [image parser](../../internal/attestation/compose_images.go) reads
+literal digest defaults such as `${COMPOSE_MANAGER_IMAGE:-repo@sha256:…}`
+and the corresponding `OTELCOL_MANAGEMENT_IMAGE` default. It does not
+read environment variables or run scripts. The measured file identifies
+the default. It cannot establish whether the VM used an override. The
+action history requires separate checks. This limitation also applies to
+Venice dstack deployments that use this launcher.
+
 `compose_manager_quote` and `compose_manager_tcb` are enforced for both `neardirect` and `nearcloud` (implemented in [`internal/attestation/compose_manager.go`](../../internal/attestation/compose_manager.go)). `compose_manager_actions` is evaluated and reported for both providers, and is in the default `allow_fail` list of both; removing it from `allow_fail` enforces it. The two-instance 2026-11-21 DeepSeek-V4.1-Flash-1017 capture referenced above is stored in `internal/attestation/testdata/near_compose_manager.json` (`fccd496a` passes `compose_manager_actions`; `7bb9af0a` fails due to the 5 September GLM `build` deployment).
 
 | Gap | Current Teep Behavior | Limitation / Next Step |

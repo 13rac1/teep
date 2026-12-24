@@ -1021,7 +1021,7 @@ func TestVerifySupplyChain_EmptyAppCompose(t *testing.T) {
 	if sc.Compose != nil {
 		t.Error("expected empty supplyChainResult for empty AppCompose")
 	}
-	if sc.Sigstore != nil || sc.Rekor != nil || sc.DigestToRepo != nil {
+	if sc.Sigstore != nil || sc.Rekor != nil || sc.Inventory.Batches != nil {
 		t.Errorf("expected no supply chain work with no compose data: %+v", sc)
 	}
 }
@@ -1942,10 +1942,7 @@ func (m *mockAttesterWithRaw) FetchAttestation(_ context.Context, _ string, _ at
 // verifySupplyChain — gateway compose digests
 // ---------------------------------------------------------------------------
 
-// TestVerifySupplyChain_GatewayDigestsMerged: a verified gateway compose
-// contributes its digests through attestation.MergeComposeDigests — model
-// digests first, first-writer-wins on a repo conflict, one deduplicated
-// digest set — matching the verify.Run path.
+// A shared digest requires independent repository policy checks.
 func TestVerifySupplyChain_GatewayDigestsMerged(t *testing.T) {
 	s := newMinimalServer()
 	s.cfg = &config.Config{Offline: true} // no Sigstore/Rekor network in this test
@@ -1978,15 +1975,9 @@ func TestVerifySupplyChain_GatewayDigestsMerged(t *testing.T) {
 	if len(sc.GatewayImageRepos) != 2 || !wantGW[sc.GatewayImageRepos[0]] || !wantGW[sc.GatewayImageRepos[1]] {
 		t.Errorf("GatewayImageRepos = %v, want the two gateway repos", sc.GatewayImageRepos)
 	}
-	// First-writer-wins: the model repo keeps the shared digest.
-	if got := sc.DigestToRepo[sharedDigest]; got != "modelrepo/app" {
-		t.Errorf("DigestToRepo[shared] = %q, want modelrepo/app (model digests first)", got)
-	}
-	if got := sc.DigestToRepo[gatewayDigest]; got != "gatewayrepo/ingress" {
-		t.Errorf("DigestToRepo[gateway] = %q, want gatewayrepo/ingress", got)
-	}
-	if len(sc.DigestToRepo) != 2 {
-		t.Errorf("len(DigestToRepo) = %d, want 2 (deduplicated)", len(sc.DigestToRepo))
+	groups := sc.Inventory.Batches
+	if len(groups) != 2 || groups[0].Repositories[sharedDigest] != "modelrepo/app" || groups[0].Repositories[gatewayDigest] != "gatewayrepo/ingress" || groups[1].Repositories[sharedDigest] != "gatewayrepo/other" {
+		t.Fatal("lost a repository for the shared digest")
 	}
 }
 
@@ -2010,7 +2001,7 @@ func TestVerifySupplyChain_GatewayDigestsRequireVerifiedBinding(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			sc, _ := s.verifySupplyChain(context.Background(), raw, nil, tt.compose, attestation.NoSupplyChainPolicy(), attestation.NewSupplyChainMemo())
-			if len(sc.GatewayImageRepos) != 0 || len(sc.DigestToRepo) != 0 {
+			if len(sc.GatewayImageRepos) != 0 || len(sc.Inventory.Batches) != 0 {
 				t.Errorf("unverified gateway compose contributed digests: %+v", sc)
 			}
 		})

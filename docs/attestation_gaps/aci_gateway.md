@@ -50,6 +50,11 @@ Each gap below identifies what is exposed, who can exploit it, how the attack wo
   - The measured gateway deployment enables deterministic TLS keys and derives E2EE and signing keys for the whole application, so any release admitted by the KMS policy under the same application identity holds the pinned keys (ACI/1 allows a KMS that checks attestation to release keys to an "equivalent workload" without defining what makes two workloads equivalent, leaving that decision to the KMS policy).
   - Verifier policies do not yet check the manifest's container image digests or source provenance, and KMS root and application identity pins are checked statically rather than against live KMS attestation and on-chain policy (see [Dstack KMS Key Custody, Gap 2](dstack_kms_key_custody.md#gap-2-unverified-authorization-policy-and-unauthorized-container-releases)).
 
+A gateway image that requires compose binding alone supplies no evidence
+for the inference host. If the gateway has only these images, teep skips
+optional lookups and reports the missing host digests as a failure of
+`sigstore_verification`.
+
 #### Format Downgrade from Host-Attested to Gateway-Only
 
 - **Exposure:** Prompts routed through the shared gateway to an unattested inference host while passing the gateway verification policy (a third party cannot perform this downgrade because passing the gateway policy requires the real gateway's quote over the client nonce).
@@ -112,7 +117,7 @@ This section summarizes what any remote verifier can independently verify today 
 | Gateway REPORTDATA binding | Full `workload_keyset_digest` + client nonce (§3.2) | Signing key + client nonce only (compatibility route) | Signing key + client nonce only (compatibility route) |
 | Keyset metadata (`not_after`, `subject`, `tls_public_keys`) | Hardware-bound in quote | Self-asserted (not bound in quote) | Self-asserted (not bound in quote) |
 | dstack-KMS key custody chain + RTMR3 `app-id` | Verified against pinned roots/app IDs | Verified against pinned roots/app IDs | Verified against pinned roots/app IDs |
-| Gateway `app_compose` digest (`MRConfigID`) | Verified (digests looked up in Sigstore, an allowed failure, but not compared against a pinned list) | Verified (digests looked up in Sigstore, an allowed failure, but not compared against a pinned list) | Verified (digests looked up in Sigstore, an allowed failure, but not compared against a pinned list) |
+| Gateway `app_compose` digest (`MRConfigID`) | Verified (Sigstore searches cover images that require provenance, with failures allowed and no digest allowlist) | Verified (Sigstore searches cover images that require provenance, with failures allowed and no digest allowlist) | Verified (Sigstore searches cover images that require provenance, with failures allowed and no digest allowlist) |
 | Gateway TLS SPKI pinning | Verified & pinned (`tee.redpill.ai`) | Not applicable (connects to `api.venice.ai`) | Not applicable (connects to `nano-gpt.com`) |
 | Upstream attested sessions | Audited (bounded set) & pinned (`aci_session_ids`) | Not served / not verified | Not served / not verified |
 | Signed per-request receipts + `X-ACI-Keyset-Digest` | Verified on every HTTP 200 response | Not served / not verified | Not accessible (reseller API key) |

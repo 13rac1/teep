@@ -317,10 +317,12 @@ func (ev *evidenceVerifier) report(ctx context.Context, raw *attestation.RawAtte
 		gatewayCD = attestation.ExtractComposeDigests(raw.GatewayAppCompose)
 	}
 
-	allDigests, digestToRepo := attestation.MergeComposeDigests(modelCD, gatewayCD)
+	inventory := attestation.ComposeComponents(&modelCD, &gatewayCD, prov.SupplyChainPolicy)
 	// registry.New validated the policy.
 	scPolicy := prov.SupplyChainPolicy
-	sigstoreResults, rekorResults := checkSigstore(ctx, allDigests, digestToRepo, scPolicy, ev.client, ev.opts.Offline, ev.supplyChain)
+	sigstoreResults, rekorResults := inventory.LookUp(func(batch attestation.ImageBatch) ([]attestation.SigstoreResult, []attestation.RekorProvenance) {
+		return checkSigstore(ctx, batch.Digests, batch.Repositories, batch.Gateways, scPolicy, ev.client, ev.opts.Offline, ev.supplyChain)
+	})
 
 	e2eeResult := e2eeProbe()
 
@@ -349,7 +351,7 @@ func (ev *evidenceVerifier) report(ctx context.Context, raw *attestation.RawAtte
 		ComposeManager:         attestation.VerifyComposeManager(ctx, raw, tdxResult, ev.nonce, ev.tdx, ev.composeSources),
 		ImageRepos:             modelCD.Repos,
 		GatewayImageRepos:      gatewayCD.Repos,
-		DigestToRepo:           digestToRepo,
+		Inventory:              inventory,
 		Sigstore:               sigstoreResults,
 		Rekor:                  rekorResults,
 		GatewayTDX:             gatewayTDX,

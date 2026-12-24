@@ -11,6 +11,7 @@ import (
 // SigstoreResult records the outcome of checking one supply-chain component digest
 // against the Sigstore transparency log.
 type SigstoreResult struct {
+	batch  int // index of the repository lookup group in the report
 	Digest string
 	OK     bool
 	Status int
@@ -64,7 +65,7 @@ func (rc *RekorClient) checkDigestViaRekor(ctx context.Context, digest string) S
 // repo names an image index that lists the digest as its only linux/amd64
 // image and whose Rekor entry satisfies that policy. Otherwise it fails with
 // the cause.
-func (rc *RekorClient) resolveSignedIndex(ctx context.Context, reg *RegistryClient, r SigstoreResult, repo string, img *ImageProvenance) SigstoreResult {
+func (rc *RekorClient) resolveSignedIndex(ctx context.Context, reg *RegistryClient, r *SigstoreResult, repo string, img *ImageProvenance) SigstoreResult {
 	var prov RekorProvenance
 	index, err := reg.FindIndex(ctx, repo, r.Digest, func(index string) error {
 		prov = rc.FetchRekorProvenanceForImage(ctx, index, img)

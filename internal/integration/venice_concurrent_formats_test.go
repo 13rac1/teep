@@ -24,6 +24,7 @@ func TestVerifyRun_ConcurrentVeniceFormats(t *testing.T) {
 func testConcurrentVeniceFormats(t *testing.T, disabled bool) {
 	t.Helper()
 	dstack := loadFixture(t, "venice_dstack")
+	addLauncherIndex(t, &dstack)
 	aci := loadFixture(t, "venice_aci")
 	baseURL := extractBaseURL(t, dstack.entries)
 	if extractBaseURL(t, aci.entries) != baseURL {

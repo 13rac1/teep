@@ -122,8 +122,8 @@ func TestResolveSignedIndexes(t *testing.T) {
 			memo := NewSupplyChainMemo()
 			digestToRepo := map[string]string{launcherManifest: launcherRepo}
 			results := memo.CheckSigstoreDigests(t.Context(), rc, []string{launcherManifest})
-			results = memo.ResolveSignedIndexes(t.Context(), rc, reg, results, digestToRepo, &launcherPolicy)
-			factors := evalSigstoreVerification(&ReportInput{Sigstore: results, DigestToRepo: digestToRepo, SupplyChainPolicy: &launcherPolicy})
+			results = memo.ResolveSignedIndexes(t.Context(), rc, reg, results, digestToRepo, nil, &launcherPolicy)
+			factors := evalSigstoreVerification(&ReportInput{Sigstore: results, Inventory: testInventory(digestToRepo), SupplyChainPolicy: &launcherPolicy})
 			if tc.wantErr != "" {
 				if results[0].OK || results[0].Err == nil || !strings.Contains(results[0].Err.Error(), tc.wantErr) {
 					t.Fatalf("result = %+v, want error containing %q", results[0], tc.wantErr)
@@ -139,7 +139,7 @@ func TestResolveSignedIndexes(t *testing.T) {
 			if factors[0].Status != Pass || !strings.Contains(factors[0].Detail, "through signed image index sha256:"+tc.fix.indexDig[:16]) {
 				t.Fatalf("sigstore_verification = %+v", factors[0])
 			}
-			rekor := memo.FetchRekorForResults(t.Context(), rc, results, digestToRepo, &launcherPolicy)
+			rekor := memo.FetchRekorForResults(t.Context(), rc, results, digestToRepo, nil, &launcherPolicy)
 			if len(rekor) != 1 || rekor[0].Digest != launcherManifest || rekor[0].SourceRepo != "nearai/compose-manager" {
 				t.Fatalf("rekor = %+v, want the index provenance under the pinned digest", rekor)
 			}
@@ -152,7 +152,7 @@ func TestResolveSignedIndexesNeedsSignerPolicy(t *testing.T) {
 	good := indexJSON(launcherManifest, "amd64")
 	rc, reg := indexFixture{good, digestOf(good), realFulcioCertPEM}.serve(t)
 	results := []SigstoreResult{{Digest: launcherManifest, Status: http.StatusNotFound}}
-	got := NewSupplyChainMemo().ResolveSignedIndexes(t.Context(), rc, reg, results, map[string]string{launcherManifest: "example/other"}, &launcherPolicy)
+	got := NewSupplyChainMemo().ResolveSignedIndexes(t.Context(), rc, reg, results, map[string]string{launcherManifest: "example/other"}, nil, &launcherPolicy)
 	if got[0].OK || got[0].Err != nil || got[0].Index != "" {
 		t.Fatalf("result = %+v, want the unchanged Rekor miss", got[0])
 	}
@@ -195,7 +195,7 @@ func TestResolveSignedIndexesMemoKeysByRepository(t *testing.T) {
 		t.Helper()
 		digestToRepo := map[string]string{launcherManifest: repo}
 		results := memo.CheckSigstoreDigests(t.Context(), rc, []string{launcherManifest})
-		return memo.ResolveSignedIndexes(t.Context(), rc, reg, results, digestToRepo, &policy)[0]
+		return memo.ResolveSignedIndexes(t.Context(), rc, reg, results, digestToRepo, nil, &policy)[0]
 	}
 	if r := resolve(launcherRepo); !r.OK || r.Index != digestOf(good) {
 		t.Fatalf("%s: result = %+v, want OK through the index", launcherRepo, r)
@@ -265,11 +265,11 @@ func TestResolveSignedIndexesLeavesTimeForOtherDigests(t *testing.T) {
 	memo := NewSupplyChainMemo()
 	digestToRepo := map[string]string{launcherManifest: launcherRepo, directDigest: launcherRepo}
 	results := memo.CheckSigstoreDigests(ctx, rc, []string{launcherManifest, directDigest})
-	results = memo.ResolveSignedIndexes(ctx, rc, reg, results, digestToRepo, &launcherPolicy)
+	results = memo.ResolveSignedIndexes(ctx, rc, reg, results, digestToRepo, nil, &launcherPolicy)
 	if r := results[0]; r.OK || r.Err == nil || !strings.Contains(r.Err.Error(), "reached their limit of 100ms") {
 		t.Fatalf("index lookup = %+v, want the lookup limit", r)
 	}
-	rekor := memo.FetchRekorForResults(ctx, rc, results, digestToRepo, &launcherPolicy)
+	rekor := memo.FetchRekorForResults(ctx, rc, results, digestToRepo, nil, &launcherPolicy)
 	if len(rekor) != 1 || rekor[0].Digest != directDigest || rekor[0].Err != nil {
 		t.Fatalf("rekor = %+v, want the provenance of the direct digest", rekor)
 	}
@@ -284,7 +284,7 @@ func TestResolveSignedIndexesSharesLimit(t *testing.T) {
 	memo := NewSupplyChainMemo()
 	for i, d := range []string{launcherManifest, otherManifest} {
 		results := []SigstoreResult{{Digest: d, Status: http.StatusNotFound}}
-		got := memo.ResolveSignedIndexes(ctx, rc, reg, results, map[string]string{d: launcherRepo}, &launcherPolicy)[0]
+		got := memo.ResolveSignedIndexes(ctx, rc, reg, results, map[string]string{d: launcherRepo}, nil, &launcherPolicy)[0]
 		if got.OK || got.Err == nil || !strings.Contains(got.Err.Error(), "reached their limit of 100ms") {
 			t.Fatalf("lookup %d = %+v, want the lookup limit", i, got)
 		}
@@ -516,8 +516,8 @@ func TestResolveSignedIndexesErrorText(t *testing.T) {
 			rc, reg := indexFixture{index, digestOf(index), realFulcioCertPEM}.serve(t)
 			digestToRepo := map[string]string{launcherManifest: launcherRepo}
 			results := []SigstoreResult{{Digest: launcherManifest, Status: http.StatusNotFound}}
-			results = NewSupplyChainMemo().ResolveSignedIndexes(t.Context(), rc, reg, results, digestToRepo, &launcherPolicy)
-			detail := evalSigstoreVerification(&ReportInput{Sigstore: results, DigestToRepo: digestToRepo, SupplyChainPolicy: &launcherPolicy})[0].Detail
+			results = NewSupplyChainMemo().ResolveSignedIndexes(t.Context(), rc, reg, results, digestToRepo, nil, &launcherPolicy)
+			detail := evalSigstoreVerification(&ReportInput{Sigstore: results, Inventory: testInventory(digestToRepo), SupplyChainPolicy: &launcherPolicy})[0].Detail
 			if !strings.Contains(detail, "unknown fields") || !strings.Contains(detail, tc.want) {
 				t.Errorf("detail = %.300q, want it to contain %q", detail, tc.want)
 			}
@@ -549,7 +549,7 @@ func TestResolveSignedIndexesStopsWhenRekorRefuses(t *testing.T) {
 			reg := hub.serve(t, 3, http.StatusOK)
 			results := []SigstoreResult{{Digest: launcherManifest, Status: http.StatusNotFound}}
 			got := NewSupplyChainMemo().ResolveSignedIndexes(t.Context(), NewRekorClientWithBase(ts.URL, ts.Client()), reg,
-				results, map[string]string{launcherManifest: launcherRepo}, &launcherPolicy)[0]
+				results, map[string]string{launcherManifest: launcherRepo}, nil, &launcherPolicy)[0]
 			if got.OK || got.Err == nil || !strings.Contains(got.Err.Error(), "HTTP 429") {
 				t.Errorf("result = %+v, want the refusal of Rekor", got)
 			}
@@ -588,7 +588,7 @@ func TestResolveSignedIndexesRekorRefusesOneEntry(t *testing.T) {
 			reg := hub.serve(t, 3, http.StatusOK)
 			results := []SigstoreResult{{Digest: launcherManifest, Status: http.StatusNotFound}}
 			got := NewSupplyChainMemo().ResolveSignedIndexes(t.Context(), NewRekorClientWithBase(ts.URL, ts.Client()), reg,
-				results, map[string]string{launcherManifest: launcherRepo}, &launcherPolicy)[0]
+				results, map[string]string{launcherManifest: launcherRepo}, nil, &launcherPolicy)[0]
 			if tc.wantErr == "" && !got.OK || tc.wantErr != "" && (got.OK || got.Err == nil || !strings.Contains(got.Err.Error(), tc.wantErr)) {
 				t.Errorf("result = %+v, want error %q", got, tc.wantErr)
 			}

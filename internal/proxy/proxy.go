@@ -1024,7 +1024,7 @@ func (s *Server) verifyAttestation(ctx context.Context, prov *provider.Provider,
 		SupplyChainPolicy:      prov.SupplyChainPolicy,
 		ImageRepos:             sc.ImageRepos,
 		GatewayImageRepos:      sc.GatewayImageRepos,
-		DigestToRepo:           sc.DigestToRepo,
+		Inventory:              sc.Inventory,
 		TDX:                    tdxResult,
 		SEV:                    sevResult,
 		GatewaySEV:             gatewaySEVResult,
@@ -1282,7 +1282,7 @@ type supplyChainResult struct {
 	Sigstore          []attestation.SigstoreResult
 	ImageRepos        []string
 	GatewayImageRepos []string
-	DigestToRepo      map[string]string
+	Inventory         attestation.ComposeInventory
 	Rekor             []attestation.RekorProvenance
 }
 
@@ -1333,24 +1333,14 @@ func (s *Server) verifySupplyChain(
 		sc.GatewayImageRepos = gatewayCD.Repos
 	}
 
-	if len(modelCD.Digests) == 0 && len(gatewayCD.Digests) == 0 {
-		return sc, time.Since(start)
-	}
-
-	// One deduplicated Sigstore/Rekor pass over the merged digest set.
-	// SYNC: verify.Run merges the same way (attestation.MergeComposeDigests:
-	// model digests first, first-writer-wins with conflict logging).
-	allDigests, digestToRepo := attestation.MergeComposeDigests(modelCD, gatewayCD)
-	sc.DigestToRepo = digestToRepo
+	sc.Inventory = attestation.ComposeComponents(&modelCD, &gatewayCD, scPolicy)
 	if !s.cfg.Offline {
-		sc.Sigstore = memo.CheckSigstoreDigests(ctx, s.rekorClient, allDigests)
+		sc.Sigstore, sc.Rekor = sc.Inventory.LookUp(func(batch attestation.ImageBatch) ([]attestation.SigstoreResult, []attestation.RekorProvenance) {
+			results := memo.CheckSigstoreDigests(ctx, s.rekorClient, batch.Digests)
+			results = memo.ResolveSignedIndexes(ctx, s.rekorClient, s.registryClient, results, batch.Repositories, batch.Gateways, scPolicy)
+			return results, memo.FetchRekorForResults(ctx, s.rekorClient, results, batch.Repositories, batch.Gateways, scPolicy)
+		})
 	}
-
-	if len(sc.Sigstore) > 0 && !s.cfg.Offline {
-		sc.Sigstore = memo.ResolveSignedIndexes(ctx, s.rekorClient, s.registryClient, sc.Sigstore, sc.DigestToRepo, scPolicy)
-		sc.Rekor = memo.FetchRekorForResults(ctx, s.rekorClient, sc.Sigstore, sc.DigestToRepo, scPolicy)
-	}
-
 	return sc, time.Since(start)
 }
 

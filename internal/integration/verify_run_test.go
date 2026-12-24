@@ -66,6 +66,7 @@ func TestVeniceReplayLocalEnvironment(t *testing.T) {
 
 func TestVerifyRun_Venice_Fixture(t *testing.T) {
 	env := loadFixture(t, "venice_dstack")
+	addLauncherIndex(t, &env)
 	baseURL := extractBaseURL(t, env.entries)
 	t.Logf("base URL: %s", baseURL)
 
@@ -109,7 +110,7 @@ func TestVerifyRun_NearDirect_Fixture(t *testing.T) {
 	}
 	report := result.Report
 	logReportScore(t, report)
-	assertNoEnforcedFailures(t, report)
+	assertMissingLauncher(t, report)
 
 	assertMustPass(t, report, []string{"nonce_match", "tee_quote_present"})
 	assertComposeManager(t, report)
@@ -145,13 +146,14 @@ func TestVerifyReplay_Venice_Fixture(t *testing.T) {
 		t.Error("expected non-empty report text")
 	}
 	logReportScore(t, report)
-	assertNoEnforcedFailures(t, report)
+	assertMissingLauncher(t, report)
 
 	assertMustPass(t, report, []string{"nonce_match", "tee_quote_present"})
 }
 
 func TestVerifyRun_WithCapture_Venice(t *testing.T) {
 	env := loadFixture(t, "venice_dstack")
+	addLauncherIndex(t, &env)
 	baseURL := extractBaseURL(t, env.entries)
 	cfg, cp := veniceReplayConfig(t, baseURL, false)
 

@@ -1149,7 +1149,7 @@ type ReportInput struct {
 	Policy            MeasurementPolicy
 	ImageRepos        []string
 	GatewayImageRepos []string
-	DigestToRepo      map[string]string // digest hex → normalized image repo, for policy checks
+	Inventory         ComposeInventory
 	SupplyChainPolicy *SupplyChainPolicy
 
 	TDX        *TDXVerifyResult
@@ -1392,6 +1392,9 @@ func unverifiedEvidence(in *ReportInput) []string {
 		return nil
 	}
 	var missing []string
+	if in.Inventory.Err != nil {
+		missing = append(missing, "compose service images")
+	}
 	if in.Raw.GatewayIntelQuote != "" && in.GatewayTDX == nil {
 		missing = append(missing, "gateway_intel_quote")
 	}
@@ -2531,6 +2534,9 @@ func evalBuildTransparencyLog(in *ReportInput) []FactorResult {
 		return []FactorResult{buildTransparencyNoRekor(in, scPolicy)}
 	}
 
+	if detail := missingSigner(in); detail != "" {
+		return factor(TierSupplyChain, FactorBuildTransparency, Fail, detail)
+	}
 	return []FactorResult{rekorProvenanceResult(in, scPolicy)}
 }
 
@@ -2717,10 +2723,10 @@ func rekorProvenanceResult(in *ReportInput, scPolicy *SupplyChainPolicy) FactorR
 
 	for i := range in.Rekor {
 		r := &in.Rekor[i]
-		imageRepo := in.DigestToRepo[r.Digest]
+		imageRepo, isGateway := in.Inventory.repositoryWithTier(r.batch, r.Digest)
 		var img *ImageProvenance
 		if scPolicy != nil {
-			img = scPolicy.Lookup(imageRepo)
+			img = scPolicy.LookupForTier(imageRepo, isGateway)
 		}
 
 		kind, failDetail := classifyRekorEntry(r, img, imageRepo, scPolicy)
@@ -3019,6 +3025,41 @@ func evalTinfoilProviderSignerRecognition(sc *TinfoilSupplyChainResult, policy *
 		Detail: "Tinfoil signer recognized for " + strings.Join(repos, ", ")}
 }
 
+// missingSigner returns the first component without a provenance result.
+// The Sigstore lookup can fail independently of either signer requirement.
+func missingSigner(in *ReportInput) string {
+	return missingComponent(in, "signer", func(batch int, digest string) bool {
+		for i := range in.Rekor {
+			r := &in.Rekor[i]
+			if r.batch == batch && subtle.ConstantTimeCompare([]byte(digest), []byte(r.Digest)) == 1 {
+				return true
+			}
+		}
+		return false
+	})
+}
+
+func missingComponent(in *ReportInput, evidence string, found func(int, string) bool) string {
+	for _, img := range in.Inventory.Images {
+		if img.Digest == "" {
+			return fmt.Sprintf("service %q has no image digest", img.Service)
+		}
+	}
+	for batch, group := range in.Inventory.Batches {
+		for _, digest := range slices.Sorted(maps.Keys(group.Repositories)) {
+			repo := group.Repositories[digest]
+			rule := in.SupplyChainPolicy.LookupForTier(repo, group.Gateways[digest])
+			if rule != nil && rule.Provenance == ComposeBindingOnly {
+				continue
+			}
+			if !found(batch, digest) {
+				return fmt.Sprintf("missing %s evidence for component %q", evidence, repo)
+			}
+		}
+	}
+	return ""
+}
+
 func evalComposeProviderSignerRecognition(in *ReportInput) FactorResult {
 	scPolicy := in.SupplyChainPolicy
 	if !scPolicy.HasSignedComponents() {
@@ -3029,19 +3070,24 @@ func evalComposeProviderSignerRecognition(in *ReportInput) FactorResult {
 		return FactorResult{Tier: TierSupplyChain, Name: FactorProviderSigner, Status: Fail,
 			Detail: "no Rekor provenance available for provider signer recognition"}
 	}
+	if detail := missingSigner(in); detail != "" {
+		return FactorResult{Tier: TierSupplyChain, Name: FactorProviderSigner, Status: Fail, Detail: detail}
+	}
 	checked := 0
 	for i := range in.Rekor {
 		r := &in.Rekor[i]
-		repo, failure := componentRepoForDigest(in, r, FactorProviderSigner)
+		repo, isGateway, failure := componentRepoWithTierForDigest(in, r, FactorProviderSigner)
 		if failure != nil {
 			return *failure
 		}
-		img := scPolicy.Lookup(repo)
+		img := scPolicy.LookupForTier(repo, isGateway)
 		if img != nil && img.Provenance == ComposeBindingOnly {
 			continue
 		}
-		if img == nil {
-			img = scPolicy.LookupBySignature(r)
+		img, prohibited := resolveComposeSignerPolicy(scPolicy, repo, img, r, isGateway)
+		if prohibited {
+			return FactorResult{Tier: TierSupplyChain, Name: FactorProviderSigner, Status: Fail,
+				Detail: fmt.Sprintf("component %q is not permitted in this tier", repo)}
 		}
 		checked++
 		if img == nil {
@@ -3129,19 +3175,24 @@ func evalComposeComponentSignatureRecognition(in *ReportInput) FactorResult {
 		return FactorResult{Tier: TierSupplyChain, Name: FactorComponentSignature, Status: Fail,
 			Detail: "no Rekor provenance available for component signature recognition"}
 	}
+	if detail := missingSigner(in); detail != "" {
+		return FactorResult{Tier: TierSupplyChain, Name: FactorComponentSignature, Status: Fail, Detail: detail}
+	}
 	checked := 0
 	for i := range in.Rekor {
 		r := &in.Rekor[i]
-		repo, failure := componentRepoForDigest(in, r, FactorComponentSignature)
+		repo, isGateway, failure := componentRepoWithTierForDigest(in, r, FactorComponentSignature)
 		if failure != nil {
 			return *failure
 		}
-		img := scPolicy.Lookup(repo)
+		img := scPolicy.LookupForTier(repo, isGateway)
 		if img != nil && img.Provenance == ComposeBindingOnly {
 			continue
 		}
-		if img == nil {
-			img = scPolicy.LookupBySignature(r)
+		img, prohibited := resolveComposeSignerPolicy(scPolicy, repo, img, r, isGateway)
+		if prohibited {
+			return FactorResult{Tier: TierSupplyChain, Name: FactorComponentSignature, Status: Fail,
+				Detail: fmt.Sprintf("component %q is not permitted in this tier", repo)}
 		}
 		checked++
 		if img == nil {
@@ -3160,12 +3211,13 @@ func evalComposeComponentSignatureRecognition(in *ReportInput) FactorResult {
 		Detail: fmt.Sprintf("%d component signature policy match(es)", checked)}
 }
 
-func componentRepoForDigest(in *ReportInput, r *RekorProvenance, factorName string) (string, *FactorResult) {
-	repo := strings.TrimSpace(in.DigestToRepo[r.Digest])
+func componentRepoWithTierForDigest(in *ReportInput, r *RekorProvenance, factorName string) (repo string, isGateway bool, failure *FactorResult) {
+	rawRepo, gateway := in.Inventory.repositoryWithTier(r.batch, r.Digest)
+	repo = strings.TrimSpace(rawRepo)
 	if repo != "" {
-		return repo, nil
+		return repo, gateway, nil
 	}
-	return "", &FactorResult{Tier: TierSupplyChain, Name: factorName, Status: Fail,
+	return "", false, &FactorResult{Tier: TierSupplyChain, Name: factorName, Status: Fail,
 		Detail: fmt.Sprintf("component digest %q has no associated component repo name", r.Digest)}
 }
 
@@ -3338,6 +3390,29 @@ func evalComposeBinding(in *ReportInput) []FactorResult {
 	}
 }
 func evalSigstoreVerification(in *ReportInput) []FactorResult {
+	results := sigstoreCoverage(in)
+	for _, image := range in.Inventory.Images {
+		if rule := in.SupplyChainPolicy.LookupForTier(image.Repository, image.Gateway); rule != nil && rule.Provenance == ComposeBindingOnly {
+			results[0].Detail += ". Teep did not request optional lookups for compose-only images. Diagnostics were not refreshed."
+			break
+		}
+	}
+	return results
+}
+
+func sigstoreCoverage(in *ReportInput) []FactorResult {
+	missing := missingComponent(in, "Sigstore", func(batch int, digest string) bool {
+		for i := range in.Sigstore {
+			r := &in.Sigstore[i]
+			if r.batch == batch && subtle.ConstantTimeCompare([]byte(digest), []byte(r.Digest)) == 1 {
+				return true
+			}
+		}
+		return false
+	})
+	if missing != "" {
+		return factor(TierSupplyChain, FactorSigstoreVerify, Fail, missing)
+	}
 	if in.Raw != nil && in.Raw.BackendFormat == FormatACI1 && len(in.Sigstore) == 0 {
 		// ACI/1 publishes no image digests for the inference host — a
 		// permanent structural absence. Fail rather than Skip so the gap
@@ -3346,6 +3421,9 @@ func evalSigstoreVerification(in *ReportInput) []FactorResult {
 		// and evaluate below.
 		return factor(TierSupplyChain, FactorSigstoreVerify, Fail,
 			"ACI/1 publishes no image digests for the inference host; Sigstore verification is not possible")
+	}
+	if len(in.Inventory.Images) > 0 && len(in.Inventory.Batches) == 0 {
+		return factor(TierSupplyChain, FactorSigstoreVerify, NotApplicable, "image policy requires compose binding alone")
 	}
 	if len(in.Sigstore) == 0 {
 		return factor(TierSupplyChain, FactorSigstoreVerify, Skip, "no component digests to verify")
@@ -3357,10 +3435,9 @@ func evalSigstoreVerification(in *ReportInput) []FactorResult {
 		if r.OK {
 			continue
 		}
-		if scPolicy != nil && len(in.DigestToRepo) > 0 {
-			repo := in.DigestToRepo[r.Digest]
-			img := scPolicy.Lookup(repo)
-			if img != nil && img.Provenance == ComposeBindingOnly {
+		if scPolicy != nil && len(in.Inventory.Batches) > 0 {
+			repo, isGateway := in.Inventory.repositoryWithTier(r.batch, r.Digest)
+			if rule := scPolicy.LookupForTier(repo, isGateway); repo != "" && rule != nil && rule.Provenance == ComposeBindingOnly {
 				composeOnly++
 				continue
 			}
@@ -3988,12 +4065,34 @@ func (p *SupplyChainPolicy) Lookup(repo string) *ImageProvenance {
 	return nil
 }
 
-// LookupBySignature returns the first policy entry whose component-specific
-// signature policy matches r. It is used for repo renames where the component
-// name is not yet recognized but the signer/source policy is known.
-func (p *SupplyChainPolicy) LookupBySignature(r *RekorProvenance) *ImageProvenance {
+// resolveComposeSignerPolicy returns the tier-scoped signer policy for a
+// compose component. When repo is listed in scPolicy but prohibited in the
+// requested tier, it returns prohibited=true so callers fail closed instead
+// of matching an unrelated signer policy.
+func resolveComposeSignerPolicy(scPolicy *SupplyChainPolicy, repo string, img *ImageProvenance, r *RekorProvenance, gateway bool) (rule *ImageProvenance, prohibited bool) {
+	if img != nil {
+		return img, false
+	}
+	if scPolicy.Lookup(repo) != nil {
+		return nil, true
+	}
+	return scPolicy.LookupBySignatureForTier(r, gateway), false
+}
+
+// LookupBySignatureForTier returns the first policy entry permitted in the
+// requested tier whose component-specific signature policy matches r.
+func (p *SupplyChainPolicy) LookupBySignatureForTier(r *RekorProvenance, gateway bool) *ImageProvenance {
+	if p == nil {
+		return nil
+	}
 	for i := range p.Images {
 		img := &p.Images[i]
+		if gateway && !img.GatewayTier {
+			continue
+		}
+		if !gateway && !img.ModelTier {
+			continue
+		}
 		if img.Provenance == ComposeBindingOnly {
 			continue
 		}
@@ -4007,16 +4106,34 @@ func (p *SupplyChainPolicy) LookupBySignature(r *RekorProvenance) *ImageProvenan
 	return nil
 }
 
+// LookupForTier returns the ImageProvenance entry for repo only when it
+// permits the requested tier (gateway or model). Nil-safe: a nil receiver
+// returns nil, failing closed downstream.
+func (p *SupplyChainPolicy) LookupForTier(repo string, gateway bool) *ImageProvenance {
+	img := p.Lookup(repo)
+	if img == nil {
+		return nil
+	}
+	if gateway {
+		if !img.GatewayTier {
+			return nil
+		}
+		return img
+	}
+	if !img.ModelTier {
+		return nil
+	}
+	return img
+}
+
 // AllowedInModel reports whether repo has a policy entry permitting model tier.
 func (p *SupplyChainPolicy) AllowedInModel(repo string) bool {
-	img := p.Lookup(repo)
-	return img != nil && img.ModelTier
+	return p.LookupForTier(repo, false) != nil
 }
 
 // AllowedInGateway reports whether repo has a policy entry permitting gateway tier.
 func (p *SupplyChainPolicy) AllowedInGateway(repo string) bool {
-	img := p.Lookup(repo)
-	return img != nil && img.GatewayTier
+	return p.LookupForTier(repo, true) != nil
 }
 
 // HasGatewayImages reports whether any image in the policy allows gateway tier.

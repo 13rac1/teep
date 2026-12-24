@@ -1795,11 +1795,11 @@ func TestEvalSigstoreVerification(t *testing.T) {
 		unknownDigest := "0000111122223333444455556666777788889999aaaabbbbccccddddeeeeffff"
 		sig := []SigstoreResult{{Digest: unknownDigest, OK: false, Status: 404}}
 		assertSingleFactor(t, evalSigstoreVerification(&ReportInput{
-			Provider:     "neardirect",
-			Raw:          raw,
-			Sigstore:     sig,
-			DigestToRepo: map[string]string{unknownDigest: "attacker/evil-image"},
-			ImageRepos:   []string{"attacker/evil-image"},
+			Provider:   "neardirect",
+			Raw:        raw,
+			Sigstore:   sig,
+			Inventory:  testInventory(map[string]string{unknownDigest: "attacker/evil-image"}),
+			ImageRepos: []string{"attacker/evil-image"},
 		}), Fail)
 	})
 
@@ -4435,7 +4435,7 @@ func TestRekorProvenanceResult_FulcioSETErr(t *testing.T) {
 			SourceRepo: "example/app",
 			SETErr:     errors.New("SET parse failed"),
 		}},
-		DigestToRepo: map[string]string{"": "example/app"},
+		Inventory: testInventory(map[string]string{"": "example/app"}),
 	}
 	result := rekorProvenanceResult(in, nil)
 	t.Logf("result: %+v", result)
@@ -4460,7 +4460,7 @@ func TestRekorProvenanceResult_FulcioInclusionErr(t *testing.T) {
 			SETVerified:  true,
 			InclusionErr: errors.New("inclusion proof failed"),
 		}},
-		DigestToRepo: map[string]string{"": "example/app"},
+		Inventory: testInventory(map[string]string{"": "example/app"}),
 	}
 	result := rekorProvenanceResult(in, nil)
 	t.Logf("result: %+v", result)
@@ -4482,7 +4482,7 @@ func TestRekorProvenanceResult_SigstoreSETErr(t *testing.T) {
 			HasCert: false,
 			SETErr:  errors.New("sigstore SET failed"),
 		}},
-		DigestToRepo: map[string]string{"": "example/app"},
+		Inventory: testInventory(map[string]string{"": "example/app"}),
 	}
 	result := rekorProvenanceResult(in, nil)
 	t.Logf("result: %+v", result)
@@ -4502,7 +4502,7 @@ func TestRekorProvenanceResult_SigstoreInclusionErr(t *testing.T) {
 			SETVerified:  true,
 			InclusionErr: errors.New("merkle proof failed"),
 		}},
-		DigestToRepo: map[string]string{"": "example/app"},
+		Inventory: testInventory(map[string]string{"": "example/app"}),
 	}
 	result := rekorProvenanceResult(in, nil)
 	t.Logf("result: %+v", result)
@@ -4522,7 +4522,7 @@ func TestRekorProvenanceResult_SigstoreNotInclusionVerified(t *testing.T) {
 			SETVerified:       true,
 			InclusionVerified: false,
 		}},
-		DigestToRepo: map[string]string{"": "example/app"},
+		Inventory: testInventory(map[string]string{"": "example/app"}),
 	}
 	result := rekorProvenanceResult(in, nil)
 	t.Logf("result: %+v", result)
@@ -5580,4 +5580,8 @@ func TestVeniceSigstoreVerificationAllowed(t *testing.T) {
 	if !blocksOn(build(DefaultAllowFail), FactorSigstoreVerify) {
 		t.Error("global default: a sigstore_verification failure does not block the report")
 	}
+}
+
+func testInventory(repos map[string]string) ComposeInventory {
+	return ComposeInventory{Batches: []ImageBatch{{Repositories: repos}}}
 }

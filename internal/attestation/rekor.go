@@ -107,6 +107,7 @@ var (
 // RekorProvenance holds the build provenance metadata extracted from a Rekor
 // transparency log entry's Fulcio certificate.
 type RekorProvenance struct {
+	batch            int // index of the repository lookup group in the report
 	Digest           string
 	HasCert          bool   // false = raw public key or non-Fulcio cert
 	HasNonFulcioCert bool   // true = X.509 cert present but missing Fulcio OIDC extensions
@@ -172,18 +173,30 @@ func (rc *RekorClient) FetchRekorProvenanceForImage(ctx context.Context, digest 
 }
 
 // FetchRekorProvenanceForPolicy queries Rekor for a digest and prefers entries
-// matching either the recognized component policy for repo or, when repo is not
-// yet recognized, any provider-wide component signature policy.
+// matching either the recognized component policy for repo (on the model tier)
+// or, when repo is not yet recognized, any provider-wide component signature policy.
 func (rc *RekorClient) FetchRekorProvenanceForPolicy(
 	ctx context.Context,
 	digest string,
 	repo string,
 	policy *SupplyChainPolicy,
 ) RekorProvenance {
+	return rc.FetchRekorProvenanceForTier(ctx, digest, repo, false, policy)
+}
+
+// FetchRekorProvenanceForTier queries Rekor for a digest using the tier-scoped
+// supply-chain policy for repo.
+func (rc *RekorClient) FetchRekorProvenanceForTier(
+	ctx context.Context,
+	digest string,
+	repo string,
+	gateway bool,
+	policy *SupplyChainPolicy,
+) RekorProvenance {
 	if policy == nil {
 		return rc.FetchRekorProvenance(ctx, digest)
 	}
-	return rc.fetchRekorProvenance(ctx, digest, rekorPolicyMatcherForRepo(policy, repo))
+	return rc.fetchRekorProvenance(ctx, digest, rekorPolicyMatcherForRepo(policy, repo, gateway))
 }
 
 // FetchRekorProvenancesForPolicy fetches provenance for each digest
@@ -195,13 +208,25 @@ func (rc *RekorClient) FetchRekorProvenancesForPolicy(
 	digestToRepo map[string]string,
 	policy *SupplyChainPolicy,
 ) []RekorProvenance {
+	return rc.FetchRekorProvenancesForTier(ctx, digests, digestToRepo, nil, policy)
+}
+
+// FetchRekorProvenancesForTier fetches provenance for each digest concurrently
+// using tier-scoped repository rules from gateways (nil means model tier).
+func (rc *RekorClient) FetchRekorProvenancesForTier(
+	ctx context.Context,
+	digests []string,
+	digestToRepo map[string]string,
+	gateways map[string]bool,
+	policy *SupplyChainPolicy,
+) []RekorProvenance {
 	results := make([]RekorProvenance, len(digests))
 	var wg sync.WaitGroup
 	for i, d := range digests {
 		wg.Add(1)
 		go func(i int, d string) {
 			defer wg.Done()
-			results[i] = rc.FetchRekorProvenanceForPolicy(ctx, d, digestToRepo[d], policy)
+			results[i] = rc.FetchRekorProvenanceForTier(ctx, d, digestToRepo[d], gateways[d], policy)
 		}(i, d)
 	}
 	wg.Wait()
@@ -394,22 +419,27 @@ func rekorImageMatcher(img *ImageProvenance) rekorMatcher {
 	}
 }
 
-func rekorPolicyMatcher(policy *SupplyChainPolicy) rekorMatcher {
+func rekorPolicyMatcherForTier(policy *SupplyChainPolicy, gateway bool) rekorMatcher {
 	if policy == nil || !policy.HasSignedComponents() {
 		return nil
 	}
 	return func(prov *RekorProvenance) rekorMatch {
-		if policy.LookupBySignature(prov) != nil {
+		if policy.LookupBySignatureForTier(prov, gateway) != nil {
 			return rekorPreferredMatch
 		}
 		return rekorNoMatch
 	}
 }
 
-func rekorPolicyMatcherForRepo(policy *SupplyChainPolicy, repo string) rekorMatcher {
-	img := policy.Lookup(repo)
+func rekorPolicyMatcherForRepo(policy *SupplyChainPolicy, repo string, gateway bool) rekorMatcher {
+	img := policy.LookupForTier(repo, gateway)
+	if img == nil && policy != nil && policy.Lookup(repo) != nil {
+		// Known repository prohibited in this tier: refuse to fall back to
+		// unrelated component signer policies during Rekor entry selection.
+		return nil
+	}
 	componentMatcher := rekorImageMatcher(img)
-	providerMatcher := rekorPolicyMatcher(policy)
+	providerMatcher := rekorPolicyMatcherForTier(policy, gateway)
 	if componentMatcher == nil {
 		return providerMatcher
 	}

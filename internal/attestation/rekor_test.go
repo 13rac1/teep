@@ -324,6 +324,7 @@ func TestFetchRekorProvenanceForPolicy_UnknownRepoPrefersPolicyMatch(t *testing.
 	rc := NewRekorClientWithBase(ts.URL, ts.Client())
 	policy := &SupplyChainPolicy{Images: []ImageProvenance{{
 		Repo:           "example/original-raw-key",
+		ModelTier:      true,
 		Provenance:     SigstorePresent,
 		KeyFingerprint: keyFingerprint,
 	}}}
@@ -398,6 +399,7 @@ func TestFetchRekorProvenanceForPolicy_KnownRepoKeepsProviderSignerFallback(t *t
 	policy := &SupplyChainPolicy{Images: []ImageProvenance{
 		{
 			Repo:         "example/known-component",
+			ModelTier:    true,
 			Provenance:   FulcioSigned,
 			OIDCIssuer:   "https://token.actions.githubusercontent.com",
 			OIDCIdentity: "https://github.com/example/known/.github/workflows/build.yml@refs/heads/main",
@@ -405,6 +407,7 @@ func TestFetchRekorProvenanceForPolicy_KnownRepoKeepsProviderSignerFallback(t *t
 		},
 		{
 			Repo:           "example/provider-trusted-raw-key",
+			ModelTier:      true,
 			Provenance:     SigstorePresent,
 			KeyFingerprint: keyFingerprint,
 		},

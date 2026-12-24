@@ -210,6 +210,7 @@ func checkSigstore(
 	ctx context.Context,
 	digests []string,
 	digestToRepo map[string]string,
+	gateways map[string]bool,
 	scPolicy *attestation.SupplyChainPolicy,
 	client *http.Client,
 	offline bool,
@@ -220,7 +221,7 @@ func checkSigstore(
 	}
 	rc := attestation.NewRekorClient(client)
 	sigstoreResults := memo.CheckSigstoreDigests(ctx, rc, digests)
-	sigstoreResults = memo.ResolveSignedIndexes(ctx, rc, attestation.NewRegistryClient(client), sigstoreResults, digestToRepo, scPolicy)
+	sigstoreResults = memo.ResolveSignedIndexes(ctx, rc, attestation.NewRegistryClient(client), sigstoreResults, digestToRepo, gateways, scPolicy)
 	for _, r := range sigstoreResults {
 		switch {
 		case r.OK && r.Index != "":
@@ -233,7 +234,7 @@ func checkSigstore(
 			slog.Warn("Sigstore check failed", "digest", "sha256:"+r.Digest[:min(16, len(r.Digest))]+"...", "status", r.Status)
 		}
 	}
-	rekorResults := memo.FetchRekorForResults(ctx, rc, sigstoreResults, digestToRepo, scPolicy)
+	rekorResults := memo.FetchRekorForResults(ctx, rc, sigstoreResults, digestToRepo, gateways, scPolicy)
 	if len(rekorResults) == 0 {
 		return sigstoreResults, nil
 	}

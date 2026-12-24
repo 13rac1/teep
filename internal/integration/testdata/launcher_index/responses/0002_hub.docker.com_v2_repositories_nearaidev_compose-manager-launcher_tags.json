@@ -1,0 +1,11 @@
+{
+  "method": "GET",
+  "url": "https://hub.docker.com/v2/repositories/nearaidev/compose-manager-launcher/tags?page_size=100",
+  "status": 200,
+  "proto": "HTTP/2.0",
+  "tls_version": "TLS 1.3",
+  "tls_cipher": "TLS_AES_128_GCM_SHA256",
+  "peer_spki_der_base64": "MHYwEAYHKoZIzj0CAQYFK4EEACIDYgAEgpwcdmp45G33gS7DuEiozWlifaELqxcQpk2m5F8t/Cr5UfVtFJhQKQG+bvIh2WdXySvl0lMiBuumqyt1UkPIBMnPzzOPBwpW4G8HVYpOhq2XnryQN7/jLWsZaZ4EGt77",
+  "headers": null,
+  "duration_ms": 230
+}

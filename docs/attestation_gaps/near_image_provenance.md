@@ -383,8 +383,19 @@ fleet evidence that every instance passes.
 The [verify path](../../internal/verify/attest.go) and
 [proxy path](../../internal/proxy/proxy.go) fetch provenance only for digests
 whose Rekor search, directly or through a signed index, succeeded. The
-remaining provenance factors
-evaluate the retrieved subset. They can pass while a missing component has
-no provenance record to evaluate. If other enforced factors fail, the
-request still blocks. Compose binding and event-log replay do not supply
-the missing publisher authentication.
+`build_transparency_log` factor and both signer checks
+require evidence for every repository and digest pair that needs a
+signer. A service with only a tag supplies no digest for a verifier to
+authenticate. A signed literal default cannot establish the
+[runtime image selection](near_compose_manager.md#teep-status). These
+limits also apply to Venice deployments that use the sampled launcher. An operator
+who supplies an image without a record can still pass the compose check,
+but the enforced signer checks block the request.
+
+The [December public lookup](../../internal/integration/testdata/launcher_index/README.md)
+connects the November launcher manifest to index `91fdff3c…`.
+[Replays](../../internal/integration/launcher_index_test.go) of the November
+Venice dstack, NearDirect and NearCloud reports block without the registry
+exchanges. With the separate public responses the launcher passes the
+current identity checks. This does not resolve the
+[publisher verification defect](../providers/near/near_attestation.md#teep-publisher-verification-defect).
