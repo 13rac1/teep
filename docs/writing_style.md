@@ -13,7 +13,7 @@ of art permitted as exceptions to the ASD-STE100 dictionary (see
   stay task-oriented and readable at a user-appropriate level of technical
   detail (free of internal Go identifiers and agent-directed instructions),
   linking to reference documents (`docs/transport/`, `docs/providers/`,
-  `docs/sensitive_data.md`, `docs/attestation_gaps/`, and
+  `docs/sensitive_data.md`, `docs/testing.md`, `docs/attestation_gaps/`, and
   `docs/api_support.md`) for exact contracts and edge cases.
 - **Single ownership and in-place updates:** Place each rule, caveat, and detail
   once in its owning section, integrated into the surrounding structure, and
@@ -73,11 +73,16 @@ instead of repeating descriptions that can diverge:
 - [docs/sensitive_data.md](sensitive_data.md) — repository-wide sensitive data
   protection, definition of inference content, loggable metadata allowlist, and
   the `teep verify` diagnostic exception.
+- [docs/testing.md](testing.md) — repository-wide testing rules, factor
+  enforcement in tests, security-boundary test helpers, TLS and cryptographic
+  harnesses, parameterized scale bounds, live test opt-in (`-count=1`), and
+  captured fixture conventions.
 - [docs/transport/README.md](transport/README.md) (with
   [retries.md](transport/retries.md), [redirects.md](transport/redirects.md),
   and [testing.md](transport/testing.md)) — shared HTTP, TLS, authorization
-  caching, retry, redirect, and shared inference-diagnostic contracts. Update
-  linked regression tests and test names when behavior or coverage changes.
+  caching, retry, redirect, shared inference-diagnostic contracts, and
+  transport-specific verification and migration test coverage. Update linked
+  regression tests and test names when behavior or coverage changes.
 - [docs/providers/README.md](providers/README.md) and per-provider files under
   `docs/providers/` — provider architecture, construction (`registry.New`),
   `teeplint` provider-name rules, routing and discovery invariants, reference
@@ -99,8 +104,9 @@ instead of repeating descriptions that can diverge:
 - [.github/instructions/](../.github/instructions/) — self-contained CI-side
   GitHub code-review instructions (not for local self-review, which uses
   [docs/workflows/review.md](workflows/review.md)), kept consistent with
-  `AGENTS.md` and the owning rule documents whose rules it repeats
-  (`docs/sensitive_data.md`, `CONTRIBUTING.md`, `docs/providers/README.md`,
+  `AGENTS.md` and every owning rule or contract document whose rules it repeats
+  (`docs/sensitive_data.md`, `docs/testing.md`, `docs/transport/`,
+  `docs/workflows/`, `CONTRIBUTING.md`, `docs/providers/README.md`,
   `docs/writing_style.md`); update matching review instructions in the same
   change and never retain conflicting or weaker security requirements.
 

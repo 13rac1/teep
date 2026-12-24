@@ -128,7 +128,8 @@ above may change that outcome.
 
 ## Factor Enforcement in Tests
 
-Positive-path integration tests MUST use the same factor enforcement semantics
+Review tests against [docs/testing.md](../../docs/testing.md). Positive-path
+integration tests MUST use the same factor enforcement semantics
 as `teep verify` and `teep serve`. Unit and negative-path tests may select an
 explicit policy only when that policy behavior is itself under test. Review
 tests as part of the security boundary: a test helper that allows all factors
@@ -161,8 +162,9 @@ Also flag tests or verification evidence when:
   from stalls and confirming unrelated concurrent progress continues.
 - Filtered `go test -run` commands reported as verification evidence executed
   zero tests.
-- Regression tests for review findings or audit findings fail to exercise the
-  production security pathway for the finding or weaken fail-closed behavior.
+- Regression tests for code or behavioral review findings or audit findings
+  fail to exercise the production security pathway for the finding or weaken
+  fail-closed behavior.
 
 ## Cryptographic Safety
 
@@ -429,9 +431,11 @@ adds a read site adds it to the list.
   request per-request `Connection: close`.
 - Flag default test paths that depend on live external network access unless
   explicitly opt-in via either `TEEP_LIVE_TESTS` or API key environment
-  variable presence. Flag any claim that offline capture or replay fixtures or
-  test timeouts qualify live fleet-wide factor enforcement or runtime
-  deadlines.
+  variable presence, and flag live `go test` invocations that omit `-count=1`
+  (cached Go test successes do not establish live validation; see
+  [docs/testing.md](../../docs/testing.md)). Flag any claim that offline
+  capture or replay fixtures or test timeouts qualify live fleet-wide factor
+  enforcement or runtime deadlines.
 - For major features, look for integration coverage and results from
   `make integration` and `make reports`. Treat provider validation failures as
   security outcomes to explain, not reasons to recommend weaker factor policy.
@@ -523,8 +527,9 @@ constraint, rather than requesting documentation without saying what is needed.
   inbound links are updated, and the completed plan file is deleted from
   `docs/plans/` (without creating a completed-plan archive; see
   [complete the plan and clean up](../../docs/workflows/planning.md#complete-the-plan-and-clean-up)).
-- When `AGENTS.md` or an owning rule document whose rules this file repeats
-  (`docs/sensitive_data.md`, `CONTRIBUTING.md`, `docs/providers/README.md`,
+- When `AGENTS.md` or an owning rule or contract document whose rules this file
+  repeats (`docs/sensitive_data.md`, `docs/testing.md`, `docs/transport/`,
+  `docs/workflows/`, `CONTRIBUTING.md`, `docs/providers/README.md`,
   `docs/writing_style.md`) changes, compare matching instructions in
   `.github/instructions` with the new rules. Flag conflicting or weaker review
   requirements, missing review checks, `AGENTS.md` exceeding 24,000 bytes (CI
@@ -604,8 +609,9 @@ apply those rules to your own review comments.
   should be split because it promotes a factor from allowed to enforced (see
   [AGENTS.md](../../AGENTS.md#enforcement-and-allow_fail)), requires its own
   multi-phase plan, changes repository rules (`AGENTS.md`, `CONTRIBUTING.md`,
-  `docs/sensitive_data.md`, `docs/workflows/`, `docs/writing_style.md`,
-  `.github/instructions/`), or raises a design question (`Point of discussion`)
+  `docs/sensitive_data.md`, `docs/testing.md`, `docs/workflows/`,
+  `docs/writing_style.md`, `.github/instructions/`), or raises a design
+  question (`Point of discussion`)
   that would delay merging unrelated work. Flag any ruleset pull request that
   leaves known code, test, or documentation violations unfixed (avoiding
   aspirational rule drift). Flag any code that preserves known wrong behavior

@@ -183,8 +183,7 @@ When a plan pauses for separate intervening work:
 Execute phases in order using [review.md](review.md):
 
 1. **Validate and commit each phase:** Commit each phase with its unit tests
-   (following the test-rigor rules in
-   [AGENTS.md](../../AGENTS.md#follow-go-conventions)) and owning documentation
+   (following [docs/testing.md](../testing.md)) and owning documentation
    updates after `make check` passes (or link checks and `git diff --check` for
    doc-only changes), and run an independent per-commit review on the exact
    phase SHA.

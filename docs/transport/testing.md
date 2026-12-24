@@ -1,14 +1,16 @@
 # Transport verification and provider migrations
 
+This document covers transport verification scenarios, provider migration
+coverage, and the representative regression catalog. Repository-wide testing
+rules — factor enforcement in tests, security-boundary test helpers, TLS and
+cryptographic harnesses (`httptest.NewTLSServer`, `testtls.RunWithFallbackRoot`,
+`authority.NewTLSServer`, and `TEEP_TEST_CHILD_COVERDIR`), parameterized scale
+bounds, live `-count=1` opt-in, and offline capture fixture conventions — live
+in [docs/testing.md](../testing.md).
+
 Transport tests must establish authentication before transmission, isolation
 between concurrent clients, and bounded resource use. Use TLS test servers and
-the production encryption and decryption paths. When production clients retain
-system WebPKI roots, use `testtls.RunWithFallbackRoot` and
-`authority.NewTLSServer`; do not weaken production trust configuration for
-tests. `RunWithFallbackRoot` runs the test in a subprocess. The subprocess
-writes a coverage profile only when the run measures coverage and
-`TEEP_TEST_CHILD_COVERDIR` names a directory; `make coverage` and `make coverage-full` set it and add those
-profiles to `coverage.out`.
+the production encryption and decryption paths.
 
 ## Required scenarios
 
@@ -120,20 +122,10 @@ assertions measure attestation reuse, not only inference success.
 `NEARAI_API_KEY` and `TINFOIL_API_KEY`. Discovered models must pass current
 factor enforcement; a provider-side attestation failure fails the test.
 
-Run `make check` before committing. Transport and concurrency changes also
-require `make integration`; major changes require `make reports`. Captured
-fixtures provide deterministic provider verification, while live suites check
-the deployed protocol. Each provider and attestation format has one current
-fixture, `internal/integration/testdata/current/<provider>_<format>`, with the
-capture date in its manifest; tests select it by that name. A refresh replaces
-it with a new capture. A behaviour
-that only an older capture shows is tested with the smallest input that shows
-it, built in the test where the input is not signed material. Live tests require their configured opt-in or API keys.
-Live Makefile targets use `go test -count=1` so each invocation contacts the
-provider; cached Go test successes must not stand in for live validation. Use
-`-count=1` for direct live `go test` invocations too.
-Do not weaken policy to make a provider pass. Record external failures and any
-excluded suites in the PR rather than treating an incomplete run as success.
+Follow [live tests, captured fixtures, and validation commands](../testing.md#live-tests-captured-fixtures-and-validation-commands)
+for `make check`, offline `make integration-*-fixture` targets, authorized live
+`make integration` and `make reports` runs (`-count=1`), fixture layout, and
+incomplete-run reporting.
 
 Run the transport, authorization, request preparation, and standalone tests
 with the race detector on the minimum supported Go version and the other

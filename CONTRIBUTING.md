@@ -17,7 +17,8 @@ plan.
 ## Prepare a change
 
 1. Add unit tests for new code, integration tests for new providers or major
-   features, and a regression test for each bug fix and each review finding.
+   features, and a regression test for each code or behavioral bug fix and
+   review finding per [docs/testing.md](docs/testing.md).
 2. Run `make check` before each commit. It runs go vet, teeplint, the
    go mod tidy check, gofmt, golangci-lint and the unit tests with the race
    detector. When running filtered `go test -run` commands, verify nonzero
@@ -93,8 +94,9 @@ plan.
   from allowed to enforced (see
   [AGENTS.md](AGENTS.md#enforcement-and-allow_fail)), requires its own
   multi-phase plan, changes repository rules (`AGENTS.md`, `CONTRIBUTING.md`,
-  `docs/sensitive_data.md`, `docs/workflows/`, `docs/writing_style.md`,
-  `.github/instructions/`), or raises a design question (`Point of discussion`)
+  `docs/sensitive_data.md`, `docs/testing.md`, `docs/workflows/`,
+  `docs/writing_style.md`, `.github/instructions/`), or raises a design
+  question (`Point of discussion`)
   that would delay merging unrelated work. A pull request that adds or changes
   repository rules must also include the code, test, and documentation fixes
   needed to bring the repository into compliance with those rules; do not open

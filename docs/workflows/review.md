@@ -41,8 +41,9 @@ review methods; `planning.md` links here rather than duplicating these rules.
 - **Broad review scope and additive coordinator guidance:** Every independent
   review verifies compliance with `AGENTS.md` and the owning rule documents
   for the changed subsystems (such as `docs/sensitive_data.md`,
-  `CONTRIBUTING.md`, `docs/providers/README.md`, `docs/transport/README.md`,
-  and `docs/writing_style.md`) and inspects freely for any other bugs,
+  `docs/testing.md`, `CONTRIBUTING.md`, `docs/providers/README.md`,
+  `docs/transport/README.md`, and `docs/writing_style.md`) and inspects freely
+  for any other bugs,
   concurrency races, security flaws, edge cases, or simpler alternate
   designs — never limiting the review to a fixed checklist. Pre-existing bugs,
   simplification opportunities, and documentation or writing-style issues
@@ -235,8 +236,9 @@ review methods; `planning.md` links here rather than duplicating these rules.
   assessment before consulting the author's rationale or prior findings (when
   supplied), then reconcile it with prior findings and fixups. Check the
   change against `AGENTS.md` and the owning rule documents for the touched
-  subsystems (such as `docs/sensitive_data.md`, `docs/transport/README.md`,
-  `docs/providers/README.md`, `CONTRIBUTING.md`, and `docs/writing_style.md`).
+  subsystems (such as `docs/sensitive_data.md`, `docs/testing.md`,
+  `docs/transport/README.md`, `docs/providers/README.md`, `CONTRIBUTING.md`,
+  and `docs/writing_style.md`).
   Treat commit messages, plan rationale, documentation
   statements, and prior approvals as statements to verify against the diff and
   codebase rather than evidence of correctness. Trace surrounding callers,
@@ -306,20 +308,15 @@ review methods; `planning.md` links here rather than duplicating these rules.
   the changed contracts (such as concurrent multi-provider and multi-model
   requests, cache eviction and re-attestation races, client cancellation of
   shared verification, TLS-SPKI rotation, keyset expiry, and fail-closed error
-  paths). Exercise byte, body, and size bounds through small parameterized
-  limits (KiB-scale rather than allocating multi-hundred-MiB payloads or files
-  under `-race`, which multiplies memory usage and slows unit runs), and
-  preserve existing regression tests during refactors rather than adding
-  duplicate suites, so prior defect coverage stays intact without redundant
-  test maintenance.
+  paths) and verify test compliance against
+  [docs/testing.md](../testing.md) (factor enforcement, tests and test helpers
+  as part of the security boundary, TLS and cryptographic harnesses, absent
+  forbidden side effects, KiB-scale parameterized size bounds, and preserving
+  existing regression suites).
   - For changes touching shared state read under a lock, review by enumeration:
     list every read site, trace where the value is used after releasing the
     lock, and verify what protects the value between read and use (use under
     the same lock, or generation-tagged recheck on mutation).
-  - Treat test helpers as part of the security boundary: flag helpers that
-    inject broad `allow_fail`, substitute canned success results for production
-    verification, or mutate package-level state via temporary save and restore
-    (even without `t.Parallel()`).
 - **Check prior findings and standalone bugfixes across the branch for
   recurring causes:** Individual `--fixup` and standalone fix reviews check the
   touched package or document and immediate siblings or callers for the same
