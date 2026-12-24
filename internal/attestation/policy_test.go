@@ -1111,3 +1111,31 @@ func testGatewayInventory(repos map[string]string) attestation.ComposeInventory 
 	}
 	return attestation.ComposeInventory{Batches: []attestation.ImageBatch{{Repositories: repos, Gateways: gateways}}}
 }
+
+func TestSupplyChainRepositoryUniqueness(t *testing.T) {
+	model := attestation.ImageProvenance{Repo: "ghcr.io/example/service", ModelTier: true}
+	gateway := attestation.ImageProvenance{Repo: " GHCR.IO/Example/Service ", GatewayTier: true, Provenance: attestation.ComposeBindingOnly}
+	for _, images := range [][]attestation.ImageProvenance{{model, gateway}, {gateway, model}, {{Repo: "  "}}} {
+		p := &attestation.SupplyChainPolicy{Images: images}
+		if err := p.Validate(); err == nil {
+			t.Error("accepted ambiguous or empty repository")
+		}
+	}
+	model.GatewayTier = true
+	p := &attestation.SupplyChainPolicy{Images: []attestation.ImageProvenance{model}}
+	if err := p.Validate(); err != nil || p.Lookup(gateway.Repo) != &p.Images[0] {
+		t.Fatal("single policy for both tiers must resolve consistently")
+	}
+}
+
+func TestNoSupplyChainPolicyRejectsDeclarations(t *testing.T) {
+	for _, p := range []*attestation.SupplyChainPolicy{
+		{Mode: attestation.NoSupplyChainSurface, Images: []attestation.ImageProvenance{{Repo: "example/service"}}},
+		{Mode: attestation.NoSupplyChainSurface, OrgSigner: &attestation.OrgSignerPolicy{}},
+		{Mode: 255, Images: []attestation.ImageProvenance{{Repo: "example/service"}}},
+	} {
+		if err := p.Validate(); err == nil {
+			t.Error("invalid supply chain mode or conflicting declaration accepted")
+		}
+	}
+}

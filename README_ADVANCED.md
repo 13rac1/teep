@@ -260,6 +260,12 @@ teep prints factor results only.
 
 ## Supply-chain evidence and policy
 
+Each image policy needs a unique, nonempty repository name. Startup
+validation and lookup trim surrounding whitespace and ignore case.
+Use one entry with both tier flags if the same policy applies to the
+model and gateway. A provider with no supply chain surface must omit
+image and organization signer rules. Startup rejects unknown policy modes.
+
 Supply-chain checks establish different properties. An allowed repository name
 identifies a permitted component; it does not authenticate an image. For dstack compose evidence, [compose binding](internal/attestation/compose.go)
 verifies `app_compose` against the quote's MRCONFIGID: `VerifyComposeBinding` (v1)

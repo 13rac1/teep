@@ -3989,20 +3989,40 @@ func (p *SupplyChainPolicy) IsNoSupplyChainSurface() bool {
 	return p != nil && p.Mode == NoSupplyChainSurface
 }
 
-// Validate rejects a nil policy, a non-sentinel policy with no images, and
-// a pattern that does not compile. Run at provider config/startup so a
+func normalizedPolicyRepo(repo string) string {
+	return strings.ToLower(strings.TrimSpace(repo))
+}
+
+// Validate rejects missing or ambiguous image policies and invalid
+// workflow patterns. Run at provider config/startup so a
 // malformed policy fails before any request is served.
 func (p *SupplyChainPolicy) Validate() error {
 	if p == nil {
 		return errors.New("supply chain policy is nil; use NoSupplyChainPolicy() for a provider with no supply chain surface")
 	}
-	if p.Mode == NoSupplyChainSurface {
+	switch p.Mode {
+	case NoSupplyChainSurface:
+		if len(p.Images) != 0 || p.OrgSigner != nil {
+			return errors.New("no supply chain surface conflicts with image or signer policy")
+		}
 		return nil
+	case ComposeSupplyChain:
+	default:
+		return errors.New("unknown supply chain policy mode")
 	}
 	if len(p.Images) == 0 {
 		return errors.New("supply chain policy has no images configured")
 	}
+	seen := make(map[string]int, len(p.Images))
 	for i := range p.Images {
+		repo := normalizedPolicyRepo(p.Images[i].Repo)
+		if repo == "" {
+			return fmt.Errorf("image[%d] has no repository", i)
+		}
+		if prev, ok := seen[repo]; ok {
+			return fmt.Errorf("image[%d] repeats repository of image[%d]", i, prev)
+		}
+		seen[repo] = i
 		if p.Images[i].WorkflowPattern != "" {
 			if _, err := regexp.Compile(p.Images[i].WorkflowPattern); err != nil {
 				return fmt.Errorf("image[%d] %q: invalid workflow pattern: %w", i, p.Images[i].Repo, err)
@@ -4070,9 +4090,9 @@ func (p *SupplyChainPolicy) Lookup(repo string) *ImageProvenance {
 	if p == nil {
 		return nil
 	}
-	v := strings.ToLower(strings.TrimSpace(repo))
+	v := normalizedPolicyRepo(repo)
 	for i := range p.Images {
-		if strings.ToLower(strings.TrimSpace(p.Images[i].Repo)) == v {
+		if normalizedPolicyRepo(p.Images[i].Repo) == v {
 			return &p.Images[i]
 		}
 	}
