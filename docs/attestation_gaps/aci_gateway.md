@@ -226,6 +226,14 @@ rules for another format do not require a Rekor lookup for a gateway
 whose images require only compose binding. The default
 ACI policy allows these failures.
 
+The [ACI parser](../../internal/provider/aci/aci.go) verifies the gateway
+quote from `attestation.evidence.quote`. If a compatibility response also
+has `intel_quote`, that field must repeat the nonempty nested quote.
+Teep rejects a conflicting, empty or null copy before it applies
+`allow_fail`. A matching echo adds no evidence about the inference host.
+The [canonical report](../../internal/provider/aci/canonical.go) has no
+top-level echo.
+
 Teep checks repository names for each tier under `component_recognition`.
 The report gives the gateway result even when model evidence is absent.
 Both Phala Cloud captures and the December Venice gateway compose include

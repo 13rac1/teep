@@ -333,6 +333,9 @@ func Parse(ctx context.Context, body []byte, provider string) (*attestation.RawA
 		}
 		missing = slices.DeleteFunc(missing, func(name string) bool { return veniceEchoFields[name] })
 	}
+	if !slices.Contains(missing, "intel_quote") && (ar.IntelQuote == "" || subtle.ConstantTimeCompare([]byte(ar.IntelQuote), []byte(ar.Attestation.Evidence.Quote)) != 1) {
+		return nil, fmt.Errorf("%s aci/1: intel_quote must match attestation.evidence.quote", provider)
+	}
 	raw, err := aciToRaw(ctx, &ar, unknown, missing, body, provider)
 	if err != nil {
 		return nil, err
@@ -462,12 +465,6 @@ func aciToRaw(ctx context.Context, ar *aciResponse, unknown, missing []string, b
 	// as expired (VerificationReport.ACIKeysetExpired).
 	notAfter, _ := ar.Attestation.WorkloadKeyset.NotAfter.Int64()
 	LogEventLog(ctx, eventLog, provider)
-	if ar.IntelQuote != "" && subtle.ConstantTimeCompare([]byte(ar.IntelQuote), []byte(ar.Attestation.Evidence.Quote)) != 1 {
-		// The top-level intel_quote is documented as an echo of
-		// attestation.evidence.quote. A divergence means the response is not
-		// what the format promises; the nested field is the attested source.
-		slog.WarnContext(ctx, provider+" aci/1: top-level intel_quote differs from attestation.evidence.quote; using the nested field")
-	}
 	return &attestation.RawAttestation{
 		BackendFormat:   attestation.FormatACI1,
 		Verified:        ar.Verified,
