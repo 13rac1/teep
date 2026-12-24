@@ -548,8 +548,10 @@ stream failed.
   evidence.
   `aci_session_host_attested` fails for it and is allowed to fail. See
   [ACI Gateway: Inference Host and Upstream Gaps](../../attestation_gaps/aci_gateway.md#inference-host-and-upstream-gaps).
-- E2EE v2 defines field paths only for message content. teep refuses a
-  request that carries `messages[].tool_calls`, `messages[].function_call`, `messages[].refusal`, `messages[].audio`, `prediction`, `tools`, `functions` and `response_format.json_schema`, and a response with tool calls.
+- E2EE v2 encrypts only message content in requests. Teep refuses
+  [unsupported free text](../../api_support.md#phala-cloud-and-nanogpt-e2ee-v2-of-the-private-ai-gateway),
+  including nonempty `messages[].reasoning` and `messages[].reasoning_content`.
+  Teep also refuses responses with tool calls.
   Not encrypted: the top-level `model`, `messages[].name`, `stop`, `tool_choice` and the top-level `function_call` (which name a function), and the other request parameters, including provider-specific prompt fields, which pass in plaintext.
 - A stream is relayed before teep checks its receipt. A failed or missing
   check is reported after delivery: it is logged and ends the authorization

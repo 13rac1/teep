@@ -94,7 +94,7 @@ func refuseUnencryptedFreeText(full map[string]json.RawMessage) error {
 		return fmt.Errorf("parse messages for E2EE v2: %w", err)
 	}
 	for i, msg := range messages {
-		for _, key := range []string{"tool_calls", "function_call", "refusal", "audio"} {
+		for _, key := range []string{"reasoning", "reasoning_content", "tool_calls", "function_call", "refusal", "audio"} {
 			if hasValue(msg[key]) {
 				return unencryptableFieldError(fmt.Sprintf("messages.%d.%s", i, key))
 			}
