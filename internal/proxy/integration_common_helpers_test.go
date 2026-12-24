@@ -102,7 +102,7 @@ func postChatIntegration(t *testing.T, proxyURL, model string, stream bool) *htt
 	body := fmt.Sprintf(`{"model":%q,"messages":[{"role":"user","content":%q}],"stream":%v,"max_tokens":64}`, model, integrationPrompt, stream)
 	resp, err := integrationPostJSON(t, proxyURL+"/v1/chat/completions", body)
 	if err != nil {
-		t.Fatalf("POST chat: %v", err)
+		t.Fatal("POST chat failed")
 	}
 	return resp
 }
@@ -115,7 +115,7 @@ func postChatWithTools(t *testing.T, proxyURL, model string, stream bool) *http.
 	body := fmt.Sprintf(`{"model":%q,"messages":[{"role":"user","content":%q}],"stream":%v,"max_tokens":128,"tool_choice":{"type":"function","function":{"name":"get_weather"}},"tools":[{"type":"function","function":{"name":"get_weather","description":"Get the weather","parameters":{"type":"object","properties":{"location":{"type":"string"}},"required":["location"]}}}]}`, model, integrationToolPrompt, stream)
 	resp, err := integrationPostJSON(t, proxyURL+"/v1/chat/completions", body)
 	if err != nil {
-		t.Fatalf("POST chat with tools: %v", err)
+		t.Fatal("POST chat with tools failed")
 	}
 	return resp
 }
@@ -156,13 +156,13 @@ func assertNoEnforcedFailures(t *testing.T, report *attestation.VerificationRepo
 		return
 	}
 	for _, f := range blocked {
-		t.Errorf("enforced factor failed: %s: %s", f.Name, f.Detail)
+		t.Errorf("enforced factor failed: %s", f.Name)
 	}
 }
 
 func logReportFactor(t *testing.T, f attestation.FactorResult) {
 	t.Helper()
-	t.Logf("  %s %s: %s%s", f.Status, f.Name, f.Detail, factorPolicySuffix(f))
+	t.Logf("  %s %s%s", f.Status, f.Name, factorPolicySuffix(f))
 }
 
 func factorPolicySuffix(f attestation.FactorResult) string {
@@ -257,19 +257,18 @@ func assertNonStreamResponse(t *testing.T, resp *http.Response) {
 	t.Helper()
 
 	if resp.StatusCode != http.StatusOK {
-		body, _ := io.ReadAll(resp.Body)
-		t.Fatalf("status = %d, want 200; body=%s", resp.StatusCode, body)
+		t.Fatalf("status = %d, want 200", resp.StatusCode)
 	}
 
 	body, err := io.ReadAll(resp.Body)
 	if err != nil {
-		t.Fatalf("read body: %v", err)
+		t.Fatal("read body failed")
 	}
 	content := extractMessageContent(t, body)
 	if !isPrintableUTF8(content) {
-		t.Errorf("content is not valid printable UTF-8: %q", content)
+		t.Error("content is not valid printable UTF-8")
 	}
-	t.Logf("response: %q", content)
+	t.Logf("response bytes=%d", len(content))
 }
 
 // assertStreamResponse validates a streaming chat response has valid printable
@@ -278,8 +277,7 @@ func assertStreamResponse(t *testing.T, resp *http.Response) {
 	t.Helper()
 
 	if resp.StatusCode != http.StatusOK {
-		body, _ := io.ReadAll(resp.Body)
-		t.Fatalf("status = %d, want 200; body=%s", resp.StatusCode, body)
+		t.Fatalf("status = %d, want 200", resp.StatusCode)
 	}
 
 	chunks := readSSEChunks(t, resp.Body)
@@ -293,9 +291,9 @@ func assertStreamResponse(t *testing.T, resp *http.Response) {
 	}
 	content := sb.String()
 	if !isPrintableUTF8(content) {
-		t.Errorf("content is not valid printable UTF-8: %q", content)
+		t.Error("content is not valid printable UTF-8")
 	}
-	t.Logf("response (%d chunks): %q", len(chunks), content)
+	t.Logf("response chunks=%d", len(chunks))
 }
 
 func decodeMultimodalContentText(raw json.RawMessage) (content string, fromArray bool, err error) {
@@ -365,7 +363,7 @@ func extractDeltaContentMultimodal(t *testing.T, chunkJSON string) (string, bool
 		} `json:"choices"`
 	}
 	if err := json.Unmarshal([]byte(chunkJSON), &chunk); err != nil {
-		t.Fatalf("unmarshal SSE chunk: %v", err)
+		t.Fatal("unmarshal SSE chunk failed")
 	}
 	if len(chunk.Choices) == 0 {
 		return "", false
@@ -373,7 +371,7 @@ func extractDeltaContentMultimodal(t *testing.T, chunkJSON string) (string, bool
 
 	text, fromArray, err := decodeMultimodalContentText(chunk.Choices[0].Delta.Content)
 	if err != nil {
-		t.Fatalf("decode SSE chunk content: %v", err)
+		t.Fatal("decode SSE chunk content failed")
 	}
 	if text != "" {
 		return text, fromArray
@@ -391,14 +389,14 @@ func extractMessageContentMultimodal(t *testing.T, body []byte) (string, bool) {
 		} `json:"choices"`
 	}
 	if err := json.Unmarshal(body, &resp); err != nil {
-		t.Fatalf("unmarshal response: %v", err)
+		t.Fatal("unmarshal response failed")
 	}
 	if len(resp.Choices) == 0 {
 		t.Fatal("no choices in response")
 	}
 	text, fromArray, err := decodeMultimodalContentText(resp.Choices[0].Message.Content)
 	if err != nil {
-		t.Fatalf("decode message content: %v", err)
+		t.Fatal("decode message content failed")
 	}
 	return text, fromArray
 }
@@ -406,26 +404,24 @@ func extractMessageContentMultimodal(t *testing.T, body []byte) (string, bool) {
 func assertNonStreamMultimodalResponse(t *testing.T, resp *http.Response, provider string) {
 	t.Helper()
 	if resp.StatusCode != http.StatusOK {
-		body, _ := io.ReadAll(resp.Body)
-		t.Fatalf("status = %d, want 200; body=%s", resp.StatusCode, body)
+		t.Fatalf("status = %d, want 200", resp.StatusCode)
 	}
 
 	body, err := io.ReadAll(resp.Body)
 	if err != nil {
-		t.Fatalf("read body: %v", err)
+		t.Fatal("read body failed")
 	}
 	content, fromArray := extractMessageContentMultimodal(t, body)
 	if !isPrintableUTF8(content) {
-		t.Errorf("content is not valid printable UTF-8: %q", content)
+		t.Error("content is not valid printable UTF-8")
 	}
-	t.Logf("%s multimodal non-stream response (content array=%v): %q", provider, fromArray, content)
+	t.Logf("%s multimodal non-stream response (content array=%v)", provider, fromArray)
 }
 
 func assertStreamMultimodalResponse(t *testing.T, resp *http.Response, provider string) {
 	t.Helper()
 	if resp.StatusCode != http.StatusOK {
-		body, _ := io.ReadAll(resp.Body)
-		t.Fatalf("status = %d, want 200; body=%s", resp.StatusCode, body)
+		t.Fatalf("status = %d, want 200", resp.StatusCode)
 	}
 
 	chunks := readSSEChunks(t, resp.Body)
@@ -444,9 +440,9 @@ func assertStreamMultimodalResponse(t *testing.T, resp *http.Response, provider 
 	}
 	content := sb.String()
 	if !isPrintableUTF8(content) {
-		t.Errorf("content is not valid printable UTF-8: %q", content)
+		t.Error("content is not valid printable UTF-8")
 	}
-	t.Logf("%s multimodal stream response (%d chunks, content array seen=%v): %q", provider, len(chunks), sawArrayChunk, content)
+	t.Logf("%s multimodal stream response (%d chunks, content array seen=%v)", provider, len(chunks), sawArrayChunk)
 }
 
 // --------------------------------------------------------------------------
@@ -463,23 +459,9 @@ type integrationToolCallLeaf struct {
 	Arguments string
 }
 
+// The response may contain prompts, credentials or other user data.
 func diagnosticBodySnippet(body []byte) string {
-	const maxLen = 320
-	s := strings.TrimSpace(string(body))
-	if len(s) > maxLen {
-		return s[:maxLen] + "..."
-	}
-	return s
-}
-
-func diagnosticChunkSnippet(chunks []string) string {
-	if len(chunks) == 0 {
-		return ""
-	}
-	const maxChunks = 3
-	start := max(0, len(chunks)-maxChunks)
-	combined := strings.Join(chunks[start:], "\n")
-	return diagnosticBodySnippet([]byte(combined))
+	return fmt.Sprintf("%d bytes", len(body))
 }
 
 func assertToolCallLeavesPlaintext(t *testing.T, provider string, calls []integrationToolCallLeaf) {
@@ -487,34 +469,34 @@ func assertToolCallLeavesPlaintext(t *testing.T, provider string, calls []integr
 	if len(calls) == 0 {
 		t.Fatalf("%s: expected at least one tool call", provider)
 	}
-	for _, tc := range calls {
+	for ordinal, tc := range calls {
 		if tc.ID == "" {
-			t.Fatalf("%s: tool_call[%d].id is empty", provider, tc.Index)
+			t.Fatalf("%s: tool_call[%d].id is empty", provider, ordinal)
 		}
 		if tc.Type != "function" {
-			t.Fatalf("%s: tool_call[%d].type = %q, want function", provider, tc.Index, tc.Type)
+			t.Fatalf("%s: tool_call[%d].type must be function", provider, ordinal)
 		}
 		if tc.Name == "" {
-			t.Fatalf("%s: tool_call[%d].function.name is empty", provider, tc.Index)
+			t.Fatalf("%s: tool_call[%d].function.name is empty", provider, ordinal)
 		}
 		if tc.Arguments == "" {
-			t.Fatalf("%s: tool_call[%d].function.arguments is empty", provider, tc.Index)
+			t.Fatalf("%s: tool_call[%d].function.arguments is empty", provider, ordinal)
 		}
 		if e2ee.IsEncryptedChunkXChaCha20(tc.Name) || e2ee.IsEncryptedChunkVenice(tc.Name) {
-			t.Fatalf("%s: tool_call[%d].function.name still looks encrypted: %q", provider, tc.Index, tc.Name)
+			t.Fatalf("%s: tool_call[%d].function.name still looks encrypted", provider, ordinal)
 		}
 		if e2ee.IsEncryptedChunkXChaCha20(tc.Arguments) || e2ee.IsEncryptedChunkVenice(tc.Arguments) {
-			t.Fatalf("%s: tool_call[%d].function.arguments still looks encrypted", provider, tc.Index)
+			t.Fatalf("%s: tool_call[%d].function.arguments still looks encrypted", provider, ordinal)
 		}
 		if tc.Name != "get_weather" {
-			t.Fatalf("%s: tool_call[%d].function.name = %q, want get_weather", provider, tc.Index, tc.Name)
+			t.Fatalf("%s: tool_call[%d].unexpected function name", provider, ordinal)
 		}
 		var args map[string]any
 		if err := json.Unmarshal([]byte(tc.Arguments), &args); err != nil {
-			t.Fatalf("%s: tool_call[%d].function.arguments not valid JSON: %v; got=%q", provider, tc.Index, err, tc.Arguments)
+			t.Fatalf("%s: tool_call[%d].function.arguments not valid JSON", provider, ordinal)
 		}
 		if _, ok := args["location"]; !ok {
-			t.Fatalf("%s: tool_call[%d].function.arguments missing location key: %q", provider, tc.Index, tc.Arguments)
+			t.Fatalf("%s: tool_call[%d].function.arguments missing location key", provider, ordinal)
 		}
 	}
 }
@@ -633,19 +615,18 @@ func decodeStreamToolCallLeaves(chunks []string) ([]integrationToolCallLeaf, err
 func assertNonStreamToolCallLeaves(t *testing.T, resp *http.Response, provider string) bool {
 	t.Helper()
 	if resp.StatusCode != http.StatusOK {
-		body, _ := io.ReadAll(resp.Body)
-		t.Fatalf("status = %d, want 200; body=%s", resp.StatusCode, body)
+		t.Fatalf("status = %d, want 200", resp.StatusCode)
 	}
 	body, err := io.ReadAll(resp.Body)
 	if err != nil {
-		t.Fatalf("read body: %v", err)
+		t.Fatal("read body failed")
 	}
 	calls, err := decodeNonStreamToolCallLeaves(body)
 	if err != nil {
-		t.Fatalf("decode non-stream tool calls: %v; body=%s", err, body)
+		t.Fatal("decode non-stream tool calls failed")
 	}
 	if len(calls) == 0 {
-		t.Logf("%s non-stream response did not include tool calls; snippet=%q", provider, diagnosticBodySnippet(body))
+		t.Logf("%s non-stream response did not include tool calls", provider)
 		return false
 	}
 	assertToolCallLeavesPlaintext(t, provider, calls)
@@ -656,8 +637,7 @@ func assertNonStreamToolCallLeaves(t *testing.T, resp *http.Response, provider s
 func assertStreamToolCallLeaves(t *testing.T, resp *http.Response, provider string) bool {
 	t.Helper()
 	if resp.StatusCode != http.StatusOK {
-		body, _ := io.ReadAll(resp.Body)
-		t.Fatalf("status = %d, want 200; body=%s", resp.StatusCode, body)
+		t.Fatalf("status = %d, want 200", resp.StatusCode)
 	}
 	chunks := readSSEChunks(t, resp.Body)
 	if len(chunks) == 0 {
@@ -665,10 +645,10 @@ func assertStreamToolCallLeaves(t *testing.T, resp *http.Response, provider stri
 	}
 	calls, err := decodeStreamToolCallLeaves(chunks)
 	if err != nil {
-		t.Fatalf("decode stream tool calls: %v", err)
+		t.Fatal("decode stream tool calls failed")
 	}
 	if len(calls) == 0 {
-		t.Logf("%s stream response did not include tool calls; chunk_snippet=%q", provider, diagnosticChunkSnippet(chunks))
+		t.Logf("%s stream response did not include tool calls", provider)
 		return false
 	}
 	assertToolCallLeavesPlaintext(t, provider, calls)

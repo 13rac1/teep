@@ -417,7 +417,7 @@ func readSSEChunks(t *testing.T, body io.Reader) []string {
 		chunks = append(chunks, data)
 	}
 	if err := scanner.Err(); err != nil {
-		t.Fatalf("SSE scan: %v", err)
+		t.Fatal("SSE scan failed")
 	}
 	return chunks
 }
@@ -435,7 +435,7 @@ func extractDeltaContent(t *testing.T, chunkJSON string) string {
 		} `json:"choices"`
 	}
 	if err := json.Unmarshal([]byte(chunkJSON), &chunk); err != nil {
-		t.Fatalf("unmarshal SSE chunk: %v", err)
+		t.Fatal("unmarshal SSE chunk failed")
 	}
 	if len(chunk.Choices) == 0 {
 		return ""
@@ -459,7 +459,7 @@ func extractMessageContent(t *testing.T, body []byte) string {
 		} `json:"choices"`
 	}
 	if err := json.Unmarshal(body, &resp); err != nil {
-		t.Fatalf("unmarshal response: %v", err)
+		t.Fatal("unmarshal response failed")
 	}
 	if len(resp.Choices) == 0 {
 		t.Fatal("no choices in response")

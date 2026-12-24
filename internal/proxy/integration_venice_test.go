@@ -119,7 +119,7 @@ func assertReportFactors(t *testing.T, report *attestation.VerificationReport) {
 			continue
 		}
 		if f.Status != attestation.Pass {
-			t.Errorf("factor %q: status = %v, want Pass; detail: %s", name, f.Status, f.Detail)
+			t.Errorf("factor %q: status = %v, want Pass", name, f.Status)
 		}
 	}
 
@@ -182,18 +182,17 @@ func TestIntegration_Venice(t *testing.T) {
 		reportURL := fmt.Sprintf("%s/v1/tee/report?provider=venice&model=%s", proxySrv.URL, upstreamModel)
 		reportResp, err := integrationClient.Get(reportURL)
 		if err != nil {
-			t.Fatalf("GET report: %v", err)
+			t.Fatal("GET report failed")
 		}
 		defer reportResp.Body.Close()
 
 		if reportResp.StatusCode != http.StatusOK {
-			body, _ := io.ReadAll(reportResp.Body)
-			t.Fatalf("status = %d, want 200; body=%s", reportResp.StatusCode, body)
+			t.Fatalf("report status = %d, want 200", reportResp.StatusCode)
 		}
 
 		var report attestation.VerificationReport
 		if err := json.NewDecoder(reportResp.Body).Decode(&report); err != nil {
-			t.Fatalf("decode report: %v", err)
+			t.Fatal("decode report failed")
 		}
 		assertReportFactors(t, &report)
 	})
@@ -249,14 +248,14 @@ func TestIntegration_Venice(t *testing.T) {
 			)
 			if reqErr != nil {
 				cancel()
-				t.Fatalf("construct tool-call request: %v", reqErr)
+				t.Fatal("construct tool-call request failed")
 			}
 			req.Header.Set("Content-Type", "application/json")
 
 			resp, err := http.DefaultClient.Do(req)
 			if err != nil {
 				cancel()
-				lastReason = fmt.Sprintf("request error: %v", err)
+				lastReason = "request failed"
 				t.Logf("attempt %d/%d: %s", attempt, maxAttempts, lastReason)
 				continue
 			}
@@ -265,24 +264,24 @@ func TestIntegration_Venice(t *testing.T) {
 			_ = resp.Body.Close()
 			cancel()
 			if readErr != nil {
-				lastReason = fmt.Sprintf("read body: %v", readErr)
+				lastReason = "body read failed"
 				t.Logf("attempt %d/%d: %s", attempt, maxAttempts, lastReason)
 				continue
 			}
 
 			if resp.StatusCode != http.StatusOK {
-				lastReason = fmt.Sprintf("status=%d body=%s", resp.StatusCode, body)
+				lastReason = fmt.Sprintf("status=%d", resp.StatusCode)
 				t.Logf("attempt %d/%d: %s", attempt, maxAttempts, lastReason)
 				continue
 			}
 
 			calls, err := decodeNonStreamToolCallLeaves(body)
 			if err != nil {
-				t.Fatalf("decode tool response: %v; body=%s", err, body)
+				t.Fatal("decode tool response failed")
 			}
 			if len(calls) == 0 {
 				lastReason = "response contained no tool_calls"
-				t.Logf("attempt %d/%d: %s; snippet=%q", attempt, maxAttempts, lastReason, diagnosticBodySnippet(body))
+				t.Logf("attempt %d/%d: %s", attempt, maxAttempts, lastReason)
 				continue
 			}
 
