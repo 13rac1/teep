@@ -47,7 +47,8 @@ inference requests. SEE: [ACI/1 Gateway](../../attestation_gaps/aci_gateway.md).
 these formats:
 
 - dstack: the TDX quote of the inference host, with REPORTDATA
-  `keccak256(signing key)` + nonce, the event log and the compose manifest.
+  that binds the [signing key address and client nonce](../../../README_ADVANCED.md#provider-comparison),
+  the event log and the compose manifest.
   NanoGPT uses `signing_public_key` and accepts an event log as a JSON array
   or a JSON-encoded string.
 - ACI/1, gateway variant: no echoed nonce or model, and an

@@ -135,14 +135,19 @@ This provides true end-to-end encryption: the shared secret is derived between t
 
 | Provider | Attestation | Channel Security | REPORTDATA Binding |
 |----------|-------------|------------------|--------------------|
-| Venice AI | dstack: TDX + NVIDIA; ACI/1: gateway TDX, plus relayed upstream GPU evidence (absent from some responses) | E2EE (secp256k1 ECDH + AES-256-GCM): dstack to the model enclave; ACI/1 to the gateway | dstack: `keccak256(enclave_pubkey)` + nonce; ACI/1: `keccak256(gateway signing key)` + nonce in the gateway quote |
+| Venice AI | dstack: TDX + NVIDIA; ACI/1: gateway TDX, plus relayed upstream GPU evidence (absent from some responses) | E2EE (secp256k1 ECDH + AES-256-GCM): dstack to the model enclave; ACI/1 to the gateway | dstack: the enclave key address and the client nonce; ACI/1: the gateway signing key address and the client nonce in the gateway quote |
 | NEAR AI Direct | TDX + NVIDIA | TLS pinning (model subdomain) | `sha256(signing_address ‖ tls_fingerprint)` + nonce |
 | NEAR AI Cloud | TDX + NVIDIA | TLS pinning (gateway) | `sha256(signing_address ‖ tls_fingerprint)` + nonce |
-| NanoGPT | Chutes evidence relayed by NanoGPT: TDX + GPU evidence; dstack: TDX + NVIDIA; ACI/1: gateway TDX, plus relayed upstream GPU evidence | None (plaintext over TLS to NanoGPT). With `e2ee = true`, ACI/1 requires E2EE v2 (secp256k1 ECDH + AES-256-GCM) to the gateway; NanoGPT does not forward it, so no model is served | Chutes evidence: not verifiable (the relayed response carries no `e2e_pubkey`); dstack: `keccak256(signing key)` + nonce; ACI/1: `keccak256(gateway signing key)` + nonce in the gateway quote |
+| NanoGPT | Chutes evidence relayed by NanoGPT: TDX + GPU evidence; dstack: TDX + NVIDIA; ACI/1: gateway TDX, plus relayed upstream GPU evidence | None (plaintext over TLS to NanoGPT). With `e2ee = true`, ACI/1 requires E2EE v2 (secp256k1 ECDH + AES-256-GCM) to the gateway; NanoGPT does not forward it, so no model is served | Chutes evidence: not verifiable (the relayed response carries no `e2e_pubkey`); dstack: the signing key address and the client nonce; ACI/1: the gateway signing key address and the client nonce in the gateway quote |
 | Chutes | TDX + GPU evidence | E2EE (ML-KEM-768 + ChaCha20-Poly1305) | `sha256(nonce_hex + e2e_pubkey_base64)` |
 | Phala Cloud | ACI/1 gateway TDX | E2EE v2 (secp256k1 ECDH + AES-256-GCM) to the gateway | `sha256` of the ACI/1 statement over the keyset digest and the nonce, in the gateway quote |
 | Tinfoil Cloud | SEV-SNP | E2EE (HPKE X25519 + AES-256-GCM) | `sha256(algorithm URI ‖ nonce ‖ sha256(crypto_material) ‖ sha256(device_evidence))` in REPORTDATA[0:32], zeros in [32:64]; `crypto_material` holds the HPKE key and the TLS key fingerprint |
 | Tinfoil Direct (disabled since 2026-11-12) | SEV-SNP | E2EE (HPKE X25519 + AES-256-GCM) | `sha256(algorithm URI ‖ nonce ‖ sha256(crypto_material) ‖ sha256(device_evidence))` in REPORTDATA[0:32], zeros in [32:64]; `crypto_material` holds the HPKE key and the TLS key fingerprint |
+
+For Venice and NanoGPT dstack and gateway quotes, teep checks the
+last 20 bytes of Keccak-256 of the uncompressed secp256k1 public key
+without its `04` prefix at REPORTDATA offsets 0–19. It checks the client
+nonce at offsets 32–63.
 
 ## Verification Factor Reference
 
@@ -232,7 +237,7 @@ attested upstream sessions under `aci_session_verified` and
 | 50 | `gateway_tee_measurement` | Gateway measurements match the gateway policy allowlists. Allowed to fail by default for NEAR Cloud and for the ACI/1 routes of Venice, Phala Cloud and NanoGPT: the allowlist changes only with a teep release, so a gateway release fails this factor, and teep reports the failure. |
 | 51 | `gateway_tee_hardware_config` | Gateway RTMR[0] matches the hardware config allowlist. For an SEV-SNP gateway, the guest policy forbids debug, the migration agent and single-socket mode, allows SMT, and the firmware build and version meet the minimums. |
 | 52 | `gateway_tee_boot_config` | Gateway RTMR[1] and RTMR[2] match the boot config allowlists. Not applicable to an SEV-SNP gateway, whose launch measurement (`gateway_tee_measurement`) covers the boot. |
-| 53 | `gateway_tee_reportdata_binding` | Gateway REPORTDATA binding verified: `nearcloud` binds `sha256(signing_address ‖ tls_fingerprint)`; Venice and NanoGPT ACI/1 bind `keccak256(gateway signing key)` + nonce; Phala Cloud ACI/1 binds `sha256` of the ACI/1 statement over the keyset digest and nonce; Tinfoil binds the HPKE key and endorsed section hashes. |
+| 53 | `gateway_tee_reportdata_binding` | Gateway REPORTDATA binding verified: `nearcloud` binds `sha256(signing_address ‖ tls_fingerprint)`; Venice and NanoGPT ACI/1 bind the gateway signing key address and the client nonce; Phala Cloud ACI/1 binds `sha256` of the ACI/1 statement over the keyset digest and nonce; Tinfoil binds the HPKE key and endorsed section hashes. |
 | 54 | `gateway_compose_binding` | Gateway TDX MRConfigID binds `sha256(app_compose)`: version 1 holds it, and version 3 holds the dstack launch document that contains it. The `app_compose` rules of `compose_binding` apply. When `gateway_compose_hash_allow` is set for the provider, the hash must also be in that list. When `gateway_compose_template_allow`, `gateway_launcher_digest_allow` and `gateway_min_commit` are set, the compose must also pass the [template rule](docs/measurement_allowlists.md#gateway-policy). With either policy set, an SEV-SNP gateway fails. Enforced for Venice, Phala Cloud, and NanoGPT ACI/1 — the gateway publishes its manifest with digest-pinned images. |
 | 55 | `gateway_cpu_id_registry` | Gateway CPU PPID verified against the Proof of Cloud registry. |
 | 56 | `gateway_event_log_integrity` | Gateway event log replayed; all 4 RTMRs match the gateway TDX quote. |
