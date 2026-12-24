@@ -181,6 +181,9 @@ app_compose, fails):
   together.
 - the gateway quote parses, its certificate chain and signature verify, debug
   is off, and its MRConfigID binds the app_compose.
+- the Intel TDX module measurement MRSEAM matches `gateway_mrseam_allow`.
+  The effective policy can use compiled defaults. Teep checks membership
+  before it looks up a cached commit or sends a GitHub request.
 - the gateway MRTD, RTMR1 and RTMR2 are in `gateway_mrtd_allow`,
   `gateway_rtmr1_allow` and `gateway_rtmr2_allow`, which must be set. The host
   sets MRConfigID, so the compose runs as stated only on a known guest OS.

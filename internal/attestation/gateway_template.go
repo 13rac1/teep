@@ -3,6 +3,7 @@ package attestation
 import (
 	"context"
 	"crypto/sha256"
+	"crypto/subtle"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -195,25 +196,28 @@ func checkGatewayRule(appCompose string, tdx *TDXVerifyResult, compose *ComposeB
 	return t, checkGatewayOS(tdx, p)
 }
 
-// checkGatewayOS requires the gateway MRTD, RTMR1 and RTMR2 policies and
-// their match: the host sets MRConfigID, so the compose runs as stated only
-// on a known guest OS. gateway_tee_measurement and gateway_tee_boot_config
-// report the same values and are allowed to fail by default; the rule does
-// not depend on them.
+// The compose rule requires both the Intel TDX module and the guest OS
+// measurements even when the separate measurement factors may fail.
 func checkGatewayOS(tdx *TDXVerifyResult, p MeasurementPolicy) error {
-	if !p.HasMRTDPolicy() || !p.HasRTMRPolicy(1) || !p.HasRTMRPolicy(2) {
-		return errors.New("gateway_compose_template_allow needs gateway_mrtd_allow, gateway_rtmr1_allow and gateway_rtmr2_allow")
+	if !p.HasMRTDPolicy() || !p.HasMRSeamPolicy() || !p.HasRTMRPolicy(1) || !p.HasRTMRPolicy(2) {
+		return errors.New("gateway_compose_template_allow needs gateway_mrtd_allow, gateway_mrseam_allow, gateway_rtmr1_allow and gateway_rtmr2_allow")
 	}
 	for _, m := range []struct {
 		name  string
 		allow map[string]struct{}
 		value []byte
 	}{
+		{"MRSEAM", p.MRSeamAllow, tdx.MRSeam},
 		{"MRTD", p.MRTDAllow, tdx.MRTD},
 		{"RTMR1", p.RTMRAllow[1], tdx.RTMRs[1][:]},
 		{"RTMR2", p.RTMRAllow[2], tdx.RTMRs[2][:]},
 	} {
-		if v := hex.EncodeToString(m.value); !containsAllowlist(m.allow, v) {
+		v := hex.EncodeToString(m.value)
+		matched := 0
+		for allowed := range m.allow {
+			matched |= subtle.ConstantTimeCompare([]byte(allowed), []byte(v))
+		}
+		if len(m.value) != 48 || matched != 1 {
 			return fmt.Errorf("gateway compose rule: gateway %s %s... not in its allowlist", m.name, prefixHex(v))
 		}
 	}

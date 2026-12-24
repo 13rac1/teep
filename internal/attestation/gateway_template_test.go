@@ -294,6 +294,9 @@ func TestGatewayComposeTemplateRefusals(t *testing.T) {
 		{"debug quote", same, func(in *ReportInput) { in.GatewayTDX.DebugEnabled = true }, "no valid gateway TDX quote", 0},
 		{"no quote", same, func(in *ReportInput) { in.GatewayTDX = nil }, "no valid gateway TDX quote", 0},
 		{"compose not bound", same, func(in *ReportInput) { in.GatewayCompose.Err = errors.New("mismatch") }, "binding failed", 0},
+		{"other MRSEAM", same, func(in *ReportInput) { in.GatewayTDX.MRSeam[0] ^= 1 }, "MRSEAM", 0},
+		{"missing MRSEAM", same, func(in *ReportInput) { in.GatewayTDX.MRSeam = nil }, "MRSEAM", 0},
+		{"no MRSEAM policy", same, func(in *ReportInput) { in.GatewayPolicy.MRSeamAllow = nil }, "gateway_mrseam_allow", 0},
 		{"other MRTD", same, func(in *ReportInput) { in.GatewayTDX.MRTD = make([]byte, 48) }, "MRTD", 0},
 		{"other RTMR2", same, func(in *ReportInput) { in.GatewayTDX.RTMRs[2][0] ^= 1 }, "RTMR2", 0},
 		{"no RTMR1 policy", same, func(in *ReportInput) { in.GatewayPolicy.RTMRAllow[1] = nil }, "needs gateway_mrtd_allow", 0},
@@ -338,18 +341,29 @@ func TestGatewayComposeRuleOSBlocks(t *testing.T) {
 	rels := loadGatewayReleases(t)
 	now := rels[len(rels)-1]
 	g := newFakeGitHub(t, []string{now.Commit}).sources(time.Now)
-	in := gatewayInput(t, g, &now, gatewayRulePolicy(t, []string{gatewayTemplateNow}, rels[len(rels)-1:]))
-	in.GatewayTDX.RTMRs[1][0] ^= 1
-	in.GatewaySource = g.Check(context.Background(), now.compose, in.GatewayTDX, in.GatewayCompose, in.GatewayPolicy)
-	in.Provider, in.Model, in.Nonce = "phalacloud", "m", NewNonce()
-	for _, allowFail := range [][]string{ACIDefaultAllowFail, PhalaCloudACIDefaultAllowFail} {
-		in.AllowFail = allowFail
-		r := BuildReport(in)
-		if f := findFactor(t, r, FactorGWBootConfig); f.Status != Fail || f.Enforced {
-			t.Errorf("gateway_tee_boot_config = %+v, want an allowed failure", f)
+	for _, field := range []string{"MRSEAM", "RTMR1"} {
+		in := gatewayInput(t, g, &now, gatewayRulePolicy(t, []string{gatewayTemplateNow}, rels[len(rels)-1:]))
+		if in.GatewaySource.Err != nil {
+			t.Fatal(in.GatewaySource.Err)
 		}
-		if f := findFactor(t, r, FactorGWComposeBinding); f.Status != Fail || !f.Enforced || !strings.Contains(f.Detail, "RTMR1") || !r.Blocked() {
-			t.Errorf("gateway_compose_binding = %+v blocked=%v, want an enforced failure on RTMR1 that blocks", f, r.Blocked())
+		name := FactorGWBootConfig
+		if field == "MRSEAM" {
+			in.GatewayTDX.MRSeam[0] ^= 1
+			name = FactorGWMeasurement
+		} else {
+			in.GatewayTDX.RTMRs[1][0] ^= 1
+		}
+		in.GatewaySource = g.Check(context.Background(), now.compose, in.GatewayTDX, in.GatewayCompose, in.GatewayPolicy)
+		in.Provider, in.Model, in.Nonce = "phalacloud", "m", NewNonce()
+		for _, allowFail := range [][]string{ACIDefaultAllowFail, PhalaCloudACIDefaultAllowFail} {
+			in.AllowFail = allowFail
+			r := BuildReport(in)
+			if f := findFactor(t, r, name); f.Status != Fail || f.Enforced {
+				t.Errorf("%s = %+v, want an allowed failure", name, f)
+			}
+			if f := findFactor(t, r, FactorGWComposeBinding); f.Status != Fail || !f.Enforced || !strings.Contains(f.Detail, field) || !r.Blocked() {
+				t.Errorf("gateway_compose_binding = %+v blocked=%v, want an enforced failure on %s that blocks", f, r.Blocked(), field)
+			}
 		}
 	}
 }
