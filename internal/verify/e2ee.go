@@ -311,6 +311,10 @@ func testE2EEChutes(ctx context.Context, raw *attestation.RawAttestation, cp *co
 // e2e, e2e_error, usage) instead of the per-field encryption used by other
 // providers.
 func doE2EEChutesStreamTest(req *http.Request, session *e2ee.ChutesSession, apiKey string) *attestation.E2EETestResult {
+	return doE2EEChutesStreamTestWithLogger(req, session, apiKey, slog.Default())
+}
+
+func doE2EEChutesStreamTestWithLogger(req *http.Request, session *e2ee.ChutesSession, apiKey string, logger *slog.Logger) *attestation.E2EETestResult {
 	client := e2eeTestClient(req.Context())
 	resp, err := client.Do(req)
 	if err != nil {
@@ -333,6 +337,11 @@ func doE2EEChutesStreamTest(req *http.Request, session *e2ee.ChutesSession, apiK
 
 	var streamKey []byte
 	defer func() { clear(streamKey) }()
+	var unknownFields, missingFields sseFieldDiagnostics
+	defer func() {
+		unknownFields.warn(logger, "unexpected JSON fields", "e2ee SSE event")
+		missingFields.warn(logger, "missing JSON fields", "e2ee SSE event")
+	}()
 	decryptedChunks := 0
 	usageEvents := 0
 
@@ -352,12 +361,15 @@ func doE2EEChutesStreamTest(req *http.Request, session *e2ee.ChutesSession, apiK
 			E2EError *string `json:"e2e_error,omitempty"`
 			Usage    any     `json:"usage,omitempty"`
 		}
-		if _, _, err := jsonstrict.UnmarshalWarn([]byte(data), &event, "e2ee SSE event"); err != nil {
+		unknown, missing, err := jsonstrict.Unmarshal([]byte(data), &event)
+		if err != nil {
 			return &attestation.E2EETestResult{
 				Attempted: true,
 				Err:       fmt.Errorf("parse SSE event (%d bytes): %w", len(data), err),
 			}
 		}
+		unknownFields.add(unknown)
+		missingFields.add(missing)
 
 		switch {
 		case event.E2EInit != nil:
@@ -488,7 +500,7 @@ func (d *sseFieldDiagnostics) add(fields []string) {
 	}
 }
 
-func (d *sseFieldDiagnostics) warn(logger *slog.Logger, msg string) {
+func (d *sseFieldDiagnostics) warn(logger *slog.Logger, msg, label string) {
 	if len(d.paths) == 0 && !d.truncated {
 		return
 	}
@@ -497,7 +509,7 @@ func (d *sseFieldDiagnostics) warn(logger *slog.Logger, msg string) {
 		fields = append(fields, field)
 	}
 	sort.Strings(fields)
-	logger.Warn(msg, "fields", fields, "truncated", d.truncated, "label", "e2ee SSE chunk")
+	logger.Warn(msg, "fields", fields, "truncated", d.truncated, "label", label)
 }
 
 func verifyE2EEStreamResponse(resp *http.Response, session e2ee.Decryptor, version string, logger *slog.Logger) *attestation.E2EETestResult {
@@ -515,9 +527,9 @@ func verifyE2EEStreamResponse(resp *http.Response, session e2ee.Decryptor, versi
 	seenDone := false
 	var unknownFields, missingFields, unverifiedFields sseFieldDiagnostics
 	defer func() {
-		unknownFields.warn(logger, "unexpected JSON fields")
-		missingFields.warn(logger, "missing JSON fields")
-		unverifiedFields.warn(logger, "SSE probe did not verify encryption of response fields")
+		unknownFields.warn(logger, "unexpected JSON fields", "e2ee SSE chunk")
+		missingFields.warn(logger, "missing JSON fields", "e2ee SSE chunk")
+		unverifiedFields.warn(logger, "SSE probe did not verify encryption of response fields", "e2ee SSE chunk")
 	}()
 
 	for scanner.Scan() {

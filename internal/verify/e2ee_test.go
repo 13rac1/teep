@@ -134,7 +134,7 @@ func TestSSEFieldDiagnosticsLimits(t *testing.T) {
 	}
 	var logs bytes.Buffer
 	logger := slog.New(slog.NewTextHandler(&logs, nil))
-	diagnostics.warn(logger, "unexpected JSON fields")
+	diagnostics.warn(logger, "unexpected JSON fields", "e2ee SSE chunk")
 	if _, found := diagnostics.paths[longPath]; found {
 		t.Error("diagnostics retained an oversized field path")
 	}
@@ -557,6 +557,70 @@ func TestDoE2EEChutesStreamTest_OmitsSensitiveData(t *testing.T) {
 		}
 		if strings.Contains(result.Detail, "secret-header-value") || strings.Contains(result.Detail, "X-Upstream-Debug") {
 			t.Errorf("Detail must not echo non-standard upstream headers, got: %s", result.Detail)
+		}
+	})
+
+	t.Run("unknown SSE event fields are deduplicated and bounded", func(t *testing.T) {
+		serverDecap, err := mlkem.GenerateKey768()
+		if err != nil {
+			t.Fatalf("generate ML-KEM key: %v", err)
+		}
+		serverPubB64 := base64.StdEncoding.EncodeToString(serverDecap.EncapsulationKey().Bytes())
+		body, _ := json.Marshal(map[string]any{
+			"model":    "test-model",
+			"messages": []map[string]string{{"role": "user", "content": "Say hello"}},
+			"stream":   true,
+		})
+		_, session, err := e2ee.EncryptChatRequestChutes(body, serverPubB64)
+		if err != nil {
+			t.Fatalf("EncryptChatRequestChutes: %v", err)
+		}
+		defer session.Zero()
+
+		clientPubBytes, _ := base64.StdEncoding.DecodeString(session.MLKEMClientPubKeyBase64())
+		clientEncapKey, err := mlkem.NewEncapsulationKey768(clientPubBytes)
+		if err != nil {
+			t.Fatalf("parse client encap key: %v", err)
+		}
+		sharedSecret, kemCt := clientEncapKey.Encapsulate()
+		streamKey := deriveStreamKeyForTest(t, sharedSecret, kemCt)
+		encOK := encryptChunkForTest(t, []byte(`{"choices":[{"delta":{"content":"Hi"}}]}`), streamKey)
+
+		oversizedKey := strings.Repeat("k", 257)
+		initEvent, _ := json.Marshal(map[string]any{
+			"e2e_init":   base64.StdEncoding.EncodeToString(kemCt),
+			"extra_meta": 1,
+			oversizedKey: 1,
+		})
+		e2eOK, _ := json.Marshal(map[string]any{
+			"e2e":        base64.StdEncoding.EncodeToString(encOK),
+			"extra_meta": 2,
+		})
+		sseBody := fmt.Sprintf("data: %s\n\ndata: %s\n\ndata: [DONE]\n\n", initEvent, e2eOK)
+
+		ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "text/event-stream")
+			w.WriteHeader(http.StatusOK)
+			_, _ = io.WriteString(w, sseBody)
+		}))
+		defer ts.Close()
+
+		var logBuf bytes.Buffer
+		logger := slog.New(slog.NewTextHandler(&logBuf, &slog.HandlerOptions{Level: slog.LevelWarn}))
+		req, _ := http.NewRequest(http.MethodPost, ts.URL, http.NoBody)
+		result := doE2EEChutesStreamTestWithLogger(req, session, "", logger)
+		if result.Err != nil {
+			t.Fatalf("doE2EEChutesStreamTestWithLogger error: %v", result.Err)
+		}
+		lines := strings.Split(strings.TrimSpace(logBuf.String()), "\n")
+		if len(lines) != 1 {
+			t.Fatalf("expected 1 deduplicated warning line, got %d:\n%s", len(lines), logBuf.String())
+		}
+		if !strings.Contains(lines[0], `fields=[extra_meta]`) || !strings.Contains(lines[0], `truncated=true`) || !strings.Contains(lines[0], `label="e2ee SSE event"`) {
+			t.Errorf("unexpected warning line: %q", lines[0])
+		}
+		if strings.Contains(lines[0], oversizedKey) {
+			t.Errorf("warning line must drop oversized field name: %q", lines[0])
 		}
 	})
 }
