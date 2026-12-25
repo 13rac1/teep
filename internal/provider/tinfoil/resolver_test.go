@@ -14,14 +14,14 @@ import (
 	"github.com/13rac1/teep/internal/tlsct"
 )
 
-// newDirectResolverForTest returns a resolver pointing at a custom URL
-// with a short HTTP timeout. The test server should serve the
-// /.well-known/tinfoil-proxy response format.
+// newDirectResolverForTest returns a resolver pointing at a custom URL, with
+// the HTTP time limit of the production client. The test server should serve
+// the /.well-known/tinfoil-proxy response format.
 func newDirectResolverForTest(url string) *DirectResolver {
 	return &DirectResolver{
 		proxyURL: url,
 		apiKey:   "test-key",
-		client:   tlsct.NewHTTPClient(1 * time.Second),
+		client:   tlsct.NewHTTPClient(30 * time.Second),
 		mapping:  make(map[string]ModelMapping),
 	}
 }

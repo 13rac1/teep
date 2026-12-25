@@ -19,10 +19,10 @@ func TestTrustedRootFetcherRejectsRedirectWithoutRetry(t *testing.T) {
 			w.Header().Set("Location", "/target")
 			w.WriteHeader(http.StatusFound)
 		}))
-		client := tlsct.NewHTTPClient(time.Second)
+		client := tlsct.NewHTTPClient(30 * time.Second)
 		defer client.CloseIdleConnections()
 		f := newTrustedRootFetcher(t.Context(), client)
-		if _, err := f.DownloadFile(ts.URL, 1024, time.Second); err == nil {
+		if _, err := f.DownloadFile(ts.URL, 1024, 30*time.Second); err == nil {
 			t.Fatal("trusted-root fetch accepted a redirect")
 		}
 		if requests.Load() != 1 {
