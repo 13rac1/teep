@@ -475,8 +475,26 @@ func TestNormalizeArgs(t *testing.T) {
 // verifyArgsConflict tests
 // --------------------------------------------------------------------------
 
+// parsedVerifyFlags parses args with a root flag set and a verify flag set.
+func parsedVerifyFlags(t *testing.T, args ...string) *ff.FlagSet {
+	t.Helper()
+	root := ff.NewFlagSet("teep")
+	root.StringLong("log-level", "info", "")
+	fs := ff.NewFlagSet("verify").SetParent(root)
+	fs.StringLong("reverify", "", "")
+	fs.StringLong("model", "", "")
+	fs.BoolLong("offline", "")
+	// Flags that the verify command does not have today.
+	fs.BoolLong("new-flag", "")
+	fs.BoolShort('n', "")
+	if err := fs.Parse(args); err != nil {
+		t.Fatal(err)
+	}
+	return fs
+}
+
 func TestVerifyArgsConflict_ReverifyPlusProvider(t *testing.T) {
-	err := verifyArgsConflict("/some/capture/dir", []string{"venice"})
+	err := verifyArgsConflict([]string{"venice"}, parsedVerifyFlags(t, "--reverify", "/some/capture/dir"))
 	t.Logf("verifyArgsConflict error: %v", err)
 	if err == nil {
 		t.Fatal("expected error for --reverify + PROVIDER")
@@ -487,16 +505,57 @@ func TestVerifyArgsConflict_ReverifyPlusProvider(t *testing.T) {
 }
 
 func TestVerifyArgsConflict_ReverifyNoProvider(t *testing.T) {
-	err := verifyArgsConflict("/some/capture/dir", nil)
+	err := verifyArgsConflict(nil,
+		parsedVerifyFlags(t, "--reverify", "/some/capture/dir", "--log-level", "debug"))
 	if err != nil {
 		t.Errorf("expected no error for --reverify without provider, got: %v", err)
 	}
 }
 
+// A re-verification uses no other flag of the verify command, so each one is
+// refused with --reverify instead of being ignored, also a flag that is added
+// later.
+func TestVerifyArgsConflict_ReverifyPlusFlag(t *testing.T) {
+	for _, flag := range []string{"--model=m", "--offline", "--offline=false", "--new-flag", "-n"} {
+		t.Run(flag, func(t *testing.T) {
+			err := verifyArgsConflict(nil, parsedVerifyFlags(t, "--reverify", "/some/capture/dir", flag))
+			shown, _, _ := strings.Cut(flag, "=")
+			if want := "verify: " + shown + " and --reverify are mutually exclusive"; err == nil || !strings.Contains(err.Error(), want) {
+				t.Fatalf("error %v, want one containing %q", err, want)
+			}
+			if err := verifyArgsConflict([]string{"venice"}, parsedVerifyFlags(t, flag)); err != nil {
+				t.Fatalf("without --reverify: %v", err)
+			}
+		})
+	}
+}
+
 func TestVerifyArgsConflict_ProviderNoReverify(t *testing.T) {
-	err := verifyArgsConflict("", []string{"venice"})
+	err := verifyArgsConflict([]string{"venice"}, parsedVerifyFlags(t))
 	if err != nil {
 		t.Errorf("expected no error for provider without --reverify, got: %v", err)
+	}
+}
+
+// An empty --reverify, for example from a script whose capture directory
+// variable is empty, is refused. Before, it counted as not given, so teep ran
+// a live verification of the provider instead.
+func TestVerifyArgsConflict_EmptyReverify(t *testing.T) {
+	want := "verify: --reverify needs a capture directory"
+	for _, tc := range []struct {
+		name string
+		args []string
+		argv []string
+	}{
+		{name: "alone", argv: []string{"--reverify", ""}},
+		{name: "with_provider", args: []string{"venice"}, argv: []string{"--reverify", "", "--model", "m"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			err := verifyArgsConflict(tc.args, parsedVerifyFlags(t, tc.argv...))
+			if err == nil || err.Error() != want {
+				t.Fatalf("error %v, want %q", err, want)
+			}
+		})
 	}
 }
 
