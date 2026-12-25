@@ -49,7 +49,11 @@ uses both TLS-SPKI and E2EE mechanisms, apply both requirements.
 
 CT verification obtains log public keys from Google's
 [all-logs list](https://www.gstatic.com/ct/log_list/v3/all_logs_list.json),
-cached in memory for 24 hours. SCT log IDs can identify either RFC 6962 logs
+cached in memory for 24 hours. If the list request returns an HTTP status
+other than 200, teep rejects the response. The error includes the numeric
+status and omits the reason phrase and response body.
+
+SCT log IDs can identify either RFC 6962 logs
 or Static CT API logs (`tiled_logs`). Both use SCT signature verification;
 an unknown log ID or invalid signature does not authenticate an SCT. The list
 holds every known log, so an SCT counts only when its log is a production log
