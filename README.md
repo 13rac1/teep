@@ -174,8 +174,8 @@ Is the encryption bound to the hardware? These checks verify the encryption key 
 |---|--------|-------------|
 | 12 | `tee_reportdata_binding` | REPORTDATA cryptographically binds enclave public key to TDX quote (vendor-specific scheme) |
 | 13 | `intel_pcs_collateral` | Intel PCS collateral fetched for TCB status |
-| 14 | `tee_tcb_current` | TCB SVN meets minimum threshold |
-| 15 | `tee_tcb_not_revoked` | TCB SVN is not revoked per Intel PCS |
+| 14 | `tee_tcb_current` | Only `UpToDate` passes for TDX. `SWHardeningNeeded` fails. SEV-SNP requires minimum firmware and microcode versions. |
+| 15 | `tee_tcb_not_revoked` | For TDX, `Revoked` fails. An empty Intel PCS status skips the check. SEV-SNP repeats the minimum version check without checking the AMD revocation list. |
 | 16 | `nvidia_payload_present` | NVIDIA payload or GPU evidence present; nothing is verified here |
 | 17 | `nvidia_signature` | Each GPU's certificate chain verifies to the pinned NVIDIA root and its SPDM ECDSA P-384 signature covers the expected requester nonce |
 | 18 | `nvidia_claims` | NVIDIA EAT: the top-level nonce matches the client nonce and the evidence verified; fails otherwise; not applicable to direct SPDM evidence, which carries no claims. Architecture, GPU count, driver version and confidential computing mode are not checked |

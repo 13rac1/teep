@@ -172,8 +172,8 @@ On AMD SEV-SNP, a failed certificate retrieval and a rejected certificate or rep
 |---|--------|-------------|
 | 12 | `tee_reportdata_binding` | REPORTDATA cryptographically binds enclave public key to TDX quote. Without this, an attacker can substitute the key while leaving the quote intact, so the client encrypts to the attacker. |
 | 13 | `intel_pcs_collateral` | Intel PCS collateral (TCB info, CRLs) fetched for TCB currency check. Skipped in `--offline` mode. |
-| 14 | `tee_tcb_current` | TCB SVN meets minimum threshold. Passes for `UpToDate` and `SWHardeningNeeded`. Fails for `OutOfDate` or `Revoked`. Reports Intel Security Advisory IDs when applicable. |
-| 15 | `tee_tcb_not_revoked` | TCB SVN is not in the revoked set per Intel PCS. Skipped in `--offline` mode. |
+| 14 | `tee_tcb_current` | Only `UpToDate` passes for TDX. `SWHardeningNeeded` fails. SEV-SNP requires minimum firmware and microcode versions. |
+| 15 | `tee_tcb_not_revoked` | For TDX, `Revoked` fails. An empty Intel PCS status skips the check. SEV-SNP repeats the minimum version check without checking the AMD revocation list. |
 | 16 | `nvidia_payload_present` | The attestation response has an NVIDIA payload or GPU evidence. Nothing is verified here. |
 | 17 | `nvidia_signature` | Each GPU's certificate chain verifies to the pinned NVIDIA root and its SPDM ECDSA P-384 signature covers the expected requester nonce (EAT payload or direct SPDM evidence). Allowed to fail by default for Venice ACI/1, whose response carries no GPU evidence. |
 | 18 | `nvidia_claims` | NVIDIA EAT: the top-level nonce matches the client nonce and the evidence verified; fails otherwise; not applicable to direct SPDM evidence, which carries no claims. Architecture, GPU count, driver version and confidential computing mode are not checked. |

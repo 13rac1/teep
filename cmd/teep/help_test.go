@@ -346,3 +346,12 @@ func TestComposeProvenanceHelp(t *testing.T) {
 		}
 	}
 }
+
+func TestCoreTCBHelp(t *testing.T) {
+	f, ok := findFactorByName(attestation.FactorTEETCBCurrent)
+	for _, term := range []string{"only UpToDate", "SWHardeningNeeded fails", "SEV-SNP"} {
+		if !ok || !strings.Contains(f.Description, term) {
+			t.Errorf("core TCB help omits %s", term)
+		}
+	}
+}

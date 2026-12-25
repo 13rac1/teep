@@ -167,25 +167,17 @@ var factorRegistry = []factorInfo{
 	{
 		Name:    attestation.FactorTEETCBCurrent,
 		Tier:    2,
-		Summary: "TEE TCB status from Intel PCS",
-		Description: "Evaluates the TCB status returned by Intel PCS collateral " +
-			"against the TDX quote. Passes for UpToDate and SWHardeningNeeded " +
-			"(software mitigations applied). Fails for OutOfDate or Revoked " +
-			"(firmware has known vulnerabilities). Also reports Intel Security " +
-			"Advisory IDs (e.g. INTEL-SA-00837) when applicable. In --offline " +
-			"mode, shows only the raw TEE_TCB_SVN bytes.",
+		Summary: "TEE meets the platform currency policy",
+		Description: "For TDX, only UpToDate passes. SWHardeningNeeded fails because the quote does not prove software mitigations. " +
+			"Teep reports advisory IDs when available. Without an Intel PCS status, this check skips and reports the raw TCB version. " +
+			"For SEV-SNP, teep checks minimum firmware and microcode levels.",
 	},
 	{
 		Name:    attestation.FactorTEETCBNotRevoked,
 		Tier:    2,
-		Summary: "TCB firmware not revoked by Intel",
-		Description: "Checks that the TDX TCB status from Intel PCS collateral is " +
-			"not Revoked. Unlike tee_tcb_current (which also fails on " +
-			"SWHardeningNeeded or OutOfDate), this factor only blocks on " +
-			"Revoked — meaning Intel has determined the firmware is " +
-			"fundamentally compromised with no available mitigation. This " +
-			"is enforced by default as a minimum safety check. Skipped in " +
-			"--offline mode or when Intel PCS collateral is unavailable.",
+		Summary: "TEE passes the platform revocation or version check",
+		Description: "For TDX, Revoked fails. An empty Intel PCS status skips the check. Other nonempty statuses pass this factor. " +
+			"For SEV-SNP, teep checks minimum versions without consulting the AMD revocation list.",
 	},
 	{
 		Name:    attestation.FactorNvidiaPayloadPresent,
