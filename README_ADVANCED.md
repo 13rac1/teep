@@ -197,7 +197,7 @@ On AMD SEV-SNP, a failed certificate retrieval and a rejected certificate or rep
 | # | Factor | Description |
 |---|--------|-------------|
 | 28 | `tls_key_binding` | TLS certificate public key matches attestation document. Without this, a MITM at the provider's load balancer can intercept traffic. |
-| 29 | `cpu_gpu_chain` | CPU (TDX) and GPU (NVIDIA) attestations are cryptographically bound. Without this, attestations could come from different machines. |
+| 29 | `cpu_gpu_chain` | This factor passes only if the Tinfoil verifier confirms that CPU REPORTDATA binds the GPU evidence hash. The verifier rejects all device evidence items, so no supported route passes. Even when tee_reportdata_binding and nvidia_nonce_client_bound authenticate the same client nonce, that nonce proves neither a joint request nor that the CPU and GPU are on the same machine. See [CPU and GPU binding](docs/attestation_gaps/gpu_cpu_binding.md). |
 | 30 | `nvswitch_binding` | NVSwitch fabric evidence hash verified in REPORTDATA. On multi-GPU NVLink nodes, authenticates the inter-GPU communication fabric. Skips when topology does not use NVSwitch. |
 | 31 | `measured_model_weights` | Attestation includes hashes of model weight files. Without this, a compromised provider could load a backdoored model. |
 | 32 | `build_transparency_log` | Checks retrieved component provenance and transparency evidence under provider policy. A pass does not establish a source audit or coverage of every image; see [teep publisher-verification defect](docs/providers/near/near_attestation.md#teep-publisher-verification-defect). |
