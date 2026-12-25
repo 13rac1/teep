@@ -495,9 +495,9 @@ Teep returns `Fail` for `measured_model_weights`, with detail `"no model weight 
 
 ### Underlying compose-chain verification status in teep
 
-Teep already implements the verifier-side checks needed for the dstack compose-attested model image path, with several factors currently in `allow_fail` by default:
+The dstack compose checks establish parts of the image history. They cannot prove which weights the host loaded.
 
 - **TDX quote and compose binding:** Verified today, including constant-time comparison (`subtle.ConstantTimeCompare`) of `MRCONFIGID` against `0x01 || SHA256(app_compose)`.
 - **Base image measurements (`MRTD`, `MRSEAM`, `RTMR0`–`2`):** Checked under `tee_measurement` (allowed to fail by default for Nearcloud and Neardirect), `tee_hardware_config`, and `tee_boot_config` (both allowed to fail by default). On 2026-11-14, `tee_boot_config` failed on every Nearcloud, Neardirect, and Venice dstack model.
-- **Sigstore and Rekor verification:** Checked under `sigstore_verification` (DSSE signature, SET, Merkle inclusion proof, and Fulcio OIDC provenance extraction), allowed to fail by default for every dstack provider. On 2026-11-14, `sigstore_verification` failed on every Nearcloud, Neardirect, and Venice dstack model.
+- **Sigstore and Rekor verification.** `sigstore_verification` checks log coverage under image policy. The [publisher verification defect](../providers/near/near_attestation.md#teep-publisher-verification-defect) leaves the Fulcio chain and signed subject unverified. Policy can also permit missing DSSE verification. Even a matching log entry cannot establish that a trusted publisher signed the running image. On 2026-11-14, `sigstore_verification` failed on every Nearcloud, Neardirect, and Venice dstack model.
 - **Enforcement trigger:** `measured_model_weights` remains `Fail` for `tinfoil_v3_cloud` until the router carries a quote of the backend enclave that runs the model, and remains `Fail` for every other active provider until one of the viable remediation paths is adopted and exposed to clients.

@@ -204,13 +204,13 @@ Is the software what it claims to be? These checks verify container provenance, 
 | 29 | `cpu_gpu_chain` | CPU attestation cryptographically binds GPU attestation |
 | 30 | `nvswitch_binding` | NVSwitch fabric evidence hash verified in REPORTDATA (multi-GPU NVLink nodes) |
 | 31 | `measured_model_weights` | Attestation proves specific model weights by hash |
-| 32 | `build_transparency_log` | Runtime measurements match an immutable transparency log |
+| 32 | `build_transparency_log` | Checks build evidence against provider policy. See the [publisher verification limits](docs/providers/near/near_attestation.md#teep-publisher-verification-defect). |
 | 33 | `component_recognition` | Attested supply-chain components are known for this provider and role |
-| 34 | `provider_signer_recognition` | Signed supply-chain components are signed by a signer trusted provider-wide |
-| 35 | `component_signature_recognition` | Signed supply-chain components match their component-specific signature policy |
+| 34 | `provider_signer_recognition` | The signer identity matches provider policy. For compose images, the certificate chain can remain unverified. |
+| 35 | `component_signature_recognition` | Signer evidence matches component policy. Some policies permit missing signatures. |
 | 36 | `cpu_id_registry` | CPU ID verified against a known-good hardware registry |
 | 37 | `compose_binding` | `sha256(app_compose)` matches TDX MRConfigID, binding docker-compose manifest to hardware attestation |
-| 38 | `sigstore_verification` | Container image digests found in Sigstore transparency log, proving verifiable CI/CD provenance |
+| 38 | `sigstore_verification` | Checks log coverage of image digests under provider policy. Presence alone cannot authenticate the publisher. |
 | 39 | `sigstore_code_verified` | Sigstore DSSE bundle code measurements match live enclave (Tinfoil-specific) |
 | 40 | `event_log_integrity` | Event log replayed against TDX RTMRs — proves log is authentic and complete |
 | 41 | `compose_manager_quote` | NEAR: the compose-manager quote is genuine, has the measurements of the verified instance quote, and its REPORTDATA binds sha256(action log) and the client nonce |

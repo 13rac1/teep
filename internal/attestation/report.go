@@ -2744,7 +2744,7 @@ func classifyRekorEntry(r *RekorProvenance, img *ImageProvenance, imageRepo stri
 // rekorProvenanceResult verifies Rekor provenance entries against the supply
 // chain policy.
 func rekorProvenanceResult(in *ReportInput, scPolicy *SupplyChainPolicy) FactorResult {
-	var fulcioVerified int
+	var fulcioMatches int
 	var sigstorePresent int
 	var setVerified int
 	var inclusionVerified int
@@ -2780,7 +2780,7 @@ func rekorProvenanceResult(in *ReportInput, scPolicy *SupplyChainPolicy) FactorR
 			if r.InclusionVerified {
 				inclusionVerified++
 			}
-			fulcioVerified++
+			fulcioMatches++
 			if detail == "" {
 				detail = formatRekorCommitDetail(r)
 			}
@@ -2806,12 +2806,12 @@ func rekorProvenanceResult(in *ReportInput, scPolicy *SupplyChainPolicy) FactorR
 			sigstorePresent++
 		}
 	}
-	if fulcioVerified+sigstorePresent == 0 && composeOnly > 0 {
+	if fulcioMatches+sigstorePresent == 0 && composeOnly > 0 {
 		return FactorResult{Tier: TierSupplyChain, Name: FactorBuildTransparency, Status: NotApplicable,
 			Detail: fmt.Sprintf("%d compose-binding-only component(s); no transparency log required", composeOnly)}
 	}
 
-	return formatBuildTransparencyResult(scPolicy, fulcioVerified, sigstorePresent, setVerified, inclusionVerified, len(in.Rekor), detail)
+	return formatBuildTransparencyResult(scPolicy, fulcioMatches, sigstorePresent, setVerified, inclusionVerified, len(in.Rekor), detail)
 }
 
 // verifyKeyFingerprint compares a Rekor entry's raw signing key fingerprint
@@ -2906,29 +2906,29 @@ func formatRekorCommitDetail(r *RekorProvenance) string {
 
 // formatBuildTransparencyResult produces the final factor result for
 // build_transparency_log after processing all Rekor entries.
-func formatBuildTransparencyResult(scPolicy *SupplyChainPolicy, fulcioVerified, sigstorePresent, setVerified, inclusionVerified, rekorCount int, detail string) FactorResult {
+func formatBuildTransparencyResult(scPolicy *SupplyChainPolicy, fulcioMatches, sigstorePresent, setVerified, inclusionVerified, rekorCount int, detail string) FactorResult {
 	f := FactorResult{Tier: TierSupplyChain, Name: FactorBuildTransparency}
 	logVerify := ""
 	if setVerified > 0 || inclusionVerified > 0 {
-		verifiedCount := fulcioVerified + sigstorePresent
-		logVerify = fmt.Sprintf("; log integrity: SET %d/%d, inclusion %d/%d",
+		verifiedCount := fulcioMatches + sigstorePresent
+		logVerify = fmt.Sprintf("; Rekor checks: SET %d/%d, inclusion %d/%d",
 			setVerified, verifiedCount,
 			inclusionVerified, verifiedCount)
 	}
 	switch {
-	case scPolicy != nil && fulcioVerified > 0 && sigstorePresent > 0:
+	case scPolicy != nil && fulcioMatches > 0 && sigstorePresent > 0:
 		f.Status = Pass
-		f.Detail = fmt.Sprintf("%d component(s) verified by Fulcio provenance; %d present in Sigstore (%s%s)",
-			fulcioVerified, sigstorePresent, detail, logVerify)
-	case scPolicy != nil && fulcioVerified > 0:
+		f.Detail = fmt.Sprintf("%d component(s) with matching Fulcio certificate claims; %d present in Sigstore (%s%s)",
+			fulcioMatches, sigstorePresent, detail, logVerify)
+	case scPolicy != nil && fulcioMatches > 0:
 		f.Status = Pass
-		f.Detail = fmt.Sprintf("%d component(s) verified by Fulcio provenance (%s%s)", fulcioVerified, detail, logVerify)
+		f.Detail = fmt.Sprintf("%d component(s) with matching Fulcio certificate claims (%s%s)", fulcioMatches, detail, logVerify)
 	case scPolicy != nil && sigstorePresent > 0:
 		f.Status = Pass
 		f.Detail = fmt.Sprintf("%d component(s) present in Sigstore (no Fulcio provenance%s)", sigstorePresent, logVerify)
-	case fulcioVerified > 0:
+	case fulcioMatches > 0:
 		f.Status = Pass
-		f.Detail = fmt.Sprintf("%d/%d component(s) have Sigstore build provenance (%s%s)", fulcioVerified, rekorCount, detail, logVerify)
+		f.Detail = fmt.Sprintf("%d/%d component(s) have matching Fulcio certificate claims (%s%s)", fulcioMatches, rekorCount, detail, logVerify)
 	default:
 		f.Status = Skip
 		f.Detail = "all components signed with raw keys (no Fulcio build provenance)"
@@ -3443,40 +3443,35 @@ func sigstoreCoverage(in *ReportInput) []FactorResult {
 		return factor(TierSupplyChain, FactorSigstoreVerify, Skip, "no component digests to verify")
 	}
 
-	scPolicy := in.SupplyChainPolicy
-	var composeOnly int
+	// Each result covers one repository and digest pair. An index match
+	// gives no direct Rekor entry for the platform manifest.
+	var direct, composeOnly int
+	var indexes []string
 	for _, r := range in.Sigstore {
-		if r.OK {
-			continue
-		}
-		if scPolicy != nil && len(in.Inventory.Batches) > 0 {
+		switch {
+		case r.OK && r.Index != "":
+			indexes = append(indexes, fmt.Sprintf("sha256:%.16s through image index sha256:%.16s, which lists it for linux/amd64", r.Digest, r.Index))
+		case r.OK:
+			direct++
+		default:
 			repo, isGateway := in.Inventory.repositoryWithTier(r.batch, r.Digest)
-			if rule := scPolicy.LookupForTier(repo, isGateway); repo != "" && rule != nil && rule.Provenance == ComposeBindingOnly {
+			if rule := in.SupplyChainPolicy.LookupForTier(repo, isGateway); repo != "" && rule != nil && rule.Provenance == ComposeBindingOnly {
 				composeOnly++
 				continue
 			}
+			return factor(TierSupplyChain, FactorSigstoreVerify, Fail,
+				fmt.Sprintf("Sigstore check failed for sha256:%.16s (%s)", r.Digest, r.FailureDetail()))
 		}
-		var failDetail string
-		if r.Err != nil {
-			failDetail = r.Err.Error()
-		} else {
-			failDetail = fmt.Sprintf("HTTP %d", r.Status)
-		}
-		return factor(TierSupplyChain, FactorSigstoreVerify, Fail,
-			fmt.Sprintf("Sigstore check failed for sha256:%s (%s)", r.Digest[:min(16, len(r.Digest))], failDetail))
 	}
 
-	inSigstore := len(in.Sigstore) - composeOnly
-	parts := []string{fmt.Sprintf("%d component digest(s) found in Sigstore transparency log", inSigstore)}
+	detail := fmt.Sprintf("Direct Rekor matches: %d. Image index matches: %d", direct, len(indexes))
 	if composeOnly > 0 {
-		parts = append(parts, fmt.Sprintf("%d not Sigstore-signed (compose-pinned)", composeOnly))
+		detail += fmt.Sprintf(". %d covered by compose policy only", composeOnly)
 	}
-	for _, r := range in.Sigstore {
-		if r.OK && r.Index != "" {
-			parts = append(parts, fmt.Sprintf("sha256:%s through signed image index sha256:%s, which lists it for linux/amd64", r.Digest[:16], r.Index[:16]))
-		}
+	if len(indexes) > 0 {
+		detail += ". " + strings.Join(indexes, "; ")
 	}
-	return factor(TierSupplyChain, FactorSigstoreVerify, Pass, strings.Join(parts, "; "))
+	return factor(TierSupplyChain, FactorSigstoreVerify, Pass, detail)
 }
 
 func evalSigstoreCodeVerified(in *ReportInput) []FactorResult {

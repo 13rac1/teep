@@ -128,7 +128,7 @@ func TestResolveSignedIndexes(t *testing.T) {
 				if results[0].OK || results[0].Err == nil || !strings.Contains(results[0].Err.Error(), tc.wantErr) {
 					t.Fatalf("result = %+v, want error containing %q", results[0], tc.wantErr)
 				}
-				if factors[0].Status != Fail {
+				if factors[0].Status != Fail || !strings.Contains(factors[0].Detail, "could not verify image index coverage") || !strings.Contains(factors[0].Detail, tc.wantErr) {
 					t.Fatalf("sigstore_verification = %+v, want Fail", factors[0])
 				}
 				return
@@ -136,7 +136,7 @@ func TestResolveSignedIndexes(t *testing.T) {
 			if !results[0].OK || results[0].Index != tc.fix.indexDig {
 				t.Fatalf("result = %+v, want OK through index %s", results[0], tc.fix.indexDig)
 			}
-			if factors[0].Status != Pass || !strings.Contains(factors[0].Detail, "through signed image index sha256:"+tc.fix.indexDig[:16]) {
+			if factors[0].Status != Pass || !strings.Contains(factors[0].Detail, "Direct Rekor matches: 0. Image index matches: 1") || !strings.Contains(factors[0].Detail, "through image index sha256:"+tc.fix.indexDig[:16]) {
 				t.Fatalf("sigstore_verification = %+v", factors[0])
 			}
 			rekor := memo.FetchRekorForResults(t.Context(), rc, results, digestToRepo, nil, &launcherPolicy)
@@ -268,6 +268,9 @@ func TestResolveSignedIndexesLeavesTimeForOtherDigests(t *testing.T) {
 	results = memo.ResolveSignedIndexes(ctx, rc, reg, results, digestToRepo, nil, &launcherPolicy)
 	if r := results[0]; r.OK || r.Err == nil || !strings.Contains(r.Err.Error(), "reached their limit of 100ms") {
 		t.Fatalf("index lookup = %+v, want the lookup limit", r)
+	}
+	if _, ok := errors.AsType[*lookupError](results[0].Err); !ok || strings.Contains(results[0].Err.Error(), "no signed image index") {
+		t.Errorf("lost lookup error or claimed absence: %v", results[0].Err)
 	}
 	rekor := memo.FetchRekorForResults(ctx, rc, results, digestToRepo, nil, &launcherPolicy)
 	if len(rekor) != 1 || rekor[0].Digest != directDigest || rekor[0].Err != nil {
@@ -553,6 +556,9 @@ func TestResolveSignedIndexesStopsWhenRekorRefuses(t *testing.T) {
 			if got.OK || got.Err == nil || !strings.Contains(got.Err.Error(), "HTTP 429") {
 				t.Errorf("result = %+v, want the refusal of Rekor", got)
 			}
+			if got.Err == nil || !strings.Contains(got.Err.Error(), "could not verify image index coverage") || strings.Contains(got.Err.Error(), "no signed image index") {
+				t.Errorf("inaccurate lookup result: %v", got.Err)
+			}
 			if hub.pulls.Load() != 1 || requests.Load() != 1 {
 				t.Errorf("%d manifest pulls, %d refused Rekor requests; want 1 and 1", hub.pulls.Load(), requests.Load())
 			}
@@ -628,5 +634,78 @@ func TestFindIndexStopsWhenContextEnds(t *testing.T) {
 	}
 	if hub.pulls.Load() != 1 || late.Load() != 0 {
 		t.Errorf("%d manifest pulls, %d requests after the context ended; want 1 and 0", hub.pulls.Load(), late.Load())
+	}
+}
+
+func TestRekorPolicyMatchWithoutPublisherSignature(t *testing.T) {
+	rule := launcherPolicy.Images[0]
+	in := &ReportInput{Rekor: []RekorProvenance{{
+		Digest: launcherManifest, HasCert: true, OIDCIssuer: rule.OIDCIssuer, SubjectURI: rule.OIDCIdentities[0], SourceRepo: rule.SourceRepos[0],
+		SETVerified: true, InclusionVerified: true, SignatureErr: errors.New("no verified DSSE signature"),
+	}}, Inventory: testInventory(map[string]string{launcherManifest: launcherRepo})}
+	f := rekorProvenanceResult(in, &launcherPolicy)
+	if f.Status != Pass || !strings.Contains(f.Detail, "Fulcio certificate claims") || strings.Contains(f.Detail, "verified by Fulcio") {
+		t.Errorf("provenance detail = %+v", f)
+	}
+}
+
+func TestSigstoreCoverageByRepository(t *testing.T) {
+	model := ComposeDigests{Images: []ComposeImage{
+		{Repository: launcherRepo, Digest: launcherManifest},
+		{Repository: "other/launcher", Digest: launcherManifest},
+		{Repository: "other/service", Digest: directDigest},
+		{Repository: "other/service", Digest: directDigest},
+		{Repository: "other/config", Digest: otherManifest},
+	}}
+	other := launcherPolicy.Images[0]
+	other.Repo = "other/launcher"
+	policy := &SupplyChainPolicy{Images: []ImageProvenance{
+		launcherPolicy.Images[0], other, {Repo: "other/config", ModelTier: true, Provenance: ComposeBindingOnly},
+	}}
+	inv := ComposeComponents(&model, &ComposeDigests{}, policy)
+	index := digestOf(indexJSON(launcherManifest, "amd64"))
+	results, _ := inv.LookUp(func(batch ImageBatch) ([]SigstoreResult, []RekorProvenance) {
+		var out []SigstoreResult
+		for _, d := range batch.Digests {
+			r := SigstoreResult{Digest: d, OK: true}
+			switch batch.Repositories[d] {
+			case "other/config":
+				t.Fatal("requested a compose-only lookup")
+			case launcherRepo, "other/launcher":
+				r.Index = index
+				r.IndexProvenance = &RekorProvenance{Digest: index}
+			}
+			out = append(out, r)
+		}
+		return out, nil
+	})
+	in := &ReportInput{Sigstore: results, Inventory: inv, SupplyChainPolicy: policy}
+	f := evalSigstoreVerification(in)[0]
+	if f.Status != Pass || !strings.Contains(f.Detail, "Direct Rekor matches: 1. Image index matches: 2") ||
+		strings.Count(f.Detail, "through image index sha256:"+index[:16]) != 2 ||
+		!strings.Contains(f.Detail, "compose-only images") || strings.Contains(f.Detail, "found in Sigstore") {
+		t.Errorf("unexpected coverage: %+v", f)
+	}
+}
+
+func TestSigstoreLookupFailureDetail(t *testing.T) {
+	for _, tc := range []struct {
+		status       int
+		want, reject string
+	}{
+		{http.StatusOK, "Rekor returned no entries", "HTTP 404"},
+		{http.StatusNotFound, "HTTP 404", "Rekor returned no entries"},
+	} {
+		ts := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(tc.status)
+			_, _ = w.Write([]byte("[]"))
+		}))
+		rc := NewRekorClientWithBase(ts.URL, ts.Client())
+		results := rc.CheckSigstoreDigests(t.Context(), []string{directDigest})
+		ts.Close()
+		f := evalSigstoreVerification(&ReportInput{Sigstore: results})[0]
+		if f.Status != Fail || !strings.Contains(f.Detail, tc.want) || strings.Contains(f.Detail, tc.reject) {
+			t.Errorf("HTTP %d: %+v", tc.status, f)
+		}
 	}
 }

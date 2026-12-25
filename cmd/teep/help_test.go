@@ -337,3 +337,12 @@ func TestRunHelp_SelfCheck(t *testing.T) {
 		t.Error("runHelp(self-check) should print self-check help")
 	}
 }
+
+func TestComposeProvenanceHelp(t *testing.T) {
+	for _, name := range []string{attestation.FactorBuildTransparency, attestation.FactorSigstoreVerify} {
+		f, ok := findFactorByName(name)
+		if !ok || !strings.Contains(f.Description, "publisher signature") || !strings.Contains(f.Description, "Rekor") || strings.Contains(f.Description, "prove the components") {
+			t.Errorf("%s must describe the limits of Rekor evidence", name)
+		}
+	}
+}

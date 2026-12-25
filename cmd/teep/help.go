@@ -411,14 +411,11 @@ var factorRegistry = []factorInfo{
 	{
 		Name:    attestation.FactorBuildTransparency,
 		Tier:    3,
-		Summary: "No build transparency log",
-		Description: "No Sigstore bundle or equivalent build transparency log entry " +
-			"was found in the attestation. Venice provides a docker-compose " +
-			"hash via dstack, which proves the deployment manifest hasn't " +
-			"changed, but this is not an independent transparency log. " +
-			"Without a reproducible build pipeline committed to an " +
-			"immutable log, you cannot verify that the running code " +
-			"matches a specific audited source revision.",
+		Summary: "Build transparency evidence meets provider policy",
+		Description: "Checks component evidence under the configured supply chain policy. " +
+			"For compose images, a Rekor entry can satisfy policy without proof of a publisher signature. " +
+			"Teep does not validate the Fulcio chain or independently bind the signed subject to the image digest on this path. " +
+			"A pass does not establish that audited source produced the running image.",
 	},
 	{
 		Name:    attestation.FactorComponentRecognition,
@@ -437,8 +434,8 @@ var factorRegistry = []factorInfo{
 		Name:    attestation.FactorProviderSigner,
 		Tier:    3,
 		Summary: "Provider-wide signer recognized",
-		Description: "Checks whether each signed supply-chain component was " +
-			"signed by a signer trusted provider-wide. Provider-wide signers " +
+		Description: "Checks signer identity against provider policy. For compose images, " +
+			"the Rekor certificate identity can be a claim without a verified chain. Provider-wide signers " +
 			"may include first-party provider builders and explicitly " +
 			"approved third-party signers. Unconstrained Sigstore presence " +
 			"does not satisfy this factor.",
@@ -479,15 +476,10 @@ var factorRegistry = []factorInfo{
 	{
 		Name:    attestation.FactorSigstoreVerify,
 		Tier:    3,
-		Summary: "Components in Sigstore transparency log",
-		Description: "Extracts component sha256 digests from the docker-compose " +
-			"manifest inside app_compose and checks each against the Sigstore " +
-			"transparency log (search.sigstore.dev). When the log has no entry " +
-			"for a digest and the image's policy names a signer, teep asks " +
-			"Docker Hub for a signed image index that lists the digest. " +
-			"Sigstore entries prove " +
-			"the components were built through a verifiable CI/CD pipeline with " +
-			"signed provenance. Skipped when no component digests are found.",
+		Summary: "Rekor coverage of compose images",
+		Description: "Checks Rekor coverage of compose image digests under the image policy. " +
+			"For eligible images, teep can use a matching index entry when the platform digest has no direct entry. " +
+			"Log presence alone does not verify a publisher signature or prove how the image was built.",
 	},
 	{
 		Name:    attestation.FactorSigstoreCode,

@@ -197,11 +197,11 @@ On AMD SEV-SNP, a failed certificate retrieval and a rejected certificate or rep
 | 31 | `measured_model_weights` | Attestation includes hashes of model weight files. Without this, a compromised provider could load a backdoored model. |
 | 32 | `build_transparency_log` | Checks retrieved component provenance and transparency evidence under provider policy. A pass does not establish a source audit or coverage of every image; see [teep publisher-verification defect](docs/providers/near/near_attestation.md#teep-publisher-verification-defect). |
 | 33 | `component_recognition` | Checks whether attested supply-chain components (compose image repositories and model or gateway tier membership, or Tinfoil Sigstore deployment repositories) are known for this provider and role. Allowed to fail by default across default policies except non-ACI/1 Phala Cloud routes (`PhalaCloudDefaultAllowFail`), so repository renames and inventory drift stay visible without weakening signature enforcement. |
-| 34 | `provider_signer_recognition` | Checks whether each signed supply-chain component was signed by a signer trusted provider-wide (first-party provider builders and approved third-party signers). Unconstrained Sigstore presence does not satisfy this factor. |
-| 35 | `component_signature_recognition` | Checks whether each signed supply-chain component matches its component-specific signature policy (Fulcio OIDC issuer, workflow identity, source repository, key fingerprint, or Tinfoil Sigstore DSSE repository policy). |
+| 34 | `provider_signer_recognition` | Checks whether the signer identity matches provider policy (first-party provider builders and approved third-party signers). Unconstrained Sigstore presence does not satisfy this factor. For compose images, the certificate chain can remain unverified. |
+| 35 | `component_signature_recognition` | Checks whether signer evidence matches component policy (Fulcio OIDC issuer, workflow identity, source repository, key fingerprint, or Tinfoil Sigstore DSSE repository policy). Some policies permit missing signatures. |
 | 36 | `cpu_id_registry` | CPU PPID verified against the Proof of Cloud registry — a vendor-neutral, append-only log of hardware identities verified by alliance members. Uses threshold multisig across Secret Labs, Nillion, and iEx.ec; teep asks all three but does not verify the JWT signature (#267). When fewer answer, teep cannot ask for the registration, and the factor is reported as SKIP (FAIL when it is enforced), with the number that answered first, then the error from each peer that failed. |
 | 37 | `compose_binding` | `sha256(app_compose)` matches TDX MRConfigID (encoded as `0x01 + sha256`). Binds the docker-compose deployment manifest to hardware attestation. `app_compose` must be a JSON object without a duplicate member or a member that differs from a defined one only in letter case, so that teep reads the `docker_compose_file` that dstack runs. |
-| 38 | `sigstore_verification` | Checks whether compose-listed image digests occur in the transparency log, with policy exceptions. When the log has no entry for a digest and the image's policy names a signer, teep asks Docker Hub for an image index that lists the digest, and the digest passes if the log has an entry for that index from that signer (see [image index and platform manifest](docs/providers/near/near_attestation.md#supply-chain-image-index-and-platform-manifest)). Presence alone does not verify a publisher signature. teep's NEAR policy allows this factor to fail for the two DeepSeek models; the exception also covers other models and gateway images. See [affected models and prior GLM evidence](docs/attestation_gaps/near_image_provenance.md#scope-and-evidence). The default policy for Venice dstack models allows the same failure, for the same launcher image. |
+| 38 | `sigstore_verification` | Reports [direct Rekor matches and image index matches](#supply-chain-evidence-and-policy) for compose images. Both NEAR providers and Venice dstack allow this factor to fail by default. This exception applies beyond the affected launcher image. See [affected models and prior GLM evidence](docs/attestation_gaps/near_image_provenance.md#scope-and-evidence). |
 | 39 | `sigstore_code_verified` | Tinfoil-specific: Sigstore DSSE bundle code measurements match live enclave's SEV-SNP MEASUREMENT or TDX RTMRs. Skipped for non-Tinfoil providers. |
 | 40 | `event_log_integrity` | TDX event log replayed: `RTMR_new = SHA384(RTMR_old ‖ digest)` starting from 48 zero bytes. All 4 replayed RTMRs match quote. Proves the log is authentic and complete. |
 | 41 | `compose_manager_quote` | NEAR-specific. The model CVM compose runs compose-manager, which starts the inference proxy and model server after boot, so they are in neither RTMR3 nor MRConfigID. `compose_manager_attestation` is a second TDX quote from compose-manager: its chain, signature and debug bit are checked, the instance quote must pass the same checks, MRTD, MRSEAM, MRSIGNERSEAM, MRCONFIGID, MROWNER, MROWNERCONFIG, RTMR0-3, TD_ATTRIBUTES, XFAM and TEE_TCB_SVN must equal the instance quote, and REPORTDATA must be `sha256(canonical action log) ‖ client nonce`. Equal measurements do not prove one TD: dstack derives the instance id in RTMR3 from a seed that the host supplies. |
@@ -293,6 +293,19 @@ The [component policy and evaluators](internal/attestation/report.go) distinguis
   transparency checks. Some policy entries explicitly set `NoDSSE`, which omits
   the DSSE signature-error check. Such entries must not be described as providing
   that additional signature guarantee.
+
+For `sigstore_verification`, teep counts each repository and digest pair
+once. A direct match means that Rekor returned entries for the digest in
+the compose manifest. If that search returns no entries and the policy
+names a signer, teep can check a [containing image index](docs/providers/near/near_attestation.md#supply-chain-image-index-and-platform-manifest).
+An index match means the index lists the digest as its only Linux amd64
+image and the index entry meets the repository policy. Teep reports
+these matches separately and omits compose-only images from both counts.
+Neither count establishes a publisher signature.
+
+An empty Rekor search and an HTTP error have distinct diagnostics. If
+teep cannot verify index coverage, the report includes the cause. A
+failed lookup cannot establish that no matching index exists.
 
 Repository recognition, signer recognition, transparency, and attested measurement
 matching have separate outcomes. Read factor details and effective policy together:

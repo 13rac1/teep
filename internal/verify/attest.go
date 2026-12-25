@@ -223,15 +223,14 @@ func checkSigstore(
 	sigstoreResults := memo.CheckSigstoreDigests(ctx, rc, digests)
 	sigstoreResults = memo.ResolveSignedIndexes(ctx, rc, attestation.NewRegistryClient(client), sigstoreResults, digestToRepo, gateways, scPolicy)
 	for _, r := range sigstoreResults {
+		digest := "sha256:" + r.Digest[:min(16, len(r.Digest))] + "..."
 		switch {
-		case r.OK && r.Index != "":
-			slog.Info("Sigstore check passed through a signed image index", "digest", "sha256:"+r.Digest[:min(16, len(r.Digest))]+"...", "index", "sha256:"+r.Index[:16]+"...")
-		case r.OK:
-			slog.Info("Sigstore check passed", "digest", "sha256:"+r.Digest[:min(16, len(r.Digest))]+"...", "status", r.Status)
-		case r.Err != nil:
-			slog.Warn("Sigstore check failed", "digest", "sha256:"+r.Digest[:min(16, len(r.Digest))]+"...", "err", r.Err)
+		case !r.OK:
+			slog.Warn("Sigstore check failed", "digest", digest, "reason", r.FailureDetail())
+		case r.Index != "":
+			slog.Info("Sigstore check passed through an image index", "digest", digest, "index", "sha256:"+r.Index[:16]+"...")
 		default:
-			slog.Warn("Sigstore check failed", "digest", "sha256:"+r.Digest[:min(16, len(r.Digest))]+"...", "status", r.Status)
+			slog.Info("Rekor returned entries for the component digest", "digest", digest)
 		}
 	}
 	rekorResults := memo.FetchRekorForResults(ctx, rc, sigstoreResults, digestToRepo, gateways, scPolicy)
@@ -245,7 +244,7 @@ func checkSigstore(
 		case prov.Err != nil:
 			slog.Warn("Rekor provenance fetch failed", "digest", "sha256:"+d[:min(16, len(d))]+"...", "err", prov.Err)
 		case prov.HasCert:
-			slog.Info("Rekor provenance found",
+			slog.Info("Rekor certificate claims found",
 				"digest", "sha256:"+d[:min(16, len(d))]+"...",
 				"issuer", prov.OIDCIssuer,
 				"repo", prov.SourceRepo,

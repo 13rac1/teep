@@ -35,8 +35,8 @@ func TestEvalSigstoreVerification_AllowlistedNonRekor(t *testing.T) {
 		Inventory:         testInventory(map[string]string{neardirectDigest: "nearaidev/compose-manager", certbotDigest: "certbot/dns-cloudflare"}),
 		ImageRepos:        []string{"nearaidev/compose-manager", "certbot/dns-cloudflare"},
 	}), attestation.Pass)
-	if !strings.Contains(f.Detail, "compose-pinned") {
-		t.Errorf("detail should mention compose-pinned: %s", f.Detail)
+	if !strings.Contains(f.Detail, "1 covered by compose policy only") || strings.Contains(f.Detail, "not Sigstore-signed") {
+		t.Errorf("expected a compose policy exception without a claim about signing: %s", f.Detail)
 	}
 }
 

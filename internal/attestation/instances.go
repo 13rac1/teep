@@ -89,7 +89,7 @@ func memoJSON(v any) string {
 // A failed lookup (a transient Rekor error or a cancelled context) is reused
 // for the other instances too: the verdict stays the same for every
 // instance, and no request repeats.
-// A Rekor search result depends only on the digest. A signed image index
+// A Rekor search result depends only on the digest. An image index
 // result and a provenance result also depend on the digest's repository and
 // the supply chain policy, which one verification does not change, so they
 // are kept by digest and repository. It is not safe for concurrent use: one
@@ -98,7 +98,7 @@ type SupplyChainMemo struct {
 	sigstore map[string]SigstoreResult
 	index    map[string]SigstoreResult
 	rekor    map[string]RekorProvenance
-	// indexTime is the time that signed image index lookups have used.
+	// indexTime is the time that image index lookups have used.
 	indexTime time.Duration
 }
 
@@ -154,7 +154,7 @@ func (m *SupplyChainMemo) CheckSigstoreDigests(ctx context.Context, rc *RekorCli
 
 // ResolveSignedIndexes replaces each result that found no Rekor entry, for a
 // repository whose tier-scoped policy names a signer, with the outcome of
-// looking for a signed image index that lists the digest (SEE:
+// looking for an image index that meets the policy (SEE:
 // RekorClient.resolveSignedIndex). gateways may be nil for model-tier lookups.
 // All lookups with one memo share one time limit (SEE: indexLookupLimit). A
 // lookup that the limit ends fails. A nil memo gives each lookup the limit.
@@ -185,18 +185,18 @@ func (m *SupplyChainMemo) ResolveSignedIndexes(ctx context.Context, rc *RekorCli
 }
 
 // resolveWithin returns resolveSignedIndex with the time that is left for
-// signed image index lookups.
+// image index lookups.
 func (rc *RekorClient) resolveWithin(ctx context.Context, left time.Duration, reg *RegistryClient,
 	r *SigstoreResult, repo string, img *ImageProvenance,
 ) SigstoreResult {
-	limit := fmt.Errorf("the signed image index lookups of one verification reached their limit of %s", reg.lookupLimit)
+	limit := fmt.Errorf("the image index lookups of one verification reached their limit of %s", reg.lookupLimit)
 	ctx, cancel := context.WithTimeoutCause(ctx, left, limit)
 	defer cancel()
 	return rc.resolveSignedIndex(ctx, reg, r, repo, img)
 }
 
 // FetchRekorForResults returns the Rekor provenance of each passing result in
-// order. A result that passed through a signed image index takes the index's
+// order. A result that passed through an image index takes the index's
 // provenance, recorded under the pinned digest. gateways may be nil for
 // model-tier lookups.
 func (m *SupplyChainMemo) FetchRekorForResults(ctx context.Context, rc *RekorClient,

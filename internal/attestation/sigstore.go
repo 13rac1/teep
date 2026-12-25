@@ -14,13 +14,30 @@ type SigstoreResult struct {
 	batch  int // index of the repository lookup group in the report
 	Digest string
 	OK     bool
-	Status int
+	Status int // Logical search result. An empty HTTP 200 response maps to 404.
 	Err    error
 	// Index is set when Rekor has no entry for Digest and OK rests on a
-	// signed image index that lists Digest for linux/amd64. IndexProvenance
+	// matching image index that lists Digest for linux/amd64. IndexProvenance
 	// is the Rekor provenance of that index.
 	Index           string
 	IndexProvenance *RekorProvenance
+}
+
+const noDirectEntry = "Rekor returned no entries for the component digest"
+
+// FailureDetail distinguishes an empty search from a failed request.
+// Status describes the search result, not the HTTP response.
+func (r *SigstoreResult) FailureDetail() string {
+	switch {
+	case r.OK:
+		return ""
+	case r.Err != nil:
+		return r.Err.Error()
+	case r.Status == http.StatusNotFound:
+		return noDirectEntry
+	default:
+		return "no Sigstore lookup result"
+	}
 }
 
 // CheckSigstoreDigests verifies that each sha256 digest is present in the
@@ -81,7 +98,8 @@ func (rc *RekorClient) resolveSignedIndex(ctx context.Context, reg *RegistryClie
 		if cause := context.Cause(ctx); cause != nil && !errors.Is(err, cause) {
 			err = fmt.Errorf("%w: %w", cause, err)
 		}
-		return SigstoreResult{Digest: r.Digest, Status: r.Status, Err: &lookupError{fmt.Errorf("no Rekor entry, and no signed image index lists it: %w", err)}}
+		err = fmt.Errorf("%s. Teep could not verify image index coverage: %w", noDirectEntry, err)
+		return SigstoreResult{Digest: r.Digest, Status: r.Status, Err: &lookupError{err}}
 	}
 	return SigstoreResult{Digest: r.Digest, OK: true, Status: http.StatusOK, Index: index, IndexProvenance: &prov}
 }

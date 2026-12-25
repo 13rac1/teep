@@ -417,7 +417,7 @@ func TestGatewayImagesCannotSatisfyHostChecks(t *testing.T) {
 	in.Sigstore[0].Status = 404
 	in.Rekor = nil
 	f := findFactor(t, BuildReport(in), FactorSigstoreVerify)
-	if f.Status != Fail || !strings.Contains(f.Detail, "HTTP 404") {
+	if f.Status != Fail || !strings.Contains(f.Detail, "Rekor returned no entries") || strings.Contains(f.Detail, "HTTP 404") {
 		t.Error("lost gateway lookup failure")
 	}
 	policy.Images[0].Provenance = ComposeBindingOnly
