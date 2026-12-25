@@ -769,6 +769,9 @@ func TestGatewaySourcesStopEndsSharedCheck(t *testing.T) {
 	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		arrived <- struct{}{}
 		<-r.Context().Done()
+		// A handler that returns without a write sends an empty HTTP 200,
+		// which the client can still read after stop cancelled the request.
+		panic(http.ErrAbortHandler)
 	}))
 	t.Cleanup(srv.Close)
 	stop := make(chan struct{})
