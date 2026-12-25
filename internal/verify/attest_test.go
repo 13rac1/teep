@@ -199,11 +199,11 @@ func (rt *rekorProxyTransport) RoundTrip(req *http.Request) (*http.Response, err
 // the prov.Err!=nil slog branch (line 148) by mocking the Rekor index/retrieve
 // endpoint to return a UUID while returning 500 for the entry fetch.
 func TestCheckSigstore_Found_EntryFetchError(t *testing.T) {
-	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	ts := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		t.Logf("mock rekor: %s %s", r.Method, r.URL.Path)
 		if strings.HasSuffix(r.URL.Path, "/index/retrieve") {
 			w.Header().Set("Content-Type", "application/json")
-			w.Write([]byte(`["test-uuid-abc"]`))
+			fmt.Fprintf(w, `[%q]`, strings.Repeat("a", 80))
 			return
 		}
 		// Entry fetch → error so prov.Err != nil
@@ -213,8 +213,8 @@ func TestCheckSigstore_Found_EntryFetchError(t *testing.T) {
 
 	client := &http.Client{
 		Transport: &rekorProxyTransport{
-			targetScheme: "http",
-			targetHost:   strings.TrimPrefix(ts.URL, "http://"),
+			targetScheme: "https",
+			targetHost:   strings.TrimPrefix(ts.URL, "https://"),
 			inner:        ts.Client().Transport,
 		},
 	}
@@ -237,7 +237,7 @@ func TestCheckSigstore_Found_EntryFetchError(t *testing.T) {
 // TestCheckSigstore_NotFound exercises the r.OK=false && r.Err==nil slog
 // branch (line 136) — index/retrieve returns empty UUID list.
 func TestCheckSigstore_NotFound_StatusOnly(t *testing.T) {
-	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	ts := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		w.Write([]byte(`[]`))
 	}))
@@ -245,8 +245,8 @@ func TestCheckSigstore_NotFound_StatusOnly(t *testing.T) {
 
 	client := &http.Client{
 		Transport: &rekorProxyTransport{
-			targetScheme: "http",
-			targetHost:   strings.TrimPrefix(ts.URL, "http://"),
+			targetScheme: "https",
+			targetHost:   strings.TrimPrefix(ts.URL, "https://"),
 			inner:        ts.Client().Transport,
 		},
 	}
@@ -783,12 +783,12 @@ func TestCheckSigstore_ResolvesSignedIndex(t *testing.T) {
 		case "/api/v1/index/retrieve":
 			body, _ := io.ReadAll(r.Body)
 			if strings.Contains(string(body), indexDigest) {
-				_, _ = w.Write([]byte(`["entry"]`))
+				fmt.Fprintf(w, `[%q]`, indexDigest)
 				return
 			}
 			_, _ = w.Write([]byte(`[]`))
 		case "/api/v1/log/entries/retrieve":
-			fmt.Fprintf(w, `[{"entry":{"body":%q}}]`, entry)
+			fmt.Fprintf(w, `[{%q:{"body":%q}}]`, indexDigest, entry)
 		case "/v2/repositories/" + repo + "/tags":
 			fmt.Fprintf(w, `{"next":null,"results":[{"digest":"sha256:%s","images":[{"digest":"sha256:%s"}]}]}`, indexDigest, manifest)
 		case "/token":

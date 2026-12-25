@@ -101,12 +101,17 @@ func buildMockEntryResponse(uuid, dsseBodyB64 string) []byte {
 	return raw
 }
 
+const (
+	testEntryID  = "24296fb24b8ad77a" + testDigest
+	otherEntryID = "24296fb24b8ad77b" + testDigest
+)
+
 func TestFetchRekorProvenance_FulcioCert(t *testing.T) {
-	testUUID := "24296fb24b8ad77a1234567890abcdef"
+	testUUID := testEntryID
 	dsseBody := buildMockDSSEBody(realFulcioCertPEM)
 	entryResp := buildMockEntryResponse(testUUID, dsseBody)
 
-	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	ts := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		t.Logf("Rekor mock: %s %s", r.Method, r.URL.Path)
 		switch r.URL.Path {
 		case "/api/v1/index/retrieve":
@@ -175,11 +180,11 @@ func TestFetchRekorProvenance_FulcioCert(t *testing.T) {
 }
 
 func TestFetchRekorProvenance_RawPublicKey(t *testing.T) {
-	testUUID := "24296fb24b8ad77a0987654321fedcba"
+	testUUID := testEntryID
 	dsseBody := buildMockDSSEBody(realPublicKeyPEM)
 	entryResp := buildMockEntryResponse(testUUID, dsseBody)
 
-	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	ts := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		t.Logf("Rekor mock: %s %s", r.Method, r.URL.Path)
 		switch r.URL.Path {
 		case "/api/v1/index/retrieve":
@@ -213,8 +218,8 @@ func TestFetchRekorProvenance_RawPublicKey(t *testing.T) {
 }
 
 func TestFetchRekorProvenanceForImage_PrefersPolicyMatch(t *testing.T) {
-	const nonMatchingUUID = "24296fb24b8ad77anonmatching"
-	const matchingUUID = "24296fb24b8ad77amatching"
+	const nonMatchingUUID = testEntryID
+	const matchingUUID = otherEntryID
 
 	block, _ := pem.Decode([]byte(realPublicKeyPEM))
 	if block == nil {
@@ -228,7 +233,7 @@ func TestFetchRekorProvenanceForImage_PrefersPolicyMatch(t *testing.T) {
 		matchingUUID:    buildMockEntryResponse(matchingUUID, buildMockDSSEBody(realPublicKeyPEM)),
 	}
 
-	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	ts := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/api/v1/index/retrieve":
 			w.Header().Set("Content-Type", "application/json")
@@ -277,8 +282,8 @@ func TestFetchRekorProvenanceForImage_PrefersPolicyMatch(t *testing.T) {
 }
 
 func TestFetchRekorProvenanceForPolicy_UnknownRepoPrefersPolicyMatch(t *testing.T) {
-	const nonMatchingUUID = "24296fb24b8ad77bnonmatching"
-	const matchingUUID = "24296fb24b8ad77bmatching"
+	const nonMatchingUUID = testEntryID
+	const matchingUUID = otherEntryID
 
 	block, _ := pem.Decode([]byte(realPublicKeyPEM))
 	if block == nil {
@@ -292,7 +297,7 @@ func TestFetchRekorProvenanceForPolicy_UnknownRepoPrefersPolicyMatch(t *testing.
 		matchingUUID:    buildMockEntryResponse(matchingUUID, buildMockDSSEBody(realPublicKeyPEM)),
 	}
 
-	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	ts := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/api/v1/index/retrieve":
 			w.Header().Set("Content-Type", "application/json")
@@ -351,8 +356,8 @@ func TestFetchRekorProvenanceForPolicy_UnknownRepoPrefersPolicyMatch(t *testing.
 }
 
 func TestFetchRekorProvenanceForPolicy_KnownRepoKeepsProviderSignerFallback(t *testing.T) {
-	const nonMatchingUUID = "24296fb24b8ad77cnonmatching"
-	const providerMatchUUID = "24296fb24b8ad77cprovider"
+	const nonMatchingUUID = testEntryID
+	const providerMatchUUID = otherEntryID
 
 	block, _ := pem.Decode([]byte(realPublicKeyPEM))
 	if block == nil {
@@ -366,7 +371,7 @@ func TestFetchRekorProvenanceForPolicy_KnownRepoKeepsProviderSignerFallback(t *t
 		providerMatchUUID: buildMockEntryResponse(providerMatchUUID, buildMockDSSEBody(realPublicKeyPEM)),
 	}
 
-	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	ts := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/api/v1/index/retrieve":
 			w.Header().Set("Content-Type", "application/json")
@@ -431,7 +436,7 @@ func TestFetchRekorProvenanceForPolicy_KnownRepoKeepsProviderSignerFallback(t *t
 }
 
 func TestFetchRekorProvenance_NoEntries(t *testing.T) {
-	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	ts := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		t.Logf("Rekor mock: %s %s", r.Method, r.URL.Path)
 		switch r.URL.Path {
 		case "/api/v1/index/retrieve":
@@ -894,11 +899,11 @@ func buildMockEntryResponseWithVerification(uuid, dsseBodyB64 string) []byte {
 func TestFetchRekorProvenance_SETAndInclusionErrors(t *testing.T) {
 	// Use an entry with invalid SET/inclusion data — verification should fail
 	// gracefully (non-fatal) and populate the error fields.
-	testUUID := "24296fb24b8ad77a1234567890abcdef"
+	testUUID := testEntryID
 	dsseBody := buildMockDSSEBody(realFulcioCertPEM)
 	entryResp := buildMockEntryResponseWithVerification(testUUID, dsseBody)
 
-	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	ts := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/api/v1/index/retrieve":
 			w.Header().Set("Content-Type", "application/json")
@@ -1152,13 +1157,13 @@ func TestFetchRekorProvenance_UnexpectedPEMType(t *testing.T) {
 MIIEvgIBADANBgkqhkiG9w0BAQEFAASCBKgwggSkAgEAAoIBAQC7
 -----END PRIVATE KEY-----`
 	dsseBody := buildMockDSSEBody(unexpectedPEM)
-	entryResp := buildMockEntryResponse("test-unexpected-pem-uuid", dsseBody)
+	entryResp := buildMockEntryResponse(testEntryID, dsseBody)
 
-	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	ts := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/api/v1/index/retrieve":
 			w.Header().Set("Content-Type", "application/json")
-			resp, _ := json.Marshal([]string{"test-unexpected-pem-uuid"})
+			resp, _ := json.Marshal([]string{testEntryID})
 			w.Write(resp)
 		case "/api/v1/log/entries/retrieve":
 			w.Header().Set("Content-Type", "application/json")
@@ -1208,14 +1213,14 @@ func TestDecodeExtensionValue_InvalidUTF8(t *testing.T) {
 // path (lines 173-176 in rekor.go). The entry is returned but its Body is
 // not valid base64, so the loop continues and no usable entry is found.
 func TestFetchRekorProvenance_BadBodyBase64(t *testing.T) {
-	testUUID := "bad-body-uuid"
+	testUUID := testEntryID
 	// Build an entry response where the body is not valid base64.
 	entry := []map[string]any{
 		{testUUID: map[string]any{"body": "not!valid!base64!!!"}},
 	}
 	entryRaw, _ := json.Marshal(entry)
 
-	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	ts := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		t.Logf("mock: %s %s", r.Method, r.URL.Path)
 		switch r.URL.Path {
 		case "/api/v1/index/retrieve":
@@ -1243,7 +1248,7 @@ func TestFetchRekorProvenance_BadBodyBase64(t *testing.T) {
 // error path (lines 179-182). The body is valid base64, but its JSON has no
 // signatures, causing extractVerifierPEM to return an error.
 func TestFetchRekorProvenance_ExtractVerifierPEMError(t *testing.T) {
-	testUUID := "no-sig-uuid"
+	testUUID := testEntryID
 	// Body is valid base64 of JSON with no signatures field.
 	innerJSON := `{"spec":{"signatures":[]}}`
 	bodyB64 := base64.StdEncoding.EncodeToString([]byte(innerJSON))
@@ -1252,7 +1257,7 @@ func TestFetchRekorProvenance_ExtractVerifierPEMError(t *testing.T) {
 	}
 	entryRaw, _ := json.Marshal(entry)
 
-	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	ts := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/api/v1/index/retrieve":
 			w.Header().Set("Content-Type", "application/json")
@@ -1278,7 +1283,7 @@ func TestFetchRekorProvenance_ExtractVerifierPEMError(t *testing.T) {
 // TestFetchRekorProvenance_NilPEMBlock covers the nil-PEM-block path
 // (lines 185-188). verifierPEM decodes successfully but pem.Decode returns nil.
 func TestFetchRekorProvenance_NilPEMBlock(t *testing.T) {
-	testUUID := "nil-pem-uuid"
+	testUUID := testEntryID
 	// Build a DSSE body where the verifier is valid base64 but decodes to
 	// bytes that are not a PEM block (plain text).
 	notAPEM := "this is not a PEM block"
@@ -1297,7 +1302,7 @@ func TestFetchRekorProvenance_NilPEMBlock(t *testing.T) {
 	}
 	entryRaw, _ := json.Marshal(entry)
 
-	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	ts := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/api/v1/index/retrieve":
 			w.Header().Set("Content-Type", "application/json")
@@ -1324,7 +1329,7 @@ func TestFetchRekorProvenance_NilPEMBlock(t *testing.T) {
 // parseFulcioProvenance error path (lines 212-215). The verifierPEM is a
 // CERTIFICATE block but contains invalid DER bytes.
 func TestFetchRekorProvenance_ParseFulcioProvenanceError(t *testing.T) {
-	testUUID := "invalid-cert-uuid"
+	testUUID := testEntryID
 	// Build a PEM block with type CERTIFICATE but invalid DER content.
 	invalidCertPEM := "-----BEGIN CERTIFICATE-----\naW52YWxpZA==\n-----END CERTIFICATE-----\n"
 	verifierB64 := base64.StdEncoding.EncodeToString([]byte(invalidCertPEM))
@@ -1342,7 +1347,7 @@ func TestFetchRekorProvenance_ParseFulcioProvenanceError(t *testing.T) {
 	}
 	entryRaw, _ := json.Marshal(entry)
 
-	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	ts := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/api/v1/index/retrieve":
 			w.Header().Set("Content-Type", "application/json")
@@ -1370,7 +1375,7 @@ func TestFetchRekorProvenance_ParseFulcioProvenanceError(t *testing.T) {
 // extensions, so it's treated as a raw-key fallback. With no other entries,
 // the fallback is returned (no fatal error).
 func TestFetchRekorProvenance_NonFulcioCert(t *testing.T) {
-	testUUID := "non-fulcio-cert-uuid"
+	testUUID := testEntryID
 	// Use selfSignedCert (defined in the test file) to build a valid cert
 	// with no Fulcio extensions.
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
@@ -1399,7 +1404,7 @@ func TestFetchRekorProvenance_NonFulcioCert(t *testing.T) {
 	}
 	entryRaw, _ := json.Marshal(entry)
 
-	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	ts := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/api/v1/index/retrieve":
 			w.Header().Set("Content-Type", "application/json")
@@ -1457,14 +1462,14 @@ func TestFetchRekorProvenances_PreservesOrderAndErrors(t *testing.T) {
 		digestSlow  = "1111111111111111111111111111111111111111111111111111111111111111"
 		digestError = "2222222222222222222222222222222222222222222222222222222222222222"
 		digestRaw   = "3333333333333333333333333333333333333333333333333333333333333333"
-		uuidSlow    = "uuid-slow"
-		uuidRaw     = "uuid-raw"
+		uuidSlow    = testEntryID
+		uuidRaw     = otherEntryID
 	)
 
 	slowEntry := buildMockEntryResponse(uuidSlow, buildMockDSSEBody(realFulcioCertPEM))
 	rawEntry := buildMockEntryResponse(uuidRaw, buildMockDSSEBody(realPublicKeyPEM))
 
-	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	ts := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/api/v1/index/retrieve":
 			var payload map[string]string

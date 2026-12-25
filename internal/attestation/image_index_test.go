@@ -75,12 +75,12 @@ func (f indexFixture) serve(t *testing.T) (*RekorClient, *RegistryClient) {
 			}
 			_ = json.NewDecoder(r.Body).Decode(&body)
 			if f.verifier != "" && body.Hash == "sha256:"+f.indexDig {
-				_, _ = w.Write([]byte(`["entry"]`))
+				_ = json.NewEncoder(w).Encode([]string{testEntryID})
 				return
 			}
 			_, _ = w.Write([]byte(`[]`))
 		case "/api/v1/log/entries/retrieve":
-			_, _ = w.Write(buildMockEntryResponse("entry", buildMockDSSEBody(f.verifier)))
+			_, _ = w.Write(buildMockEntryResponse(testEntryID, buildMockDSSEBody(f.verifier)))
 		default:
 			http.NotFound(w, r)
 		}
@@ -236,12 +236,12 @@ func stalledHub(t *testing.T) (rc *RekorClient, reg *RegistryClient, hubRequests
 			}
 			_ = json.NewDecoder(r.Body).Decode(&body)
 			if body.Hash == "sha256:"+directDigest {
-				_, _ = w.Write([]byte(`["entry"]`))
+				_ = json.NewEncoder(w).Encode([]string{testEntryID})
 				return
 			}
 			_, _ = w.Write([]byte(`[]`))
 		case "/api/v1/log/entries/retrieve":
-			_, _ = w.Write(buildMockEntryResponse("entry", buildMockDSSEBody(realFulcioCertPEM)))
+			_, _ = w.Write(buildMockEntryResponse(testEntryID, buildMockDSSEBody(realFulcioCertPEM)))
 		default:
 			hubRequests.Add(1)
 			<-r.Context().Done()
@@ -545,7 +545,7 @@ func TestResolveSignedIndexesStopsWhenRekorRefuses(t *testing.T) {
 					w.WriteHeader(http.StatusTooManyRequests)
 					return
 				}
-				_, _ = w.Write([]byte(`["entry"]`))
+				_ = json.NewEncoder(w).Encode([]string{testEntryID})
 			}))
 			defer ts.Close()
 			var hub candidateHub
@@ -581,12 +581,12 @@ func TestResolveSignedIndexesRekorRefusesOneEntry(t *testing.T) {
 				body, _ := io.ReadAll(r.Body)
 				switch {
 				case r.URL.Path == "/api/v1/index/retrieve":
-					_, _ = w.Write([]byte(`["first","second"]`))
-				case strings.Contains(string(body), "first"):
+					_ = json.NewEncoder(w).Encode([]string{testEntryID, otherEntryID})
+				case strings.Contains(string(body), testEntryID):
 					refused.Add(1)
 					w.WriteHeader(http.StatusTooManyRequests)
 				default:
-					_, _ = w.Write(buildMockEntryResponse("second", buildMockDSSEBody(tc.second)))
+					_, _ = w.Write(buildMockEntryResponse(otherEntryID, buildMockDSSEBody(tc.second)))
 				}
 			}))
 			defer ts.Close()
@@ -707,5 +707,59 @@ func TestSigstoreLookupFailureDetail(t *testing.T) {
 		if f.Status != Fail || !strings.Contains(f.Detail, tc.want) || strings.Contains(f.Detail, tc.reject) {
 			t.Errorf("HTTP %d: %+v", tc.status, f)
 		}
+	}
+}
+
+func TestRekorSearchIdentifiers(t *testing.T) {
+	valid := strings.Repeat("Af", 32)
+	for _, tc := range []struct {
+		name, response string
+		want           int
+	}{
+		{"empty", "[]", 0},
+		{"both lengths", fmt.Sprintf(`[%q,%q]`, valid, valid+valid[:16]), 2},
+		{"null", "null", -1},
+		{"null entry", "[null]", -1},
+		{"empty entry", `[""]`, -1},
+		{"short", fmt.Sprintf(`[%q]`, valid[:62]), -1},
+		{"wrong length", fmt.Sprintf(`[%q]`, valid+"ab"), -1},
+		{"invalid hex", fmt.Sprintf(`[%q]`, valid[:63]+"g"), -1},
+		{"mixed", fmt.Sprintf(`[%q,null]`, valid), -1},
+		{"wrong type", "[123]", -1},
+		{"trailing value", "[] []", -1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var other atomic.Int32
+			ts := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path != "/api/v1/index/retrieve" {
+					other.Add(1)
+					w.WriteHeader(http.StatusBadRequest)
+					return
+				}
+				_, _ = io.WriteString(w, tc.response)
+			}))
+			defer ts.Close()
+			rc := NewRekorClientWithBase(ts.URL, ts.Client())
+			ids, err := rc.fetchRekorUUIDs(t.Context(), launcherManifest)
+			if tc.want >= 0 {
+				if err != nil || len(ids) != tc.want || (tc.want > 0 && (ids[0] != valid || ids[1] != valid+valid[:16])) {
+					t.Fatalf("unexpected identifiers: %v, %v", ids, err)
+				}
+				return
+			}
+			if err == nil || ids != nil || strings.Contains(err.Error(), valid) {
+				t.Error("accepted or exposed malformed search results")
+			}
+			memo := NewSupplyChainMemo()
+			results := memo.CheckSigstoreDigests(t.Context(), rc, []string{launcherManifest})
+			reg := NewRegistryClientWithBase(ts.URL, ts.URL, ts.URL+"/token", ts.Client())
+			repos := map[string]string{launcherManifest: launcherRepo}
+			results = memo.ResolveSignedIndexes(t.Context(), rc, reg, results, repos, nil, &launcherPolicy)
+			f := evalSigstoreVerification(&ReportInput{Sigstore: results, Inventory: testInventory(repos), SupplyChainPolicy: &launcherPolicy})[0]
+			prov := rc.FetchRekorProvenance(t.Context(), launcherManifest)
+			if f.Status != Fail || results[0].Err == nil || prov.Err == nil || other.Load() != 0 {
+				t.Error("invalid search permitted coverage, index lookup or entry retrieval")
+			}
+		})
 	}
 }

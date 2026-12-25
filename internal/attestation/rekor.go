@@ -18,6 +18,7 @@ import (
 	"sync"
 	"unicode/utf8"
 
+	"github.com/13rac1/teep/internal/jsonstrict"
 	"github.com/13rac1/teep/internal/tlsct"
 	"github.com/cyberphone/json-canonicalization/go/src/webpki.org/jsoncanonicalizer"
 	"github.com/transparency-dev/merkle/proof"
@@ -492,11 +493,30 @@ func (rc *RekorClient) fetchRekorUUIDs(ctx context.Context, digest string) ([]st
 		return nil, err
 	}
 
-	var uuids []string
-	if err := json.Unmarshal(body, &uuids); err != nil {
-		return nil, fmt.Errorf("decode UUIDs: %w", err)
+	// jsonstrict decodes structs. Require one complete value before
+	// wrapping the search array so extra input cannot add members.
+	if !json.Valid(body) {
+		return nil, errors.New("invalid Rekor search response")
 	}
-	return uuids, nil
+	var result struct {
+		IDs []string `json:"ids"`
+	}
+	doc := append([]byte(`{"ids":`), body...)
+	doc = append(doc, '}')
+	if _, _, err := jsonstrict.Unmarshal(doc, &result); err != nil || result.IDs == nil {
+		return nil, errors.New("expected a Rekor identifier array")
+	}
+	// Rekor v1 searchIndex permits UUIDs and entry IDs with a tree ID.
+	// Validate the entire list before any entry can supply coverage.
+	for _, id := range result.IDs {
+		if len(id) != 64 && len(id) != 80 {
+			return nil, errors.New("invalid Rekor identifier length")
+		}
+		if _, err := hex.DecodeString(id); err != nil {
+			return nil, errors.New("invalid hexadecimal Rekor identifier")
+		}
+	}
+	return result.IDs, nil
 }
 
 // fetchRekorEntry calls POST /api/v1/log/entries/retrieve to fetch a log entry

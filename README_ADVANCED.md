@@ -303,6 +303,12 @@ image and the index entry meets the repository policy. Teep reports
 these matches separately and omits compose-only images from both counts.
 Neither count establishes a publisher signature.
 
+Teep requires a [Rekor search](internal/attestation/rekor.go) to return
+an array of identifiers. Each must contain 64 or 80 hexadecimal digits,
+as specified by [Rekor v1](https://github.com/sigstore/rekor/blob/v1.5.2/openapi.yaml#L49-L57).
+Only an empty array counts as a search with no matches. A malformed
+response fails the lookup before entry retrieval or image index discovery.
+
 An empty Rekor search and an HTTP error have distinct diagnostics.
 [Rekor](internal/attestation/rekor.go), [NRAS and JWKS](internal/attestation/nvidia.go)
 and [Proof of Cloud](internal/attestation/poc.go) use the same

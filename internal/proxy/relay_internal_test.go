@@ -1277,8 +1277,8 @@ func TestVerifySupplyChain_SuccessPath(t *testing.T) {
 func TestVerifySupplyChain_UsesPolicyAwareRekorSelection(t *testing.T) {
 	const (
 		digest          = "1111111111111111111111111111111111111111111111111111111111111111"
-		nonMatchingUUID = "uuid-nonmatching"
-		matchingUUID    = "uuid-matching"
+		nonMatchingUUID = "24296fb24b8ad77a" + digest
+		matchingUUID    = "24296fb24b8ad77b" + digest
 		repo            = "example/secure-app"
 	)
 
@@ -1289,7 +1289,7 @@ func TestVerifySupplyChain_UsesPolicyAwareRekorSelection(t *testing.T) {
 		nonMatchingUUID: proxyRekorEntryResponse(nonMatchingUUID, proxyDSSEBody(nonMatchingKey.pem)),
 		matchingUUID:    proxyRekorEntryResponse(matchingUUID, proxyDSSEBody(matchingKey.pem)),
 	}
-	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	ts := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/api/v1/index/retrieve":
 			var payload map[string]string
@@ -2027,12 +2027,12 @@ func TestVerifySupplyChain_ResolvesSignedIndex(t *testing.T) {
 		case "/api/v1/index/retrieve":
 			body, _ := io.ReadAll(r.Body)
 			if strings.Contains(string(body), indexDigest) {
-				_, _ = w.Write([]byte(`["entry"]`))
+				_ = json.NewEncoder(w).Encode([]string{indexDigest})
 				return
 			}
 			_, _ = w.Write([]byte(`[]`))
 		case "/api/v1/log/entries/retrieve":
-			_, _ = w.Write(proxyRekorEntryResponse("entry", proxyDSSEBody(key.pem)))
+			_, _ = w.Write(proxyRekorEntryResponse(indexDigest, proxyDSSEBody(key.pem)))
 		case "/v2/repositories/" + repo + "/tags":
 			fmt.Fprintf(w, `{"next":null,"results":[{"digest":"sha256:%s","images":[{"digest":"sha256:%s"}]}]}`, indexDigest, manifest)
 		case "/token":
