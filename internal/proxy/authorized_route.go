@@ -64,6 +64,15 @@ func providerForRoute(prov *provider.Provider, route provider.ResolvedRoute) (*p
 	return &scoped, nil
 }
 
+func (s *Server) recordAuthorizationCooldown(key provider.AuthorizationKey) {
+	scope := key.EvidenceScope()
+	model := scope.Model()
+	if model == "" {
+		model = "router"
+	}
+	s.negCache.RecordScope(scope.ProviderName(), scope.SingleflightKey(), model+"@"+scope.Authority())
+}
+
 func (s *Server) loadAuthorization(ctx context.Context, prov *provider.Provider, route provider.ResolvedRoute, key provider.AuthorizationKey) (*authorization, *attestation.VerificationReport, error) {
 	derived, err := route.AuthorizationKey(prov, key.Model())
 	if err != nil || derived != key {
@@ -94,7 +103,7 @@ func (s *Server) loadAuthorization(ctx context.Context, prov *provider.Provider,
 				return
 			}
 			if !errors.Is(err, tlsct.ErrConnectionCapacity) {
-				s.negCache.Record(key.ProviderName(), key.EvidenceScope().SingleflightKey())
+				s.recordAuthorizationCooldown(key)
 			}
 			slog.WarnContext(verifyCtx, "route attestation failed", "provider", key.ProviderName(), "model", key.Model(), "action", action, "err", err)
 		}

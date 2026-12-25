@@ -119,6 +119,11 @@ re-fetches the NVIDIA JWKS and retries signature verification once when it sees
 an unverifiable token (`jwt.ErrTokenUnverifiable`, such as after key rotation)
 and the cached JWKS is not too fresh to re-fetch.
 
+The dashboard identifies a blocked authorization by `model@authority`.
+When evidence covers a shared router, the dashboard shows
+`router@authority` for all its models. These labels do not determine
+which requests share a cooldown. Report-cache entries keep the model name.
+
 An intermediate collateral failure does not establish that verification has
 failed. Finish the bounded retrieval operation before recording a negative
 entry for a terminal verification failure. Concurrent requests for the same

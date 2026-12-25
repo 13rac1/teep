@@ -599,7 +599,7 @@ func (s *Server) rejectResponseAuthorization(key provider.AuthorizationKey, gene
 	if !ok || record.value.generation != generation {
 		return false
 	}
-	s.negCache.Record(key.ProviderName(), key.SingleflightKey())
+	s.recordAuthorizationCooldown(key)
 	delete(store.entries, key)
 	return true
 }

@@ -875,3 +875,48 @@ func TestDashboardTemplate_StatusWording(t *testing.T) {
 		}
 	}
 }
+
+// Exercise both response rejection and verification failure. The lookup
+// identity remains independent of the text shown to an operator.
+func TestDashboardAuthorizationCooldowns(t *testing.T) {
+	s := newTestServer(t)
+	s.negCache = attestation.NewNegativeCache(time.Minute)
+	s.authorizations = newAuthorizationStore(10, 2, time.Second)
+	defer s.Close()
+	key, candidate := testAuthorizationCandidate(t, "chat")
+	first := loadTestAuthorization(t, s.authorizations, key, candidate)
+	if !s.rejectResponseAuthorization(key, first.generation) {
+		t.Fatal("missing rejection")
+	}
+	if !s.negCache.IsBlocked(key.ProviderName(), key.SingleflightKey()) || s.negCache.IsBlocked(key.ProviderName(), "chat@a.near.ai") {
+		t.Fatal("changed cooldown lookup identity")
+	}
+	p := testCapabilityProvider("tinfoil_v3_cloud")
+	p.UsesTLSBinding = true
+	for _, host := range []string{"a.example", "b.example"} {
+		route, err := provider.NewResolvedRoute("https://"+host, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		p.StaticRoute = route
+		k, err := route.AuthorizationKey(p, "model")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got, _, err := s.loadAuthorization(t.Context(), p, route, k); err == nil || got != nil {
+			t.Fatal("missing attester accepted")
+		}
+		other, err := route.AuthorizationKey(p, "other")
+		if err != nil {
+			t.Fatal(err)
+		}
+		info, ok := s.negCache.ActiveInfo(p.Name, other.EvidenceScope().SingleflightKey())
+		if !ok || info.Model != "router@"+host {
+			t.Errorf("wrong shared router cooldown on %s", host)
+		}
+	}
+	blocked := s.buildDashboardData().NegBlocked
+	if len(blocked) != 3 || blocked[0].Model != "chat@a.near.ai" || blocked[1].Model != "router@a.example" || blocked[2].Model != "router@b.example" {
+		t.Fatal("dashboard omitted or mislabelled an authorization scope")
+	}
+}
