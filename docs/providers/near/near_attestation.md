@@ -63,7 +63,10 @@ verification:
 - In both cases the report names the attested model under its header, and
   states whether one name contains the other.
 
-The shared fetch and parser response limit is 1 MiB. Model arrays are limited to 256 entries; each event
+The fetcher and parser accept up to 2 MiB for a NEAR Cloud response.
+This accommodates eight model reports of about 230 KiB each plus the
+gateway report. Each individual report and the entire NEAR Direct response
+remain limited to 1 MiB. Model arrays can contain up to 256 entries. Each event
 log and compose-manager action array is limited to 10,000 entries. Missing
 required fields, null supported fields, duplicate object members (including
 equivalent escaped names), and invalid field types are errors. These structural

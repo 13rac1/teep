@@ -78,7 +78,7 @@ type Models []Model
 // UnmarshalJSON rejects null and validates every array entry.
 func (m *Models) UnmarshalJSON(data []byte) error {
 	data = bytes.TrimSpace(data)
-	if len(data) == 0 || data[0] != '[' || len(data) > MaxEvidenceBytes {
+	if len(data) == 0 || data[0] != '[' || len(data) > MaxGatewayBytes {
 		return errors.New("model_attestations: expected bounded array")
 	}
 	var wrapped struct {

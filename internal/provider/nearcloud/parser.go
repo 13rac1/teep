@@ -22,7 +22,7 @@ type gatewayResponse struct {
 func (g *gatewayResponse) UnmarshalJSON(data []byte) error {
 	type fields gatewayResponse
 	var out fields
-	unknown, err := nearparse.Object(data, &out, "nearcloud")
+	unknown, err := jsonstrict.UnmarshalObject(data, &out, "nearcloud")
 	if err != nil {
 		return err
 	}
@@ -84,8 +84,8 @@ func (v *gatewayVPC) UnmarshalJSON(data []byte) error {
 // ParseGatewayResponse validates the gateway envelope and every model report.
 // Provider selection occurs at the caller, before decoding any evidence.
 func ParseGatewayResponse(_ context.Context, body []byte, model string) (*GatewayRaw, *attestation.RawAttestation, error) {
-	if len(body) > nearparse.MaxEvidenceBytes {
-		return nil, nil, fmt.Errorf("NEAR attestation exceeds size limit %d bytes", nearparse.MaxEvidenceBytes)
+	if len(body) > nearparse.MaxGatewayBytes {
+		return nil, nil, fmt.Errorf("NEAR attestation exceeds size limit %d bytes", nearparse.MaxGatewayBytes)
 	}
 	var envelope gatewayResponse
 	if _, _, err := jsonstrict.Unmarshal(body, &envelope); err != nil {
