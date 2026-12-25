@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -393,6 +394,43 @@ func TestSaveAndLoad_NilE2EE(t *testing.T) {
 	t.Logf("loaded E2EE: %v", loaded.E2EE)
 	if loaded.E2EE != nil {
 		t.Errorf("E2EE should be nil for capture without E2EE, got %+v", loaded.E2EE)
+	}
+}
+
+// A response body that stopped with an error replays with the same error
+// after Save and Load, not as a complete body.
+func TestSaveAndLoad_BodyErrorReplays(t *testing.T) {
+	const url = "https://api.example.test/v1/attestation"
+	entries := []RecordedEntry{{
+		Method:  http.MethodGet,
+		URL:     url,
+		Status:  http.StatusOK,
+		Headers: http.Header{},
+		Body:    []byte(`{"a":1}`),
+		BodyErr: "unexpected EOF",
+	}}
+	m := &Manifest{Provider: "venice", Model: "test-model", NonceHex: "0123456789abcdef",
+		CapturedAt: time.Date(2026, 4, 4, 12, 0, 0, 0, time.UTC)}
+	subdir, err := Save(t.TempDir(), m, "report\n", entries)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, loaded, err := Load(subdir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, url, http.NoBody)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp, err := NewReplayTransport(loaded).RoundTrip(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	body, err := io.ReadAll(resp.Body)
+	if string(body) != `{"a":1}` || err == nil || err.Error() != "unexpected EOF" {
+		t.Fatalf("replayed body %q, error %v; want the stored body and the error \"unexpected EOF\"", body, err)
 	}
 }
 
@@ -1028,4 +1066,45 @@ func TestCaptureTransports_RejectOversizeBodies(t *testing.T) {
 			t.Fatalf("err = %v, want oversize request error", err)
 		}
 	})
+}
+
+// Save and Load copy each RecordedEntry field through entryMeta by hand, so a
+// field that one of them leaves out is lost in a replay, as BodyErr was. The
+// test sets every field and requires each one back; a new field without a
+// value here fails the test.
+func TestSaveAndLoad_KeepsEveryEntryField(t *testing.T) {
+	entry := RecordedEntry{
+		Method:      http.MethodPost,
+		URL:         "https://api.example.test/v1/chat",
+		Status:      http.StatusOK,
+		Proto:       "HTTP/2.0",
+		TLSVersion:  "TLS 1.3",
+		TLSCipher:   "TLS_AES_128_GCM_SHA256",
+		PeerSPKIDER: []byte{0x30, 0x01},
+		Headers:     http.Header{"Content-Type": {"application/json"}},
+		ReqBody:     []byte(`{"q":1}`),
+		Body:        []byte(`{"a":1}`),
+		Duration:    1500 * time.Millisecond,
+		Err:         "dial failed",
+		BodyErr:     "unexpected EOF",
+	}
+	v := reflect.ValueOf(entry)
+	for i := range v.NumField() {
+		if v.Field(i).IsZero() {
+			t.Fatalf("field %s has no value in this test", v.Type().Field(i).Name)
+		}
+	}
+	m := &Manifest{Provider: "venice", Model: "test-model", NonceHex: "0123456789abcdef",
+		CapturedAt: time.Date(2026, 4, 4, 12, 0, 0, 0, time.UTC)}
+	subdir, err := Save(t.TempDir(), m, "report\n", []RecordedEntry{entry})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, loaded, err := Load(subdir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(loaded) != 1 || !reflect.DeepEqual(loaded[0], entry) {
+		t.Fatalf("loaded %+v, want %+v", loaded, entry)
+	}
 }
