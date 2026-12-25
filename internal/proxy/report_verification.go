@@ -141,7 +141,7 @@ func (s *Server) verifyReportShared(prov *provider.Provider, upstreamModel strin
 		s.recordNegativeCache(ctx, prov, upstreamModel, action, nil, err)
 	})
 	if report == nil {
-		// fetchVerified logs the cause, and the callback records the negative cache entry.
+		// fetchVerified logs the cause, and the callback records eligible failures.
 		return nil, fmt.Errorf("attestation fetch failed: %w", err)
 	}
 	if raw == nil {

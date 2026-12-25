@@ -131,6 +131,9 @@ evidence scope join that verification instead of starting separate retry
 sequences. A waiting client's cancellation must neither cancel shared
 verification nor negatively cache it. Cancellation of the shared operation
 and local capacity errors also do not create negative entries.
+Both caches check the verification context. A provider timeout while
+that context is still active can start a cooldown. After a local
+capacity failure, the next request can start verification immediately.
 
 Keep valid authorization after ordinary inference I/O errors. A new connection
 does not require full attestation when valid authorization already covers its

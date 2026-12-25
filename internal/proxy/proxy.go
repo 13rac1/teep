@@ -1111,8 +1111,7 @@ func (s *Server) resolveModel(clientModel string) (*provider.Provider, string, b
 }
 
 // fetchAndVerify fetches attestation from the provider and runs all
-// verification factors. On failure it records the provider/model in the
-// negative cache. Returns (nil, nil) on fetch error.
+// verification factors. Only eligible failures start a cooldown. Returns (nil, nil) on fetch error.
 //
 // The raw attestation is returned alongside the report so callers can reuse
 // it for E2EE key exchange without a second round-trip. The REPORTDATA
@@ -2663,6 +2662,12 @@ func (s *Server) enforceReport(ctx context.Context, w http.ResponseWriter,
 	return false
 }
 
+// A local admission failure or stopped verification does not establish
+// a provider failure. A provider timeout can occur while ctx is still live.
+func shouldRecordCooldown(ctx context.Context, err error) bool {
+	return ctx.Err() == nil && !errors.Is(err, tlsct.ErrConnectionCapacity)
+}
+
 func (s *Server) recordNegativeCache(
 	ctx context.Context,
 	prov *provider.Provider,
@@ -2673,6 +2678,10 @@ func (s *Server) recordNegativeCache(
 ) {
 	if prov == nil {
 		panic("recordNegativeCache called with nil provider")
+	}
+	if !shouldRecordCooldown(ctx, err) {
+		slog.WarnContext(ctx, "attestation stopped without cooldown", "provider", prov.Name, "model", model, "action", action, "err", err)
+		return
 	}
 	cacheModel := cacheModelFor(ctx, model)
 	record := s.negCache.Record(prov.Name, cacheModel)
