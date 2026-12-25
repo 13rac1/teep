@@ -1686,6 +1686,13 @@ GitHub attestations through `github-proxy.tinfoil.sh` instead of GitHub's
 public endpoints, avoiding direct GitHub 403/rate-limit failures while keeping
 the trust decision in local Sigstore verification.
 
+The [shared response reader](../../../internal/attestation/http_response.go)
+requires HTTP 200. Teep accepts up to 1 MiB of release metadata, 64 KiB
+for `tinfoil.hash` and 4 MiB for the attestation response. If a request
+returns another status, verification stops. Logs and factor reports name
+the failed step and give the numeric status. They omit the reason phrase
+and response body.
+
 #### Step 1: Fetch Component Digest
 
 For a given configuration repo (e.g. `tinfoilsh/confidential-model-router`):

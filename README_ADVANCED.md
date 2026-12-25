@@ -303,8 +303,15 @@ image and the index entry meets the repository policy. Teep reports
 these matches separately and omits compose-only images from both counts.
 Neither count establishes a publisher signature.
 
-An empty Rekor search and an HTTP error have distinct diagnostics. If
-teep cannot verify index coverage, the report includes the cause. A
+An empty Rekor search and an HTTP error have distinct diagnostics.
+[Rekor](internal/attestation/rekor.go), [NRAS and JWKS](internal/attestation/nvidia.go)
+and [Proof of Cloud](internal/attestation/poc.go) use the same
+[response reader](internal/attestation/http_response.go). For a non-200
+response it retains the status code and omits the body. Proof of Cloud
+interprets HTTP 403 as an unregistered machine. Per-GPU NRAS error
+diagnostics can include a numeric error code. Teep omits upstream error
+messages and descriptions. The per-GPU claims are unverified diagnostics.
+If teep cannot verify index coverage, the report includes the cause. A
 failed lookup cannot establish that no matching index exists.
 
 Repository recognition, signer recognition, transparency, and attested measurement

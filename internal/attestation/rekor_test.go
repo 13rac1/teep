@@ -502,7 +502,7 @@ func TestParseFulcioProvenance(t *testing.T) {
 func TestFetchRekorProvenance_IndexHTTPError(t *testing.T) {
 	ts := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		t.Logf("Rekor mock: %s %s → 500", r.Method, r.URL.Path)
-		http.Error(w, "internal error\n\x1b[31mraw-rekor-index-leak", http.StatusInternalServerError)
+		http.Error(w, "sentinel-search-body\n\x1b[31mraw-rekor-index-leak", http.StatusInternalServerError)
 	}))
 	defer ts.Close()
 
@@ -512,13 +512,28 @@ func TestFetchRekorProvenance_IndexHTTPError(t *testing.T) {
 	if prov.Err == nil {
 		t.Fatal("expected error for HTTP 500")
 	}
-	t.Logf("Error: %v", prov.Err)
-	if !strings.Contains(prov.Err.Error(), "search Rekor") || !strings.Contains(prov.Err.Error(), "HTTP 500") {
-		t.Errorf("error should mention search and HTTP 500: %v", prov.Err)
+	for _, err := range []error{prov.Err, prov.requestErr} {
+		if err == nil || !strings.Contains(err.Error(), "HTTP 500") {
+			t.Errorf("expected HTTP 500, got %v", err)
+			continue
+		}
+		for _, forbidden := range []string{"sentinel-", "raw-rekor-index-leak", "\n", "\x1b"} {
+			if strings.Contains(err.Error(), forbidden) {
+				t.Errorf("error %q leaked forbidden upstream text %q", err, forbidden)
+			}
+		}
 	}
-	for _, forbidden := range []string{"raw-rekor-index-leak", "\n", "\x1b"} {
-		if strings.Contains(prov.Err.Error(), forbidden) {
-			t.Errorf("error %q leaked forbidden upstream text %q", prov.Err, forbidden)
+	if !strings.Contains(prov.Err.Error(), "search Rekor") {
+		t.Errorf("missing search context: %v", prov.Err)
+	}
+	results := rc.CheckSigstoreDigests(t.Context(), []string{testDigest})
+	f := evalSigstoreVerification(&ReportInput{Sigstore: results})[0]
+	if f.Status != Fail || !strings.Contains(f.Detail, "HTTP 500") {
+		t.Errorf("expected a failed factor with HTTP 500, got %+v", f)
+	}
+	for _, forbidden := range []string{"sentinel-", "raw-rekor-index-leak", "\n", "\x1b"} {
+		if strings.Contains(f.Detail, forbidden) {
+			t.Errorf("factor detail %q leaked forbidden upstream text %q", f.Detail, forbidden)
 		}
 	}
 }
@@ -1095,7 +1110,7 @@ func TestExtractVerifierPEM_EmptyVerifier(t *testing.T) {
 
 func TestFetchRekorProvenance_EntryFetchError(t *testing.T) {
 	// UUID lookup returns a UUID, but the entry fetch returns HTTP 500.
-	testUUID := "24296fb24b8ad77afailentry123456"
+	testUUID := strings.Repeat("a", 80)
 	ts := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		t.Logf("Rekor mock: %s %s", r.Method, r.URL.Path)
 		switch r.URL.Path {
@@ -1104,7 +1119,7 @@ func TestFetchRekorProvenance_EntryFetchError(t *testing.T) {
 			resp, _ := json.Marshal([]string{testUUID})
 			w.Write(resp)
 		case "/api/v1/log/entries/retrieve":
-			http.Error(w, "server error\n\x1b[31mraw-rekor-entry-leak", http.StatusInternalServerError)
+			http.Error(w, "sentinel-entry-body\n\x1b[31mraw-rekor-entry-leak", http.StatusInternalServerError)
 		default:
 			http.NotFound(w, r)
 		}
@@ -1116,13 +1131,15 @@ func TestFetchRekorProvenance_EntryFetchError(t *testing.T) {
 	if prov.Err == nil {
 		t.Fatal("expected error when entry fetch fails")
 	}
-	t.Logf("expected error: %v", prov.Err)
-	if !strings.Contains(prov.Err.Error(), "HTTP 500") {
-		t.Errorf("error should mention HTTP 500: %v", prov.Err)
-	}
-	for _, forbidden := range []string{"raw-rekor-entry-leak", "\n", "\x1b"} {
-		if strings.Contains(prov.Err.Error(), forbidden) {
-			t.Errorf("error %q leaked forbidden upstream text %q", prov.Err, forbidden)
+	for _, err := range []error{prov.Err, prov.requestErr} {
+		if err == nil || !strings.Contains(err.Error(), "HTTP 500") {
+			t.Errorf("expected HTTP 500, got %v", err)
+			continue
+		}
+		for _, forbidden := range []string{"sentinel-", "raw-rekor-entry-leak", "\n", "\x1b"} {
+			if strings.Contains(err.Error(), forbidden) {
+				t.Errorf("error %q leaked forbidden upstream text %q", err, forbidden)
+			}
 		}
 	}
 }

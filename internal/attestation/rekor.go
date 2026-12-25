@@ -13,7 +13,6 @@ import (
 	"encoding/pem"
 	"errors"
 	"fmt"
-	"io"
 	"log/slog"
 	"net/http"
 	"sync"
@@ -462,15 +461,9 @@ func rekorMatchesImagePolicy(prov *RekorProvenance, img *ImageProvenance) bool {
 	return !failed
 }
 
-// fetchRekorUUIDs calls POST /api/v1/index/retrieve to search for log entries
-// matching a digest.
-func (rc *RekorClient) fetchRekorUUIDs(ctx context.Context, digest string) ([]string, error) {
-	payload, err := json.Marshal(map[string]string{"hash": "sha256:" + digest})
-	if err != nil {
-		return nil, err
-	}
-
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, rc.baseURL+"/api/v1/index/retrieve", bytes.NewReader(payload))
+// post uses the same response policy for Rekor searches and entry retrieval.
+func (rc *RekorClient) post(ctx context.Context, path string, payload []byte) ([]byte, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, rc.baseURL+path, bytes.NewReader(payload))
 	if err != nil {
 		return nil, err
 	}
@@ -483,15 +476,20 @@ func (rc *RekorClient) fetchRekorUUIDs(ctx context.Context, digest string) ([]st
 	}
 	defer resp.Body.Close()
 
-	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("HTTP %d", resp.StatusCode)
-	}
-	body, err := io.ReadAll(io.LimitReader(resp.Body, maxRekorResponseBytes+1))
+	return ReadResponse(resp, maxRekorResponseBytes)
+}
+
+// fetchRekorUUIDs calls POST /api/v1/index/retrieve to search for log entries
+// matching a digest.
+func (rc *RekorClient) fetchRekorUUIDs(ctx context.Context, digest string) ([]string, error) {
+	payload, err := json.Marshal(map[string]string{"hash": "sha256:" + digest})
 	if err != nil {
-		return nil, fmt.Errorf("read response: %w", err)
+		return nil, err
 	}
-	if len(body) > maxRekorResponseBytes {
-		return nil, fmt.Errorf("response exceeds %d bytes", maxRekorResponseBytes)
+
+	body, err := rc.post(ctx, "/api/v1/index/retrieve", payload)
+	if err != nil {
+		return nil, err
 	}
 
 	var uuids []string
@@ -509,28 +507,9 @@ func (rc *RekorClient) fetchRekorEntry(ctx context.Context, uuid string) (*rekor
 		return nil, err
 	}
 
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, rc.baseURL+"/api/v1/log/entries/retrieve", bytes.NewReader(payload))
+	respBody, err := rc.post(ctx, "/api/v1/log/entries/retrieve", payload)
 	if err != nil {
 		return nil, err
-	}
-	req.Header.Set("Content-Type", "application/json")
-	tlsct.SetUserAgent(req)
-
-	resp, err := rc.httpClient.Do(req)
-	if err != nil {
-		return nil, err
-	}
-	defer resp.Body.Close()
-
-	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("HTTP %d", resp.StatusCode)
-	}
-	respBody, err := io.ReadAll(io.LimitReader(resp.Body, maxRekorResponseBytes+1))
-	if err != nil {
-		return nil, fmt.Errorf("read response: %w", err)
-	}
-	if len(respBody) > maxRekorResponseBytes {
-		return nil, fmt.Errorf("response exceeds %d bytes", maxRekorResponseBytes)
 	}
 
 	// Response is an array of maps: [{"<uuid>": {"body": "<base64>", ...}}]

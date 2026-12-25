@@ -3371,7 +3371,7 @@ func evalCPUIDRegistry(in *ReportInput) []FactorResult {
 		switch {
 		case in.PoC.Registered:
 			return factor(TierSupplyChain, FactorCPUIDRegistry, Pass,
-				fmt.Sprintf("Proof of Cloud: registered (%q)", truncate(in.PoC.Label, maxPoCDiagBytes)))
+				fmt.Sprintf("Proof of Cloud: registered (%q)", truncatePoCDiag(in.PoC.Label)))
 		case in.PoC.Err != nil:
 			return factor(TierSupplyChain, FactorCPUIDRegistry, Skip, pocErrorDetail("", in.PoC))
 		default:
@@ -3803,7 +3803,7 @@ func evalGatewayCPUIDRegistry(in *ReportInput) []FactorResult {
 		switch {
 		case in.GatewayPoC.Registered:
 			return factor(TierGateway, FactorGWCPUIDRegistry, Pass,
-				fmt.Sprintf("gateway Proof of Cloud: registered (%q)", truncate(in.GatewayPoC.Label, maxPoCDiagBytes)))
+				fmt.Sprintf("gateway Proof of Cloud: registered (%q)", truncatePoCDiag(in.GatewayPoC.Label)))
 		case in.GatewayPoC.Err != nil:
 			return factor(TierGateway, FactorGWCPUIDRegistry, Skip, pocErrorDetail("gateway ", in.GatewayPoC))
 		default:
