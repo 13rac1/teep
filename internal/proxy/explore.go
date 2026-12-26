@@ -18,6 +18,10 @@ import (
 	"github.com/13rac1/teep/internal/reqid"
 )
 
+// maxExploreReqBytes bounds JSON request bodies for POST /explore/attest and
+// POST /explore/infer.
+const maxExploreReqBytes = 4096
+
 // exploreRequest is the JSON body for POST /explore/attest and POST /explore/infer.
 type exploreRequest struct {
 	Model string `json:"model"`
@@ -79,9 +83,13 @@ func (s *Server) handleExplorePage(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleExploreAttest(w http.ResponseWriter, r *http.Request) {
 	ctx := reqid.WithID(r.Context(), reqid.New())
 
-	body, err := io.ReadAll(io.LimitReader(r.Body, 4096))
+	body, err := io.ReadAll(io.LimitReader(r.Body, maxExploreReqBytes+1))
 	if err != nil {
 		http.Error(w, "failed to read request body", http.StatusBadRequest)
+		return
+	}
+	if len(body) > maxExploreReqBytes {
+		http.Error(w, "request body too large", http.StatusRequestEntityTooLarge)
 		return
 	}
 	var req exploreRequest
@@ -151,9 +159,13 @@ const (
 func (s *Server) handleExploreInfer(w http.ResponseWriter, r *http.Request) {
 	ctx := reqid.WithID(r.Context(), reqid.New())
 
-	body, err := io.ReadAll(io.LimitReader(r.Body, 4096))
+	body, err := io.ReadAll(io.LimitReader(r.Body, maxExploreReqBytes+1))
 	if err != nil {
 		http.Error(w, "failed to read request body", http.StatusBadRequest)
+		return
+	}
+	if len(body) > maxExploreReqBytes {
+		http.Error(w, "request body too large", http.StatusRequestEntityTooLarge)
 		return
 	}
 	var req exploreRequest
@@ -208,7 +220,20 @@ func (s *Server) loopbackInfer(ctx context.Context, model string, body []byte) e
 
 	result := rec.Result()
 	defer result.Body.Close()
-	respBody, _ := io.ReadAll(io.LimitReader(result.Body, 1<<20)) // 1 MB cap
+	const maxExploreRespBytes = 1 << 20
+	respBody, err := io.ReadAll(io.LimitReader(result.Body, maxExploreRespBytes+1))
+	if err != nil {
+		return exploreInferResponse{
+			Model: model,
+			Error: fmt.Sprintf("read response: %v", err),
+		}
+	}
+	if len(respBody) > maxExploreRespBytes {
+		return exploreInferResponse{
+			Model: model,
+			Error: fmt.Sprintf("response exceeds %d bytes", maxExploreRespBytes),
+		}
+	}
 
 	if result.StatusCode != http.StatusOK {
 		// Try to parse as a verification report (502 blocked response).

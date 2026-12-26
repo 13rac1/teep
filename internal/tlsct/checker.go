@@ -537,13 +537,16 @@ func (c *Checker) loadLogListWithRequest(
 	defer resp.Body.Close()
 
 	if resp.StatusCode != http.StatusOK {
-		body, _ := io.ReadAll(io.LimitReader(resp.Body, 1024))
-		return nil, fmt.Errorf("HTTP %d while fetching log list: %s", resp.StatusCode, strings.TrimSpace(string(body)))
+		return nil, fmt.Errorf("HTTP %d while fetching log list", resp.StatusCode)
 	}
 
-	body, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
+	const maxLogListBytes = 4 << 20
+	body, err := io.ReadAll(io.LimitReader(resp.Body, maxLogListBytes+1))
 	if err != nil {
 		return nil, err
+	}
+	if len(body) > maxLogListBytes {
+		return nil, fmt.Errorf("CT log list exceeds %d bytes", maxLogListBytes)
 	}
 	ll, err := loglist3.NewFromJSON(body)
 	if err != nil {

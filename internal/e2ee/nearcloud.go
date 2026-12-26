@@ -47,11 +47,22 @@ type NearCloudSession struct {
 // NewNearCloudSession generates a fresh Ed25519 key pair and derives the X25519
 // private key.
 func NewNearCloudSession() (*NearCloudSession, error) {
-	pub, priv, err := ed25519.GenerateKey(rand.Reader)
+	return newNearCloudSession(ed25519.GenerateKey, ed25519SeedToX25519)
+}
+
+// newNearCloudSession is the unexported implementation of NewNearCloudSession;
+// genKey and deriveX25519 are injected for unit-test failure injection and
+// key-zeroing checks.
+func newNearCloudSession(
+	genKey func(io.Reader) (ed25519.PublicKey, ed25519.PrivateKey, error),
+	deriveX25519 func([]byte) (*ecdh.PrivateKey, error),
+) (*NearCloudSession, error) {
+	pub, priv, err := genKey(rand.Reader)
 	if err != nil {
 		return nil, fmt.Errorf("generate ed25519 key: %w", err)
 	}
-	x25519Priv, err := ed25519SeedToX25519(priv.Seed())
+	defer clear(priv)
+	x25519Priv, err := deriveX25519(priv[:ed25519.SeedSize])
 	if err != nil {
 		return nil, fmt.Errorf("derive x25519 private key: %w", err)
 	}
@@ -1026,10 +1037,21 @@ func deriveKeyEd25519(sharedSecret []byte) []byte {
 // (32 bytes). This matches the standard conversion: SHA-512 the seed, clamp
 // the first 32 bytes.
 func ed25519SeedToX25519(seed []byte) (*ecdh.PrivateKey, error) {
+	return ed25519SeedToX25519WithHash(seed, func(b []byte) *[sha512.Size]byte {
+		h := sha512.Sum512(b)
+		return &h
+	})
+}
+
+// ed25519SeedToX25519WithHash is the unexported implementation of
+// ed25519SeedToX25519; sum512 is injected for unit-test seed-digest zeroing
+// checks.
+func ed25519SeedToX25519WithHash(seed []byte, sum512 func([]byte) *[sha512.Size]byte) (*ecdh.PrivateKey, error) {
 	if len(seed) != ed25519.SeedSize {
 		return nil, fmt.Errorf("ed25519 seed must be %d bytes, got %d", ed25519.SeedSize, len(seed))
 	}
-	h := sha512.Sum512(seed)
+	h := sum512(seed)
+	defer clear(h[:])
 	// Clamp per RFC 7748.
 	h[0] &= 248
 	h[31] &= 127

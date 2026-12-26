@@ -31,28 +31,6 @@ import (
 	"golang.org/x/crypto/hkdf"
 )
 
-// --------------------------------------------------------------------------
-// safePrefix
-// --------------------------------------------------------------------------
-
-func TestSafePrefix(t *testing.T) {
-	tests := []struct {
-		s    string
-		n    int
-		want string
-	}{
-		{"hello", 3, "hel"},
-		{"hi", 5, "hi"},
-		{"", 3, ""},
-		{"abcdef", 6, "abcdef"},
-	}
-	for _, tc := range tests {
-		if got := safePrefix(tc.s, tc.n); got != tc.want {
-			t.Errorf("safePrefix(%q, %d) = %q, want %q", tc.s, tc.n, got, tc.want)
-		}
-	}
-}
-
 func TestE2EESSEChunk_KnownVLLMAndSGLangFields(t *testing.T) {
 	const raw = `{
 		"id": "chatcmpl-1",
@@ -156,7 +134,7 @@ func TestSSEFieldDiagnosticsLimits(t *testing.T) {
 	}
 	var logs bytes.Buffer
 	logger := slog.New(slog.NewTextHandler(&logs, nil))
-	diagnostics.warn(logger, "unexpected JSON fields")
+	diagnostics.warn(logger, "unexpected JSON fields", "e2ee SSE chunk")
 	if _, found := diagnostics.paths[longPath]; found {
 		t.Error("diagnostics retained an oversized field path")
 	}
@@ -355,7 +333,7 @@ func TestDoE2EEChutesStreamTest(t *testing.T) {
 	defer ts.Close()
 
 	req, _ := http.NewRequest(http.MethodPost, ts.URL, http.NoBody)
-	result := doE2EEChutesStreamTest(req, session)
+	result := doE2EEChutesStreamTest(req, session, "")
 	if result.Err != nil {
 		t.Fatalf("doE2EEChutesStreamTest error: %v", result.Err)
 	}
@@ -382,7 +360,7 @@ func TestDoE2EEChutesStreamTest_NoE2EInit(t *testing.T) {
 	defer session.Zero()
 
 	req, _ := http.NewRequest(http.MethodPost, ts.URL, http.NoBody)
-	result := doE2EEChutesStreamTest(req, session)
+	result := doE2EEChutesStreamTest(req, session, "")
 	if result.Err == nil {
 		t.Fatal("expected error for e2e event before e2e_init")
 	}
@@ -392,27 +370,282 @@ func TestDoE2EEChutesStreamTest_NoE2EInit(t *testing.T) {
 }
 
 func TestDoE2EEChutesStreamTest_E2EError(t *testing.T) {
-	errEvent, _ := json.Marshal(map[string]string{"e2e_error": "nonce expired"})
-	sseBody := fmt.Sprintf("data: %s\n\ndata: [DONE]\n\n", errEvent)
+	const apiKey = "chutes-secret-api-key-123456"
+	redacted := config.RedactKey(apiKey)
 
-	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "text/event-stream")
-		w.WriteHeader(http.StatusOK)
-		w.Write([]byte(sseBody))
-	}))
-	defer ts.Close()
+	t.Run("preserves bounded sanitized diagnostic and redacts API key", func(t *testing.T) {
+		errEvent, _ := json.Marshal(map[string]string{
+			"e2e_error": "upstream\tfailed for key " + apiKey + "\n" + strings.Repeat("x", 250),
+		})
+		sseBody := fmt.Sprintf("data: %s\n\ndata: [DONE]\n\n", errEvent)
 
-	session, _ := e2ee.NewChutesSession()
-	defer session.Zero()
+		ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "text/event-stream")
+			w.WriteHeader(http.StatusOK)
+			w.Write([]byte(sseBody))
+		}))
+		defer ts.Close()
 
-	req, _ := http.NewRequest(http.MethodPost, ts.URL, http.NoBody)
-	result := doE2EEChutesStreamTest(req, session)
-	if result.Err == nil {
-		t.Fatal("expected error for e2e_error event")
-	}
-	if !strings.Contains(result.Err.Error(), "e2e_error") {
-		t.Errorf("error should mention e2e_error, got: %v", result.Err)
-	}
+		session, _ := e2ee.NewChutesSession()
+		defer session.Zero()
+
+		req, _ := http.NewRequest(http.MethodPost, ts.URL, http.NoBody)
+		result := doE2EEChutesStreamTest(req, session, apiKey)
+		if result.Err == nil {
+			t.Fatal("expected error for e2e_error event")
+		}
+		got := result.Err.Error()
+		if !strings.HasPrefix(got, "server e2e_error: upstream failed for key "+redacted+" ") {
+			t.Errorf("error should preserve sanitized diagnostic with redacted API key, got: %q", got)
+		}
+		if strings.Contains(got, apiKey) {
+			t.Errorf("error must not leak API key, got: %q", got)
+		}
+		if strings.ContainsAny(got, "\t\n\r") {
+			t.Errorf("error must not contain raw control characters, got: %q", got)
+		}
+		msgPart := strings.TrimPrefix(got, "server e2e_error: ")
+		if len([]rune(msgPart)) > 200 {
+			t.Errorf("error message length = %d runes, want <= 200", len([]rune(msgPart)))
+		}
+	})
+
+	t.Run("empty or undecoded JSON error falls back to static error", func(t *testing.T) {
+		errEvent, _ := json.Marshal(map[string]string{"e2e_error": `{"raw":"` + apiKey + `"}`})
+		sseBody := fmt.Sprintf("data: %s\n\ndata: [DONE]\n\n", errEvent)
+
+		ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "text/event-stream")
+			w.WriteHeader(http.StatusOK)
+			w.Write([]byte(sseBody))
+		}))
+		defer ts.Close()
+
+		session, _ := e2ee.NewChutesSession()
+		defer session.Zero()
+
+		req, _ := http.NewRequest(http.MethodPost, ts.URL, http.NoBody)
+		result := doE2EEChutesStreamTest(req, session, apiKey)
+		if result.Err == nil {
+			t.Fatal("expected error for e2e_error event")
+		}
+		if result.Err.Error() != "server e2e_error event" {
+			t.Errorf("error = %q, want %q", result.Err.Error(), "server e2e_error event")
+		}
+	})
+}
+
+func TestDoE2EEChutesStreamTest_OmitsSensitiveData(t *testing.T) {
+	t.Run("unparseable SSE event omits raw payload", func(t *testing.T) {
+		ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "text/event-stream")
+			w.WriteHeader(http.StatusOK)
+			_, _ = io.WriteString(w, "data: not-json-secret-prompt-text\n\ndata: [DONE]\n\n")
+		}))
+		defer ts.Close()
+
+		session, _ := e2ee.NewChutesSession()
+		defer session.Zero()
+		req, _ := http.NewRequest(http.MethodPost, ts.URL, http.NoBody)
+		result := doE2EEChutesStreamTest(req, session, "")
+		if result.Err == nil {
+			t.Fatal("expected parse error for malformed SSE event")
+		}
+		if !strings.Contains(result.Err.Error(), "parse SSE event") {
+			t.Errorf("error should mention parse SSE event, got: %v", result.Err)
+		}
+		if strings.Contains(result.Err.Error(), "secret-prompt-text") {
+			t.Errorf("error must not echo raw SSE event text, got: %v", result.Err)
+		}
+	})
+
+	t.Run("non-JSON decrypted chunk omits plaintext", func(t *testing.T) {
+		serverDecap, err := mlkem.GenerateKey768()
+		if err != nil {
+			t.Fatalf("generate ML-KEM key: %v", err)
+		}
+		serverPubB64 := base64.StdEncoding.EncodeToString(serverDecap.EncapsulationKey().Bytes())
+		body, _ := json.Marshal(map[string]any{
+			"model":    "test-model",
+			"messages": []map[string]string{{"role": "user", "content": "Say hello"}},
+			"stream":   true,
+		})
+		_, session, err := e2ee.EncryptChatRequestChutes(body, serverPubB64)
+		if err != nil {
+			t.Fatalf("EncryptChatRequestChutes: %v", err)
+		}
+		defer session.Zero()
+
+		clientPubBytes, _ := base64.StdEncoding.DecodeString(session.MLKEMClientPubKeyBase64())
+		clientEncapKey, err := mlkem.NewEncapsulationKey768(clientPubBytes)
+		if err != nil {
+			t.Fatalf("parse client encap key: %v", err)
+		}
+		sharedSecret, kemCt := clientEncapKey.Encapsulate()
+		streamKey := deriveStreamKeyForTest(t, sharedSecret, kemCt)
+		encBad := encryptChunkForTest(t, []byte("secret-decrypted-model-output"), streamKey)
+
+		initEvent, _ := json.Marshal(map[string]string{"e2e_init": base64.StdEncoding.EncodeToString(kemCt)})
+		e2eBad, _ := json.Marshal(map[string]string{"e2e": base64.StdEncoding.EncodeToString(encBad)})
+		sseBody := fmt.Sprintf("data: %s\n\ndata: %s\n\ndata: [DONE]\n\n", initEvent, e2eBad)
+
+		ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "text/event-stream")
+			w.WriteHeader(http.StatusOK)
+			_, _ = io.WriteString(w, sseBody)
+		}))
+		defer ts.Close()
+
+		req, _ := http.NewRequest(http.MethodPost, ts.URL, http.NoBody)
+		result := doE2EEChutesStreamTest(req, session, "")
+		if result.Err == nil {
+			t.Fatal("expected error for non-JSON decrypted chunk")
+		}
+		if !strings.Contains(result.Err.Error(), "not valid JSON") {
+			t.Errorf("error should mention not valid JSON, got: %v", result.Err)
+		}
+		if strings.Contains(result.Err.Error(), "secret-decrypted-model-output") {
+			t.Errorf("error must not echo decrypted plaintext, got: %v", result.Err)
+		}
+	})
+
+	t.Run("non-standard response header names are reported bounded without values", func(t *testing.T) {
+		serverDecap, err := mlkem.GenerateKey768()
+		if err != nil {
+			t.Fatalf("generate ML-KEM key: %v", err)
+		}
+		serverPubB64 := base64.StdEncoding.EncodeToString(serverDecap.EncapsulationKey().Bytes())
+		body, _ := json.Marshal(map[string]any{
+			"model":    "test-model",
+			"messages": []map[string]string{{"role": "user", "content": "Say hello"}},
+			"stream":   true,
+		})
+		_, session, err := e2ee.EncryptChatRequestChutes(body, serverPubB64)
+		if err != nil {
+			t.Fatalf("EncryptChatRequestChutes: %v", err)
+		}
+		defer session.Zero()
+
+		clientPubBytes, _ := base64.StdEncoding.DecodeString(session.MLKEMClientPubKeyBase64())
+		clientEncapKey, err := mlkem.NewEncapsulationKey768(clientPubBytes)
+		if err != nil {
+			t.Fatalf("parse client encap key: %v", err)
+		}
+		sharedSecret, kemCt := clientEncapKey.Encapsulate()
+		streamKey := deriveStreamKeyForTest(t, sharedSecret, kemCt)
+		encOK := encryptChunkForTest(t, []byte(`{"choices":[{"delta":{"content":"Hi"}}]}`), streamKey)
+
+		initEvent, _ := json.Marshal(map[string]string{"e2e_init": base64.StdEncoding.EncodeToString(kemCt)})
+		e2eOK, _ := json.Marshal(map[string]string{"e2e": base64.StdEncoding.EncodeToString(encOK)})
+		sseBody := fmt.Sprintf("data: %s\n\ndata: %s\n\ndata: [DONE]\n\n", initEvent, e2eOK)
+
+		ts := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "text/event-stream")
+			w.Header().Set("X-Upstream-Debug", "secret-header-value")
+			w.Header().Set("X-Alpha-Note", "another-secret-value")
+			w.WriteHeader(http.StatusOK)
+			_, _ = io.WriteString(w, sseBody)
+		}))
+		defer ts.Close()
+
+		ctx := withE2EERecorder(context.Background(), func(http.RoundTripper) http.RoundTripper { return ts.Client().Transport })
+		req, _ := http.NewRequestWithContext(ctx, http.MethodPost, ts.URL, http.NoBody)
+		result := doE2EEChutesStreamTest(req, session, "")
+		if result.Err != nil {
+			t.Fatalf("doE2EEChutesStreamTest error: %v", result.Err)
+		}
+		if !strings.Contains(result.Detail, "1 encrypted chunks decrypted") {
+			t.Errorf("Detail should confirm decrypted chunk count, got: %s", result.Detail)
+		}
+		if !strings.Contains(result.Detail, "non-standard response header names: X-Alpha-Note, X-Upstream-Debug") {
+			t.Errorf("Detail should list sorted non-standard header names, got: %s", result.Detail)
+		}
+		for _, forbidden := range []string{"secret-header-value", "another-secret-value"} {
+			if strings.Contains(result.Detail, forbidden) {
+				t.Errorf("Detail must not echo non-standard header value %q, got: %s", forbidden, result.Detail)
+			}
+		}
+
+		// Direct unit checks on header name bounds and token validation.
+		hdrs := http.Header{
+			"X-Long-" + strings.Repeat("a", 130): {"v"},
+			"X-Bad\x00Name":                      {"v"},
+		}
+		for i := range 20 {
+			hdrs[fmt.Sprintf("X-Extra-%02d", i)] = []string{"val"}
+		}
+		names, omitted := nonStandardResponseHeaderNames(hdrs)
+		if len(names) != maxResponseHeaderNames {
+			t.Errorf("len(names) = %d, want %d", len(names), maxResponseHeaderNames)
+		}
+		if omitted != 6 { // 4 overflow + 1 oversize + 1 control-char
+			t.Errorf("omitted = %d, want 6", omitted)
+		}
+	})
+
+	t.Run("unknown SSE event fields are deduplicated and bounded", func(t *testing.T) {
+		serverDecap, err := mlkem.GenerateKey768()
+		if err != nil {
+			t.Fatalf("generate ML-KEM key: %v", err)
+		}
+		serverPubB64 := base64.StdEncoding.EncodeToString(serverDecap.EncapsulationKey().Bytes())
+		body, _ := json.Marshal(map[string]any{
+			"model":    "test-model",
+			"messages": []map[string]string{{"role": "user", "content": "Say hello"}},
+			"stream":   true,
+		})
+		_, session, err := e2ee.EncryptChatRequestChutes(body, serverPubB64)
+		if err != nil {
+			t.Fatalf("EncryptChatRequestChutes: %v", err)
+		}
+		defer session.Zero()
+
+		clientPubBytes, _ := base64.StdEncoding.DecodeString(session.MLKEMClientPubKeyBase64())
+		clientEncapKey, err := mlkem.NewEncapsulationKey768(clientPubBytes)
+		if err != nil {
+			t.Fatalf("parse client encap key: %v", err)
+		}
+		sharedSecret, kemCt := clientEncapKey.Encapsulate()
+		streamKey := deriveStreamKeyForTest(t, sharedSecret, kemCt)
+		encOK := encryptChunkForTest(t, []byte(`{"choices":[{"delta":{"content":"Hi"}}]}`), streamKey)
+
+		oversizedKey := strings.Repeat("k", 257)
+		initEvent, _ := json.Marshal(map[string]any{
+			"e2e_init":   base64.StdEncoding.EncodeToString(kemCt),
+			"extra_meta": 1,
+			oversizedKey: 1,
+		})
+		e2eOK, _ := json.Marshal(map[string]any{
+			"e2e":        base64.StdEncoding.EncodeToString(encOK),
+			"extra_meta": 2,
+		})
+		sseBody := fmt.Sprintf("data: %s\n\ndata: %s\n\ndata: [DONE]\n\n", initEvent, e2eOK)
+
+		ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "text/event-stream")
+			w.WriteHeader(http.StatusOK)
+			_, _ = io.WriteString(w, sseBody)
+		}))
+		defer ts.Close()
+
+		var logBuf bytes.Buffer
+		logger := slog.New(slog.NewTextHandler(&logBuf, &slog.HandlerOptions{Level: slog.LevelWarn}))
+		req, _ := http.NewRequest(http.MethodPost, ts.URL, http.NoBody)
+		result := doE2EEChutesStreamTestWithLogger(req, session, "", logger)
+		if result.Err != nil {
+			t.Fatalf("doE2EEChutesStreamTestWithLogger error: %v", result.Err)
+		}
+		lines := strings.Split(strings.TrimSpace(logBuf.String()), "\n")
+		if len(lines) != 1 {
+			t.Fatalf("expected 1 deduplicated warning line, got %d:\n%s", len(lines), logBuf.String())
+		}
+		if !strings.Contains(lines[0], `fields=[extra_meta]`) || !strings.Contains(lines[0], `truncated=true`) || !strings.Contains(lines[0], `label="e2ee SSE event"`) {
+			t.Errorf("unexpected warning line: %q", lines[0])
+		}
+		if strings.Contains(lines[0], oversizedKey) {
+			t.Errorf("warning line must drop oversized field name: %q", lines[0])
+		}
+	})
 }
 
 func TestDoE2EEChutesStreamTest_HTTPError(t *testing.T) {
@@ -425,7 +658,7 @@ func TestDoE2EEChutesStreamTest_HTTPError(t *testing.T) {
 	defer session.Zero()
 
 	req, _ := http.NewRequest(http.MethodPost, ts.URL, http.NoBody)
-	result := doE2EEChutesStreamTest(req, session)
+	result := doE2EEChutesStreamTest(req, session, "")
 	if result.Err == nil {
 		t.Fatal("expected error for HTTP 401")
 	}
@@ -1172,7 +1405,7 @@ func TestDoE2EEChutesStreamTest_NoE2EInitEvent(t *testing.T) {
 	defer session.Zero()
 
 	req, _ := http.NewRequest(http.MethodPost, ts.URL, http.NoBody)
-	result := doE2EEChutesStreamTest(req, session)
+	result := doE2EEChutesStreamTest(req, session, "")
 	if result.Err == nil {
 		t.Fatal("expected error for missing e2e_init")
 	}
@@ -1232,7 +1465,7 @@ func TestDoE2EEChutesStreamTest_NoEncryptedChunks(t *testing.T) {
 	defer ts.Close()
 
 	req, _ := http.NewRequest(http.MethodPost, ts.URL, http.NoBody)
-	result := doE2EEChutesStreamTest(req, session)
+	result := doE2EEChutesStreamTest(req, session, "")
 	if result.Err == nil {
 		t.Fatal("expected error for no encrypted chunks")
 	}
@@ -1298,7 +1531,7 @@ func TestDoE2EEChutesStreamTest_WithUsageEvent(t *testing.T) {
 	defer ts.Close()
 
 	req, _ := http.NewRequest(http.MethodPost, ts.URL, http.NoBody)
-	result := doE2EEChutesStreamTest(req, session)
+	result := doE2EEChutesStreamTest(req, session, "")
 	if result.Err != nil {
 		t.Fatalf("unexpected error: %v", result.Err)
 	}
@@ -1329,7 +1562,7 @@ func TestDoE2EEChutesStreamTest_MalformedEvent(t *testing.T) {
 	defer session.Zero()
 
 	req, _ := http.NewRequest(http.MethodPost, ts.URL, http.NoBody)
-	result := doE2EEChutesStreamTest(req, session)
+	result := doE2EEChutesStreamTest(req, session, "")
 	t.Logf("doE2EEChutesStreamTest(malformed event): err=%v", result.Err)
 	if result.Err == nil {
 		t.Fatal("expected error for malformed SSE event")
@@ -1360,7 +1593,7 @@ func TestDoE2EEChutesStreamTest_BadE2EInit(t *testing.T) {
 	defer session.Zero()
 
 	req, _ := http.NewRequest(http.MethodPost, ts.URL, http.NoBody)
-	result := doE2EEChutesStreamTest(req, session)
+	result := doE2EEChutesStreamTest(req, session, "")
 	t.Logf("doE2EEChutesStreamTest(bad e2e_init): err=%v", result.Err)
 	if result.Err == nil {
 		t.Fatal("expected error for bad e2e_init")
@@ -1416,7 +1649,7 @@ func TestDoE2EEChutesStreamTest_InvalidBase64Chunk(t *testing.T) {
 	defer ts.Close()
 
 	req, _ := http.NewRequest(http.MethodPost, ts.URL, http.NoBody)
-	result := doE2EEChutesStreamTest(req, session)
+	result := doE2EEChutesStreamTest(req, session, "")
 	t.Logf("doE2EEChutesStreamTest(bad base64 chunk): err=%v", result.Err)
 	if result.Err == nil {
 		t.Fatal("expected error for bad base64 in e2e field")
@@ -1471,7 +1704,7 @@ func TestDoE2EEChutesStreamTest_DecryptChunkFail(t *testing.T) {
 	defer ts.Close()
 
 	req, _ := http.NewRequest(http.MethodPost, ts.URL, http.NoBody)
-	result := doE2EEChutesStreamTest(req, session)
+	result := doE2EEChutesStreamTest(req, session, "")
 	t.Logf("doE2EEChutesStreamTest(bad decrypt): err=%v", result.Err)
 	if result.Err == nil {
 		t.Fatal("expected error for bad e2e ciphertext")
@@ -1484,20 +1717,38 @@ func TestDoE2EEChutesStreamTest_DecryptChunkFail(t *testing.T) {
 // A probe refused with a provider error names the provider's message in the
 // e2ee_usable detail.
 func TestStandaloneInferenceErrorMessage(t *testing.T) {
+	const apiKey = "sk-probe-test-key-0123456789"
+	const escapedKey = "sk-probe&key-0123456789"
+	redacted := config.RedactKey(apiKey)
+	escapedRedacted := config.RedactKey(escapedKey)
+	straddlePrefix := strings.Repeat("a", 190) + " "
 	for _, tc := range []struct {
-		name, body, want string
+		name, key, body, want, forbid string
 	}{
-		{"JSON message", `{"error":{"message":"This API key's organization is not allowed to use this endpoint.","type":"forbidden"}}`,
-			"upstream returned HTTP 403: This API key's organization is not allowed to use this endpoint."},
-		{"empty body", "", "upstream returned HTTP 403"},
-		{"quoted API key", `{"error":{"message":"Incorrect API key provided: sk-probe-test-key-0123456789"}}`,
-			"upstream returned HTTP 403: Incorrect API key provided: " + config.RedactKey("sk-probe-test-key-0123456789")},
+		{"JSON message", apiKey, `{"error":{"message":"This API key's organization is not allowed to use this endpoint.","type":"forbidden"}}`,
+			"upstream returned HTTP 403: This API key's organization is not allowed to use this endpoint.", ""},
+		{"empty body", apiKey, "", "upstream returned HTTP 403", ""},
+		{"quoted API key", apiKey, `{"error":{"message":"Incorrect API key provided: ` + apiKey + `"}}`,
+			"upstream returned HTTP 403: Incorrect API key provided: " + redacted, apiKey},
+		{"API key straddling 200-rune bound", apiKey, `{"error":{"message":"` + straddlePrefix + apiKey + `"}}`,
+			"upstream returned HTTP 403: " + straddlePrefix + redacted, "probe-test-key"},
+		{"JSON-escaped API key straddling 200-rune bound", escapedKey, `{"error":{"message":"` + straddlePrefix + `sk-probe\u0026key-0123456789"}}`,
+			"upstream returned HTTP 403: " + straddlePrefix + escapedRedacted, "probe&key"},
+		{"control-char interleaved API key straddling 200-rune bound", apiKey, `{"error":{"message":"` + straddlePrefix + `sk-probe\u0000-test-key-0123456789"}}`,
+			"upstream returned HTTP 403: " + straddlePrefix + redacted, "probe-test-key"},
+		{"oversize body over 64 KiB straddling boundary omits body", apiKey, strings.Repeat("\x00", 65520) + apiKey,
+			"upstream returned HTTP 403", "sk-probe"},
+		{"unrecognized JSON with escaped key omits body", escapedKey, `{"reason":"Invalid key: sk-probe\u0026key-0123456789"}`,
+			"upstream returned HTTP 403", "sk-probe"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			resp := &http.Response{StatusCode: http.StatusForbidden, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(tc.body))}
-			err := standaloneInferenceError(resp, nil, "sk-probe-test-key-0123456789")
+			err := standaloneInferenceError(resp, nil, tc.key)
 			if err == nil || err.Error() != tc.want {
 				t.Fatalf("error = %v, want %q", err, tc.want)
+			}
+			if tc.forbid != "" && strings.Contains(err.Error(), tc.forbid) {
+				t.Fatalf("error = %v, must not contain %q", err, tc.forbid)
 			}
 		})
 	}

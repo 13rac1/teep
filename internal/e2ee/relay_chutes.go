@@ -51,6 +51,19 @@ func handleChutesChunk(encB64 json.RawMessage, streamKey []byte) ([]byte, error)
 // write an HTTP error response, allowing callers to retry with a different
 // instance. log receives the relay's diagnostics; it must not be nil.
 func RelayStreamChutes(ctx context.Context, log *slog.Logger, w http.ResponseWriter, body io.Reader, session *ChutesSession) (StreamStats, error) {
+	return relayStreamChutes(ctx, log, w, body, session, handleChutesInit)
+}
+
+// relayStreamChutes is the unexported implementation of RelayStreamChutes;
+// initKey is injected for unit-test stream-key zeroing checks.
+func relayStreamChutes(
+	ctx context.Context,
+	log *slog.Logger,
+	w http.ResponseWriter,
+	body io.Reader,
+	session *ChutesSession,
+	initKey func(json.RawMessage, *ChutesSession) ([]byte, error),
+) (StreamStats, error) {
 	flusher, ok := w.(http.Flusher)
 	if !ok {
 		http.Error(w, "streaming not supported", http.StatusInternalServerError)
@@ -61,6 +74,7 @@ func RelayStreamChutes(ctx context.Context, log *slog.Logger, w http.ResponseWri
 	defer cleanup()
 
 	var streamKey []byte
+	defer func() { clear(streamKey) }()
 	var stats StreamStats
 	var firstChunk time.Time
 	headerWritten := false
@@ -93,8 +107,9 @@ func RelayStreamChutes(ctx context.Context, log *slog.Logger, w http.ResponseWri
 		}
 
 		if initB64, ok := event["e2e_init"]; ok {
+			clear(streamKey)
 			var err error
-			streamKey, err = handleChutesInit(initB64, session)
+			streamKey, err = initKey(initB64, session)
 			if err != nil {
 				log.ErrorContext(ctx, "chutes stream: init failed", "err", err)
 				return stats, fmt.Errorf("%w: init: %w", ErrDecryptionFailed, err)
@@ -163,11 +178,17 @@ func RelayStreamChutes(ctx context.Context, log *slog.Logger, w http.ResponseWri
 // Decryption errors do NOT write an HTTP error response, allowing callers
 // to retry with a different instance.
 func RelayNonStreamChutes(ctx context.Context, w http.ResponseWriter, body io.Reader, session *ChutesSession) (StreamStats, error) {
-	blob, err := io.ReadAll(io.LimitReader(body, 10<<20))
+	const maxChutesBlobBytes = 10 << 20
+	blob, err := io.ReadAll(io.LimitReader(body, maxChutesBlobBytes+1))
 	if err != nil {
 		slog.ErrorContext(ctx, "chutes E2EE non-stream read failed", "err", err)
 		http.Error(w, "response read failed", http.StatusBadGateway)
 		return StreamStats{}, fmt.Errorf("%w: read response blob: %w", ErrRelayFailed, err)
+	}
+	if len(blob) > maxChutesBlobBytes {
+		slog.ErrorContext(ctx, "chutes E2EE non-stream response exceeds limit", "max_bytes", maxChutesBlobBytes)
+		http.Error(w, "response too large", http.StatusBadGateway)
+		return StreamStats{}, fmt.Errorf("%w: response blob exceeds %d bytes", ErrRelayFailed, maxChutesBlobBytes)
 	}
 	result, err := session.DecryptResponseBlobChutes(blob)
 	if err != nil {
