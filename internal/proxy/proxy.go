@@ -206,48 +206,321 @@ func fmtDur(d time.Duration) string {
 	return fmt.Sprintf("%.3fs", d.Seconds())
 }
 
-// extractMultipartField reads a single text field from multipart/form-data
-// body bytes without consuming an http.Request body. Returns the field value
-// or an error if the content-type is not multipart or the field is absent.
 func extractMultipartField(contentType string, body []byte, fieldName string) (string, error) {
-	mediaType, params, err := mime.ParseMediaType(contentType)
-	if err != nil || !strings.HasPrefix(mediaType, "multipart/") {
+	return scanMultipartField(contentType, body, fieldName, nil, "")
+}
+
+// scanMultipartField uses the same field interpretation for route selection
+// and rewriting. When out is nil, it validates the complete form and extracts
+// fieldName without re-serializing parts; when out is non-nil, it rewrites
+// fieldName to replacement in a single pass.
+func scanMultipartField(contentType string, body []byte, fieldName string, out io.Writer, replacement string) (string, error) {
+	mediaType, boundary, _, err := parseFormHeader(contentType, "boundary")
+	if err != nil || mediaType != "multipart/form-data" {
 		return "", errors.New("not multipart content-type")
 	}
-	boundary := params["boundary"]
 	if boundary == "" {
 		return "", errors.New("missing boundary in content-type")
 	}
-	mr := multipart.NewReader(bytes.NewReader(body), boundary)
+	var writer *multipart.Writer
+	if out != nil {
+		writer = multipart.NewWriter(out)
+		if err := writer.SetBoundary(boundary); err != nil {
+			return "", errors.New("invalid multipart boundary")
+		}
+	} else if err := multipart.NewWriter(io.Discard).SetBoundary(boundary); err != nil {
+		return "", errors.New("invalid multipart boundary")
+	}
+	nl, err := checkMultipartFormPartHeaders(body, boundary)
+	if err != nil {
+		return "", errors.New("invalid multipart body")
+	}
+	mr := multipartFormReader(body, boundary, nl)
+	var value string
+	var seen bool
 	for {
-		p, err := mr.NextPart()
+		part, err := mr.NextRawPart()
+		if errors.Is(err, io.EOF) {
+			break
+		}
 		if err != nil {
-			if errors.Is(err, io.EOF) {
-				return "", fmt.Errorf("field %q not found in multipart body", fieldName)
-			}
-			// Do not return raw mime/multipart or net/textproto errors, which
-			// can quote client-sent header or body lines.
 			return "", errors.New("invalid multipart body")
 		}
-		if p.FormName() == fieldName {
-			const maxFieldSize = 1024
-			val, err := io.ReadAll(io.LimitReader(p, maxFieldSize+1))
-			if err != nil {
-				_ = p.Close()
-				return "", errors.New("invalid multipart body")
+		match, err := multipartTextField(part, fieldName)
+		if err != nil {
+			return "", err
+		}
+		var src io.Reader = part
+		if match {
+			if seen {
+				return "", errors.New("duplicate multipart field")
 			}
-			if err := p.Close(); err != nil {
+			seen = true
+			const maxFieldSize = 1024
+			val, err := io.ReadAll(io.LimitReader(part, maxFieldSize+1))
+			if err != nil {
 				return "", errors.New("invalid multipart body")
 			}
 			if len(val) > maxFieldSize {
 				return "", fmt.Errorf("field %q exceeds %d bytes", fieldName, maxFieldSize)
 			}
-			return string(val), nil
+			value = string(val)
+			src = strings.NewReader(replacement)
 		}
-		if err := p.Close(); err != nil {
+		if writer == nil {
+			if !match {
+				if _, err := io.Copy(io.Discard, part); err != nil {
+					return "", errors.New("invalid multipart body")
+				}
+			}
+			continue
+		}
+		dst, err := writer.CreatePart(part.Header)
+		if err != nil {
+			return "", errors.New("failed to create multipart part")
+		}
+		if _, err := io.Copy(dst, src); err != nil {
 			return "", errors.New("invalid multipart body")
 		}
 	}
+	if !seen {
+		return "", fmt.Errorf("field %q not found in multipart body", fieldName)
+	}
+	if writer != nil {
+		if err := writer.Close(); err != nil {
+			return "", errors.New("failed to close multipart writer")
+		}
+	}
+	return value, nil
+}
+
+// A physical EOF inside a part header must not look like the EOF that
+// multipart.Reader returns after the closing delimiter.
+type truncatedForm struct{}
+
+func (truncatedForm) Read([]byte) (int, error) { return 0, io.ErrUnexpectedEOF }
+
+func multipartFormReader(body []byte, boundary string, nl []byte) *multipart.Reader {
+	// The last delimiter can omit its line ending. Complete that line with the
+	// active CRLF/LF ending before reporting unexpected EOF if the parser needs
+	// more data.
+	return multipart.NewReader(io.MultiReader(bytes.NewReader(body), bytes.NewReader(nl), truncatedForm{}), boundary)
+}
+
+// checkMultipartFormPartHeaders rejects multipart part header names containing
+// whitespace or control characters before the colon (which textproto strips)
+// and verifies the closing --<boundary>-- delimiter using the same CRLF/LF
+// rules as mime/multipart.Reader. It returns the active line ending.
+func checkMultipartFormPartHeaders(body []byte, boundary string) ([]byte, error) {
+	dash := []byte("--" + boundary)
+	nl := []byte("\r\n")
+	pos := 0
+	partsSeen := 0
+	for {
+		idx, lineNL, closing, err := findFormBoundaryLine(body, pos, dash, nl, partsSeen == 0)
+		if err != nil {
+			return nil, err
+		}
+		if idx < 0 {
+			return nil, errors.New("missing closing multipart boundary")
+		}
+		if closing {
+			return nl, nil
+		}
+		if partsSeen == 0 {
+			nl = lineNL
+		}
+		partsSeen++
+		after := idx + len(dash)
+		for after < len(body) && (body[after] == ' ' || body[after] == '\t') {
+			after++
+		}
+		after += len(nl)
+		nextPos, err := validateFormHeaderBlock(body, after)
+		if err != nil {
+			return nil, err
+		}
+		pos = nextPos
+	}
+}
+
+func validateFormHeaderBlock(body []byte, start int) (int, error) {
+	after := start
+	for {
+		nl := bytes.IndexByte(body[after:], '\n')
+		if nl < 0 {
+			return 0, errors.New("truncated multipart part headers")
+		}
+		line := body[after : after+nl]
+		if len(line) > 0 && line[len(line)-1] == '\r' {
+			line = line[:len(line)-1]
+		}
+		after += nl + 1
+		if len(line) == 0 {
+			return after, nil
+		}
+		colon := bytes.IndexByte(line, ':')
+		if colon <= 0 {
+			return 0, errors.New("invalid multipart part header")
+		}
+		for _, b := range line[:colon] {
+			if b == ' ' || b == '\t' || b < 0x21 || b > 0x7e {
+				return 0, errors.New("invalid multipart part header name")
+			}
+		}
+	}
+}
+
+func findFormBoundaryLine(body []byte, start int, dash, nl []byte, first bool) (idx int, lineNL []byte, closing bool, err error) {
+	for pos := start; pos < len(body); {
+		rel := bytes.Index(body[pos:], dash)
+		if rel < 0 {
+			return -1, nil, false, nil
+		}
+		idx = pos + rel
+		anchored := idx == 0 || body[idx-1] == '\n'
+		if !first {
+			anchored = idx == start || (idx >= start+len(nl) && bytes.HasPrefix(body[idx-len(nl):], nl))
+		}
+		if anchored {
+			matched, lnl, isClose, cerr := classifyFormBoundary(body, idx+len(dash), nl, first)
+			if cerr != nil {
+				return -1, nil, false, cerr
+			}
+			if matched {
+				return idx, lnl, isClose, nil
+			}
+		}
+		pos = idx + 1
+	}
+	return -1, nil, false, nil
+}
+
+func classifyFormBoundary(body []byte, after int, nl []byte, first bool) (matched bool, lineNL []byte, closing bool, err error) {
+	if bytes.HasPrefix(body[after:], []byte("--")) {
+		end := after + 2
+		for end < len(body) && (body[end] == ' ' || body[end] == '\t') {
+			end++
+		}
+		if end == len(body) || bytes.HasPrefix(body[end:], nl) {
+			return true, nl, true, nil
+		}
+		if !first {
+			return false, nil, false, errors.New("malformed closing multipart boundary")
+		}
+		return false, nil, false, nil
+	}
+	end := after
+	for end < len(body) && (body[end] == ' ' || body[end] == '\t') {
+		end++
+	}
+	if first {
+		if bytes.HasPrefix(body[end:], []byte("\r\n")) {
+			return true, []byte("\r\n"), false, nil
+		}
+		if bytes.HasPrefix(body[end:], []byte("\n")) {
+			return true, []byte("\n"), false, nil
+		}
+		return false, nil, false, nil
+	}
+	if bytes.HasPrefix(body[end:], nl) {
+		return true, nl, false, nil
+	}
+	if after == len(body) || body[after] == ' ' || body[after] == '\t' || body[after] == '\r' || body[after] == '\n' {
+		return false, nil, false, errors.New("malformed multipart boundary")
+	}
+	return false, nil, false, nil
+}
+
+// scanFormHeaderParams invokes fn with each lowercase parameter name in a MIME
+// header, ignoring semicolons and equals signs inside quoted-string values.
+func scanFormHeaderParams(header string, fn func(key string) error) error {
+	start := 0
+	inQuote := false
+	escaped := false
+	emit := func(segment string) error {
+		key, _, ok := strings.Cut(segment, "=")
+		if !ok {
+			return nil
+		}
+		return fn(strings.ToLower(strings.TrimSpace(key)))
+	}
+	for i := range len(header) {
+		c := header[i]
+		if inQuote {
+			switch {
+			case escaped:
+				escaped = false
+			case c == '\\':
+				escaped = true
+			case c == '"':
+				inQuote = false
+			}
+			continue
+		}
+		switch c {
+		case '"':
+			inQuote = true
+		case ';':
+			if err := emit(header[start:i]); err != nil {
+				return err
+			}
+			start = i + 1
+		}
+	}
+	if inQuote {
+		return errors.New("invalid multipart header")
+	}
+	return emit(header[start:])
+}
+
+// ParseMediaType merges extended parameters and can discard a filename
+// it cannot decode. Classify the original parameter names before decoding.
+// A quoted value can contain semicolons and text that looks like a key.
+func parseFormHeader(header, parameter string) (mediaType, value string, file bool, err error) {
+	var seen bool
+	if err := scanFormHeaderParams(header, func(key string) error {
+		// ParseMediaType accepts repeated keys when the values match.
+		if key == parameter {
+			if seen {
+				return errors.New("duplicate multipart parameter")
+			}
+			seen = true
+		}
+		if strings.HasPrefix(key, parameter+"*") {
+			return errors.New("extended multipart parameter")
+		}
+		if key == "filename" || strings.HasPrefix(key, "filename*") {
+			file = true
+		}
+		return nil
+	}); err != nil {
+		return "", "", false, err
+	}
+	mediaType, params, err := mime.ParseMediaType(header)
+	if err != nil {
+		return "", "", false, errors.New("invalid multipart header")
+	}
+	return mediaType, params[parameter], file, nil
+}
+
+func multipartTextField(p *multipart.Part, fieldName string) (bool, error) {
+	headers := p.Header.Values("Content-Disposition")
+	if len(headers) != 1 || len(p.Header.Values("Content-Transfer-Encoding")) != 0 {
+		return false, errors.New("invalid multipart body")
+	}
+	disposition, name, file, err := parseFormHeader(headers[0], "name")
+	if err != nil || disposition != "form-data" || name == "" {
+		return false, errors.New("invalid multipart body")
+	}
+	canonical := strings.ToLower(name)
+	if canonical != fieldName {
+		return false, nil
+	}
+	if file || name != canonical {
+		return false, errors.New("invalid multipart text field")
+	}
+	return true, nil
 }
 
 // rewriteModelInBody replaces the model field in the request body with
@@ -300,48 +573,10 @@ func normalizationStatusCode(err error) int {
 // value of the "model" form field with upstreamModel. All other parts and the
 // original boundary are preserved.
 func rewriteMultipartModel(contentType string, body []byte, upstreamModel string) ([]byte, error) {
-	_, params, err := mime.ParseMediaType(contentType)
-	if err != nil {
-		return nil, newRequestNormalizationError(fmt.Errorf("parse content-type: %w", err))
-	}
-	boundary := params["boundary"]
-	if boundary == "" {
-		return nil, newRequestNormalizationError(errors.New("missing boundary in content-type"))
-	}
-
-	mr := multipart.NewReader(bytes.NewReader(body), boundary)
 	var out bytes.Buffer
-	mw := multipart.NewWriter(&out)
-	if err := mw.SetBoundary(boundary); err != nil {
-		return nil, newRequestNormalizationError(fmt.Errorf("set boundary: %w", err))
-	}
-	for {
-		p, err := mr.NextPart()
-		if errors.Is(err, io.EOF) {
-			break
-		}
-		if err != nil {
-			// Do not wrap raw mime/multipart or net/textproto errors, which can
-			// quote client-sent header or body lines.
-			return nil, newRequestNormalizationError(errors.New("invalid multipart body"))
-		}
-		pw, err := mw.CreatePart(p.Header)
-		if err != nil {
-			_ = p.Close()
-			return nil, newRequestNormalizationError(errors.New("failed to create multipart part"))
-		}
-		if p.FormName() == "model" {
-			_, err = pw.Write([]byte(upstreamModel))
-		} else {
-			_, err = io.Copy(pw, p)
-		}
-		_ = p.Close()
-		if err != nil {
-			return nil, newRequestNormalizationError(errors.New("invalid multipart body"))
-		}
-	}
-	if err := mw.Close(); err != nil {
-		return nil, fmt.Errorf("close multipart writer: %w", err)
+	out.Grow(len(body))
+	if _, err := scanMultipartField(contentType, body, "model", &out, upstreamModel); err != nil {
+		return nil, newRequestNormalizationError(err)
 	}
 	return out.Bytes(), nil
 }
@@ -1616,7 +1851,11 @@ func parseJSONModelRequest(_ *http.Request, body []byte) (requestSelectors, erro
 
 // parseAudioModelRequest extracts the model field from a multipart/form-data body.
 func parseAudioModelRequest(r *http.Request, body []byte) (requestSelectors, error) {
-	model, err := extractMultipartField(r.Header.Get("Content-Type"), body, "model")
+	types := r.Header.Values("Content-Type")
+	if len(types) != 1 {
+		return requestSelectors{}, errors.New("expected exactly one multipart Content-Type header")
+	}
+	model, err := extractMultipartField(types[0], body, "model")
 	if err != nil {
 		return requestSelectors{}, fmt.Errorf("extracting model from multipart body: %w", err)
 	}
@@ -1730,6 +1969,27 @@ func (s *Server) handleEndpoint(ep *endpointConfig) http.HandlerFunc {
 	return s.requireAPIKey(s.endpointHandler(ep, nil))
 }
 
+func (s *Server) writeUnknownModel(ctx context.Context, w http.ResponseWriter, endpointName, model string) {
+	if tok, valid := logMetadataToken(model); valid {
+		s.logInferenceBlock(ctx, "resolve_model", endpointName, "", tok, http.StatusBadRequest, fmt.Errorf("unknown model %q", tok))
+	} else {
+		s.logInferenceBlock(ctx, "resolve_model", endpointName, "", "", http.StatusBadRequest, fmt.Errorf("unknown model (%d bytes)", len(model)))
+	}
+	http.Error(w, fmt.Sprintf("unknown model %q: use provider:model format (e.g. venice:qwen3-5b)", model), http.StatusBadRequest)
+}
+
+func (s *Server) writeMissingEndpointPath(ctx context.Context, w http.ResponseWriter, ep *endpointConfig, providerName, upstreamModel string) {
+	if ep.unsupported != "" {
+		s.logInferenceBlock(ctx, "unsupported_endpoint", ep.name, providerName, upstreamModel, http.StatusBadRequest,
+			fmt.Errorf("provider %q does not support %s", providerName, ep.unsupported))
+		http.Error(w, fmt.Sprintf("provider %q does not support %s", providerName, ep.unsupported), http.StatusBadRequest)
+		return
+	}
+	s.logInferenceBlock(ctx, "missing_endpoint_path", ep.name, providerName, upstreamModel, http.StatusInternalServerError,
+		fmt.Errorf("provider %q has no path configured for %s", providerName, ep.name))
+	http.Error(w, fmt.Sprintf("provider %q has no path configured for %s", providerName, ep.name), http.StatusInternalServerError)
+}
+
 // endpointHandler shares request normalization, routing, accounting, and
 // inference with Explore. The optional observer belongs to that one request
 // and receives its E2EE outcome. TLS-binding providers also return the
@@ -1771,15 +2031,7 @@ func (s *Server) endpointHandler(ep *endpointConfig, observe func(*attestation.V
 			}
 		}
 		if !ok {
-			// Log an unrouted model token when it is bounded printable
-			// non-space ASCII; log only its byte length for prose, control
-			// characters, or oversized values.
-			if tok, valid := logMetadataToken(model); valid {
-				s.logInferenceBlock(ctx, "resolve_model", ep.name, "", tok, http.StatusBadRequest, fmt.Errorf("unknown model %q", tok))
-			} else {
-				s.logInferenceBlock(ctx, "resolve_model", ep.name, "", "", http.StatusBadRequest, fmt.Errorf("unknown model (%d bytes)", len(model)))
-			}
-			http.Error(w, fmt.Sprintf("unknown model %q: use provider:model format (e.g. venice:qwen3-5b)", model), http.StatusBadRequest)
+			s.writeUnknownModel(ctx, w, ep.name, model)
 			return
 		}
 
@@ -1789,7 +2041,9 @@ func (s *Server) endpointHandler(ep *endpointConfig, observe func(*attestation.V
 		promptCacheKey := selectors.PromptCacheKey
 		ctx = tinfoil.WithPromptCacheKey(ctx, promptCacheKey)
 
-		body, err = rewriteModelInBody(r.Header.Get("Content-Type"), body, ep.contentType, upstreamModel)
+		if ep.contentType == "application/json" || upstreamModel != model {
+			body, err = rewriteModelInBody(r.Header.Get("Content-Type"), body, ep.contentType, upstreamModel)
+		}
 		if err != nil {
 			// This error log is the WARN+ block record for request normalization failures.
 			s.log().ErrorContext(ctx, "rewrite model in body", "provider", prov.Name, "model", upstreamModel, "err", err)
@@ -1809,15 +2063,7 @@ func (s *Server) endpointHandler(ep *endpointConfig, observe func(*attestation.V
 
 		endpointPath := ep.endpointPath(prov)
 		if endpointPath == "" {
-			if ep.unsupported != "" {
-				s.logInferenceBlock(ctx, "unsupported_endpoint", ep.name, prov.Name, upstreamModel, http.StatusBadRequest,
-					fmt.Errorf("provider %q does not support %s", prov.Name, ep.unsupported))
-				http.Error(w, fmt.Sprintf("provider %q does not support %s", prov.Name, ep.unsupported), http.StatusBadRequest)
-			} else {
-				s.logInferenceBlock(ctx, "missing_endpoint_path", ep.name, prov.Name, upstreamModel, http.StatusInternalServerError,
-					fmt.Errorf("provider %q has no path configured for %s", prov.Name, ep.name))
-				http.Error(w, fmt.Sprintf("provider %q has no path configured for %s", prov.Name, ep.name), http.StatusInternalServerError)
-			}
+			s.writeMissingEndpointPath(ctx, w, ep, prov.Name, upstreamModel)
 			return
 		}
 		if ep.endpointType == e2ee.EndpointChat {

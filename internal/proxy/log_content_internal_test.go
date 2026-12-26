@@ -258,14 +258,14 @@ func TestMultipartParseErrorLogsNoClientText(t *testing.T) {
 		{
 			name:        "malformed multipart part header during parse",
 			contentType: "multipart/form-data; boundary=abc",
-			body:        "--abc\r\nsecret-audio-prompt-line\r\n\r\n",
+			body:        "--abc\r\nsecret-audio-prompt-line\r\n\r\n\r\n--abc--\r\n",
 			secret:      "secret-audio-prompt-line",
 			wantMsg:     "invalid multipart body",
 		},
 		{
-			name:        "malformed second part header during rewrite",
+			name:        "malformed second part header during parse",
 			contentType: "multipart/form-data; boundary=abc",
-			body:        "--abc\r\nContent-Disposition: form-data; name=\"model\"\r\n\r\nvenice:whisper\r\n--abc\r\nsecret-part2-line\r\n\r\n",
+			body:        "--abc\r\nContent-Disposition: form-data; name=\"model\"\r\n\r\nvenice:whisper\r\n--abc\r\nsecret-part2-line\r\n\r\n\r\n--abc--\r\n",
 			secret:      "secret-part2-line",
 			wantMsg:     "invalid multipart body",
 		},

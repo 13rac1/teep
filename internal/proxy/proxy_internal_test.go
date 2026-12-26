@@ -443,6 +443,22 @@ func TestParseAudioModelRequest_EmptyModel(t *testing.T) {
 	}
 }
 
+func TestParseFormHeaderQuotedScanner(t *testing.T) {
+	mt, val, file, err := parseFormHeader(`form-data; name="file"; filename="a;\"name=model\".wav"`, "name")
+	if err != nil || mt != "form-data" || val != "file" || !file {
+		t.Fatalf("quoted semicolon/escape: mt=%q val=%q file=%v err=%v", mt, val, file, err)
+	}
+	if _, _, _, err := parseFormHeader(`form-data; name="unterminated`, "name"); err == nil {
+		t.Fatal("expected error for unterminated quoted parameter")
+	}
+	if _, _, _, err := parseFormHeader(`form-data; name="model"; name="model"`, "name"); err == nil {
+		t.Fatal("expected error for duplicate parameter")
+	}
+	if _, _, _, err := parseFormHeader(`form-data; name*=utf-8''model`, "name"); err == nil {
+		t.Fatal("expected error for extended parameter")
+	}
+}
+
 // --------------------------------------------------------------------------
 // normalizationStatusCode
 // --------------------------------------------------------------------------

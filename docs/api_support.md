@@ -73,6 +73,24 @@ provider. Use these exact spellings. Teep rejects duplicate JSON members,
 case variants of routing fields and null routing values with HTTP 400
 before attestation. Endpoint extensions can use other field names.
 
+### Multipart routing fields
+
+Audio transcription and image edits require exactly one `Content-Type`
+header and one `model` text field in a complete `multipart/form-data`
+request. Teep rejects
+duplicate model fields, case variants and model file parts before
+route selection. Use ordinary `name` parameters and send file bytes
+directly. Teep refuses `Content-Transfer-Encoding`.
+Route selection and model rewriting use the same parser. Both require
+one ordinary `boundary` parameter of at most 70 bytes and one `name`
+parameter per part. Repeated declarations fail even when their values
+match. Teep rejects
+extended `boundary*` and `name*` parameters even after Unicode whitespace.
+A `filename` or `filename*` parameter makes the model part a file even
+when its value is empty or cannot be decoded. Text inside a quoted
+value does not declare a parameter. Multiple files can use the same
+file field name.
+
 ### Chat Completions Reasoning Diagnostics and Repairs
 
 For `/v1/chat/completions`, teep inspects OpenAI-compatible `messages[]` metadata for reasoning-field preservation before forwarding the request upstream. This applies across providers. The inspection is limited to structured metadata: roles, message counts, reasoning field presence, reasoning string lengths, tool-call/tool-result shape, and known chat-template control flags. Teep does not log message text, tool arguments, or reasoning text.
