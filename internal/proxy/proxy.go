@@ -736,21 +736,12 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// maxLogMetadataTokenBytes caps client-supplied path and unrouted model tokens
-// logged for operator diagnostics.
-const maxLogMetadataTokenBytes = 128
-
 // logMetadataToken reports whether s is a non-empty printable non-space ASCII
-// token within maxLogMetadataTokenBytes, so prose, control characters, and
-// oversized values are logged by length only.
+// token within config.MaxLogMetadataTokenBytes, so prose, control characters,
+// and oversized values are logged by length only.
 func logMetadataToken(s string) (string, bool) {
-	if s == "" || len(s) > maxLogMetadataTokenBytes {
+	if !config.IsBoundedLogMetadataToken(s) {
 		return "", false
-	}
-	for i := range len(s) {
-		if s[i] < 0x21 || s[i] > 0x7e {
-			return "", false
-		}
 	}
 	return s, true
 }

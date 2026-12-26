@@ -61,7 +61,7 @@ func TestUnmatchedRouteLogsNoClientText(t *testing.T) {
 		{
 			name:       "oversized path falls back to byte length",
 			method:     http.MethodPost,
-			target:     "/" + strings.Repeat("a", maxLogMetadataTokenBytes),
+			target:     "/" + strings.Repeat("a", config.MaxLogMetadataTokenBytes),
 			wantMethod: "method=POST",
 			wantPath:   "path_bytes=129",
 			forbidden:  []string{strings.Repeat("a", 32)},
@@ -110,7 +110,7 @@ func TestUnknownModelLogsNoClientText(t *testing.T) {
 		},
 		{
 			name:      "oversized model logs length only",
-			model:     strings.Repeat("m", maxLogMetadataTokenBytes+1),
+			model:     strings.Repeat("m", config.MaxLogMetadataTokenBytes+1),
 			want:      "unknown model (129 bytes)",
 			forbidden: strings.Repeat("m", 32),
 		},

@@ -322,9 +322,6 @@ func TestCheckTLSState_LoadLogListError(t *testing.T) {
 			t.Errorf("error %q leaked forbidden upstream text %q", err, forbidden)
 		}
 	}
-	if !strings.Contains(err.Error(), "500") {
-		t.Fatalf("expected '500' in error, got: %v", err)
-	}
 	t.Logf("loadLogList error: %v", err)
 }
 

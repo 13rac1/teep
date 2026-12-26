@@ -442,10 +442,7 @@ func doE2EEChutesStreamTestWithLogger(req *http.Request, session *e2ee.ChutesSes
 	return &attestation.E2EETestResult{Attempted: true, Detail: detail}
 }
 
-const (
-	maxResponseHeaderNameBytes = 128
-	maxResponseHeaderNames     = 16
-)
+const maxResponseHeaderNames = 16
 
 // nonStandardResponseHeaderNames returns sorted, bounded, printable non-space
 // ASCII names of non-standard HTTP response headers (never header values) plus
@@ -463,7 +460,7 @@ func nonStandardResponseHeaderNames(h http.Header) (names []string, omitted int)
 			"vary", "strict-transport-security", "x-content-type-options":
 			continue
 		}
-		if !isBoundedHeaderNameToken(name) {
+		if !config.IsBoundedLogMetadataToken(name) {
 			omitted++
 			continue
 		}
@@ -475,18 +472,6 @@ func nonStandardResponseHeaderNames(h http.Header) (names []string, omitted int)
 		valid = valid[:maxResponseHeaderNames]
 	}
 	return valid, omitted
-}
-
-func isBoundedHeaderNameToken(s string) bool {
-	if s == "" || len(s) > maxResponseHeaderNameBytes {
-		return false
-	}
-	for i := range len(s) {
-		if s[i] <= 0x20 || s[i] >= 0x7f {
-			return false
-		}
-	}
-	return true
 }
 
 func formatExtraHeaderNames(names []string, omitted int) string {

@@ -868,6 +868,26 @@ func RedactKey(key string) string {
 	return key[:4] + "****"
 }
 
+// MaxLogMetadataTokenBytes caps printable non-space ASCII metadata tokens
+// (URL paths, unrouted model names, and non-standard response header names)
+// logged or reported for operator diagnostics.
+const MaxLogMetadataTokenBytes = 128
+
+// IsBoundedLogMetadataToken reports whether s is a non-empty printable
+// non-space ASCII token within MaxLogMetadataTokenBytes, so prose, control
+// characters, and oversized values are omitted or logged by byte length only.
+func IsBoundedLogMetadataToken(s string) bool {
+	if s == "" || len(s) > MaxLogMetadataTokenBytes {
+		return false
+	}
+	for i := range len(s) {
+		if s[i] < 0x21 || s[i] > 0x7e {
+			return false
+		}
+	}
+	return true
+}
+
 // RetryTransport retries requests on 5xx responses and network errors. For
 // requests with a body it requires req.GetBody to be set so the body can be
 // reset between attempts (http.NewRequestWithContext sets GetBody automatically
