@@ -12,6 +12,7 @@ import (
 	"mime"
 	"net/http"
 	"sort"
+	"strings"
 	"time"
 
 	"github.com/13rac1/teep/internal/attestation"
@@ -332,6 +333,8 @@ func doE2EEChutesStreamTestWithLogger(req *http.Request, session *e2ee.ChutesSes
 		}
 	}
 
+	extraHeaderNames, omittedHeaderNames := nonStandardResponseHeaderNames(resp.Header)
+
 	scanner, cleanup := e2ee.NewSSEScanner(resp.Body)
 	defer cleanup()
 
@@ -433,7 +436,68 @@ func doE2EEChutesStreamTestWithLogger(req *http.Request, session *e2ee.ChutesSes
 	if usageEvents > 0 {
 		detail += fmt.Sprintf("; %d cleartext usage events (expected)", usageEvents)
 	}
+	if len(extraHeaderNames) > 0 || omittedHeaderNames > 0 {
+		detail += formatExtraHeaderNames(extraHeaderNames, omittedHeaderNames)
+	}
 	return &attestation.E2EETestResult{Attempted: true, Detail: detail}
+}
+
+const (
+	maxResponseHeaderNameBytes = 128
+	maxResponseHeaderNames     = 16
+)
+
+// nonStandardResponseHeaderNames returns sorted, bounded, printable non-space
+// ASCII names of non-standard HTTP response headers (never header values) plus
+// the count of extra or malformed names omitted beyond the bounds.
+func nonStandardResponseHeaderNames(h http.Header) (names []string, omitted int) {
+	var valid []string
+	for name := range h {
+		switch strings.ToLower(name) {
+		case "content-type", "content-length", "cache-control", "date", "server",
+			"transfer-encoding", "connection", "keep-alive",
+			"x-request-id", "x-trace-id",
+			"access-control-allow-origin", "access-control-allow-headers",
+			"access-control-allow-methods", "access-control-max-age",
+			"access-control-expose-headers",
+			"vary", "strict-transport-security", "x-content-type-options":
+			continue
+		}
+		if !isBoundedHeaderNameToken(name) {
+			omitted++
+			continue
+		}
+		valid = append(valid, name)
+	}
+	sort.Strings(valid)
+	if len(valid) > maxResponseHeaderNames {
+		omitted += len(valid) - maxResponseHeaderNames
+		valid = valid[:maxResponseHeaderNames]
+	}
+	return valid, omitted
+}
+
+func isBoundedHeaderNameToken(s string) bool {
+	if s == "" || len(s) > maxResponseHeaderNameBytes {
+		return false
+	}
+	for i := range len(s) {
+		if s[i] <= 0x20 || s[i] >= 0x7f {
+			return false
+		}
+	}
+	return true
+}
+
+func formatExtraHeaderNames(names []string, omitted int) string {
+	switch {
+	case len(names) > 0 && omitted > 0:
+		return fmt.Sprintf("; non-standard response header names: %s (+%d more)", strings.Join(names, ", "), omitted)
+	case len(names) > 0:
+		return "; non-standard response header names: " + strings.Join(names, ", ")
+	default:
+		return fmt.Sprintf("; %d omitted non-standard response header names", omitted)
+	}
 }
 
 // doE2EEStreamTest sends an E2EE chat completions request and validates

@@ -509,7 +509,7 @@ func TestDoE2EEChutesStreamTest_OmitsSensitiveData(t *testing.T) {
 		}
 	})
 
-	t.Run("non-standard response headers are not echoed in detail", func(t *testing.T) {
+	t.Run("non-standard response header names are reported bounded without values", func(t *testing.T) {
 		serverDecap, err := mlkem.GenerateKey768()
 		if err != nil {
 			t.Fatalf("generate ML-KEM key: %v", err)
@@ -539,15 +539,17 @@ func TestDoE2EEChutesStreamTest_OmitsSensitiveData(t *testing.T) {
 		e2eOK, _ := json.Marshal(map[string]string{"e2e": base64.StdEncoding.EncodeToString(encOK)})
 		sseBody := fmt.Sprintf("data: %s\n\ndata: %s\n\ndata: [DONE]\n\n", initEvent, e2eOK)
 
-		ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		ts := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			w.Header().Set("Content-Type", "text/event-stream")
 			w.Header().Set("X-Upstream-Debug", "secret-header-value")
+			w.Header().Set("X-Alpha-Note", "another-secret-value")
 			w.WriteHeader(http.StatusOK)
 			_, _ = io.WriteString(w, sseBody)
 		}))
 		defer ts.Close()
 
-		req, _ := http.NewRequest(http.MethodPost, ts.URL, http.NoBody)
+		ctx := withE2EERecorder(context.Background(), func(http.RoundTripper) http.RoundTripper { return ts.Client().Transport })
+		req, _ := http.NewRequestWithContext(ctx, http.MethodPost, ts.URL, http.NoBody)
 		result := doE2EEChutesStreamTest(req, session, "")
 		if result.Err != nil {
 			t.Fatalf("doE2EEChutesStreamTest error: %v", result.Err)
@@ -555,8 +557,29 @@ func TestDoE2EEChutesStreamTest_OmitsSensitiveData(t *testing.T) {
 		if !strings.Contains(result.Detail, "1 encrypted chunks decrypted") {
 			t.Errorf("Detail should confirm decrypted chunk count, got: %s", result.Detail)
 		}
-		if strings.Contains(result.Detail, "secret-header-value") || strings.Contains(result.Detail, "X-Upstream-Debug") {
-			t.Errorf("Detail must not echo non-standard upstream headers, got: %s", result.Detail)
+		if !strings.Contains(result.Detail, "non-standard response header names: X-Alpha-Note, X-Upstream-Debug") {
+			t.Errorf("Detail should list sorted non-standard header names, got: %s", result.Detail)
+		}
+		for _, forbidden := range []string{"secret-header-value", "another-secret-value"} {
+			if strings.Contains(result.Detail, forbidden) {
+				t.Errorf("Detail must not echo non-standard header value %q, got: %s", forbidden, result.Detail)
+			}
+		}
+
+		// Direct unit checks on header name bounds and token validation.
+		hdrs := http.Header{
+			"X-Long-" + strings.Repeat("a", 130): {"v"},
+			"X-Bad\x00Name":                      {"v"},
+		}
+		for i := range 20 {
+			hdrs[fmt.Sprintf("X-Extra-%02d", i)] = []string{"val"}
+		}
+		names, omitted := nonStandardResponseHeaderNames(hdrs)
+		if len(names) != maxResponseHeaderNames {
+			t.Errorf("len(names) = %d, want %d", len(names), maxResponseHeaderNames)
+		}
+		if omitted != 6 { // 4 overflow + 1 oversize + 1 control-char
+			t.Errorf("omitted = %d, want 6", omitted)
 		}
 	})
 

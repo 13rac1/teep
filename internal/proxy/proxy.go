@@ -483,7 +483,7 @@ type Server struct {
 	e2eeFailed         sync.Map     // cacheKey → true; tracks provider+model pairs with E2EE decryption failures
 	reasoningStripLogs hourlyLogLimiter
 	stats              stats
-	logger             *slog.Logger      // optional injected logger; nil uses slog.Default()
+	logger             *slog.Logger      // optional injected logger for s.log() access, routing, and request-logging paths; nil uses slog.Default() (other slog.*Context calls use slog.Default())
 	modelsMu           sync.RWMutex      // protects modelsCache and modelsCachedAt
 	modelsCache        []json.RawMessage // cached /v1/models response
 	modelsCachedAt     time.Time         // when modelsCache was populated

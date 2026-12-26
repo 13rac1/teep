@@ -61,7 +61,9 @@ protocol metadata may be logged:
   bounded printable non-space ASCII token of at most 128 bytes; prose, control
   characters, or oversized values are logged by byte length only)
 - Schema and protocol field names (such as unknown or missing JSON field names
-  reported by `jsonstrict`), provided parsing does not allow untrusted values,
+  reported by `jsonstrict`), and bounded printable non-space ASCII upstream
+  response header names (never header values, at most 128 bytes per name and
+  bounded in count), provided parsing does not allow untrusted values,
   inference content, or API keys to be confused for field-name metadata
 - The HTTP status and the response media type (parsed `type/subtype` without
   parameters, at most 64 bytes, or `"other"`)
@@ -88,10 +90,15 @@ operation and expected error handling. They do not defend against an
 adversarial client placing secrets or prompts into protocol
 metadata fields (such as `model` or `URL.Path`), or against a malicious or
 malfunctioning provider placing secrets or PII inside JSON schema field names
-or upstream error messages. Bounded metadata validation (such as the 128-byte
-printable non-space ASCII token check and SSE field-diagnostic caps) prevents
+or upstream error messages. Bounded metadata validation (the 128-byte printable non-space ASCII token check
+on URL paths, unrouted `model` strings, and upstream response header names, and
+length and count caps on `jsonstrict` SSE field diagnostics) prevents
 accidental prose, control characters, or oversized payloads from reaching logs
-while keeping operator diagnostics usable.
+while keeping operator diagnostics usable. Length- and count-bounded
+`jsonstrict` schema field names do not require a separate non-space ASCII
+filter because `slog` escapes control characters, schema keys come from JSON
+object member names rather than untrusted prose, and `teep verify` probes
+handle no user inference content.
 
 ## Diagnostic Exception for `teep verify` and Attestation Fetches
 

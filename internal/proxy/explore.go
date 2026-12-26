@@ -18,6 +18,10 @@ import (
 	"github.com/13rac1/teep/internal/reqid"
 )
 
+// maxExploreReqBytes bounds JSON request bodies for POST /explore/attest and
+// POST /explore/infer.
+const maxExploreReqBytes = 4096
+
 // exploreRequest is the JSON body for POST /explore/attest and POST /explore/infer.
 type exploreRequest struct {
 	Model string `json:"model"`
@@ -79,7 +83,6 @@ func (s *Server) handleExplorePage(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleExploreAttest(w http.ResponseWriter, r *http.Request) {
 	ctx := reqid.WithID(r.Context(), reqid.New())
 
-	const maxExploreReqBytes = 4096
 	body, err := io.ReadAll(io.LimitReader(r.Body, maxExploreReqBytes+1))
 	if err != nil {
 		http.Error(w, "failed to read request body", http.StatusBadRequest)
@@ -156,7 +159,6 @@ const (
 func (s *Server) handleExploreInfer(w http.ResponseWriter, r *http.Request) {
 	ctx := reqid.WithID(r.Context(), reqid.New())
 
-	const maxExploreReqBytes = 4096
 	body, err := io.ReadAll(io.LimitReader(r.Body, maxExploreReqBytes+1))
 	if err != nil {
 		http.Error(w, "failed to read request body", http.StatusBadRequest)

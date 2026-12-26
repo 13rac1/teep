@@ -376,7 +376,8 @@ Instance deprioritization (`MarkFailed`), response-header withholding in
     single streaming chat request to `{base_url}/e2e/invoke` with
     `Connection: close`, requires `e2e_init` and at least one decrypted `e2e`
     chunk with valid JSON (or `[DONE]` / empty separator), and records
-    cleartext `usage` counts in the factor detail.
+    cleartext `usage` counts and bounded non-standard response header names
+    (never values) in the factor detail.
 
 ## Measurement pins, factor enforcement, and applicability
 

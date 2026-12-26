@@ -240,8 +240,10 @@ Also flag tests or verification evidence when:
   of at most 128 bytes; prose, control characters, or oversized values are
   logged by byte length only), schema and protocol
   field names (such as unknown or missing JSON field names reported by
-  `jsonstrict`, provided parsing cannot confuse untrusted values, inference
-  content, or API keys for field-name metadata), the HTTP status, the parsed
+  `jsonstrict`), bounded printable non-space ASCII upstream response header
+  names (never header values, at most 128 bytes per name and bounded in count;
+  provided parsing cannot confuse untrusted values, inference content, or API
+  keys for field-name metadata), the HTTP status, the parsed
   response media type (`type/subtype` without parameters, at most 64 bytes, or
   `"other"`), a standard request method or `"other"`, whether the request
   streams, the boolean flags and message indexes that teep reads from a
@@ -262,9 +264,13 @@ Also flag tests or verification evidence when:
   into protocol metadata fields (such as `model` or `URL.Path`), or against a
   malicious or malfunctioning provider placing secrets or PII inside JSON
   schema field names or upstream error messages. Do not flag allowlisted
-  bounded metadata (128-byte printable non-space ASCII path and model tokens,
-  or bounded `jsonstrict` schema field names) under an adversarial-client or
-  malicious-provider assumption.
+  bounded metadata (128-byte printable non-space ASCII path, model, and
+  response header-name tokens, or length- and count-bounded `jsonstrict` schema
+  field names) under an adversarial-client or malicious-provider assumption,
+  and do not require a printable non-space ASCII filter on `jsonstrict` schema
+  field names (length and count bounds plus `slog` escaping are sufficient
+  because schema keys come from JSON object member names rather than untrusted
+  prose, and `teep verify` probes carry no user inference content).
 - Flag API keys logged without `config.RedactKey` (redacted to the first few
   characters only).
 - Verify ephemeral key material is zeroed on success, failure, cancellation,

@@ -132,6 +132,8 @@ func EncryptVenice(plaintext []byte, recipientPubKey *secp256k1.PublicKey) (stri
 	return encryptVenice(plaintext, recipientPubKey, deriveKeyVenice)
 }
 
+// encryptVenice is the unexported implementation of EncryptVenice; deriveKey
+// is injected for unit-test ephemeral-key and AES-key zeroing checks.
 func encryptVenice(
 	plaintext []byte,
 	recipientPubKey *secp256k1.PublicKey,
@@ -168,6 +170,8 @@ func DecryptVenice(ciphertextHex string, privateKey *secp256k1.PrivateKey) ([]by
 	return decryptVenice(ciphertextHex, privateKey, deriveKeyVenice)
 }
 
+// decryptVenice is the unexported implementation of DecryptVenice; deriveKey
+// is injected for unit-test AES-key zeroing checks.
 func decryptVenice(
 	ciphertextHex string,
 	privateKey *secp256k1.PrivateKey,

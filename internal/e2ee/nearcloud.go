@@ -50,6 +50,9 @@ func NewNearCloudSession() (*NearCloudSession, error) {
 	return newNearCloudSession(ed25519.GenerateKey, ed25519SeedToX25519)
 }
 
+// newNearCloudSession is the unexported implementation of NewNearCloudSession;
+// genKey and deriveX25519 are injected for unit-test failure injection and
+// key-zeroing checks.
 func newNearCloudSession(
 	genKey func(io.Reader) (ed25519.PublicKey, ed25519.PrivateKey, error),
 	deriveX25519 func([]byte) (*ecdh.PrivateKey, error),
@@ -1040,6 +1043,9 @@ func ed25519SeedToX25519(seed []byte) (*ecdh.PrivateKey, error) {
 	})
 }
 
+// ed25519SeedToX25519WithHash is the unexported implementation of
+// ed25519SeedToX25519; sum512 is injected for unit-test seed-digest zeroing
+// checks.
 func ed25519SeedToX25519WithHash(seed []byte, sum512 func([]byte) *[sha512.Size]byte) (*ecdh.PrivateKey, error) {
 	if len(seed) != ed25519.SeedSize {
 		return nil, fmt.Errorf("ed25519 seed must be %d bytes, got %d", ed25519.SeedSize, len(seed))

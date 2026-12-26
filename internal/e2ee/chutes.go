@@ -99,6 +99,9 @@ func EncryptChatRequestChutes(body []byte, modelPubKeyBase64 string) ([]byte, *C
 	return encryptChatRequestChutes(body, modelPubKeyBase64, deriveKeyMLKEM)
 }
 
+// encryptChatRequestChutes is the unexported implementation of
+// EncryptChatRequestChutes; deriveKey is injected for unit-test failure
+// injection and ephemeral-secret zeroing checks.
 func encryptChatRequestChutes(
 	body []byte,
 	modelPubKeyBase64 string,
@@ -196,6 +199,9 @@ func (s *ChutesSession) DecryptStreamInitChutes(kemCiphertextBase64 string) ([]b
 	return decryptStreamInitChutes(s, kemCiphertextBase64, deriveKeyMLKEM)
 }
 
+// decryptStreamInitChutes is the unexported implementation of
+// DecryptStreamInitChutes; deriveKey is injected for unit-test failure
+// injection and shared-secret zeroing checks.
 func decryptStreamInitChutes(
 	s *ChutesSession,
 	kemCiphertextBase64 string,
@@ -246,6 +252,9 @@ func (s *ChutesSession) DecryptResponseBlobChutes(blob []byte) ([]byte, error) {
 	return decryptResponseBlobChutes(s, blob, deriveKeyMLKEM)
 }
 
+// decryptResponseBlobChutes is the unexported implementation of
+// DecryptResponseBlobChutes; deriveKey is injected for unit-test failure
+// injection and shared-secret zeroing checks.
 func decryptResponseBlobChutes(
 	s *ChutesSession,
 	blob []byte,

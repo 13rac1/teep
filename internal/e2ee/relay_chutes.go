@@ -54,6 +54,8 @@ func RelayStreamChutes(ctx context.Context, log *slog.Logger, w http.ResponseWri
 	return relayStreamChutes(ctx, log, w, body, session, handleChutesInit)
 }
 
+// relayStreamChutes is the unexported implementation of RelayStreamChutes;
+// initKey is injected for unit-test stream-key zeroing checks.
 func relayStreamChutes(
 	ctx context.Context,
 	log *slog.Logger,
