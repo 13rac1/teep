@@ -46,6 +46,7 @@ import (
 	"github.com/13rac1/teep/internal/config"
 	"github.com/13rac1/teep/internal/defaults"
 	"github.com/13rac1/teep/internal/e2ee"
+	"github.com/13rac1/teep/internal/jsonstrict"
 	"github.com/13rac1/teep/internal/multi"
 	"github.com/13rac1/teep/internal/provider"
 	"github.com/13rac1/teep/internal/provider/aci"
@@ -397,23 +398,11 @@ type upstreamBody struct {
 	Publication uint64
 }
 
-// chatRequest is a minimal parse of an OpenAI chat completions request.
-// Only fields the proxy needs to inspect or rewrite are decoded here.
-type chatRequest struct {
-	Model          string        `json:"model"`
-	Messages       []chatMessage `json:"messages"`
-	Stream         bool          `json:"stream"`
-	PromptCacheKey string        `json:"prompt_cache_key,omitempty"`
-}
-
-// extractPromptCacheKey extracts the prompt_cache_key field from a JSON body.
-// Returns empty string if the field is absent or the body is not valid JSON.
-func extractPromptCacheKey(body []byte) string {
-	var v struct {
-		PromptCacheKey string `json:"prompt_cache_key"`
-	}
-	_ = json.Unmarshal(body, &v) // best-effort; ignore errors
-	return v.PromptCacheKey
+// requestSelectors holds the routing fields from one validated request.
+type requestSelectors struct {
+	Model          string `json:"model"`
+	Stream         bool   `json:"stream,omitempty"`
+	PromptCacheKey string `json:"prompt_cache_key,omitempty"`
 }
 
 // cacheModelCtxKey is the context key for the per-backend cache model name.
@@ -442,7 +431,7 @@ func cacheModelFor(ctx context.Context, model string) string {
 // (multimodal / vision-language). The proxy never inspects message content.
 type chatMessage struct {
 	Role    string          `json:"role"`
-	Content json.RawMessage `json:"content"`
+	Content json.RawMessage `json:"content,omitempty"`
 }
 
 // providerModelKey is used as the key in the e2eeFailed sync.Map.
@@ -1509,7 +1498,7 @@ type endpointConfig struct {
 	// parseRequest extracts the model name and streaming flag from the request
 	// body. For JSON endpoints, this unmarshals and reads the model field.
 	// For multipart (audio), this extracts the model from form data.
-	parseRequest func(r *http.Request, body []byte) (model string, stream bool, err error)
+	parseRequest func(r *http.Request, body []byte) (requestSelectors, error)
 
 	// contentType is the default Content-Type for upstream requests.
 	// If empty, the original request's Content-Type is preserved.
@@ -1602,37 +1591,39 @@ type notCoveredDetail struct {
 	Endpoint string `json:"endpoint"`
 }
 
-// parseChatRequest extracts model and stream flag from a chat completions JSON body.
-func parseChatRequest(_ *http.Request, body []byte) (model string, stream bool, err error) {
-	var req chatRequest
-	if err := json.Unmarshal(body, &req); err != nil {
-		return "", false, errors.New("invalid JSON body")
+// Parse the original JSON before selecting a provider or rewriting the model.
+// Other request fields belong to the endpoint and pass through unchanged.
+func parseChatRequest(_ *http.Request, body []byte) (requestSelectors, error) {
+	var req struct {
+		requestSelectors
+		Messages []chatMessage `json:"messages,omitempty"`
 	}
-	return req.Model, req.Stream, nil
+	if _, err := jsonstrict.UnmarshalObject(body, &req, "request"); err != nil {
+		return requestSelectors{}, errors.New("invalid JSON body")
+	}
+	return req.requestSelectors, nil
 }
 
-// parseJSONModelRequest extracts only the model field from a JSON body.
-// Used for embeddings, images, rerank, and score endpoints that don't support streaming.
-func parseJSONModelRequest(_ *http.Request, body []byte) (model string, stream bool, err error) {
-	var req struct {
-		Model string `json:"model"`
+// parseJSONModelRequest serves endpoints without streaming support.
+func parseJSONModelRequest(_ *http.Request, body []byte) (requestSelectors, error) {
+	var req requestSelectors
+	if _, err := jsonstrict.UnmarshalObject(body, &req, "request"); err != nil {
+		return requestSelectors{}, errors.New("invalid JSON body")
 	}
-	if err := json.Unmarshal(body, &req); err != nil {
-		return "", false, errors.New("invalid JSON body")
-	}
-	return req.Model, false, nil
+	req.Stream = false
+	return req, nil
 }
 
 // parseAudioModelRequest extracts the model field from a multipart/form-data body.
-func parseAudioModelRequest(r *http.Request, body []byte) (model string, stream bool, err error) {
-	model, err = extractMultipartField(r.Header.Get("Content-Type"), body, "model")
+func parseAudioModelRequest(r *http.Request, body []byte) (requestSelectors, error) {
+	model, err := extractMultipartField(r.Header.Get("Content-Type"), body, "model")
 	if err != nil {
-		return "", false, fmt.Errorf("extracting model from multipart body: %w", err)
+		return requestSelectors{}, fmt.Errorf("extracting model from multipart body: %w", err)
 	}
 	if model == "" {
-		return "", false, errors.New(`"model" form field is empty`)
+		return requestSelectors{}, errors.New(`"model" form field is empty`)
 	}
-	return model, false, nil
+	return requestSelectors{Model: model}, nil
 }
 
 // Endpoint configurations for each proxy route.
@@ -1711,7 +1702,7 @@ var (
 		endpointType: e2ee.EndpointCompletions,
 		endpointPath: func(p *provider.Provider) string { return p.CompletionsPath },
 		unsupported:  "completions",
-		parseRequest: parseChatRequest, // reads only model and stream
+		parseRequest: parseChatRequest,
 		contentType:  "application/json",
 	}
 	responsesEndpoint = endpointConfig{
@@ -1758,7 +1749,8 @@ func (s *Server) endpointHandler(ep *endpointConfig, observe func(*attestation.V
 			return
 		}
 
-		model, stream, err := ep.parseRequest(r, body)
+		selectors, err := ep.parseRequest(r, body)
+		model, stream := selectors.Model, selectors.Stream
 		if err != nil {
 			s.logInferenceBlock(ctx, "parse_request", ep.name, "", "", http.StatusBadRequest, err)
 			http.Error(w, err.Error(), http.StatusBadRequest)
@@ -1794,7 +1786,7 @@ func (s *Server) endpointHandler(ep *endpointConfig, observe func(*attestation.V
 		// Extract prompt_cache_key for cache-aware backend selection.
 		// When present, the resolver uses hash-based sticky routing to
 		// select a backend enclave domain, maximizing vLLM APC hit rates.
-		promptCacheKey := extractPromptCacheKey(body)
+		promptCacheKey := selectors.PromptCacheKey
 		ctx = tinfoil.WithPromptCacheKey(ctx, promptCacheKey)
 
 		body, err = rewriteModelInBody(r.Header.Get("Content-Type"), body, ep.contentType, upstreamModel)

@@ -419,7 +419,8 @@ func TestParseAudioModelRequest_Success(t *testing.T) {
 	r := httptest.NewRequest(http.MethodPost, "/v1/audio/transcriptions", bytes.NewReader(body))
 	r.Header.Set("Content-Type", ct)
 
-	model, stream, err := parseAudioModelRequest(r, body)
+	selectors, err := parseAudioModelRequest(r, body)
+	model, stream := selectors.Model, selectors.Stream
 	if err != nil {
 		t.Fatalf("parseAudioModelRequest: %v", err)
 	}
@@ -436,7 +437,7 @@ func TestParseAudioModelRequest_EmptyModel(t *testing.T) {
 	r := httptest.NewRequest(http.MethodPost, "/v1/audio/transcriptions", bytes.NewReader(body))
 	r.Header.Set("Content-Type", ct)
 
-	_, _, err := parseAudioModelRequest(r, body)
+	_, err := parseAudioModelRequest(r, body)
 	if err == nil {
 		t.Fatal("expected error for empty model")
 	}
