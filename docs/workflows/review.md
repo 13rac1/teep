@@ -93,12 +93,17 @@ review methods; `planning.md` links here rather than duplicating these rules.
   or duplicated trust boundary (see
   [Simplification and complexity challenge](#review-method-and-findings)), flag
   the split boundary itself as a finding so recurring failure classes trigger
-  consolidation instead of another local patch. Treat a **third** `--fixup` or
-  standalone `fix` commit for the same failure class or split boundary on the
-  same branch as an immediate trigger to stop and consolidate: collapse the
-  shared boundary directly (or schedule a focused consolidation commit or
-  phase) instead of committing a fourth local patch, so repeated point fixes do
-  not hide a missing shared owner.
+  consolidation instead of another local patch. Treat the **3-fixup limit**
+  (a third `--fixup` commit for the same failure class or split boundary on the
+  same branch) and the **3-bugfix limit** (a third standalone `fix` commit for
+  the same failure class or split boundary on the same branch) as immediate
+  triggers to stop incremental patching and run an **automatic fresh
+  independent review for simplification, complexity, consolidation,
+  over-engineering, and design alternatives** before committing a fourth local
+  patch. Use that review's concrete options to collapse the shared boundary
+  directly (or schedule a focused consolidation commit or phase) within
+  authorized scope, or present actionable redesign options immediately to the
+  user so repeated point fixes do not hide a missing shared owner.
 - Address review findings for defects introduced by commits in the current
   series with `git commit --fixup=<introducing-SHA>`, including a regression
   test that fails without the fix (for code or behavioral defects). Put each
@@ -201,10 +206,20 @@ review methods; `planning.md` links here rather than duplicating these rules.
   human judgment, cap automatic convergence loops at **3 review rounds** per design
   review, per phase, per standalone single-commit series, per integration
   boundary, per post-squash loop, per whole-changeset loop, or per cleanup
-  loop. If unresolved material findings remain after 3 review rounds, or if
-  successive reviewers oscillate between competing design or simplification
-  tradeoffs, stop looping and escalate to the user with the concrete tradeoffs
-  and remaining findings.
+  loop. Reaching the **3-review-round limit** (unresolved material findings
+  after 3 review rounds, or successive reviewers oscillating between competing
+  design or simplification tradeoffs) automatically triggers **one fresh
+  independent review for simplification, complexity, consolidation,
+  over-engineering, and design alternatives** (rather than another incremental
+  patch round), then stops looping and escalates to the user with those
+  actionable options alongside the concrete tradeoffs and remaining findings so
+  the user can choose a path immediately. All three caps — the 3-review-round
+  limit, the **3-fixup limit**, and the **3-bugfix limit** (see
+  [per-commit and fixup tracking](#per-commit-and-fixup-tracking)) — trigger
+  this automatic fresh independent review; when the 3-review-round limit is
+  also reached alongside a 3-fixup or 3-bugfix trigger, stop looping and
+  escalate to the user after the review rather than starting another patch
+  round.
 - **Combined-diff review requirement:** Before completion, ensure a fresh
   independent review covers the net combined diff from the starting baseline
   (`git diff <base>..HEAD`). Per-commit approval never replaces combined
@@ -225,7 +240,9 @@ review methods; `planning.md` links here rather than duplicating these rules.
     Round 3. If Round 3 converges cleanly, finish with the boundary squash,
     tree-parity check, invalidated check reruns, and post-squash review. If
     material findings still remain after Round 3, or if reviewers oscillate,
-    stop and escalate to the user.
+    run one automatic fresh independent review for simplification, complexity,
+    consolidation, over-engineering, and design alternatives, then stop and
+    escalate to the user with those actionable options.
   - **Unchanged single-boundary diff:** Skip a duplicate pre-cleanup
     whole-changeset review when a post-squash (or zero-fixup) final boundary
     review already examined the unchanged net diff (`git diff <base>..HEAD`) as
