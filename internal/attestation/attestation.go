@@ -183,8 +183,8 @@ type RawAttestation struct {
 	CandidatesAvail int             // node pool size
 	CandidatesEval  int             // nodes evaluated
 
-	// ModelInstanceID is the instance id of a NEAR cloud model entry.
-	// Replicas holds the other instances of the same model, which share the
+	// ModelInstanceID is the VM ID of a NEAR model report. It can repeat.
+	// Replicas holds the other reports for the same model, which share the
 	// signing key. The gateway selects the instance for each request, so
 	// every replica must pass the same verification as this attestation.
 	ModelInstanceID string            `json:"-"`

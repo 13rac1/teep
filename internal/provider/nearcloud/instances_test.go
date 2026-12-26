@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"maps"
+	"slices"
 	"strings"
 	"testing"
 
@@ -96,6 +97,8 @@ func TestCloudModelInstances(t *testing.T) {
 		wantKey         string
 	}{
 		{"three instances", glm, glmEntries, glmKey},
+		{"two proxies on each of two VMs", glm, []instanceEntry{glmEntries[0], glmEntries[0], glmEntries[1], glmEntries[1], glmEntries[2]}, glmKey},
+		{"case variants of one VM", glm, []instanceEntry{glmEntries[0], {glm, strings.ToUpper(glmEntries[0].instanceID), glmKey, glmOHTTP, glmEntries[0].instanceID}}, glmKey},
 		{"two instances among another model", ds, dsEntries, dsKey},
 		{"two instances of the longer name", abl, dsEntries, dsAblKey},
 		{"OHTTP key null on every instance", glm, []instanceEntry{
@@ -128,9 +131,8 @@ func TestCloudModelInstances(t *testing.T) {
 	}
 }
 
-// Several entries of one name are refused unless each is a distinct
-// instance with the same signing key and OHTTP key configuration, and the
-// number of entries is bounded.
+// Every entry counts toward the limit and must agree on the keys,
+// including entries with the same instance ID.
 func TestCloudModelInstancesRefused(t *testing.T) {
 	const m = "z-ai/glm-5.3-flash"
 	a, b := "19aea1693533dc2d529db03e3f725f20bde8d66d", "a8a25faab3ef437d2da809382e05e59e3c55a0f5"
@@ -143,13 +145,16 @@ func TestCloudModelInstancesRefused(t *testing.T) {
 		entries []instanceEntry
 		want    string
 	}{
-		{"same instance id", []instanceEntry{{m, a, glmKey, glmOHTTP, ""}, {m, a, glmKey, glmOHTTP, ""}}, "distinct instance ids"},
-		{"no instance id", []instanceEntry{{m, "", glmKey, glmOHTTP, "-"}, {m, b, glmKey, glmOHTTP, ""}}, "distinct instance ids"},
+		{"no instance id", []instanceEntry{{m, "", glmKey, glmOHTTP, "-"}, {m, b, glmKey, glmOHTTP, ""}}, "hex of 1 to 32 bytes"},
+		{"same ID different signing key", []instanceEntry{{m, a, glmKey, glmOHTTP, ""}, {m, a, dsKey, glmOHTTP, ""}}, "different signing keys"},
+		{"same ID different OHTTP key", []instanceEntry{{m, a, glmKey, glmOHTTP, ""}, {m, a, glmKey, "0100200e", ""}}, "different OHTTP key"},
+		{"same ID different event", []instanceEntry{{m, a, glmKey, glmOHTTP, ""}, {m, a, glmKey, glmOHTTP, b}}, "differs from the instance-id event"},
 		{"different signing key", []instanceEntry{{m, a, glmKey, glmOHTTP, ""}, {m, b, dsKey, glmOHTTP, ""}}, "different signing keys"},
 		{"different OHTTP key", []instanceEntry{{m, a, glmKey, glmOHTTP, ""}, {m, b, glmKey, "0100200e", ""}}, "different OHTTP key"},
 		{"OHTTP key on one instance", []instanceEntry{{m, a, glmKey, glmOHTTP, ""}, {m, b, glmKey, "null", ""}}, "different OHTTP key"},
 		{"more than eight instances", many, "more than 8"},
-		{"refused entries of another model", []instanceEntry{{m, a, glmKey, glmOHTTP, ""}, {"other", a, glmKey, "", ""}, {"other", a, glmKey, "", ""}}, "distinct instance ids"},
+		{"nine reports from one VM", slices.Repeat(many[:1], 9), "more than 8"},
+		{"refused entries of another model", []instanceEntry{{m, a, glmKey, glmOHTTP, ""}, {"other", a, glmKey, "", ""}, {"other", a, glmKey, "", b}}, "differs from the instance-id event"},
 		{"instance id not hex", []instanceEntry{{m, a, glmKey, glmOHTTP, ""}, {m, "a8a2\u001b[31m", glmKey, glmOHTTP, "-"}}, "hex of 1 to 32 bytes"},
 		{"instance id too long", []instanceEntry{{m, a, glmKey, glmOHTTP, ""}, {m, strings.Repeat("ab", 33), glmKey, glmOHTTP, ""}}, "hex of 1 to 32 bytes"},
 		{"no instance-id event", []instanceEntry{{m, a, glmKey, glmOHTTP, ""}, {m, b, glmKey, glmOHTTP, "-"}}, "no instance-id event"},

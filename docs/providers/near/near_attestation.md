@@ -13,42 +13,44 @@ select a valid subset of a malformed response.
 
 ### NearCloud model instances
 
-The gateway can list one model on several instances, one entry for each.
-On 2026-11-13 it listed `z-ai/glm-5.3-flash` on three instances and each
-`DeepSeek-V4.1-Flash-1017` model on two. The instances of one model hold
-the same signing key, so the request that teep encrypts to that key can be
-decrypted by every instance. The gateway, not teep, selects the instance.
+The gateway can list a model on several VMs. A VM can serve several
+models or register [multiple proxies for one model](../../attestation_gaps/near_gateway_integrity.md#multiple-inference-proxies-on-one-cvm).
+The same instance ID can therefore occur more than once within a model
+or across models. Each report of a selected model must pass the enforced
+checks, including reports that share an ID.
 
-Teep therefore verifies every instance of the requested model and allows
-the request only if every instance passes:
+Teep checks each group of entries with the same model name before
+selection.
 
-- Each entry of the name must have its own `info.instance_id`: hex of at
-  most 32 bytes, equal to the payload of the entry's one RTMR3 dstack
-  runtime `instance-id` event. The event log replay of
-  `event_log_integrity` recomputes that event's digest from its payload, so
-  the id of an instance that passes the factor is bound to its quote. When
-  `event_log_integrity` is in `allow_fail`, a failure of that factor does not
-  block, and the id is not bound to the quote. Two
-  entries with the same instance id, an entry without one, or an id that
-  differs from the event fail.
+- If a name has multiple entries, each must have an `info.instance_id`.
+  It must decode from hex to 1–32 bytes and match the payload of the
+  entry's one RTMR3 dstack runtime `instance-id` event. The event log
+  replay of `event_log_integrity` recomputes the digest from the payload.
+  When that factor passes, the quote binds the ID. If policy allows
+  the factor to fail, a failure leaves this binding unverified.
 - All entries of the name must hold the same signing key, signing
   algorithm and `ohttp_key_config`. Different keys fail, because teep
   cannot tell which instance holds the key it encrypts to.
 - A name with more than 8 entries fails. Each entry costs one quote, NVIDIA
   NRAS and Proof of Cloud check.
-- Teep runs the full model verification on each instance against the same
+- Teep runs the full model verification on each report against the same
   gateway evidence. It checks that evidence once. Instances share Sigstore
   searches for required digests. Index and provenance lookups also depend
   on the repository.
-  A factor passes only if it passes for every instance.
-  Each failed or skipped factor names an instance that did not pass it.
-  The report lists the instance ids under `instances`; the other metadata,
-  such as the compose hash, is the metadata of the first instance.
+  A factor passes only if it passes for every report.
+  When teep merges multiple reports, it labels each failed or skipped
+  factor with an ID from a report that did not pass it. A subsequent
+  E2EE probe checks the route as a whole.
+  For multiple reports, `instances` gives the
+  report count and one ID per report in order, including repetitions.
+  The proxy logs the same count as `model_reports`. This count does
+  not establish the number of VMs or endpoints.
+  Other metadata such as the compose hash comes from the first report.
 - The NRAS time window of the authorization is the intersection of the
   windows of all instances.
 
-Teep verifies every entry that the gateway lists. It cannot see a holder
-of the shared signing key that the gateway does not list.
+Teep cannot see a holder of the shared signing key that the gateway
+does not list.
 
 NearDirect reports one instance for each endpoint and does not change.
 

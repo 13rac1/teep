@@ -1156,16 +1156,15 @@ func (s *Server) fetchVerified(ctx context.Context, prov *provider.Provider, ups
 	}
 	totalDur := time.Since(totalStart)
 	slog.InfoContext(ctx, "attestation complete", "provider", prov.Name, "model", upstreamModel,
-		"total", fmtDur(totalDur), "fetch", fmtDur(fetchDur), "instances", 1+len(raw.Replicas))
+		"total", fmtDur(totalDur), "fetch", fmtDur(fetchDur), "model_reports", 1+len(raw.Replicas))
 	ms := s.stats.getModelStats(prov.Name, cacheModelFor(ctx, upstreamModel))
 	ms.lastVerifyMs.Store(totalDur.Milliseconds())
 	return report, raw, admission, nil
 }
 
-// verifyReplicas verifies every other instance of the model in raw and
-// merges each report into report, so that a factor passes only if it
-// passes for every instance. The gateway selects the instance for each
-// request, and every instance holds the attested signing key.
+// verifyReplicas verifies every additional model report, including
+// reports from the same VM. A factor must pass for all reports because
+// the gateway selects the serving proxy.
 func (s *Server) verifyReplicas(ctx context.Context, prov *provider.Provider, upstreamModel string,
 	raw *attestation.RawAttestation, nonce attestation.Nonce, shared *instanceShared, report *attestation.VerificationReport,
 	admission attestation.AdmissionTime, failure func(string, error),

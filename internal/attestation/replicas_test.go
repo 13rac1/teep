@@ -79,7 +79,7 @@ func TestLabelInstance(t *testing.T) {
 func TestSetInstances(t *testing.T) {
 	r := replicaReport(Pass)
 	r.SetInstances([]string{"19ae", "a8a2", "cc79"})
-	if got := r.Metadata["instances"]; got != "3 (19ae, a8a2, cc79)" {
+	if got := r.Metadata["instances"]; got != "3 reports (19ae, a8a2, cc79)" {
 		t.Errorf("instances = %q", got)
 	}
 }
