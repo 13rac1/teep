@@ -16,27 +16,47 @@ const maxUpstreamMessage = 200
 // an API key, matching the 64 KiB diagnostic error body cap.
 const maxUpstreamRedactionBody = 64 << 10
 
-// UpstreamErrorMessage returns the error message of an upstream error body
-// for a diagnostic: the error.message member of a JSON body (or detail,
-// message, or string error when redacting an API key), else the start of a
-// plain-text body. When apiKey is non-empty, bodies larger than
-// maxUpstreamRedactionBody and undecoded JSON bodies, embedded JSON syntax, or
-// JSON backslash escape sequences return "" instead of truncating or echoing
-// undecoded escapes; otherwise occurrences of apiKey are replaced with redacted (defaulting to
-// "****") both before and after sanitization and before applying the
-// 200-rune bound, so JSON-escaped, control-character-interleaved, or
-// boundary-straddling keys are redacted. It drops control and other
-// non-printable runes and returns at most maxUpstreamMessage runes, so the
-// body cannot change the terminal or the report layout. The body is untrusted
-// provider text and can quote the request; callers use it only where the
-// request is teep's own.
+// UpstreamErrorMessage returns a bounded, printable diagnostic string from an
+// upstream error body (at most maxUpstreamMessage runes, with control and
+// non-printable runes stripped). Bodies larger than maxUpstreamRedactionBody
+// (64 KiB) always return "" rather than truncating.
+//
+// Two modes are selected by apiKey:
+//   - Plain mode (apiKey == ""): extracts JSON error.message when present,
+//     otherwise sanitizes the raw body text (redacted is unused).
+//   - Redacting mode (apiKey != ""): extracts JSON error.message, detail,
+//     message, or string error, fails closed on undecoded JSON, embedded JSON
+//     syntax, or JSON backslash escapes, and replaces every occurrence of apiKey
+//     with redacted (defaulting to "****") both before and after sanitization
+//     and across whitespace-split keys before applying the 200-rune bound.
+//
+// The body is untrusted provider text and can quote the request; callers use it
+// only where the request carries no user inference content.
 func UpstreamErrorMessage(body []byte, apiKey, redacted string) string {
-	text, ok := extractUpstreamText(body, apiKey)
-	if !ok {
+	if len(body) > maxUpstreamRedactionBody {
 		return ""
 	}
 	if apiKey == "" {
-		return sanitizeUpstreamText(text, maxUpstreamMessage)
+		return upstreamErrorMessagePlain(body)
+	}
+	return upstreamErrorMessageRedacted(body, apiKey, redacted)
+}
+
+func upstreamErrorMessagePlain(body []byte) string {
+	if msg, ok := extractJSONErrorCandidate(body, false); ok {
+		return sanitizeUpstreamText(msg, maxUpstreamMessage)
+	}
+	// Bound the input before the rune scan: 4 bytes per rune at most.
+	if len(body) > 4*maxUpstreamMessage {
+		body = body[:4*maxUpstreamMessage]
+	}
+	return sanitizeUpstreamText(string(body), maxUpstreamMessage)
+}
+
+func upstreamErrorMessageRedacted(body []byte, apiKey, redacted string) string {
+	text, ok := extractRedactedUpstreamText(body)
+	if !ok {
+		return ""
 	}
 	replacement := sanitizeUpstreamText(redacted, 0)
 	if replacement == "" {
@@ -93,10 +113,23 @@ func redactKeyIgnoringSpaces(sanitized, key, replacement string) string {
 	return b.String()
 }
 
-func extractUpstreamText(body []byte, apiKey string) (string, bool) {
-	if apiKey != "" && len(body) > maxUpstreamRedactionBody {
+func extractRedactedUpstreamText(body []byte) (string, bool) {
+	if msg, ok := extractJSONErrorCandidate(body, true); ok {
+		if hasJSONEscape([]byte(msg)) {
+			return "", false
+		}
+		return msg, true
+	}
+	if hasUndecodedJSONOrEscape(body) {
 		return "", false
 	}
+	return string(body), true
+}
+
+// extractJSONErrorCandidate returns the first non-empty decoded JSON error
+// string from body. When includeFlat is false, only error.message is checked;
+// when true, detail, message, and string error are also checked.
+func extractJSONErrorCandidate(body []byte, includeFlat bool) (string, bool) {
 	var nested struct {
 		Error struct {
 			Message string `json:"message"`
@@ -105,51 +138,36 @@ func extractUpstreamText(body []byte, apiKey string) (string, bool) {
 	// The unknown and missing member lists are not used: the body is a
 	// diagnostic, and a body without error.message falls back below.
 	if _, _, err := jsonstrict.Unmarshal(body, &nested); err == nil && nested.Error.Message != "" {
-		if apiKey != "" && hasJSONEscape([]byte(nested.Error.Message)) {
-			return "", false
-		}
 		return nested.Error.Message, true
 	}
-	if apiKey != "" {
-		var flat struct {
-			Detail  string `json:"detail"`
-			Message string `json:"message"`
-		}
-		if _, _, err := jsonstrict.Unmarshal(body, &flat); err == nil {
-			if flat.Detail != "" {
-				if hasJSONEscape([]byte(flat.Detail)) {
-					return "", false
-				}
-				return flat.Detail, true
-			}
-			if flat.Message != "" {
-				if hasJSONEscape([]byte(flat.Message)) {
-					return "", false
-				}
-				return flat.Message, true
-			}
-		}
-		var strErr struct {
-			Error string `json:"error"`
-		}
-		if _, _, err := jsonstrict.Unmarshal(body, &strErr); err == nil && strErr.Error != "" {
-			if hasJSONEscape([]byte(strErr.Error)) {
-				return "", false
-			}
-			return strErr.Error, true
-		}
-		if hasUndecodedJSONOrEscape(body) {
-			return "", false
-		}
-		return string(body), true
+	if !includeFlat {
+		return "", false
 	}
-	// Bound the input before the rune scan: 4 bytes per rune at most.
-	if len(body) > 4*maxUpstreamMessage {
-		body = body[:4*maxUpstreamMessage]
+	var flat struct {
+		Detail  string `json:"detail"`
+		Message string `json:"message"`
 	}
-	return string(body), true
+	if _, _, err := jsonstrict.Unmarshal(body, &flat); err == nil {
+		for _, candidate := range []string{flat.Detail, flat.Message} {
+			if candidate != "" {
+				return candidate, true
+			}
+		}
+	}
+	var strErr struct {
+		Error string `json:"error"`
+	}
+	if _, _, err := jsonstrict.Unmarshal(body, &strErr); err == nil && strErr.Error != "" {
+		return strErr.Error, true
+	}
+	return "", false
 }
 
+// hasUndecodedJSONOrEscape reports whether a plain-text body contains JSON
+// syntax or escape sequences that could hide an encoded API key from literal
+// redaction. It intentionally fails closed on any '{', '[', or JSON backslash
+// escape sequence (for example "see [docs]" or "C:\new"), returning a
+// status-only error rather than risking an unredacted key leak.
 func hasUndecodedJSONOrEscape(body []byte) bool {
 	if looksLikeJSON(body) || hasJSONEscape(body) {
 		return true

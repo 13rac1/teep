@@ -23,6 +23,7 @@ func TestUpstreamErrorMessage(t *testing.T) {
 		{"invalid UTF-8", "ok\xff\xfeend", "okend"},
 		{"empty body", "", ""},
 		{"only control characters", "\x00\x01\x1b", ""},
+		{"oversize body over 64 KiB without apiKey fails closed", strings.Repeat("x", (64<<10)+1), ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if got := provider.UpstreamErrorMessage([]byte(tc.body), "", ""); got != tc.want {

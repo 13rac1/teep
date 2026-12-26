@@ -184,6 +184,13 @@ func (v *NVIDIAVerifier) VerifyNRAS(ctx context.Context, eatPayload string, clie
 	}
 	defer resp.Body.Close()
 
+	if resp.StatusCode != http.StatusOK {
+		return &NvidiaVerifyResult{
+			Format:    "JWT",
+			ClaimsErr: fmt.Errorf("NRAS returned HTTP %d", resp.StatusCode),
+		}
+	}
+
 	const maxNRASResponseBytes = 1 << 20 // 1 MiB max
 	body, err := io.ReadAll(io.LimitReader(resp.Body, maxNRASResponseBytes+1))
 	if err != nil {
@@ -196,13 +203,6 @@ func (v *NVIDIAVerifier) VerifyNRAS(ctx context.Context, eatPayload string, clie
 		return &NvidiaVerifyResult{
 			Format:       "JWT",
 			SignatureErr: fmt.Errorf("NRAS response exceeds %d bytes", maxNRASResponseBytes),
-		}
-	}
-
-	if resp.StatusCode != http.StatusOK {
-		return &NvidiaVerifyResult{
-			Format:    "JWT",
-			ClaimsErr: fmt.Errorf("NRAS returned HTTP %d: %s", resp.StatusCode, truncate(string(body), 200)),
 		}
 	}
 
@@ -292,11 +292,7 @@ func (v *NVIDIAVerifier) fetchAndCacheJWKS(ctx context.Context, jwksURL string, 
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		errBody, readErr := io.ReadAll(io.LimitReader(resp.Body, 512))
-		if readErr != nil {
-			slog.DebugContext(ctx, "read JWKS error response body", "err", readErr)
-		}
-		return nil, fmt.Errorf("JWKS %s returned HTTP %d: %s", jwksURL, resp.StatusCode, truncate(string(errBody), 200))
+		return nil, fmt.Errorf("JWKS %s returned HTTP %d", jwksURL, resp.StatusCode)
 	}
 	const maxJWKSResponseBytes = 1 << 20
 	body, err := io.ReadAll(io.LimitReader(resp.Body, maxJWKSResponseBytes+1))

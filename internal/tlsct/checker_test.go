@@ -299,7 +299,7 @@ func TestCheckTLSState_CacheExpired(t *testing.T) {
 
 func TestCheckTLSState_LoadLogListError(t *testing.T) {
 	c := tlsct.NewChecker()
-	mock := &mockRoundTripper{handler: handlerResponse(http.StatusInternalServerError, "server error")} //nolint:bodyclose // closed by loadLogList
+	mock := &mockRoundTripper{handler: handlerResponse(http.StatusInternalServerError, "server error\n\x1b[31mraw-body-leak")} //nolint:bodyclose // closed by loadLogList
 	c.SetLogListHTTP(&http.Client{Transport: mock})
 
 	cert := selfSignedCert(t)
@@ -313,6 +313,14 @@ func TestCheckTLSState_LoadLogListError(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), "load CT log list:") {
 		t.Fatalf("expected 'load CT log list:' in error, got: %v", err)
+	}
+	if !strings.Contains(err.Error(), "HTTP 500") {
+		t.Errorf("expected HTTP 500 in error, got: %v", err)
+	}
+	for _, forbidden := range []string{"raw-body-leak", "\n", "\x1b"} {
+		if strings.Contains(err.Error(), forbidden) {
+			t.Errorf("error %q leaked forbidden upstream text %q", err, forbidden)
+		}
 	}
 	if !strings.Contains(err.Error(), "500") {
 		t.Fatalf("expected '500' in error, got: %v", err)

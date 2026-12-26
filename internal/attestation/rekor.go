@@ -28,6 +28,9 @@ import (
 // defaultRekorBase is the production Rekor transparency log API URL.
 const defaultRekorBase = "https://rekor.sigstore.dev"
 
+// maxRekorResponseBytes bounds Rekor index and entry HTTP response bodies.
+const maxRekorResponseBytes = 1 << 20
+
 // rekorLogPublicKeyPEM is the production Rekor transparency log's signing key.
 // This key signs the Signed Entry Timestamp (SET) and checkpoints.
 // Source: https://rekor.sigstore.dev/api/v1/log/publicKey
@@ -450,16 +453,15 @@ func (rc *RekorClient) fetchRekorUUIDs(ctx context.Context, digest string) ([]st
 	}
 	defer resp.Body.Close()
 
-	const maxRekorResponseBytes = 1 << 20
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("HTTP %d", resp.StatusCode)
+	}
 	body, err := io.ReadAll(io.LimitReader(resp.Body, maxRekorResponseBytes+1))
 	if err != nil {
 		return nil, fmt.Errorf("read response: %w", err)
 	}
 	if len(body) > maxRekorResponseBytes {
 		return nil, fmt.Errorf("response exceeds %d bytes", maxRekorResponseBytes)
-	}
-	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("HTTP %d: %s", resp.StatusCode, truncate(string(body), 256))
 	}
 
 	var uuids []string
@@ -490,16 +492,15 @@ func (rc *RekorClient) fetchRekorEntry(ctx context.Context, uuid string) (*rekor
 	}
 	defer resp.Body.Close()
 
-	const maxRekorResponseBytes = 1 << 20
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("HTTP %d", resp.StatusCode)
+	}
 	respBody, err := io.ReadAll(io.LimitReader(resp.Body, maxRekorResponseBytes+1))
 	if err != nil {
 		return nil, fmt.Errorf("read response: %w", err)
 	}
 	if len(respBody) > maxRekorResponseBytes {
 		return nil, fmt.Errorf("response exceeds %d bytes", maxRekorResponseBytes)
-	}
-	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("HTTP %d: %s", resp.StatusCode, truncate(string(respBody), 256))
 	}
 
 	// Response is an array of maps: [{"<uuid>": {"body": "<base64>", ...}}]

@@ -497,9 +497,9 @@ func TestParseFulcioProvenance(t *testing.T) {
 }
 
 func TestFetchRekorProvenance_IndexHTTPError(t *testing.T) {
-	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	ts := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		t.Logf("Rekor mock: %s %s → 500", r.Method, r.URL.Path)
-		http.Error(w, "internal error", http.StatusInternalServerError)
+		http.Error(w, "internal error\n\x1b[31mraw-rekor-index-leak", http.StatusInternalServerError)
 	}))
 	defer ts.Close()
 
@@ -510,8 +510,13 @@ func TestFetchRekorProvenance_IndexHTTPError(t *testing.T) {
 		t.Fatal("expected error for HTTP 500")
 	}
 	t.Logf("Error: %v", prov.Err)
-	if !strings.Contains(prov.Err.Error(), "search Rekor") {
-		t.Errorf("error should mention search: %v", prov.Err)
+	if !strings.Contains(prov.Err.Error(), "search Rekor") || !strings.Contains(prov.Err.Error(), "HTTP 500") {
+		t.Errorf("error should mention search and HTTP 500: %v", prov.Err)
+	}
+	for _, forbidden := range []string{"raw-rekor-index-leak", "\n", "\x1b"} {
+		if strings.Contains(prov.Err.Error(), forbidden) {
+			t.Errorf("error %q leaked forbidden upstream text %q", prov.Err, forbidden)
+		}
 	}
 }
 
@@ -1088,7 +1093,7 @@ func TestExtractVerifierPEM_EmptyVerifier(t *testing.T) {
 func TestFetchRekorProvenance_EntryFetchError(t *testing.T) {
 	// UUID lookup returns a UUID, but the entry fetch returns HTTP 500.
 	testUUID := "24296fb24b8ad77afailentry123456"
-	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	ts := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		t.Logf("Rekor mock: %s %s", r.Method, r.URL.Path)
 		switch r.URL.Path {
 		case "/api/v1/index/retrieve":
@@ -1096,7 +1101,7 @@ func TestFetchRekorProvenance_EntryFetchError(t *testing.T) {
 			resp, _ := json.Marshal([]string{testUUID})
 			w.Write(resp)
 		case "/api/v1/log/entries/retrieve":
-			http.Error(w, "server error", http.StatusInternalServerError)
+			http.Error(w, "server error\n\x1b[31mraw-rekor-entry-leak", http.StatusInternalServerError)
 		default:
 			http.NotFound(w, r)
 		}
@@ -1109,6 +1114,14 @@ func TestFetchRekorProvenance_EntryFetchError(t *testing.T) {
 		t.Fatal("expected error when entry fetch fails")
 	}
 	t.Logf("expected error: %v", prov.Err)
+	if !strings.Contains(prov.Err.Error(), "HTTP 500") {
+		t.Errorf("error should mention HTTP 500: %v", prov.Err)
+	}
+	for _, forbidden := range []string{"raw-rekor-entry-leak", "\n", "\x1b"} {
+		if strings.Contains(prov.Err.Error(), forbidden) {
+			t.Errorf("error %q leaked forbidden upstream text %q", prov.Err, forbidden)
+		}
+	}
 }
 
 // TestFetchRekorProvenance_UnexpectedPEMType tests the unexpected PEM type branch.

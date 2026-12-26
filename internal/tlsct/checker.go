@@ -537,8 +537,7 @@ func (c *Checker) loadLogListWithRequest(
 	defer resp.Body.Close()
 
 	if resp.StatusCode != http.StatusOK {
-		body, _ := io.ReadAll(io.LimitReader(resp.Body, 1024))
-		return nil, fmt.Errorf("HTTP %d while fetching log list: %s", resp.StatusCode, strings.TrimSpace(string(body)))
+		return nil, fmt.Errorf("HTTP %d while fetching log list", resp.StatusCode)
 	}
 
 	const maxLogListBytes = 4 << 20

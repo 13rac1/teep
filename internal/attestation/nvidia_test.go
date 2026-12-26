@@ -617,20 +617,28 @@ func TestVerifyNRAS_MockSuccess(t *testing.T) {
 }
 
 func TestVerifyNRAS_ServerError(t *testing.T) {
-	nrasSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	nrasSrv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		t.Logf("NRAS mock: %s %s → 500", r.Method, r.URL.Path)
 		w.WriteHeader(http.StatusInternalServerError)
-		_, _ = w.Write([]byte(`{"error":"internal server error"}`))
+		_, _ = w.Write([]byte("{\"error\":\"internal server error\n\x1b[31mraw-body-leak\"}"))
 	}))
 	defer nrasSrv.Close()
 
 	v := NewNVIDIAVerifier(nrasSrv.URL, "")
-	result := v.VerifyNRAS(context.Background(), `{"arch":"HOPPER"}`, nil)
+	result := v.VerifyNRAS(context.Background(), `{"arch":"HOPPER"}`, nrasSrv.Client())
 
 	t.Logf("result: Format=%s SignatureErr=%v ClaimsErr=%v", result.Format, result.SignatureErr, result.ClaimsErr)
 
 	if result.ClaimsErr == nil {
-		t.Error("expected ClaimsErr for 500 response, got nil")
+		t.Fatal("expected ClaimsErr for 500 response, got nil")
+	}
+	if !strings.Contains(result.ClaimsErr.Error(), "HTTP 500") {
+		t.Errorf("ClaimsErr %q does not mention HTTP 500", result.ClaimsErr)
+	}
+	for _, forbidden := range []string{"raw-body-leak", "\n", "\x1b"} {
+		if strings.Contains(result.ClaimsErr.Error(), forbidden) {
+			t.Errorf("ClaimsErr %q leaked forbidden upstream text %q", result.ClaimsErr, forbidden)
+		}
 	}
 }
 
@@ -976,9 +984,9 @@ func TestEvictOldestLocked_BelowCap(t *testing.T) {
 // TestFetchAndCacheJWKS_HTTPError covers the HTTP non-200 response path
 // in fetchAndCacheJWKS (lines 274-279).
 func TestFetchAndCacheJWKS_HTTPError(t *testing.T) {
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		t.Logf("JWKS server: %s %s → 503", r.Method, r.URL.Path)
-		http.Error(w, "service unavailable", http.StatusServiceUnavailable)
+		http.Error(w, "service unavailable\n\x1b[31mraw-jwks-leak", http.StatusServiceUnavailable)
 	}))
 	defer srv.Close()
 
@@ -992,6 +1000,11 @@ func TestFetchAndCacheJWKS_HTTPError(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), "HTTP 503") {
 		t.Errorf("error should mention 'HTTP 503', got: %v", err)
+	}
+	for _, forbidden := range []string{"raw-jwks-leak", "\n", "\x1b"} {
+		if strings.Contains(err.Error(), forbidden) {
+			t.Errorf("error %q leaked forbidden upstream text %q", err, forbidden)
+		}
 	}
 }
 
