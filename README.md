@@ -100,7 +100,7 @@ Run a standalone check against any configured provider:
 teep verify venice --model e2ee-qwen3-5-122b-a10b
 ```
 
-Teep checks up to 58 factors across hardware, encryption, and supply chain, then prints which pass, fail, or skip. Factors that skip are typically optional policy checks not configured for your setup. Factors that fail are known current limitations — see [attestation gaps](docs/attestation_gaps/) for details. A published result can also have the label ["Not yet handled by TEE Proof"](README_ADVANCED.md#published-results-not-yet-handled-by-tee-proof).
+Teep checks up to 59 factors across hardware, encryption, and supply chain (58 configurable factors listed below plus the non-waivable `evidence_verified` check reported when fetched attestation evidence has no verifier), then prints which pass, fail, or skip. Factors that skip are typically optional policy checks not configured for your setup. Factors that fail are known current limitations — see [attestation gaps](docs/attestation_gaps/) for details. A published result can also have the label ["Not yet handled by TEE Proof"](README_ADVANCED.md#published-results-not-yet-handled-by-tee-proof).
 
 Exits with code 1 if any enforced factor fails. For the full factor list, see [Verification Factors](#verification-factors).
 
@@ -252,7 +252,7 @@ serving inference exposes none, and the core tee_* factors state that. See
 
 </details>
 
-For full factor descriptions, run `teep help factors` or see [README_ADVANCED.md](README_ADVANCED.md).
+These tables list the 58 configurable factors; `teep help factors` lists 59, including the non-waivable `evidence_verified` check (reported when fetched attestation evidence has no verifier; it cannot be placed in `allow_fail`). For full factor descriptions, run `teep help factors` or see [README_ADVANCED.md](README_ADVANCED.md).
 
 ## Configuration
 
@@ -286,7 +286,7 @@ make help      # show available targets
 make build     # build the teep binary
 make test      # run tests with race detector
 make test-live # run live network tests (requires internet)
-make lint      # go mod tidy check, gofmt, go vet, golangci-lint, teeplint
+make lint      # run repository lint checks (see CONTRIBUTING.md)
 make check     # lint + test
 ```
 

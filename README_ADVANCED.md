@@ -66,7 +66,7 @@ NEAR AI Cloud routes all traffic through a single TEE-attested API gateway (`clo
 
 The gateway hint does not independently prove backend selection. See [NEAR routing and recovery limits](docs/providers/near/near_attestation.md#nearcloud-model-routing).
 
-The gateway adds 13 additional verification factors (Tier 4) covering gateway nonce, TDX quote, cert chain, debug mode, measurement allowlists, REPORTDATA binding, compose binding, CPU registry, and event log integrity.
+Tier 4 defines 15 gateway verification factors covering gateway nonce, quote, cert chain, debug mode, measurement allowlists, REPORTDATA binding, compose binding, CPU registry, event log integrity, and TCB checks.
 
 ### NanoGPT (TLS, dStack or ACI/1 Format)
 
@@ -196,7 +196,7 @@ On AMD SEV-SNP, a failed certificate retrieval and a rejected certificate or rep
 | 30 | `nvswitch_binding` | NVSwitch fabric evidence hash verified in REPORTDATA. On multi-GPU NVLink nodes, authenticates the inter-GPU communication fabric. Skips when topology does not use NVSwitch. |
 | 31 | `measured_model_weights` | Attestation includes hashes of model weight files. Without this, a compromised provider could load a backdoored model. |
 | 32 | `build_transparency_log` | Checks retrieved component provenance and transparency evidence under provider policy. A pass does not establish a source audit or coverage of every image; see [teep publisher-verification defect](docs/providers/near/near_attestation.md#teep-publisher-verification-defect). |
-| 33 | `component_recognition` | Checks whether attested supply-chain components (compose image repositories and model or gateway tier membership, or Tinfoil Sigstore deployment repositories) are known for this provider and role. Allowed to fail by default so repository renames and inventory drift stay visible without weakening signature enforcement. |
+| 33 | `component_recognition` | Checks whether attested supply-chain components (compose image repositories and model or gateway tier membership, or Tinfoil Sigstore deployment repositories) are known for this provider and role. Allowed to fail by default across default policies except non-ACI/1 Phala Cloud routes (`PhalaCloudDefaultAllowFail`), so repository renames and inventory drift stay visible without weakening signature enforcement. |
 | 34 | `provider_signer_recognition` | Checks whether each signed supply-chain component was signed by a signer trusted provider-wide (first-party provider builders and approved third-party signers). Unconstrained Sigstore presence does not satisfy this factor. |
 | 35 | `component_signature_recognition` | Checks whether each signed supply-chain component matches its component-specific signature policy (Fulcio OIDC issuer, workflow identity, source repository, key fingerprint, or Tinfoil Sigstore DSSE repository policy). |
 | 36 | `cpu_id_registry` | CPU PPID verified against the Proof of Cloud registry — a vendor-neutral, append-only log of hardware identities verified by alliance members. Uses threshold multisig across Secret Labs, Nillion, and iEx.ec; teep asks all three but does not verify the JWT signature (#267). When fewer answer, teep cannot ask for the registration, and the factor is reported as SKIP (FAIL when it is enforced), with the number that answered first, then the error from each peer that failed. |
@@ -238,6 +238,8 @@ attested upstream sessions under `aci_session_verified` and
 | 56 | `gateway_event_log_integrity` | Gateway event log replayed; all 4 RTMRs match the gateway TDX quote. |
 | 57 | `gateway_tee_tcb_current` | Gateway TCB SVN meets minimum threshold (SEV-SNP; TDX defers to Intel PCS collateral). |
 | 58 | `gateway_tee_tcb_not_revoked` | Same check as `gateway_tee_tcb_current` for an SEV-SNP gateway; teep does not read the AMD CRL, so this factor does not test revocation. TDX defers to Intel PCS collateral. |
+
+These tables list the 58 configurable factors in `KnownFactors`. `teep help factors` lists a 59th non-waivable check, `evidence_verified`, which fails when fetched attestation evidence has no verifier and cannot be placed in `allow_fail`.
 
 ## Published Results: "Not yet handled by TEE Proof"
 

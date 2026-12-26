@@ -84,9 +84,12 @@ Relay connection reuse does not extend the lifetime of a backend
 authorization. NEAR cloud also attests its gateway: the gateway SPKI
 identifies the TLS peer; the model backend fingerprint is separate evidence.
 
-Tinfoil SEV-SNP collateral uses embedded AMD signing chains and a VCEK proxy.
-The proxy uses the shared TLS 1.3/CT client with HTTP/2 negotiation; it does not
-use the TLS 1.2 exception for `kdsintf.amd.com`. See
+Direct AMD KDS collateral fetches to `kdsintf.amd.com` are the sole TLS 1.2
+without CT exception in `internal/tlsct` (`NewTLS12FallbackTransport`), because
+AMD KDS does not support TLS 1.3; all other outbound hosts require TLS 1.3 and
+CT. Tinfoil SEV-SNP collateral uses embedded AMD signing chains and a VCEK
+proxy that uses the shared TLS 1.3 and CT client with HTTP/2 negotiation and
+does not use the `kdsintf.amd.com` exception. See
 [Tinfoil certificate retrieval](../providers/tinfoil/tinfoil_support.md#amd-certificate-retrieval).
 
 ## Routes and authorizations
