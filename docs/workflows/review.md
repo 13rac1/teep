@@ -349,7 +349,9 @@ review methods; `planning.md` links here rather than duplicating these rules.
   (security, correctness, concurrency, contract, or ruleset defects that block
   approval) and non-blocking suggestions (optional simplifications or minor
   wording improvements), examined areas with no issues, and explicit review
-  limits (focused checks do not establish repository-wide assurance).
+  limits (focused checks do not establish repository-wide assurance). Do not
+  suppress or downgrade findings to make a review pass (request changes on any
+  material defect).
 - **Coordinator resolution and accurate reporting:** Treat reviewer suggestions
   as proposals rather than automatic scope expansion. Fix material defects
   before dependent work and before declaring completion, apply simplifications

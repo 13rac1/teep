@@ -11,10 +11,13 @@ of art permitted as exceptions to the ASD-STE100 dictionary (see
   messages. User-facing guides ([README.md](../README.md) and
   [CONTRIBUTING.md](../CONTRIBUTING.md)) carry the additional requirement to
   stay task-oriented and readable at a user-appropriate level of technical
-  detail (free of internal Go identifiers and agent-directed instructions),
-  linking to reference documents (`docs/transport/`, `docs/providers/`,
-  `docs/sensitive_data.md`, `docs/testing.md`, `docs/attestation_gaps/`, and
-  `docs/api_support.md`) for exact contracts and edge cases.
+  detail (free of internal Go code symbols and agent execution workflows;
+  contributor-facing CLI or Make tool names such as `teeplint` and
+  commit-attribution policy for agent-assisted commits belong in
+  `CONTRIBUTING.md`), linking to reference documents (`docs/transport/`,
+  `docs/providers/`, `docs/sensitive_data.md`, `docs/testing.md`,
+  `docs/attestation_gaps/`, and `docs/api_support.md`) for exact contracts and
+  edge cases.
 - **Single ownership and in-place updates:** Place each rule, caveat, and detail
   once in its owning section, integrated into the surrounding structure, and
   link from elsewhere (a brief safety reminder linking to the owning section is

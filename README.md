@@ -100,7 +100,7 @@ Run a standalone check against any configured provider:
 teep verify venice --model e2ee-qwen3-5-122b-a10b
 ```
 
-Teep checks up to 55 factors across hardware, encryption, and supply chain, then prints which pass, fail, or skip. Factors that skip are typically optional policy checks not configured for your setup. Factors that fail are known current limitations — see [attestation gaps](docs/attestation_gaps/) for details. A published result can also have the label ["Not yet handled by TEE Proof"](README_ADVANCED.md#published-results-not-yet-handled-by-tee-proof).
+Teep checks up to 58 factors across hardware, encryption, and supply chain, then prints which pass, fail, or skip. Factors that skip are typically optional policy checks not configured for your setup. Factors that fail are known current limitations — see [attestation gaps](docs/attestation_gaps/) for details. A published result can also have the label ["Not yet handled by TEE Proof"](README_ADVANCED.md#published-results-not-yet-handled-by-tee-proof).
 
 Exits with code 1 if any enforced factor fails. For the full factor list, see [Verification Factors](#verification-factors).
 
@@ -196,7 +196,7 @@ Is the encryption bound to the hardware? These checks verify the encryption key 
 Is the software what it claims to be? These checks verify container provenance, deployment manifests, TLS binding, and runtime integrity.
 
 <details>
-<summary>13 factors</summary>
+<summary>16 factors</summary>
 
 | # | Factor | Description |
 |---|--------|-------------|
@@ -205,14 +205,17 @@ Is the software what it claims to be? These checks verify container provenance, 
 | 30 | `nvswitch_binding` | NVSwitch fabric evidence hash verified in REPORTDATA (multi-GPU NVLink nodes) |
 | 31 | `measured_model_weights` | Attestation proves specific model weights by hash |
 | 32 | `build_transparency_log` | Runtime measurements match an immutable transparency log |
-| 33 | `cpu_id_registry` | CPU ID verified against a known-good hardware registry |
-| 34 | `compose_binding` | `sha256(app_compose)` matches TDX MRConfigID, binding docker-compose manifest to hardware attestation |
-| 35 | `sigstore_verification` | Container image digests found in Sigstore transparency log, proving verifiable CI/CD provenance |
-| 36 | `sigstore_code_verified` | Sigstore DSSE bundle code measurements match live enclave (Tinfoil-specific) |
-| 37 | `event_log_integrity` | Event log replayed against TDX RTMRs — proves log is authentic and complete |
-| 38 | `compose_manager_quote` | NEAR: the compose-manager quote is genuine, has the measurements of the verified instance quote, and its REPORTDATA binds sha256(action log) and the client nonce |
-| 39 | `compose_manager_tcb` | NEAR: the compose-manager quote TCB is UpToDate per Intel PCS |
-| 40 | `compose_manager_actions` | NEAR: every compose file the action log stages or brings up is served by GitHub at its commit under nearai/cvm-compose-files with its bytes (a fork's commit included) and pins every service image by digest, and every compose-manager it starts is nearaidev/compose-manager pinned by digest; commands, volumes and privileges are not checked |
+| 33 | `component_recognition` | Attested supply-chain components are known for this provider and role |
+| 34 | `provider_signer_recognition` | Signed supply-chain components are signed by a signer trusted provider-wide |
+| 35 | `component_signature_recognition` | Signed supply-chain components match their component-specific signature policy |
+| 36 | `cpu_id_registry` | CPU ID verified against a known-good hardware registry |
+| 37 | `compose_binding` | `sha256(app_compose)` matches TDX MRConfigID, binding docker-compose manifest to hardware attestation |
+| 38 | `sigstore_verification` | Container image digests found in Sigstore transparency log, proving verifiable CI/CD provenance |
+| 39 | `sigstore_code_verified` | Sigstore DSSE bundle code measurements match live enclave (Tinfoil-specific) |
+| 40 | `event_log_integrity` | Event log replayed against TDX RTMRs — proves log is authentic and complete |
+| 41 | `compose_manager_quote` | NEAR: the compose-manager quote is genuine, has the measurements of the verified instance quote, and its REPORTDATA binds sha256(action log) and the client nonce |
+| 42 | `compose_manager_tcb` | NEAR: the compose-manager quote TCB is UpToDate per Intel PCS |
+| 43 | `compose_manager_actions` | NEAR: every compose file the action log stages or brings up is served by GitHub at its commit under nearai/cvm-compose-files with its bytes (a fork's commit included) and pins every service image by digest, and every compose-manager it starts is nearaidev/compose-manager pinned by digest; commands, volumes and privileges are not checked |
 
 </details>
 
@@ -231,21 +234,21 @@ serving inference exposes none, and the core tee_* factors state that. See
 
 | # | Factor | Description |
 |---|--------|-------------|
-| 41 | `gateway_nonce_match` | Gateway request nonce matches the client nonce; a gateway-variant ACI/1 response echoes no nonce, so it fails, and freshness rests on `gateway_tee_reportdata_binding` |
-| 42 | `gateway_tee_quote_present` | Gateway quote or report is present |
-| 43 | `gateway_tee_quote_structure` | Gateway quote parses as valid QuoteV4 or SEV-SNP report |
-| 44 | `gateway_tee_cert_chain` | Gateway cert chain verifies against Intel or AMD root CA |
-| 45 | `gateway_tee_quote_signature` | Gateway quote signature valid |
-| 46 | `gateway_tee_debug_disabled` | Gateway debug bit is 0 (TDX TD_ATTRIBUTES or SEV-SNP guest policy) |
-| 47 | `gateway_tee_measurement` | Gateway measurements match the gateway policy allowlists |
-| 48 | `gateway_tee_hardware_config` | Gateway RTMR[0] matches hardware config allowlist; for an SEV-SNP gateway, the guest policy forbids debug, the migration agent and single-socket mode, allows SMT, and the firmware build and version meet the minimums |
-| 49 | `gateway_tee_boot_config` | Gateway RTMR[1] and RTMR[2] match boot config allowlists; not applicable to an SEV-SNP gateway, whose launch measurement (`gateway_tee_measurement`) covers the boot |
-| 50 | `gateway_tee_reportdata_binding` | Gateway REPORTDATA binding verified |
-| 51 | `gateway_compose_binding` | Gateway TDX MRConfigID binds sha256(app_compose) (version 1 holds it, version 3 holds the dstack launch document that contains it), and the hash is in `gateway_compose_hash_allow` when that list is set; with `gateway_compose_template_allow`, `gateway_launcher_digest_allow` and `gateway_min_commit` set, the compose also passes the [template rule](docs/measurement_allowlists.md#gateway-policy); not applicable to an SEV-SNP gateway, unless a compose policy is set, which fails |
-| 52 | `gateway_cpu_id_registry` | Gateway CPU PPID verified in Proof of Cloud registry; not applicable to an SEV-SNP gateway |
-| 53 | `gateway_event_log_integrity` | Gateway event log replayed; all 4 RTMRs match quote; not applicable to an SEV-SNP gateway, which exposes no event log |
-| 54 | `gateway_tee_tcb_current` | Gateway TCB SVNs (bootloader, TEE, SNP, microcode) meet the minimum thresholds (SEV-SNP) |
-| 55 | `gateway_tee_tcb_not_revoked` | Same check as `gateway_tee_tcb_current` (SEV-SNP); teep does not read the AMD CRL, so this factor does not test revocation |
+| 44 | `gateway_nonce_match` | Gateway request nonce matches the client nonce; a gateway-variant ACI/1 response echoes no nonce, so it fails, and freshness rests on `gateway_tee_reportdata_binding` |
+| 45 | `gateway_tee_quote_present` | Gateway quote or report is present |
+| 46 | `gateway_tee_quote_structure` | Gateway quote parses as valid QuoteV4 or SEV-SNP report |
+| 47 | `gateway_tee_cert_chain` | Gateway cert chain verifies against Intel or AMD root CA |
+| 48 | `gateway_tee_quote_signature` | Gateway quote signature valid |
+| 49 | `gateway_tee_debug_disabled` | Gateway debug bit is 0 (TDX TD_ATTRIBUTES or SEV-SNP guest policy) |
+| 50 | `gateway_tee_measurement` | Gateway measurements match the gateway policy allowlists |
+| 51 | `gateway_tee_hardware_config` | Gateway RTMR[0] matches hardware config allowlist; for an SEV-SNP gateway, the guest policy forbids debug, the migration agent and single-socket mode, allows SMT, and the firmware build and version meet the minimums |
+| 52 | `gateway_tee_boot_config` | Gateway RTMR[1] and RTMR[2] match boot config allowlists; not applicable to an SEV-SNP gateway, whose launch measurement (`gateway_tee_measurement`) covers the boot |
+| 53 | `gateway_tee_reportdata_binding` | Gateway REPORTDATA binding verified |
+| 54 | `gateway_compose_binding` | Gateway TDX MRConfigID binds sha256(app_compose) (version 1 holds it, version 3 holds the dstack launch document that contains it), and the hash is in `gateway_compose_hash_allow` when that list is set; with `gateway_compose_template_allow`, `gateway_launcher_digest_allow` and `gateway_min_commit` set, the compose also passes the [template rule](docs/measurement_allowlists.md#gateway-policy); not applicable to an SEV-SNP gateway, unless a compose policy is set, which fails |
+| 55 | `gateway_cpu_id_registry` | Gateway CPU PPID verified in Proof of Cloud registry; not applicable to an SEV-SNP gateway |
+| 56 | `gateway_event_log_integrity` | Gateway event log replayed; all 4 RTMRs match quote; not applicable to an SEV-SNP gateway, which exposes no event log |
+| 57 | `gateway_tee_tcb_current` | Gateway TCB SVNs (bootloader, TEE, SNP, microcode) meet the minimum thresholds (SEV-SNP) |
+| 58 | `gateway_tee_tcb_not_revoked` | Same check as `gateway_tee_tcb_current` (SEV-SNP); teep does not read the AMD CRL, so this factor does not test revocation |
 
 </details>
 

@@ -27,8 +27,11 @@ up-to-date plan is already committed, do not duplicate it. A complete plan must:
 
 - State user intent, scope, current status, starting baseline SHA, preserved
   security invariants, owning documentation, and named deferrals, keeping
-  observed facts separate from proposals and open assumptions. Cite pinned
-  `go.mod` revisions or dated captures when relying on external behavior.
+  observed facts separate from proposals and open assumptions. Write baseline
+  facts in the present tense, planned work in the future tense, and avoid
+  commit-relative wording so plan text stays readable across rebases and merges.
+  Cite pinned `go.mod` revisions or dated captures when relying on external
+  behavior.
 - Justify any new state transition, cache, configuration option, limit, or
   abstraction against a concrete requirement to avoid carrying unused
   complexity; do not build a framework for hypothetical future integrations.
@@ -254,8 +257,7 @@ deviations.
 ## Complete the plan and clean up
 
 Once the whole-changeset review loop and user review rounds pass cleanly, remove
-the completed plan on the same working branch (unless the user asks to retain
-it as a reference, in which case keep it marked as a reference):
+the completed plan on the same working branch:
 
 1. **Ensure owning documentation is complete:** Verify that all enduring rules,
    trust boundaries, attestation guarantees, configuration options, and

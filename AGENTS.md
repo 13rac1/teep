@@ -18,7 +18,7 @@ The proxy serves concurrent inference requests to multiple models and providers 
 
 ## Key Code Directories
 
-- `cmd/teep/` — CLI entry point, subcommands (`serve`, `verify`, `self-check`), flag definitions.
+- `cmd/teep/` — CLI entry point, subcommands (`serve`, `verify`, `self-check`, `version`, `help`), flag definitions.
 - `internal/proxy/` — HTTP handler that accepts OpenAI-compatible requests and routes to providers.
 - `internal/provider/` — Provider interface, `registry/` construction, shared protocol packages (`aci/`, `nearparse/`, `nearroute/`), and per-provider packages (`chutes/`, `nanogpt/`, `nearcloud/`, `neardirect/`, `phalacloud/`, `tinfoil/`, `venice/`).
 - `internal/attestation/` — TDX, NVIDIA, sigstore, Rekor, and supply-chain verification.
@@ -91,7 +91,7 @@ Failing closed is a FEATURE, not a BUG. Protecting confidential traffic is more 
 - Nonces MUST originate from the client, not the server response (preventing stale-quote replay).
 - Never trust provider-asserted "verified" fields without independent cryptographic verification.
 - Provider and model routing MUST ensure uniqueness and determinism per [routing and discovery invariants](docs/providers/README.md#routing-and-discovery-invariants). Resolve an immutable route before verification or encryption; never change a shared provider's endpoint for an individual request.
-- All production outbound HTTP and TLS clients (for inference, attestation, discovery, NRAS, Rekor, Sigstore, TUF, and Proof of Cloud) MUST be built through `internal/tlsct` so TLS 1.3, WebPKI, CT, and redirect policy cannot be bypassed — including forms `teeplint` does not catch (`http.DefaultClient`, `http.Get`, `http.Post`, `new(http.Client)`, or ad-hoc `http.Transport{}`). Every inference TLS handshake must use TLS 1.3, pass WebPKI, and enforce CT validation before sending request bytes.
+- All production outbound HTTP and TLS clients (inference, attestation, discovery, NRAS, Rekor, Sigstore, TUF, Proof of Cloud) MUST use `internal/tlsct` so TLS 1.3, WebPKI, CT, and redirect policy cannot be bypassed (except AMD KDS on `kdsintf.amd.com`, which uses TLS 1.2 without CT per [docs/transport/README.md](docs/transport/README.md)) — including forms `teeplint` misses (`http.DefaultClient`, `http.Get`, `http.Post`, `new(http.Client)`, ad-hoc `http.Transport{}`). Every inference TLS handshake must use TLS 1.3, WebPKI, and CT before sending request bytes.
 - An attestation cache miss MUST initiate or join full re-attestation; never pass through unverified.
 - Publish the report, authenticated encryption key, and transport identity as one authorization; never maintain an independent pin cache with a different lifetime.
 - Connection reuse, TLS-SPKI and E2EE pool scoping, HTTP/2 multiplexing, `Connection: close` restrictions, cache eviction, ACI/1 keyset `not_after` lifetimes, NRAS admission rechecks, approval withdrawal, redirect policy, and retry and invalidation rules are normative in [docs/transport/README.md](docs/transport/README.md), [docs/transport/retries.md](docs/transport/retries.md), and [docs/transport/redirects.md](docs/transport/redirects.md). Read and enforce these documents for any transport, caching, or provider change.
@@ -117,7 +117,7 @@ Failing closed is a FEATURE, not a BUG. Protecting confidential traffic is more 
 
 ### Always Protect Sensitive Data
 
-- NEVER log, print, wrap into error outputs, include in metrics, headers, or URLs, or persist API keys, inference content, or unredacted upstream error prose (provider 4xx and 5xx error bodies can echo prompts or credentials). From client inference requests and upstream inference responses, log only the allowlisted protocol metadata in [docs/sensitive_data.md](docs/sensitive_data.md) (which owns the inference-content definition, loggable metadata allowlist, and bounded API-key-redacted error diagnostic exception for `teep verify` and attestation fetches, which carry no user inference content); proxy-generated transport, attestation, and authorization diagnostics follow [inference diagnostics](docs/transport/README.md#inference-diagnostics).
+- NEVER log, print, wrap into error outputs, include in metrics, headers, or URLs, or persist API keys, inference content, or unredacted upstream error prose (provider 4xx and 5xx error bodies can echo prompts or credentials). From client inference requests and upstream inference responses, log only the allowlisted protocol metadata in [docs/sensitive_data.md](docs/sensitive_data.md) (which owns the inference-content definition, threat-model scope, metadata allowlist, and bounded API-key-redacted error diagnostic exception for `teep verify` and attestation fetches, which carry no user inference content); proxy-generated transport, attestation, and authorization diagnostics follow [inference diagnostics](docs/transport/README.md#inference-diagnostics).
 - All logs go to `stderr` (`stdout` is reserved for CLI reports and command output such as `teep verify`).
 - Redact API keys in logs with `config.RedactKey` (first few characters only), never inspect or print live API keys unnecessarily, and check secret config file permissions (warn on `stderr` for group or world access).
 

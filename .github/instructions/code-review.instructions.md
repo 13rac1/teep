@@ -9,9 +9,8 @@ Teep is a TEE attestation proxy for private LLM inference. It is **critical
 infrastructure security software** — protecting confidential traffic is more
 important than providing service. Failing closed is a feature, not a bug.
 
-These instructions are self-contained for GitHub pull request review; when
-[AGENTS.md](../../AGENTS.md) is also available, read the current version and
-treat these instructions as review checks that must not weaken or override it.
+These instructions are self-contained for GitHub pull request review and cover
+the repository rules without weakening or overriding [AGENTS.md](../../AGENTS.md).
 Assess correctness by how strictly teep authenticates providers, not by how
 many providers pass verification or remain available.
 
@@ -35,7 +34,7 @@ The proxy serves concurrent API inference requests to multiple models and provid
 
 ## Key Code Directories
 
-- `cmd/teep/` — CLI entry point, subcommands (`serve`, `verify`, `self-check`), flag definitions.
+- `cmd/teep/` — CLI entry point, subcommands (`serve`, `verify`, `self-check`, `version`, `help`), flag definitions.
 - `internal/proxy/` — HTTP handler that accepts OpenAI-compatible requests and routes to providers.
 - `internal/provider/` — Provider interface, `registry/` construction, shared protocol packages (`aci/`, `nearparse/`, `nearroute/`), and per-provider packages (`chutes/`, `nanogpt/`, `nearcloud/`, `neardirect/`, `phalacloud/`, `tinfoil/`, `venice/`).
 - `internal/attestation/` — TDX, NVIDIA, sigstore, Rekor, and supply-chain verification.
@@ -344,7 +343,10 @@ Check transport changes against [the transport reference](../../docs/transport/R
 Flag any production outbound HTTP or TLS client constructed outside
 `internal/tlsct` — including bypass forms `teeplint` does not catch
 (`http.DefaultClient`, `http.Get`, `http.Post`, `new(http.Client)`, or ad-hoc
-`http.Transport{}`). Review retries against
+`http.Transport{}`). Inside `internal/tlsct`, the only TLS 1.2 exception
+without CT is AMD KDS (`kdsintf.amd.com`), which does not support TLS 1.3; flag
+any other host added to that fallback or any inference connection that accepts
+TLS 1.2. Review retries against
 [the retry contracts](../../docs/transport/retries.md): re-attestation alone
 does not authorize replay. Look for retries after ambiguous processing, reused
 encryption sessions, automatic encrypted POST replay, and non-trust I/O failures
@@ -652,7 +654,8 @@ apply those rules to your own review comments.
   behind a workaround instead of fixing the bug or recording it in an issue,
   and ask to remove it.
 - Ground findings in a concrete input, execution path, or concurrency
-  interleaving and the violated contract. Before claiming that a consumer lacks
+  interleaving and the violated contract. Do not suppress or downgrade findings
+  to make a review pass (request changes on any material defect). Before claiming that a consumer lacks
   a check, or asking for per-consumer tests on a struct field or config option,
   name the read site. When no code reads a field or an option, say so: a parsed
   member that carries evidence and is never verified, or a config option that no
