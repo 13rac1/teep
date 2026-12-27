@@ -265,11 +265,11 @@ Also flag tests or verification evidence when:
   schema field names or upstream error messages. Do not flag allowlisted
   bounded metadata (128-byte printable non-space ASCII path, model, and
   response header-name tokens, or length- and count-bounded `jsonstrict` schema
-  field names) under an adversarial-client or malicious-provider assumption,
-  and do not require a printable non-space ASCII filter on `jsonstrict` schema
-  field names (length and count bounds plus `slog` escaping are sufficient
-  because schema keys come from JSON object member names rather than untrusted
-  prose, and `teep verify` probes carry no user inference content).
+  field names in `jsonstrict.UnmarshalWarn` and `sseFieldDiagnostics`) under an
+  adversarial-client or malicious-provider assumption, and do not require a
+  printable non-space ASCII filter on `jsonstrict` schema field names (length
+  and count bounds plus `slog` escaping are sufficient because schema keys come
+  from JSON object member names rather than untrusted prose).
   Unauthenticated attestation-collateral and hardware-registry endpoints (Intel
   PCS, NVIDIA NRAS, Proof of Cloud, Rekor, Sigstore, and CT log lists) receive
   neither user inference content nor provider API keys and are outside

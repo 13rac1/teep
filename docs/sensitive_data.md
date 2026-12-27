@@ -92,13 +92,13 @@ metadata fields (such as `model` or `URL.Path`), or against a malicious or
 malfunctioning provider placing secrets or PII inside JSON schema field names
 or upstream error messages. Bounded metadata validation (the 128-byte printable non-space ASCII token check
 on URL paths, unrouted `model` strings, and upstream response header names, and
-length and count caps on `jsonstrict` SSE field diagnostics) prevents
-accidental prose, control characters, or oversized payloads from reaching logs
-while keeping operator diagnostics usable. Length- and count-bounded
-`jsonstrict` schema field names do not require a separate non-space ASCII
-filter because `slog` escapes control characters, schema keys come from JSON
-object member names rather than untrusted prose, and `teep verify` probes
-handle no user inference content.
+the 64-path and 256-byte caps in `jsonstrict.UnmarshalWarn` and
+`sseFieldDiagnostics`) prevents accidental prose, control characters, or
+oversized payloads from reaching logs while keeping operator diagnostics
+usable. Length- and count-bounded `jsonstrict` schema field names do not
+require a separate non-space ASCII filter because `slog` escapes control
+characters and schema keys come from JSON object member names rather than
+untrusted prose.
 
 Unauthenticated attestation-collateral and hardware-registry endpoints (Intel
 PCS, NVIDIA NRAS, Proof of Cloud, Rekor, Sigstore, and CT log lists) receive
