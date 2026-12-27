@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"html/template"
 	"io"
@@ -214,9 +215,27 @@ func (s *Server) loopbackInfer(ctx context.Context, model string, body []byte) e
 	rec := newInferenceRecorder()
 	var usedReport *attestation.VerificationReport
 	var usedE2EE bool
-	s.endpointHandler(&chatEndpoint, func(report *attestation.VerificationReport, encrypted bool) {
-		usedReport, usedE2EE = report, encrypted
-	})(rec, inner)
+	var aborted bool
+	func() {
+		defer func() {
+			if rv := recover(); rv != nil {
+				if abortErr, ok := rv.(error); ok && errors.Is(abortErr, http.ErrAbortHandler) {
+					aborted = true
+					return
+				}
+				panic(rv)
+			}
+		}()
+		s.endpointHandler(&chatEndpoint, func(report *attestation.VerificationReport, encrypted bool) {
+			usedReport, usedE2EE = report, encrypted
+		})(rec, inner)
+	}()
+	if aborted {
+		return exploreInferResponse{
+			Model: model,
+			Error: "upstream error response aborted",
+		}
+	}
 
 	result := rec.Result()
 	defer result.Body.Close()

@@ -478,7 +478,10 @@ type Server struct {
 	drainBounds drainBounds
 	// attemptTimeouts replaces upstreamStreamTimeout and
 	// upstreamNonStreamTimeout when set; zero keeps them.
-	attemptTimeouts    attemptTimeouts
+	attemptTimeouts attemptTimeouts
+	// errorForwardLimit replaces maxUpstreamErrorForwardBytes when set; zero
+	// keeps maxUpstreamErrorForwardBytes (10 MiB).
+	errorForwardLimit  int64
 	sseConns           atomic.Int64 // active SSE /events connections
 	e2eeFailed         sync.Map     // cacheKey → true; tracks provider+model pairs with E2EE decryption failures
 	reasoningStripLogs hourlyLogLimiter
@@ -733,6 +736,70 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		// is a bounded printable non-space ASCII token (else its byte length).
 		s.log().WarnContext(ctx, "unmatched route",
 			slog.String("method", logMethod(r.Method)), logPathAttr(r.URL.Path))
+	}
+}
+
+// maxUpstreamErrorForwardBytes bounds non-200 upstream error bodies forwarded
+// to proxy clients.
+const maxUpstreamErrorForwardBytes = 10 << 20
+
+func (s *Server) upstreamErrorForwardLimit() int64 {
+	if s.errorForwardLimit > 0 {
+		return s.errorForwardLimit
+	}
+	return maxUpstreamErrorForwardBytes
+}
+
+var errUpstreamBodyTooLarge = errors.New("upstream response body exceeds maximum size")
+
+// forwardNon200Upstream writes a non-200 upstream status and bounded body to w,
+// returning the completion status and whether the caller must abort the stream.
+func (s *Server) forwardNon200Upstream(ctx context.Context, w http.ResponseWriter, providerName, model string, resp *http.Response) (string, bool) {
+	status := fmt.Sprintf("upstream_%d", resp.StatusCode)
+	w.WriteHeader(resp.StatusCode)
+	_, copyErr := copyBounded(w, resp.Body, s.upstreamErrorForwardLimit())
+	if copyErr == nil {
+		return status, false
+	}
+	exceeded := errors.Is(copyErr, errUpstreamBodyTooLarge)
+	if exceeded {
+		status = "upstream_error_too_large"
+	}
+	s.log().WarnContext(ctx, "upstream error response forwarding failed",
+		"provider", providerName, "model", model,
+		"status", resp.StatusCode,
+		"exceeded_limit", exceeded)
+	return status, true
+}
+
+// copyBounded copies up to limit bytes from r to w and fails closed with
+// errUpstreamBodyTooLarge if r yields more than limit bytes, rather than
+// silently truncating via a bare io.LimitReader.
+func copyBounded(w io.Writer, r io.Reader, limit int64) (int64, error) {
+	n, err := io.Copy(w, io.LimitReader(r, limit))
+	if err != nil {
+		return n, err
+	}
+	if n < limit {
+		return n, nil
+	}
+	var extra [1]byte
+	_, err = io.ReadFull(r, extra[:])
+	if err == nil {
+		return n, fmt.Errorf("%w (%d bytes)", errUpstreamBodyTooLarge, limit)
+	}
+	if !errors.Is(err, io.EOF) {
+		return n, err
+	}
+	return n, nil
+}
+
+// abortIfRequested aborts an already-committed HTTP response via
+// http.ErrAbortHandler so the client receives a broken stream rather than a
+// silently truncated body.
+func abortIfRequested(abort bool) {
+	if abort {
+		panic(http.ErrAbortHandler)
 	}
 }
 
@@ -1789,7 +1856,7 @@ func (s *Server) endpointHandler(ep *endpointConfig, observe func(*attestation.V
 				slog.String("upstream", fmtDur(upstreamDur)),
 				slog.String("total", fmtDur(time.Since(requestStart))),
 			)
-			slog.LogAttrs(ctx, slog.LevelInfo, "request complete", append(attrs, completionDiagnostics...)...)
+			s.log().LogAttrs(ctx, slog.LevelInfo, "request complete", append(attrs, completionDiagnostics...)...)
 		}()
 
 		s.stats.requests.Add(1)
@@ -1837,6 +1904,7 @@ func (s *Server) endpointHandler(ep *endpointConfig, observe func(*attestation.V
 			}
 			status, attestDur, e2eeDur, upstreamDur = outcome.status, outcome.attestDur, outcome.e2eeDur, outcome.upstreamDur
 			completionDiagnostics = outcome.summary
+			abortIfRequested(outcome.abortResponse)
 			return
 		}
 
@@ -1878,6 +1946,7 @@ func (s *Server) endpointHandler(ep *endpointConfig, observe func(*attestation.V
 		upstreamDur += rr.upstreamDur
 		if rr.status != "" {
 			status = rr.status
+			abortIfRequested(rr.abortResponse)
 			return
 		}
 
@@ -1901,6 +1970,9 @@ type relayResult struct {
 	// e2eeUnconfirmed is true when the relay succeeded but decrypted no
 	// field that proves E2EE (SEE: e2eeConfirmed).
 	e2eeUnconfirmed bool
+	// abortResponse tells endpointHandler to abort the already-committed HTTP
+	// stream via http.ErrAbortHandler after defer logging completes.
+	abortResponse bool
 }
 
 // e2eeConfirmed reports whether a relayed response shows that E2EE worked.
@@ -2009,9 +2081,12 @@ func (s *Server) relayWithRetry(
 		meta := ur.Meta
 		lastChuteID = cmp.Or(chuteIDOf(meta), lastChuteID)
 
-		// cleanupAttempt drains and closes the response body and zeros crypto.
+		// cleanupAttempt drains (unless aborting an oversized body) and closes
+		// the response body and zeros crypto.
 		cleanupAttempt := func() {
-			_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 10<<20))
+			if !result.abortResponse {
+				_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 10<<20))
+			}
 			resp.Body.Close()
 			ur.Cancel()
 			e2ee.ZeroSessions(session, meta, nil)
@@ -2029,9 +2104,7 @@ func (s *Server) relayWithRetry(
 			// reaching here means the code is not retryable. Forward as-is.
 			s.logUpstreamStatus(ctx, prov.Name, upstreamModel, endpointPath, resp.StatusCode)
 			if !ri.headerSent {
-				result.status = fmt.Sprintf("upstream_%d", resp.StatusCode)
-				w.WriteHeader(resp.StatusCode)
-				_, _ = io.Copy(w, io.LimitReader(resp.Body, 10<<20))
+				result.status, result.abortResponse = s.forwardNon200Upstream(ctx, w, prov.Name, upstreamModel, resp)
 			}
 			cleanupAttempt()
 			return result

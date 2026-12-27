@@ -39,6 +39,9 @@ type authorizedOutcome struct {
 	trace                           *tlsct.InferenceAttempt
 	diagnostics                     []slog.Attr // Warning-only detail; caller cancellation moves it into summary.
 	attestDur, e2eeDur, upstreamDur time.Duration
+	// abortResponse tells endpointHandler to abort the already-committed HTTP
+	// stream via http.ErrAbortHandler after defer logging completes.
+	abortResponse bool
 }
 
 type authorizedResponse struct {
@@ -372,6 +375,7 @@ func (s *Server) inferAuthorized(ctx context.Context, w http.ResponseWriter, inp
 	defer context.AfterFunc(ctx, cancelRelay)()
 	if err := s.relayAuthorized(ctx, relayCtx, w, input, &result); err != nil {
 		out.summary = append(out.summary, result.relayDiagnostics...)
+		out.abortResponse = result.outcome.abortResponse
 		// A client that ends a NEAR request after teep decrypted a
 		// response field, but before teep reads the end of the upstream
 		// stream, leaves the same evidence of E2EE use as a complete
@@ -460,9 +464,12 @@ func (s *Server) relayAuthorized(clientCtx, ctx context.Context, w http.Response
 	if resp.StatusCode != http.StatusOK {
 		copyAuthorizedHeaders(w.Header(), resp.Header)
 		w.WriteHeader(resp.StatusCode)
-		_, err := io.Copy(w, io.LimitReader(body, 10<<20))
+		_, err := copyBounded(w, body, s.upstreamErrorForwardLimit())
 		if errors.Is(err, e2ee.ErrDecryptionFailed) {
 			invalidate("response_decryption")
+		}
+		if err != nil {
+			result.outcome.abortResponse = true
 		}
 		result.relayDiagnostics = responseFailureDiagnostics(progress, writer)
 		return errors.Join(fmt.Errorf("upstream returned HTTP %d", resp.StatusCode), err)
@@ -557,6 +564,10 @@ func (s *Server) handleAuthorizedEndpoint(ctx context.Context, w http.ResponseWr
 			}
 			http.Error(writer, "inference authorization or upstream request failed; see server logs", code)
 			return out
+		}
+		if errors.Is(err, errUpstreamBodyTooLarge) {
+			out.status = "upstream_error_too_large"
+			out.abortResponse = true
 		}
 	} else {
 		s.stats.lastSuccessAt.Store(time.Now().UnixNano())
