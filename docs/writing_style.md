@@ -76,8 +76,9 @@ instead of repeating descriptions that can diverge:
 - [docs/api_support.md](api_support.md) — endpoint support matrices and E2EE
   restrictions.
 - [docs/sensitive_data.md](sensitive_data.md) — repository-wide sensitive data
-  protection, definition of inference content, loggable metadata allowlist, and
-  the diagnostic exception for `teep verify` and attestation fetches.
+  protection, definition of inference content, threat-model scope, loggable
+  metadata allowlist, and diagnostic exceptions for paths carrying no user
+  inference content.
 - [docs/testing.md](testing.md) — repository-wide testing rules, factor
   enforcement in tests, security-boundary test helpers, TLS and cryptographic
   harnesses, parameterized scale bounds, live test opt-in (`-count=1`), and

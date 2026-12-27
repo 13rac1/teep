@@ -270,6 +270,12 @@ Also flag tests or verification evidence when:
   field names (length and count bounds plus `slog` escaping are sufficient
   because schema keys come from JSON object member names rather than untrusted
   prose, and `teep verify` probes carry no user inference content).
+  Unauthenticated attestation-collateral and hardware-registry endpoints (Intel
+  PCS, NVIDIA NRAS, Proof of Cloud, Rekor, Sigstore, and CT log lists) receive
+  neither user inference content nor provider API keys and are outside
+  sensitive-data redaction scope; do not flag `%q`-escaped peer strings or
+  error excerpts from those endpoints as sensitive-data leaks (flag only raw
+  unescaped `%s` formatting that can inject control characters).
 - Flag API keys logged without `config.RedactKey` (redacted to the first few
   characters only).
 - Verify ephemeral key material is zeroed on success, failure, cancellation,

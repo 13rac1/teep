@@ -100,6 +100,14 @@ filter because `slog` escapes control characters, schema keys come from JSON
 object member names rather than untrusted prose, and `teep verify` probes
 handle no user inference content.
 
+Unauthenticated attestation-collateral and hardware-registry endpoints (Intel
+PCS, NVIDIA NRAS, Proof of Cloud, Rekor, Sigstore, and CT log lists) receive
+neither user inference content nor provider API keys and are outside
+sensitive-data redaction scope. Their HTTP response reads remain bounded per
+[AGENTS.md](../AGENTS.md#follow-go-conventions), and formatting untrusted peer
+strings with `%q` prevents raw control-character injection without requiring
+sensitive-data redaction or per-field byte caps across every structured error.
+
 ## Diagnostic Exception for `teep verify` and Attestation Fetches
 
 `teep verify` is an operator-run diagnostic command that handles only teep's own
