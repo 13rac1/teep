@@ -492,16 +492,57 @@ func TestExtractNRASJWT(t *testing.T) {
 		t.Error("expected error for no JWT entry, got nil")
 	}
 
-	// Not JSON.
-	_, _, err = extractNRASJWT(context.Background(), `not-json`)
+	// Not JSON: control characters in the bounded prefix must be quoted.
+	_, _, err = extractNRASJWT(context.Background(), "not-json\n\x1b[31mred")
 	if err == nil {
-		t.Error("expected error for non-JSON, got nil")
+		t.Fatal("expected error for non-JSON, got nil")
+	}
+	if strings.ContainsAny(err.Error(), "\n\x1b") {
+		t.Errorf("extractNRASJWT error leaked raw control characters: %q", err.Error())
+	}
+	if !strings.Contains(err.Error(), `prefix: "not-json\n\x1b[31mred"`) {
+		t.Errorf("extractNRASJWT error should quote prefix, got: %q", err.Error())
 	}
 
 	// Empty array.
 	_, _, err = extractNRASJWT(context.Background(), `[]`)
 	if err == nil {
 		t.Error("expected error for empty array, got nil")
+	}
+
+	// Empty per-GPU map is valid (no per-GPU tokens present).
+	extracted, perGPU, err = extractNRASJWT(context.Background(), `[["JWT","eyJ.overall.sig"],{}]`)
+	if err != nil {
+		t.Fatalf("extractNRASJWT empty per-GPU map: %v", err)
+	}
+	if extracted != "eyJ.overall.sig" || len(perGPU) != 0 {
+		t.Errorf("empty per-GPU map = (%q, %v), want (%q, empty)", extracted, perGPU, "eyJ.overall.sig")
+	}
+
+	// Reject malformed, unexpected-type, and duplicate elements (fail closed).
+	for _, tc := range []struct {
+		name string
+		body string
+	}{
+		{"null", `null`},
+		{"non-array object", `{"JWT":"tok"}`},
+		{"invalid UTF-8 in string", "[[\"JWT\",\"tok\xff\"]]"},
+		{"unrecognized primitive element", `[["JWT","tok"],123]`},
+		{"malformed pair length", `[["JWT","tok"],["only-one"]]`},
+		{"non-string pair element", `[["JWT","tok"],[1,2]]`},
+		{"duplicate JWT pair", `[["JWT","first"],["JWT","second"]]`},
+		{"empty JWT token", `[["JWT","   "]]`},
+		{"duplicate per-GPU map", `[["JWT","tok"],{"GPU-0":"a"},{"GPU-1":"b"}]`},
+		{"duplicate empty per-GPU map", `[["JWT","tok"],{},{}]`},
+		{"duplicate JSON keys in per-GPU map", `[["JWT","tok"],{"GPU-0":"a","GPU-0":"b"}]`},
+		{"non-string per-GPU value", `[["JWT","tok"],{"GPU-0":123}]`},
+		{"empty GPU token", `[["JWT","tok"],{"GPU-0":""}]`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if _, _, err := extractNRASJWT(context.Background(), tc.body); err == nil {
+				t.Errorf("extractNRASJWT(%s) succeeded, want error", tc.body)
+			}
+		})
 	}
 }
 
