@@ -409,6 +409,7 @@ func Save(dir string, m *Manifest, reportText string, entries []RecordedEntry) (
 			Headers:     e.Headers,
 			ReqBody:     base64Encode(e.ReqBody),
 			Error:       e.Err,
+			BodyError:   e.BodyErr,
 			DurationMS:  e.Duration.Milliseconds(),
 		}, "", "  ")
 		if err != nil {
@@ -439,6 +440,7 @@ type entryMeta struct {
 	Headers     http.Header `json:"headers"`
 	ReqBody     string      `json:"req_body_base64,omitempty"`
 	Error       string      `json:"error,omitempty"`
+	BodyError   string      `json:"body_error,omitempty"`
 	DurationMS  int64       `json:"duration_ms,omitempty"`
 }
 
@@ -535,6 +537,7 @@ func Load(dir string) (Manifest, []RecordedEntry, error) {
 			Headers:     meta.Headers,
 			ReqBody:     reqBody,
 			Err:         meta.Error,
+			BodyErr:     meta.BodyError,
 			Body:        body,
 			Duration:    time.Duration(meta.DurationMS) * time.Millisecond,
 		})
