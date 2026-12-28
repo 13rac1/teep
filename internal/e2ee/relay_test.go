@@ -3849,3 +3849,37 @@ func TestRelayReassembledNonStreamCancellationProgress(t *testing.T) {
 		})
 	}
 }
+
+func TestRelayErrorsRedactProviderKeyNames(t *testing.T) {
+	const sentinelKey = "provider_secret_prompt_echo_key"
+	session := testFullFieldVeniceSession(t)
+	defer session.Zero()
+
+	chatChunk := `{"choices":[{"delta":{"` + sentinelKey + `":"plaintext"}}]}`
+	if _, err := DecryptSSEChunk(chatChunk, session, EndpointChat); err == nil || !errors.Is(err, ErrDecryptionFailed) {
+		t.Fatalf("chat SSE err = %v, want ErrDecryptionFailed", err)
+	} else if strings.Contains(err.Error(), sentinelKey) {
+		t.Errorf("chat SSE error leaked provider key name: %v", err)
+	}
+
+	if _, _, err := decryptSSEChunkContent(chatChunk, session, EndpointChat); err == nil || !errors.Is(err, ErrDecryptionFailed) {
+		t.Fatalf("decryptSSEChunkContent err = %v, want ErrDecryptionFailed", err)
+	} else if strings.Contains(err.Error(), sentinelKey) {
+		t.Errorf("decryptSSEChunkContent error leaked provider key name: %v", err)
+	}
+
+	encText := encryptForClient(t, "ok", session.VeniceSession)
+	compChunk := fmt.Sprintf(`{"choices":[{"text":%q,%q:"plaintext"}]}`, encText, sentinelKey)
+	if _, err := DecryptSSEChunk(compChunk, session, EndpointCompletions); err == nil || !errors.Is(err, ErrDecryptionFailed) {
+		t.Fatalf("completions SSE err = %v, want ErrDecryptionFailed", err)
+	} else if strings.Contains(err.Error(), sentinelKey) {
+		t.Errorf("completions SSE error leaked provider key name: %v", err)
+	}
+
+	nonStreamChat := `{"choices":[{"message":{"` + sentinelKey + `":"plaintext"}}]}`
+	if _, err := DecryptNonStreamResponseForEndpoint([]byte(nonStreamChat), session, EndpointChat); err == nil || !errors.Is(err, ErrDecryptionFailed) {
+		t.Fatalf("non-stream chat err = %v, want ErrDecryptionFailed", err)
+	} else if strings.Contains(err.Error(), sentinelKey) {
+		t.Errorf("non-stream chat error leaked provider key name: %v", err)
+	}
+}
