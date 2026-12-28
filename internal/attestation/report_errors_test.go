@@ -23,6 +23,7 @@ func TestVerificationErrorsPreserveNetworkCauses(t *testing.T) {
 		"compose-manager PCS":    {ComposeManager: &ComposeManagerResult{Quote: &TDXVerifyResult{CollateralErr: wrapped}}},
 		"compose-manager GitHub": {ComposeManager: &ComposeManagerResult{Quote: &TDXVerifyResult{}, SourceErr: wrapped}},
 		"compose-manager parse":  {ComposeManager: &ComposeManagerResult{Err: wrapped}},
+		"gateway source GitHub":  {GatewaySource: &GatewaySourceResult{Err: wrapped}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			if !errors.Is(input.VerificationErrors(), cause) {

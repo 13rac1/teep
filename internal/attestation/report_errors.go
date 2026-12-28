@@ -51,6 +51,9 @@ func (in *ReportInput) VerificationErrors() error {
 			errs = append(errs, q.ParseErr, q.CertChainErr, q.SignatureErr, q.CollateralErr)
 		}
 	}
+	if in.GatewaySource != nil {
+		errs = append(errs, in.GatewaySource.Err)
+	}
 	if in.E2EETest != nil {
 		errs = append(errs, in.E2EETest.Err)
 	}
