@@ -39,19 +39,81 @@ func TestFetchAttestationJSON_OK(t *testing.T) {
 }
 
 func TestFetchAttestationJSON_Non200(t *testing.T) {
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		w.WriteHeader(http.StatusForbidden)
-		_, _ = w.Write([]byte("forbidden: not in whitelist"))
-	}))
-	defer srv.Close()
+	const secretKey = "sk-secret-attest-json-key"
 
-	_, err := provider.FetchAttestationJSON(context.Background(), srv.Client(), srv.URL+"/attest", "key", 1<<20)
-	if err == nil {
-		t.Fatal("expected error for non-200 response")
+	tests := []struct {
+		name      string
+		limit     int64
+		body      string
+		wantSub   string
+		forbidSub []string
+	}{
+		{
+			name:      "redacts echoed key and strips control runes",
+			limit:     1 << 20,
+			body:      "forbidden: " + secretKey + " not in allowlist\n\r\x1b",
+			wantSub:   "****",
+			forbidSub: []string{secretKey, "\n", "\r", "\x1b"},
+		},
+		{
+			name:      "omits embedded json or ansi bracket when key is configured",
+			limit:     1 << 20,
+			body:      "forbidden: " + secretKey + "\x1b[31m",
+			forbidSub: []string{secretKey, "31m", "\x1b"},
+		},
+		{
+			name:      "omits undecoded json when key is configured",
+			limit:     1 << 20,
+			body:      `{"unexpected":"` + secretKey + `"}`,
+			forbidSub: []string{secretKey, "unexpected"},
+		},
+		{
+			name:      "omits oversize error body without truncating",
+			limit:     1 << 20,
+			body:      strings.Repeat("a", 64<<10) + secretKey,
+			forbidSub: []string{secretKey, "aaaa"},
+		},
+		{
+			name:      "respects caller limit smaller than 64 KiB",
+			limit:     16,
+			body:      strings.Repeat("b", 17),
+			forbidSub: []string{"bbbb"},
+		},
+		{
+			name:      "returns status only when limit is non-positive",
+			limit:     0,
+			body:      "forbidden " + secretKey,
+			forbidSub: []string{secretKey, "forbidden"},
+		},
 	}
-	t.Logf("error: %v", err)
-	if !strings.Contains(err.Error(), "HTTP 403") {
-		t.Errorf("error should mention HTTP 403: %v", err)
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.WriteHeader(http.StatusForbidden)
+				_, _ = w.Write([]byte(tc.body))
+			}))
+			defer srv.Close()
+
+			got, err := provider.FetchAttestationJSON(context.Background(), srv.Client(), srv.URL+"/attest", secretKey, tc.limit)
+			if err == nil {
+				t.Fatal("expected error for non-200 response")
+			}
+			if got != nil {
+				t.Errorf("expected nil body on non-200, got %q", got)
+			}
+			if !strings.Contains(err.Error(), "HTTP 403") {
+				t.Errorf("error should mention HTTP 403: %v", err)
+			}
+			if tc.wantSub != "" && !strings.Contains(err.Error(), tc.wantSub) {
+				t.Errorf("error %q does not contain %q", err, tc.wantSub)
+			}
+			for _, forbidden := range tc.forbidSub {
+				if strings.Contains(err.Error(), forbidden) {
+					t.Errorf("error %q leaked forbidden upstream text %q", err, forbidden)
+				}
+			}
+		})
 	}
 }
 
@@ -115,39 +177,29 @@ func TestFetchAttestationWithTLS_TLSServer(t *testing.T) {
 }
 
 func TestFetchAttestationWithTLS_Non200(t *testing.T) {
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	const secretKey = "sk-secret-attest-tls-key"
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusForbidden)
-		_, _ = w.Write([]byte("forbidden"))
+		_, _ = w.Write([]byte("forbidden " + secretKey + "\n\r\x1b"))
 	}))
 	defer srv.Close()
 
-	_, _, err := provider.FetchAttestationWithTLS(context.Background(), srv.Client(), srv.URL+"/attest", "key", 1<<20)
+	body, spki, err := provider.FetchAttestationWithTLS(context.Background(), srv.Client(), srv.URL+"/attest", secretKey, 1<<20)
 	if err == nil {
 		t.Fatal("expected error for non-200 response")
+	}
+	if body != nil || spki != "" {
+		t.Errorf("expected nil body and empty spki on non-200, got body=%q spki=%q", body, spki)
 	}
 	if !strings.Contains(err.Error(), "HTTP 403") {
 		t.Errorf("error should mention HTTP 403: %v", err)
 	}
-}
-
-func TestTruncate(t *testing.T) {
-	tests := []struct {
-		input string
-		n     int
-		want  string
-	}{
-		{"hello", 10, "hello"},
-		{"hello", 5, "hello"},
-		{"hello world", 5, "hello..."},
-		{"", 5, ""},
-		{"ab", 0, "..."},
-		{"abc", 1, "a..."},
+	if !strings.Contains(err.Error(), "****") {
+		t.Errorf("error %q does not contain redacted placeholder %q", err, "****")
 	}
-	for _, tt := range tests {
-		got := provider.Truncate(tt.input, tt.n)
-		t.Logf("Truncate(%q, %d) = %q", tt.input, tt.n, got)
-		if got != tt.want {
-			t.Errorf("Truncate(%q, %d) = %q, want %q", tt.input, tt.n, got, tt.want)
+	for _, forbidden := range []string{secretKey, "\n", "\r", "\x1b"} {
+		if strings.Contains(err.Error(), forbidden) {
+			t.Errorf("error %q leaked forbidden upstream text %q", err, forbidden)
 		}
 	}
 }

@@ -22,29 +22,38 @@ func TestTestE2EE_ACIv2(t *testing.T) {
 	testtls.RunWithFallbackRoot(t, func(t *testing.T, authority *testtls.Authority) {
 		t.Helper()
 		for _, tc := range []struct {
-			name    string
-			respond func(w http.ResponseWriter, gw *aciv2test.Gateway, r aciv2test.Request)
-			wantErr string
+			name      string
+			respond   func(w http.ResponseWriter, gw *aciv2test.Gateway, r aciv2test.Request)
+			wantErr   string
+			forbidErr string
 		}{
 			{"encrypted stream", func(w http.ResponseWriter, gw *aciv2test.Gateway, r aciv2test.Request) {
 				_, _ = io.WriteString(w, gw.Stream(r, "chatcmpl-1", []string{"Hel", "lo"}, true))
-			}, ""},
+			}, "", ""},
 			{"JSON response", func(w http.ResponseWriter, _ *aciv2test.Gateway, _ aciv2test.Request) {
 				w.Header().Set("Content-Type", "application/json")
 				_, _ = io.WriteString(w, `{"choices":[]}`)
-			}, "is not text/event-stream"},
+			}, `Content-Type "application/json" is not text/event-stream`, ""},
+			{"Content-Type with secret parameter", func(w http.ResponseWriter, _ *aciv2test.Gateway, _ aciv2test.Request) {
+				w.Header().Set("Content-Type", "application/json; secret=upstream-prompt-text")
+				_, _ = io.WriteString(w, `{"choices":[]}`)
+			}, `Content-Type "application/json" is not text/event-stream`, "upstream-prompt-text"},
+			{"malformed Content-Type header", func(w http.ResponseWriter, _ *aciv2test.Gateway, _ aciv2test.Request) {
+				w.Header().Set("Content-Type", "secret words in upstream header")
+				_, _ = io.WriteString(w, `{"choices":[]}`)
+			}, `Content-Type "other" is not text/event-stream`, "secret words"},
 			{"plaintext stream", func(w http.ResponseWriter, _ *aciv2test.Gateway, _ aciv2test.Request) {
 				_, _ = io.WriteString(w, `data: {"id":"x","choices":[{"index":0,"delta":{"content":"Hello"}}]}`+"\n\ndata: [DONE]\n\n")
-			}, "expected encrypted string"},
+			}, "expected encrypted string", ""},
 			{"stream without [DONE]", func(w http.ResponseWriter, gw *aciv2test.Gateway, r aciv2test.Request) {
 				_, _ = io.WriteString(w, gw.Stream(r, "chatcmpl-1", []string{"Hel"}, false))
-			}, "without [DONE]"},
+			}, "without [DONE]", ""},
 			{"no content", func(w http.ResponseWriter, _ *aciv2test.Gateway, _ aciv2test.Request) {
 				_, _ = io.WriteString(w, `data: {"id":"x","choices":[{"index":0,"delta":{"role":"assistant"}}]}`+"\n\ndata: [DONE]\n\n")
-			}, "no encrypted content fields"},
+			}, "no encrypted content fields", ""},
 			{"payment required", func(w http.ResponseWriter, _ *aciv2test.Gateway, _ aciv2test.Request) {
 				w.WriteHeader(http.StatusPaymentRequired)
-			}, "HTTP 402"},
+			}, "HTTP 402", ""},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				gw := aciv2test.New(t)
@@ -92,6 +101,9 @@ func TestTestE2EE_ACIv2(t *testing.T) {
 				}
 				if got.Err == nil || !strings.Contains(got.Err.Error(), tc.wantErr) {
 					t.Fatalf("err = %v, want %q", got.Err, tc.wantErr)
+				}
+				if tc.forbidErr != "" && strings.Contains(got.Err.Error(), tc.forbidErr) {
+					t.Fatalf("err = %v, must not contain %q", got.Err, tc.forbidErr)
 				}
 			})
 		}

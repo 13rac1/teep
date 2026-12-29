@@ -205,7 +205,7 @@ func fmtDur(d time.Duration) string {
 func extractMultipartField(contentType string, body []byte, fieldName string) (string, error) {
 	mediaType, params, err := mime.ParseMediaType(contentType)
 	if err != nil || !strings.HasPrefix(mediaType, "multipart/") {
-		return "", fmt.Errorf("not multipart content-type: %s", contentType)
+		return "", errors.New("not multipart content-type")
 	}
 	boundary := params["boundary"]
 	if boundary == "" {
@@ -218,17 +218,19 @@ func extractMultipartField(contentType string, body []byte, fieldName string) (s
 			if errors.Is(err, io.EOF) {
 				return "", fmt.Errorf("field %q not found in multipart body", fieldName)
 			}
-			return "", err
+			// Do not return raw mime/multipart or net/textproto errors, which
+			// can quote client-sent header or body lines.
+			return "", errors.New("invalid multipart body")
 		}
 		if p.FormName() == fieldName {
 			const maxFieldSize = 1024
 			val, err := io.ReadAll(io.LimitReader(p, maxFieldSize+1))
 			if err != nil {
 				_ = p.Close()
-				return "", err
+				return "", errors.New("invalid multipart body")
 			}
 			if err := p.Close(); err != nil {
-				return "", err
+				return "", errors.New("invalid multipart body")
 			}
 			if len(val) > maxFieldSize {
 				return "", fmt.Errorf("field %q exceeds %d bytes", fieldName, maxFieldSize)
@@ -236,7 +238,7 @@ func extractMultipartField(contentType string, body []byte, fieldName string) (s
 			return string(val), nil
 		}
 		if err := p.Close(); err != nil {
-			return "", err
+			return "", errors.New("invalid multipart body")
 		}
 	}
 }
@@ -312,12 +314,14 @@ func rewriteMultipartModel(contentType string, body []byte, upstreamModel string
 			break
 		}
 		if err != nil {
-			return nil, newRequestNormalizationError(fmt.Errorf("read multipart: %w", err))
+			// Do not wrap raw mime/multipart or net/textproto errors, which can
+			// quote client-sent header or body lines.
+			return nil, newRequestNormalizationError(errors.New("invalid multipart body"))
 		}
 		pw, err := mw.CreatePart(p.Header)
 		if err != nil {
 			_ = p.Close()
-			return nil, newRequestNormalizationError(fmt.Errorf("create part: %w", err))
+			return nil, newRequestNormalizationError(errors.New("failed to create multipart part"))
 		}
 		if p.FormName() == "model" {
 			_, err = pw.Write([]byte(upstreamModel))
@@ -326,7 +330,7 @@ func rewriteMultipartModel(contentType string, body []byte, upstreamModel string
 		}
 		_ = p.Close()
 		if err != nil {
-			return nil, newRequestNormalizationError(fmt.Errorf("write part: %w", err))
+			return nil, newRequestNormalizationError(errors.New("invalid multipart body"))
 		}
 	}
 	if err := mw.Close(); err != nil {
@@ -474,11 +478,15 @@ type Server struct {
 	drainBounds drainBounds
 	// attemptTimeouts replaces upstreamStreamTimeout and
 	// upstreamNonStreamTimeout when set; zero keeps them.
-	attemptTimeouts    attemptTimeouts
+	attemptTimeouts attemptTimeouts
+	// errorForwardLimit replaces maxUpstreamErrorForwardBytes when set; zero
+	// keeps maxUpstreamErrorForwardBytes (10 MiB).
+	errorForwardLimit  int64
 	sseConns           atomic.Int64 // active SSE /events connections
 	e2eeFailed         sync.Map     // cacheKey → true; tracks provider+model pairs with E2EE decryption failures
 	reasoningStripLogs hourlyLogLimiter
 	stats              stats
+	logger             *slog.Logger      // optional injected logger for s.log() access, routing, and request-logging paths; nil uses slog.Default() (other slog.*Context calls use slog.Default())
 	modelsMu           sync.RWMutex      // protects modelsCache and modelsCachedAt
 	modelsCache        []json.RawMessage // cached /v1/models response
 	modelsCachedAt     time.Time         // when modelsCache was populated
@@ -724,8 +732,106 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	if _, pattern := s.mux.Handler(r); pattern == "" {
 		ctx := reqid.WithID(r.Context(), reqid.New())
-		slog.WarnContext(ctx, "unmatched route", "method", r.Method, "path", r.URL.Path)
+		// Log a standard method or "other", and the query-stripped path when it
+		// is a bounded printable non-space ASCII token (else its byte length).
+		s.log().WarnContext(ctx, "unmatched route",
+			slog.String("method", logMethod(r.Method)), logPathAttr(r.URL.Path))
 	}
+}
+
+// maxUpstreamErrorForwardBytes bounds non-200 upstream error bodies forwarded
+// to proxy clients.
+const maxUpstreamErrorForwardBytes = 10 << 20
+
+func (s *Server) upstreamErrorForwardLimit() int64 {
+	if s.errorForwardLimit > 0 {
+		return s.errorForwardLimit
+	}
+	return maxUpstreamErrorForwardBytes
+}
+
+var errUpstreamBodyTooLarge = errors.New("upstream response body exceeds maximum size")
+
+// forwardNon200Upstream writes a non-200 upstream status and bounded body to w,
+// returning the completion status and whether the caller must abort the stream.
+func (s *Server) forwardNon200Upstream(ctx context.Context, w http.ResponseWriter, providerName, model string, resp *http.Response) (string, bool) {
+	status := fmt.Sprintf("upstream_%d", resp.StatusCode)
+	w.WriteHeader(resp.StatusCode)
+	_, copyErr := copyBounded(w, resp.Body, s.upstreamErrorForwardLimit())
+	if copyErr == nil {
+		return status, false
+	}
+	exceeded := errors.Is(copyErr, errUpstreamBodyTooLarge)
+	if exceeded {
+		status = "upstream_error_too_large"
+	}
+	s.log().WarnContext(ctx, "upstream error response forwarding failed",
+		"provider", providerName, "model", model,
+		"status", resp.StatusCode,
+		"exceeded_limit", exceeded)
+	return status, true
+}
+
+// copyBounded copies up to limit bytes from r to w and fails closed with
+// errUpstreamBodyTooLarge if r yields more than limit bytes, rather than
+// silently truncating via a bare io.LimitReader.
+func copyBounded(w io.Writer, r io.Reader, limit int64) (int64, error) {
+	n, err := io.Copy(w, io.LimitReader(r, limit))
+	if err != nil {
+		return n, err
+	}
+	if n < limit {
+		return n, nil
+	}
+	var extra [1]byte
+	_, err = io.ReadFull(r, extra[:])
+	if err == nil {
+		return n, fmt.Errorf("%w (%d bytes)", errUpstreamBodyTooLarge, limit)
+	}
+	if !errors.Is(err, io.EOF) {
+		return n, err
+	}
+	return n, nil
+}
+
+// abortIfRequested aborts an already-committed HTTP response via
+// http.ErrAbortHandler so the client receives a broken stream rather than a
+// silently truncated body.
+func abortIfRequested(abort bool) {
+	if abort {
+		panic(http.ErrAbortHandler)
+	}
+}
+
+// logMetadataToken reports whether s is a non-empty printable non-space ASCII
+// token within config.MaxLogMetadataTokenBytes, so prose, control characters,
+// and oversized values are logged by length only.
+func logMetadataToken(s string) (string, bool) {
+	if !config.IsBoundedLogMetadataToken(s) {
+		return "", false
+	}
+	return s, true
+}
+
+// logPathAttr returns path as a "path" attribute when it is a bounded
+// printable non-space ASCII token (r.URL.Path excludes query parameters), or
+// falls back to "path_bytes" otherwise.
+func logPathAttr(path string) slog.Attr {
+	if tok, ok := logMetadataToken(path); ok {
+		return slog.String("path", tok)
+	}
+	return slog.Int("path_bytes", len(path))
+}
+
+// logMethod returns method when it is a method that RFC 9110 or RFC 5789
+// defines, and "other" for any other value.
+func logMethod(method string) string {
+	switch method {
+	case http.MethodGet, http.MethodHead, http.MethodPost, http.MethodPut, http.MethodPatch,
+		http.MethodDelete, http.MethodConnect, http.MethodOptions, http.MethodTrace:
+		return method
+	}
+	return "other"
 }
 
 // statusRecorder wraps http.ResponseWriter to capture the status code.
@@ -1677,7 +1783,14 @@ func (s *Server) endpointHandler(ep *endpointConfig, observe func(*attestation.V
 			}
 		}
 		if !ok {
-			s.logInferenceBlock(ctx, "resolve_model", ep.name, "", model, http.StatusBadRequest, fmt.Errorf("unknown model %q", model))
+			// Log an unrouted model token when it is bounded printable
+			// non-space ASCII; log only its byte length for prose, control
+			// characters, or oversized values.
+			if tok, valid := logMetadataToken(model); valid {
+				s.logInferenceBlock(ctx, "resolve_model", ep.name, "", tok, http.StatusBadRequest, fmt.Errorf("unknown model %q", tok))
+			} else {
+				s.logInferenceBlock(ctx, "resolve_model", ep.name, "", "", http.StatusBadRequest, fmt.Errorf("unknown model (%d bytes)", len(model)))
+			}
 			http.Error(w, fmt.Sprintf("unknown model %q: use provider:model format (e.g. venice:qwen3-5b)", model), http.StatusBadRequest)
 			return
 		}
@@ -1691,7 +1804,7 @@ func (s *Server) endpointHandler(ep *endpointConfig, observe func(*attestation.V
 		body, err = rewriteModelInBody(r.Header.Get("Content-Type"), body, ep.contentType, upstreamModel)
 		if err != nil {
 			// This error log is the WARN+ block record for request normalization failures.
-			slog.ErrorContext(ctx, "rewrite model in body", "provider", prov.Name, "model", upstreamModel, "err", err)
+			s.log().ErrorContext(ctx, "rewrite model in body", "provider", prov.Name, "model", upstreamModel, "err", err)
 			http.Error(w, "failed to normalize request body", normalizationStatusCode(err))
 			return
 		}
@@ -1743,7 +1856,7 @@ func (s *Server) endpointHandler(ep *endpointConfig, observe func(*attestation.V
 				slog.String("upstream", fmtDur(upstreamDur)),
 				slog.String("total", fmtDur(time.Since(requestStart))),
 			)
-			slog.LogAttrs(ctx, slog.LevelInfo, "request complete", append(attrs, completionDiagnostics...)...)
+			s.log().LogAttrs(ctx, slog.LevelInfo, "request complete", append(attrs, completionDiagnostics...)...)
 		}()
 
 		s.stats.requests.Add(1)
@@ -1791,6 +1904,7 @@ func (s *Server) endpointHandler(ep *endpointConfig, observe func(*attestation.V
 			}
 			status, attestDur, e2eeDur, upstreamDur = outcome.status, outcome.attestDur, outcome.e2eeDur, outcome.upstreamDur
 			completionDiagnostics = outcome.summary
+			abortIfRequested(outcome.abortResponse)
 			return
 		}
 
@@ -1832,6 +1946,7 @@ func (s *Server) endpointHandler(ep *endpointConfig, observe func(*attestation.V
 		upstreamDur += rr.upstreamDur
 		if rr.status != "" {
 			status = rr.status
+			abortIfRequested(rr.abortResponse)
 			return
 		}
 
@@ -1855,6 +1970,9 @@ type relayResult struct {
 	// e2eeUnconfirmed is true when the relay succeeded but decrypted no
 	// field that proves E2EE (SEE: e2eeConfirmed).
 	e2eeUnconfirmed bool
+	// abortResponse tells endpointHandler to abort the already-committed HTTP
+	// stream via http.ErrAbortHandler after defer logging completes.
+	abortResponse bool
 }
 
 // e2eeConfirmed reports whether a relayed response shows that E2EE worked.
@@ -1963,9 +2081,12 @@ func (s *Server) relayWithRetry(
 		meta := ur.Meta
 		lastChuteID = cmp.Or(chuteIDOf(meta), lastChuteID)
 
-		// cleanupAttempt drains and closes the response body and zeros crypto.
+		// cleanupAttempt drains (unless aborting an oversized body) and closes
+		// the response body and zeros crypto.
 		cleanupAttempt := func() {
-			_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 10<<20))
+			if !result.abortResponse {
+				_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 10<<20))
+			}
 			resp.Body.Close()
 			ur.Cancel()
 			e2ee.ZeroSessions(session, meta, nil)
@@ -1983,9 +2104,7 @@ func (s *Server) relayWithRetry(
 			// reaching here means the code is not retryable. Forward as-is.
 			s.logUpstreamStatus(ctx, prov.Name, upstreamModel, endpointPath, resp.StatusCode)
 			if !ri.headerSent {
-				result.status = fmt.Sprintf("upstream_%d", resp.StatusCode)
-				w.WriteHeader(resp.StatusCode)
-				_, _ = io.Copy(w, io.LimitReader(resp.Body, 10<<20))
+				result.status, result.abortResponse = s.forwardNon200Upstream(ctx, w, prov.Name, upstreamModel, resp)
 			}
 			cleanupAttempt()
 			return result
@@ -2503,6 +2622,13 @@ func (s *Server) logRuntimeFactorBlock(
 	)
 }
 
+func (s *Server) log() *slog.Logger {
+	if s.logger != nil {
+		return s.logger
+	}
+	return slog.Default()
+}
+
 func (s *Server) logInferenceBlock(
 	ctx context.Context,
 	action string,
@@ -2523,10 +2649,10 @@ func (s *Server) logInferenceBlock(
 		attrs = append(attrs, "err", err)
 	}
 	if statusCode == http.StatusTooManyRequests {
-		slog.InfoContext(ctx, "inference blocked", attrs...)
+		s.log().InfoContext(ctx, "inference blocked", attrs...)
 		return
 	}
-	slog.WarnContext(ctx, "inference blocked", attrs...)
+	s.log().WarnContext(ctx, "inference blocked", attrs...)
 }
 
 func (s *Server) logUpstreamStatus(ctx context.Context, providerName, model, path string, statusCode int) {

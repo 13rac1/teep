@@ -282,9 +282,20 @@ func chatDisplayRoleSequence(metas []chatMessageLogMeta) []string {
 			roles = append(roles, "tool_result")
 			continue
 		}
-		roles = append(roles, meta.role)
+		roles = append(roles, displayRole(meta.role))
 	}
 	return roles
+}
+
+// displayRole returns role when it is one of the chat roles that teep names in
+// logs, and "other" for any other value. A client chooses the role string, so
+// a value outside this set is logged as "other", not as sent.
+func displayRole(role string) string {
+	switch role {
+	case "system", "developer", "user", "function":
+		return role
+	}
+	return "other"
 }
 
 func assistantDisplayRole(metas []chatMessageLogMeta, idx int) string {
@@ -440,7 +451,7 @@ func statsWithDisplayRoleSequence(stats *chatRequestLogStats) *chatRequestLogSta
 			copyStats.RoleSequence[idx] = "tool_result"
 			continue
 		}
-		copyStats.RoleSequence[idx] = role
+		copyStats.RoleSequence[idx] = displayRole(role)
 	}
 	return &copyStats
 }

@@ -458,10 +458,11 @@ func TestVerifyPoCJWTClaims_QuoteHashAbsent(t *testing.T) {
 }
 
 func TestVerifyPoCJWTClaims_QuoteHashMismatch(t *testing.T) {
+	badHash := "bad\x1b[2Khash\n" + strings.Repeat("a", 200)
 	token := buildTestJWT(t, map[string]any{
 		"exp":        time.Now().Add(time.Hour).Unix(),
 		"machine_id": "deadbeef",
-		"quote_hash": testQuoteHash("ffffffff"), // hash of a different quote
+		"quote_hash": badHash,
 		"timestamp":  time.Now().Unix(),
 	})
 	_, err := verifyPoCJWTClaims(context.Background(), token, testHexQuote, "deadbeef")
@@ -471,6 +472,63 @@ func TestVerifyPoCJWTClaims_QuoteHashMismatch(t *testing.T) {
 	if !strings.Contains(err.Error(), "quote_hash") {
 		t.Errorf("error should mention quote_hash: %v", err)
 	}
+	if strings.ContainsAny(err.Error(), "\n\x1b") {
+		t.Errorf("error leaked raw control characters: %q", err.Error())
+	}
+	if strings.Contains(err.Error(), strings.Repeat("a", 150)) {
+		t.Errorf("error did not bound oversized quote_hash: %q", err.Error())
+	}
+}
+
+func TestPoCDiagnosticBounds(t *testing.T) {
+	t.Parallel()
+	longA := strings.Repeat("a", maxPoCDiagBytes+64)
+	longB := strings.Repeat("b", maxPoCDiagBytes+64)
+
+	t.Run("JWT machine_id mismatch bounded", func(t *testing.T) {
+		t.Parallel()
+		token := buildTestJWT(t, map[string]any{
+			"exp":        time.Now().Add(time.Hour).Unix(),
+			"machine_id": longA,
+			"quote_hash": testQuoteHash(testHexQuote),
+			"timestamp":  time.Now().Unix(),
+		})
+		_, err := verifyPoCJWTClaims(context.Background(), token, testHexQuote, longB)
+		if err == nil {
+			t.Fatal("expected machine_id mismatch error")
+		}
+		if strings.Contains(err.Error(), longA) || strings.Contains(err.Error(), longB) {
+			t.Errorf("error did not bound oversized machine_id: %q", err.Error())
+		}
+	})
+
+	t.Run("stage-1 machineId mismatch bounded", func(t *testing.T) {
+		t.Parallel()
+		err := checkMachineIDConsistency([]nonceEntry{
+			{peerURL: "https://peer1", machineID: longA},
+			{peerURL: "https://peer2", machineID: longB},
+		})
+		if err == nil {
+			t.Fatal("expected machineId consistency error")
+		}
+		if strings.Contains(err.Error(), longA) || strings.Contains(err.Error(), longB) {
+			t.Errorf("error did not bound oversized stage-1 machineId: %q", err.Error())
+		}
+	})
+
+	t.Run("stage-1 duplicate moniker bounded", func(t *testing.T) {
+		t.Parallel()
+		err := checkMonikerUniqueness([]nonceEntry{
+			{peerURL: "https://peer1", moniker: longA},
+			{peerURL: "https://peer2", moniker: longA},
+		})
+		if err == nil {
+			t.Fatal("expected duplicate moniker error")
+		}
+		if strings.Contains(err.Error(), longA) {
+			t.Errorf("error did not bound oversized moniker: %q", err.Error())
+		}
+	})
 }
 
 func TestVerifyPoCJWTClaims_TimestampAbsent(t *testing.T) {

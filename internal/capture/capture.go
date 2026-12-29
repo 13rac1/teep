@@ -176,11 +176,14 @@ func (t *RecordingTransport) RoundTrip(req *http.Request) (*http.Response, error
 	var reqBody []byte
 	if req.Body != nil && req.Body != http.NoBody {
 		var err error
-		reqBody, err = io.ReadAll(io.LimitReader(req.Body, maxRecordBody))
+		reqBody, err = io.ReadAll(io.LimitReader(req.Body, maxRecordBody+1))
+		req.Body.Close()
 		if err != nil {
 			return nil, err
 		}
-		req.Body.Close()
+		if len(reqBody) > maxRecordBody {
+			return nil, fmt.Errorf("capture: request body exceeds %d bytes", maxRecordBody)
+		}
 		req.Body = io.NopCloser(bytes.NewReader(reqBody))
 	}
 
@@ -209,8 +212,11 @@ func (t *RecordingTransport) RoundTrip(req *http.Request) (*http.Response, error
 	// Read response body for recording, then replace with a new reader. A
 	// body that stops with a read error keeps the bytes that arrived and
 	// gives the caller the same error after them, as the live body would.
-	body, err := io.ReadAll(io.LimitReader(resp.Body, maxRecordBody))
+	body, err := io.ReadAll(io.LimitReader(resp.Body, maxRecordBody+1))
 	resp.Body.Close()
+	if len(body) > maxRecordBody {
+		return nil, fmt.Errorf("capture: response body exceeds %d bytes", maxRecordBody)
+	}
 	var bodyErr string
 	if err != nil {
 		bodyErr = err.Error()
@@ -281,11 +287,14 @@ func (t *replayTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 		var err error
 		// Use maxRecordBody (not maxCaptureFile) because request bodies in replay
 		// originate from the same recording pipeline and share its size limit.
-		reqBody, err = io.ReadAll(io.LimitReader(req.Body, maxRecordBody))
+		reqBody, err = io.ReadAll(io.LimitReader(req.Body, maxRecordBody+1))
+		req.Body.Close()
 		if err != nil {
 			return nil, err
 		}
-		req.Body.Close()
+		if len(reqBody) > maxRecordBody {
+			return nil, fmt.Errorf("capture: request body exceeds %d bytes", maxRecordBody)
+		}
 	}
 
 	for i := range t.entries {

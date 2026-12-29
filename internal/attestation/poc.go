@@ -118,6 +118,10 @@ func (c *PoCClient) WithVerificationTime(t time.Time) *PoCClient {
 	return c
 }
 
+// maxPoCDiagBytes bounds Proof of Cloud peer-supplied values formatted into
+// errors and verification report details.
+const maxPoCDiagBytes = 128
+
 // pocJWTClaims holds the subset of JWT claims used by PoC trust-server tokens.
 type pocJWTClaims struct {
 	ExpiresAt *int64 `json:"exp"`
@@ -169,7 +173,7 @@ func verifyPoCJWTClaimsAt(ctx context.Context, jwtStr, hexQuote, expectedMachine
 	sum := sha256.Sum256(quoteBytes)
 	expectedHash := hex.EncodeToString(sum[:])
 	if subtle.ConstantTimeCompare([]byte(claims.QuoteHash), []byte(expectedHash)) != 1 {
-		return nil, fmt.Errorf("JWT quote_hash mismatch: got %s, want %s", claims.QuoteHash, expectedHash)
+		return nil, fmt.Errorf("JWT quote_hash mismatch: got %q, want %s", truncate(claims.QuoteHash, maxPoCDiagBytes), expectedHash)
 	}
 
 	// Verify timestamp freshness (fail closed if absent).
@@ -189,11 +193,11 @@ func verifyPoCJWTClaimsAt(ctx context.Context, jwtStr, hexQuote, expectedMachine
 
 	if expectedMachineID != "" {
 		if claims.MachineID == "" {
-			return nil, fmt.Errorf("JWT missing machine_id claim, expected %q", expectedMachineID)
+			return nil, fmt.Errorf("JWT missing machine_id claim, expected %q", truncate(expectedMachineID, maxPoCDiagBytes))
 		}
 		if subtle.ConstantTimeCompare([]byte(claims.MachineID), []byte(expectedMachineID)) != 1 {
 			return nil, fmt.Errorf("JWT machine_id %q does not match stage-1 machineId %q",
-				claims.MachineID, expectedMachineID)
+				truncate(claims.MachineID, maxPoCDiagBytes), truncate(expectedMachineID, maxPoCDiagBytes))
 		}
 	}
 
@@ -234,7 +238,7 @@ func checkMachineIDConsistency(nonces []nonceEntry) error {
 		}
 		if subtle.ConstantTimeCompare([]byte(n.machineID), []byte(nonces[0].machineID)) != 1 {
 			return fmt.Errorf("stage 1: peer %s machineId %q disagrees with %q",
-				n.peerURL, n.machineID, nonces[0].machineID)
+				n.peerURL, truncate(n.machineID, maxPoCDiagBytes), truncate(nonces[0].machineID, maxPoCDiagBytes))
 		}
 	}
 	return nil
@@ -248,7 +252,7 @@ func checkMonikerUniqueness(nonces []nonceEntry) error {
 	for _, n := range nonces {
 		if prev, dup := seen[n.moniker]; dup {
 			return fmt.Errorf("stage 1: duplicate moniker %q from peers %s and %s",
-				n.moniker, prev, n.peerURL)
+				truncate(n.moniker, maxPoCDiagBytes), prev, n.peerURL)
 		}
 		seen[n.moniker] = n.peerURL
 	}
@@ -419,11 +423,11 @@ func (c *PoCClient) CheckQuote(ctx context.Context, hexQuote string) *PoCResult 
 			// A mismatch indicates a misbehaving final peer.
 			if s2.MachineID != "" && s2.MachineID != claims.MachineID {
 				return &PoCResult{Err: fmt.Errorf("stage 2: peer %s wrapper machineId %q disagrees with JWT claim %q",
-					n.peerURL, s2.MachineID, claims.MachineID)}
+					n.peerURL, truncate(s2.MachineID, maxPoCDiagBytes), truncate(claims.MachineID, maxPoCDiagBytes))}
 			}
 			if s2.Label != "" && s2.Label != claims.Label {
 				return &PoCResult{Err: fmt.Errorf("stage 2: peer %s wrapper label %q disagrees with JWT claim %q",
-					n.peerURL, s2.Label, claims.Label)}
+					n.peerURL, truncate(s2.Label, maxPoCDiagBytes), truncate(claims.Label, maxPoCDiagBytes))}
 			}
 
 			return &PoCResult{
@@ -480,9 +484,13 @@ func (c *PoCClient) postJSON(ctx context.Context, baseURL, path string, payload 
 	}
 	defer resp.Body.Close()
 
-	body, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20)) // 1 MiB max
+	const maxPoCResponseBytes = 1 << 20 // 1 MiB max
+	body, err := io.ReadAll(io.LimitReader(resp.Body, maxPoCResponseBytes+1))
 	if err != nil {
 		return nil, fmt.Errorf("read response: %w", err)
+	}
+	if len(body) > maxPoCResponseBytes {
+		return nil, fmt.Errorf("response exceeds %d bytes", maxPoCResponseBytes)
 	}
 
 	return &httpResult{statusCode: resp.StatusCode, body: body}, nil

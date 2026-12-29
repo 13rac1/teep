@@ -180,23 +180,26 @@ func TestModelLister_CancelledContext(t *testing.T) {
 }
 
 func TestModelLister_HTTPError(t *testing.T) {
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		w.WriteHeader(http.StatusInternalServerError)
-		_, _ = w.Write([]byte(`{"error":"internal server error"}`))
+	const secretKey = "sk-secret-models-key"
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusUnauthorized)
+		_, _ = w.Write([]byte("{\"error\":\"invalid api key " + secretKey + "\n\x1b[31msecret-prose\"}"))
 	}))
 	defer srv.Close()
 
-	lister := provider.NewModelLister(srv.URL, "test-key", srv.Client())
+	lister := provider.NewModelLister(srv.URL, secretKey, srv.Client())
 	_, err := lister.ListModels(context.Background())
 	t.Logf("error: %v", err)
 	if err == nil {
-		t.Fatal("expected error for HTTP 500")
+		t.Fatal("expected error for HTTP 401")
 	}
-	if !strings.Contains(err.Error(), "500") {
-		t.Errorf("error %q does not mention status code", err)
+	if !strings.Contains(err.Error(), "HTTP 401") {
+		t.Errorf("error %q does not mention HTTP 401", err)
 	}
-	if !strings.Contains(err.Error(), "internal server error") {
-		t.Errorf("error %q does not include response body", err)
+	for _, forbidden := range []string{secretKey, "secret-prose", "\n", "\x1b"} {
+		if strings.Contains(err.Error(), forbidden) {
+			t.Errorf("error %q leaked forbidden upstream text %q", err, forbidden)
+		}
 	}
 }
 

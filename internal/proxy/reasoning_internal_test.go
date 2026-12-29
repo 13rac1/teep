@@ -1661,3 +1661,37 @@ func TestChatRequestStatsLoggingEnabledRespectsRateLimiter(t *testing.T) {
 		t.Fatal("chatRequestStatsLoggingEnabled = true with all warn diagnostic keys rate-limited, want false")
 	}
 }
+
+// A role string outside the fixed set is client-chosen text; role_sequence
+// names it "other", not the value as sent.
+func TestChatRequestStatsRoleOutsideSetIsOther(t *testing.T) {
+	body := []byte(`{
+		"model": "m",
+		"messages": [
+			{"role": "developer", "content": "d"},
+			{"role": "function", "content": "f"},
+			{"role": "secret words in a role", "content": "x"},
+			{"role": "User", "content": "u"},
+			{"role": "user", "content": "u"}
+		]
+	}`)
+	stats, err := chatRequestStats(body)
+	if err != nil {
+		t.Fatalf("chatRequestStats: %v", err)
+	}
+	want := []string{"developer", "function", "other", "other", "user"}
+	if !slices.Equal(stats.RoleSequence, want) {
+		t.Fatalf("RoleSequence = %v, want %v", stats.RoleSequence, want)
+	}
+}
+
+// statsWithDisplayRoleSequence rewrites a sequence of raw roles (it runs only
+// when the sequence holds a raw "assistant") and names a role outside the
+// fixed set "other".
+func TestStatsWithDisplayRoleSequenceRoleOutsideSet(t *testing.T) {
+	stats := &chatRequestLogStats{RoleSequence: []string{"system", "secret words", "user", "assistant", "tool"}}
+	got := statsWithDisplayRoleSequence(stats).RoleSequence
+	if want := []string{"system", "other", "user"}; !slices.Equal(got[:3], want) || got[4] != "tool_result" {
+		t.Fatalf("RoleSequence = %v, want %v then an assistant role and tool_result", got, want)
+	}
+}

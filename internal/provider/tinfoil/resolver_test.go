@@ -183,17 +183,31 @@ func TestDirectResolver_OfflineReturnsError(t *testing.T) {
 }
 
 func TestDirectResolver_OfflineNoCacheFails(t *testing.T) {
-	// Server that immediately fails.
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.WriteHeader(http.StatusInternalServerError)
+	const secretKey = "tinfoil-secret-discovery-key"
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusUnauthorized)
+		_, _ = w.Write([]byte("invalid key " + secretKey + "\n\x1b[31msecret-prose"))
 	}))
 	defer srv.Close()
 
-	resolver := newDirectResolverForTest(srv.URL)
+	resolver := &DirectResolver{
+		proxyURL: srv.URL,
+		apiKey:   secretKey,
+		client:   srv.Client(),
+		mapping:  make(map[string]ModelMapping),
+	}
 
 	_, err := resolver.Resolve(context.Background(), "no-cache-model")
 	if err == nil {
-		t.Fatal("expected error when offline with no cache")
+		t.Fatal("expected error when discovery returns HTTP 401")
+	}
+	if !strings.Contains(err.Error(), "HTTP 401") {
+		t.Errorf("error %q does not mention HTTP 401", err)
+	}
+	for _, forbidden := range []string{secretKey, "secret-prose", "\n", "\x1b"} {
+		if strings.Contains(err.Error(), forbidden) {
+			t.Errorf("error %q leaked forbidden upstream text %q", err, forbidden)
+		}
 	}
 }
 

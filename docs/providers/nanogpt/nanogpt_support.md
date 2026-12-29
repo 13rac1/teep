@@ -214,10 +214,8 @@ Venice (`ACIDefaultAllowFail`) and the two nonce factors. Other formats keep `Na
   [Chutes evidence tests](../../../internal/provider/chutes/evidence_test.go).
 - `TestAttester_FetchAttestation_HTTP400Tinfoil` in
   [NanoGPT tests](../../../internal/provider/nanogpt/nanogpt_test.go).
-- `TestNewReportDataVerifier_NanoGPTChutesFormat` in
-  [verify factory tests](../../../internal/verify/factory_test.go) and
-  `TestFromConfig_NanogptChutesReportData` in
-  [proxy tests](../../../internal/proxy/relay_internal_test.go).
+- `TestNew_NanogptChutesReportData` in
+  [provider registry tests](../../../internal/provider/registry/registry_test.go).
 - `TestTestE2EE_ACIv2` in
   [verify E2EE v2 tests](../../../internal/verify/e2ee_aciv2_test.go) and
   `TestBuildUpstreamBodyACIv2RefusesOtherFormat` in

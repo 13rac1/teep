@@ -188,18 +188,24 @@ func TestModelLister_EmptyResponse(t *testing.T) {
 }
 
 func TestModelLister_HTTPError(t *testing.T) {
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		http.Error(w, `{"detail":"unauthorized"}`, http.StatusUnauthorized)
+	const secretKey = "cpk-secret-chutes-key"
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		http.Error(w, "{\"detail\":\"unauthorized "+secretKey+"\n\x1b[31msecret-prose\"}", http.StatusUnauthorized)
 	}))
 	defer srv.Close()
 
-	lister := chutes.NewModelLister(srv.URL, "bad-key", srv.Client())
+	lister := chutes.NewModelLister(srv.URL, secretKey, srv.Client())
 	_, err := lister.ListModels(context.Background())
 	if err == nil {
 		t.Fatal("expected error for HTTP 401")
 	}
 	if !strings.Contains(err.Error(), "HTTP 401") {
 		t.Errorf("error %q does not mention HTTP 401", err)
+	}
+	for _, forbidden := range []string{secretKey, "secret-prose", "\n", "\x1b"} {
+		if strings.Contains(err.Error(), forbidden) {
+			t.Errorf("error %q leaked forbidden upstream text %q", err, forbidden)
+		}
 	}
 }
 

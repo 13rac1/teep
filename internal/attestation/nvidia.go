@@ -1,6 +1,7 @@
 package attestation
 
 import (
+	"bytes"
 	"context"
 	"encoding/base64"
 	"encoding/json"
@@ -16,6 +17,7 @@ import (
 
 	"golang.org/x/sync/singleflight"
 
+	"github.com/13rac1/teep/internal/jsonstrict"
 	"github.com/13rac1/teep/internal/tlsct"
 	"github.com/MicahParks/keyfunc/v3"
 	"github.com/golang-jwt/jwt/v5"
@@ -184,18 +186,25 @@ func (v *NVIDIAVerifier) VerifyNRAS(ctx context.Context, eatPayload string, clie
 	}
 	defer resp.Body.Close()
 
-	body, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20)) // 1 MiB max
+	if resp.StatusCode != http.StatusOK {
+		return &NvidiaVerifyResult{
+			Format:    "JWT",
+			ClaimsErr: fmt.Errorf("NRAS returned HTTP %d", resp.StatusCode),
+		}
+	}
+
+	const maxNRASResponseBytes = 1 << 20 // 1 MiB max
+	body, err := io.ReadAll(io.LimitReader(resp.Body, maxNRASResponseBytes+1))
 	if err != nil {
 		return &NvidiaVerifyResult{
 			Format:       "JWT",
 			SignatureErr: fmt.Errorf("read NRAS response: %w", err),
 		}
 	}
-
-	if resp.StatusCode != http.StatusOK {
+	if len(body) > maxNRASResponseBytes {
 		return &NvidiaVerifyResult{
-			Format:    "JWT",
-			ClaimsErr: fmt.Errorf("NRAS returned HTTP %d: %s", resp.StatusCode, truncate(string(body), 200)),
+			Format:       "JWT",
+			SignatureErr: fmt.Errorf("NRAS response exceeds %d bytes", maxNRASResponseBytes),
 		}
 	}
 
@@ -285,15 +294,15 @@ func (v *NVIDIAVerifier) fetchAndCacheJWKS(ctx context.Context, jwksURL string, 
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		errBody, readErr := io.ReadAll(io.LimitReader(resp.Body, 512))
-		if readErr != nil {
-			slog.DebugContext(ctx, "read JWKS error response body", "err", readErr)
-		}
-		return nil, fmt.Errorf("JWKS %s returned HTTP %d: %s", jwksURL, resp.StatusCode, truncate(string(errBody), 200))
+		return nil, fmt.Errorf("JWKS %s returned HTTP %d", jwksURL, resp.StatusCode)
 	}
-	body, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	const maxJWKSResponseBytes = 1 << 20
+	body, err := io.ReadAll(io.LimitReader(resp.Body, maxJWKSResponseBytes+1))
 	if err != nil {
 		return nil, fmt.Errorf("read JWKS response: %w", err)
+	}
+	if len(body) > maxJWKSResponseBytes {
+		return nil, fmt.Errorf("JWKS response from %s exceeds %d bytes", jwksURL, maxJWKSResponseBytes)
 	}
 	kf, err := keyfunc.NewJWKSetJSON(body)
 	if err != nil {
@@ -560,36 +569,109 @@ func nvidiaErrorMessage(claims map[string]any) string {
 	return msg
 }
 
-// extractNRASJWT parses the NRAS response body. NRAS v3 returns a JSON array:
+// wrapJSONValue embeds a single validated JSON value inside an object member
+// because jsonstrict.Unmarshal requires a struct root.
+func wrapJSONValue(raw []byte) []byte {
+	wrapped := make([]byte, 0, len(raw)+6)
+	wrapped = append(wrapped, `{"v":`...)
+	wrapped = append(wrapped, raw...)
+	wrapped = append(wrapped, '}')
+	return wrapped
+}
+
+// extractNRASJWT parses the NRAS response body using strict JSON decoding.
+// NRAS v3 returns a JSON array:
 //
 //	[["JWT","<overall-jwt>"], {"GPU-0":"<jwt>", "GPU-1":"<jwt>", ...}]
 //
-// The first element is a [type, token] pair with the overall summary JWT.
-// The second element (if present) is an object mapping GPU IDs to per-GPU JWTs
-// containing detailed attestation claims.
+// Each element must be either a 2-string [type, token] pair or a map of GPU
+// IDs to per-GPU JWTs (which may be empty when no per-GPU tokens are present).
+// Duplicate "JWT" pairs, duplicate per-GPU objects, duplicate JSON keys,
+// invalid UTF-8, and unexpected element types fail closed.
 func extractNRASJWT(ctx context.Context, body string) (overallJWT string, perGPU map[string]string, err error) {
-	var elements []json.RawMessage
-	if err := json.Unmarshal([]byte(body), &elements); err != nil {
-		return "", nil, fmt.Errorf("NRAS response is not a JSON array: %w (prefix: %s)", err, truncate(body, 100))
+	raw := []byte(body)
+	if !json.Valid(raw) {
+		return "", nil, fmt.Errorf("NRAS response is not valid JSON (prefix: %q)", truncate(body, 100))
 	}
-	for _, elem := range elements {
-		// Try ["JWT","eyJ..."] pair.
-		var pair []string
-		if json.Unmarshal(elem, &pair) == nil && len(pair) == 2 && pair[0] == "JWT" {
-			overallJWT = strings.TrimSpace(pair[1])
-			continue
+	var doc struct {
+		V []json.RawMessage `json:"v"`
+	}
+	if _, _, err := jsonstrict.Unmarshal(wrapJSONValue(raw), &doc); err != nil {
+		return "", nil, fmt.Errorf("NRAS response is not a JSON array: %w (prefix: %q)", err, truncate(body, 100))
+	}
+	if len(doc.V) == 0 {
+		return "", nil, fmt.Errorf("no JWT entry found in NRAS response (%d elements)", len(doc.V))
+	}
+	seenGPUMap := false
+	for i, elem := range doc.V {
+		trimmed := bytes.TrimSpace(elem)
+		if len(trimmed) == 0 {
+			return "", nil, fmt.Errorf("NRAS response element %d is empty", i)
 		}
-		// Try {"GPU-0":"eyJ...", ...} object.
-		var gpuMap map[string]string
-		if json.Unmarshal(elem, &gpuMap) == nil && len(gpuMap) > 0 {
-			perGPU = gpuMap
+		switch trimmed[0] {
+		case '[':
+			if err := parseNRASPairElement(i, trimmed, &overallJWT); err != nil {
+				return "", nil, err
+			}
+		case '{':
+			if seenGPUMap {
+				return "", nil, fmt.Errorf("NRAS response contains duplicate per-GPU object at element %d", i)
+			}
+			gpuMap, err := parseNRASGPUMapElement(i, trimmed)
+			if err != nil {
+				return "", nil, err
+			}
+			seenGPUMap = true
+			if len(gpuMap) > 0 {
+				perGPU = gpuMap
+			}
+		default:
+			return "", nil, fmt.Errorf("NRAS response element %d has unexpected JSON type", i)
 		}
 	}
 	if overallJWT == "" {
-		return "", nil, fmt.Errorf("no JWT entry found in NRAS response (%d elements)", len(elements))
+		return "", nil, fmt.Errorf("no JWT entry found in NRAS response (%d elements)", len(doc.V))
 	}
 	slog.DebugContext(ctx, "NRAS JWT extracted", "overall_len", len(overallJWT), "per_gpu_count", len(perGPU))
 	return overallJWT, perGPU, nil
+}
+
+func parseNRASPairElement(index int, raw []byte, overallJWT *string) error {
+	var pair struct {
+		V []string `json:"v"`
+	}
+	if _, _, err := jsonstrict.Unmarshal(wrapJSONValue(raw), &pair); err != nil {
+		return fmt.Errorf("NRAS response element %d is not a valid [type, token] pair: %w", index, err)
+	}
+	if len(pair.V) != 2 || strings.TrimSpace(pair.V[0]) == "" {
+		return fmt.Errorf("NRAS response element %d must be a 2-element [type, token] pair", index)
+	}
+	if pair.V[0] == "JWT" {
+		if *overallJWT != "" {
+			return fmt.Errorf("NRAS response contains duplicate JWT entry at element %d", index)
+		}
+		tok := strings.TrimSpace(pair.V[1])
+		if tok == "" {
+			return fmt.Errorf("NRAS response JWT entry at element %d is empty", index)
+		}
+		*overallJWT = tok
+	}
+	return nil
+}
+
+func parseNRASGPUMapElement(index int, raw []byte) (map[string]string, error) {
+	var gpuObj struct {
+		V map[string]string `json:"v"`
+	}
+	if _, _, err := jsonstrict.Unmarshal(wrapJSONValue(raw), &gpuObj); err != nil {
+		return nil, fmt.Errorf("NRAS response element %d is not a valid per-GPU map: %w", index, err)
+	}
+	for gpuID, tok := range gpuObj.V {
+		if strings.TrimSpace(gpuID) == "" || strings.TrimSpace(tok) == "" {
+			return nil, fmt.Errorf("NRAS response element %d contains an empty GPU ID or token", index)
+		}
+	}
+	return gpuObj.V, nil
 }
 
 // truncate returns s truncated to maxLen characters with "..." appended if truncated.

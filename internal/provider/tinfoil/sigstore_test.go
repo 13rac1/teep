@@ -78,9 +78,9 @@ func TestSigstoreVerifier_FetchBounded_SizeLimit(t *testing.T) {
 }
 
 func TestSigstoreVerifier_FetchBounded_HTTPError(t *testing.T) {
-	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	ts := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusNotFound)
-		w.Write([]byte("not found"))
+		_, _ = w.Write([]byte("not found\n\x1b[31mupstream-body-leak"))
 	}))
 	defer ts.Close()
 
@@ -89,28 +89,12 @@ func TestSigstoreVerifier_FetchBounded_HTTPError(t *testing.T) {
 	if err == nil {
 		t.Fatal("expected error for HTTP 404")
 	}
-	if !strings.Contains(err.Error(), "404") {
-		t.Errorf("error %q should mention 404", err)
+	if !strings.Contains(err.Error(), "HTTP 404") {
+		t.Errorf("error %q should mention HTTP 404", err)
 	}
-}
-
-func TestTruncate(t *testing.T) {
-	tests := []struct {
-		s    string
-		n    int
-		want string
-	}{
-		{"hello", 10, "hello"},
-		{"hello world", 5, "hello..."},
-		{"", 5, ""},
-		{"ab", 2, "ab"},
-		{"abc", 2, "ab..."},
-	}
-
-	for _, tt := range tests {
-		got := truncate(tt.s, tt.n)
-		if got != tt.want {
-			t.Errorf("truncate(%q, %d) = %q, want %q", tt.s, tt.n, got, tt.want)
+	for _, forbidden := range []string{"upstream-body-leak", "\n", "\x1b"} {
+		if strings.Contains(err.Error(), forbidden) {
+			t.Errorf("error %q leaked forbidden upstream text %q", err, forbidden)
 		}
 	}
 }

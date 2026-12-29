@@ -158,9 +158,12 @@ func (r *ModelResolver) fetchModels(ctx context.Context) (map[string]string, err
 		return nil, fmt.Errorf("chutes: GET %s: HTTP %d", r.modelsBase+modelsPath, resp.StatusCode)
 	}
 
-	body, err := io.ReadAll(io.LimitReader(resp.Body, modelsMaxBody))
+	body, err := io.ReadAll(io.LimitReader(resp.Body, modelsMaxBody+1))
 	if err != nil {
 		return nil, fmt.Errorf("chutes: read models response: %w", err)
+	}
+	if len(body) > modelsMaxBody {
+		return nil, fmt.Errorf("chutes: models response exceeds %d bytes", modelsMaxBody)
 	}
 
 	var list modelsListResponse

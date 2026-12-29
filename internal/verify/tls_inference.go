@@ -8,7 +8,6 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
-	"strings"
 	"time"
 
 	"github.com/13rac1/teep/internal/attestation"
@@ -291,17 +290,23 @@ func standaloneInferenceError(resp *http.Response, session *e2ee.EHBPSession, ap
 		defer plain.Close()
 		body = plain
 	}
-	data, err := io.ReadAll(io.LimitReader(body, 64<<10))
+	const maxStandaloneErrorBody = 64 << 10
+	data, err := io.ReadAll(io.LimitReader(body, maxStandaloneErrorBody+1))
 	if err != nil {
 		return err
 	}
+	if len(data) > maxStandaloneErrorBody {
+		return fmt.Errorf("upstream returned HTTP %d", resp.StatusCode)
+	}
 	// The probe request is teep's own text, so the provider's message can
-	// name the cause (an account permission, a rate limit) in the report. A
-	// provider that quotes the API key in its error gets it redacted.
-	if message := provider.UpstreamErrorMessage(data); message != "" {
-		if apiKey != "" {
-			message = strings.ReplaceAll(message, apiKey, config.RedactKey(apiKey))
-		}
+	// name the cause (an account permission, a rate limit) in the report.
+	// UpstreamErrorMessage redacts any echoed API key before and after
+	// sanitization and before applying the 200-rune bound.
+	var redacted string
+	if apiKey != "" {
+		redacted = config.RedactKey(apiKey)
+	}
+	if message := provider.UpstreamErrorMessage(data, apiKey, redacted); message != "" {
 		return fmt.Errorf("upstream returned HTTP %d: %s", resp.StatusCode, message)
 	}
 	return fmt.Errorf("upstream returned HTTP %d", resp.StatusCode)

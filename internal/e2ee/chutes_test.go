@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"io"
+	"strings"
 	"testing"
 
 	"golang.org/x/crypto/chacha20poly1305"
@@ -459,5 +460,140 @@ func TestChutesSession_IsResponseFieldEncrypted(t *testing.T) {
 				t.Errorf("IsResponseFieldEncrypted(%q, %v) = false, want true", field, ep)
 			}
 		}
+	}
+}
+
+func TestChutesEphemeralSecretsZeroed(t *testing.T) {
+	t.Parallel()
+
+	isAllZero := func(b []byte) bool {
+		for _, v := range b {
+			if v != 0 {
+				return false
+			}
+		}
+		return true
+	}
+
+	t.Run("EncryptChatRequestChutes zeros shared secret and request key on success and error", func(t *testing.T) {
+		t.Parallel()
+		dk, err := mlkem.GenerateKey768()
+		if err != nil {
+			t.Fatalf("GenerateKey768: %v", err)
+		}
+		modelPubB64 := base64.StdEncoding.EncodeToString(dk.EncapsulationKey().Bytes())
+
+		for _, tc := range []struct {
+			name    string
+			body    []byte
+			wantErr bool
+		}{
+			{"success", []byte(`{"model":"m","messages":[{"role":"user","content":"hi"}]}`), false},
+			{"invalid JSON error", []byte(`not json`), true},
+		} {
+			var capturedSecret, capturedKey []byte
+			_, session, err := encryptChatRequestChutes(tc.body, modelPubB64, func(secret, ct []byte, info string) ([]byte, error) {
+				capturedSecret = secret
+				k, derr := deriveKeyMLKEM(secret, ct, info)
+				capturedKey = k
+				return k, derr
+			})
+			if session != nil {
+				session.Zero()
+			}
+			if (err != nil) != tc.wantErr {
+				t.Fatalf("%s: err = %v, wantErr = %v", tc.name, err, tc.wantErr)
+			}
+			if len(capturedSecret) == 0 || !isAllZero(capturedSecret) {
+				t.Errorf("%s: sharedSecret was not zeroed", tc.name)
+			}
+			if len(capturedKey) == 0 || !isAllZero(capturedKey) {
+				t.Errorf("%s: requestKey was not zeroed", tc.name)
+			}
+		}
+	})
+
+	t.Run("DecryptStreamInitChutes zeros shared secret", func(t *testing.T) {
+		t.Parallel()
+		session, err := NewChutesSession()
+		if err != nil {
+			t.Fatalf("NewChutesSession: %v", err)
+		}
+		defer session.Zero()
+
+		_, kemCt := session.mlkemEncapKey.Encapsulate()
+		kemCtB64 := base64.StdEncoding.EncodeToString(kemCt)
+
+		var capturedSecret []byte
+		streamKey, err := decryptStreamInitChutes(session, kemCtB64, func(secret, ct []byte, info string) ([]byte, error) {
+			capturedSecret = secret
+			return deriveKeyMLKEM(secret, ct, info)
+		})
+		defer clear(streamKey)
+		if err != nil {
+			t.Fatalf("decryptStreamInitChutes: %v", err)
+		}
+		if len(capturedSecret) == 0 || !isAllZero(capturedSecret) {
+			t.Error("sharedSecret was not zeroed")
+		}
+		if isAllZero(streamKey) {
+			t.Error("returned streamKey should remain usable until caller clears it")
+		}
+	})
+
+	t.Run("DecryptResponseBlobChutes zeros shared secret and response key on success and error", func(t *testing.T) {
+		t.Parallel()
+		session, err := NewChutesSession()
+		if err != nil {
+			t.Fatalf("NewChutesSession: %v", err)
+		}
+		defer session.Zero()
+
+		validBlob := simulateServerResponseBlob(t, session, []byte(`{"ok":true}`))
+		badBlob := append([]byte(nil), validBlob...)
+		badBlob[len(badBlob)-1] ^= 0xff
+
+		for _, tc := range []struct {
+			name    string
+			blob    []byte
+			wantErr bool
+		}{
+			{"success", validBlob, false},
+			{"auth failure", badBlob, true},
+		} {
+			var capturedSecret, capturedKey []byte
+			_, err := decryptResponseBlobChutes(session, tc.blob, func(secret, ct []byte, info string) ([]byte, error) {
+				capturedSecret = secret
+				k, derr := deriveKeyMLKEM(secret, ct, info)
+				capturedKey = k
+				return k, derr
+			})
+			if (err != nil) != tc.wantErr {
+				t.Fatalf("%s: err = %v, wantErr = %v", tc.name, err, tc.wantErr)
+			}
+			if len(capturedSecret) == 0 || !isAllZero(capturedSecret) {
+				t.Errorf("%s: sharedSecret was not zeroed", tc.name)
+			}
+			if len(capturedKey) == 0 || !isAllZero(capturedKey) {
+				t.Errorf("%s: responseKey was not zeroed", tc.name)
+			}
+		}
+	})
+}
+
+func TestDecryptPayloadChaCha20_RejectsOversizeDecompressedPayload(t *testing.T) {
+	t.Parallel()
+	key := make([]byte, 32)
+	oversize := make([]byte, (10<<20)+1)
+	encrypted, err := encryptPayloadChaCha20(oversize, key)
+	if err != nil {
+		t.Fatalf("encryptPayloadChaCha20: %v", err)
+	}
+	_, err = decryptPayloadChaCha20(encrypted, key)
+	if err == nil {
+		t.Fatal("expected error for decompressed payload exceeding 10 MiB")
+	}
+	if !strings.Contains(err.Error(), "exceeds") {
+		t.Errorf("error = %q, want oversize error", err)
 	}
 }

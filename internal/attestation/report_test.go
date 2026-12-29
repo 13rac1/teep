@@ -2604,6 +2604,42 @@ func TestEvalCPUIDRegistry_Registered(t *testing.T) {
 	assertSingleFactor(t, evalCPUIDRegistry(in), Pass)
 }
 
+func TestEvalCPUIDRegistry_EscapesAndBoundsLabel(t *testing.T) {
+	label := "x\x1b[2Kfake line\ny" + strings.Repeat("z", 200)
+	for _, tc := range []struct {
+		name   string
+		result []FactorResult
+	}{
+		{
+			name: "model",
+			result: evalCPUIDRegistry(&ReportInput{
+				Raw: &RawAttestation{},
+				PoC: &PoCResult{Registered: true, Label: label},
+			}),
+		},
+		{
+			name: "gateway",
+			result: evalGatewayCPUIDRegistry(&ReportInput{
+				Raw:        &RawAttestation{},
+				GatewayPoC: &PoCResult{Registered: true, Label: label},
+			}),
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := assertSingleFactor(t, tc.result, Pass)
+			if strings.ContainsAny(f.Detail, "\n\x1b") {
+				t.Errorf("detail leaked raw control characters: %q", f.Detail)
+			}
+			if strings.Contains(f.Detail, strings.Repeat("z", 150)) {
+				t.Errorf("detail did not bound oversized label: %q", f.Detail)
+			}
+			if !strings.Contains(f.Detail, `\x1b[2Kfake line\ny`) {
+				t.Errorf("detail should quote label control characters, got: %q", f.Detail)
+			}
+		})
+	}
+}
+
 func TestEvalCPUIDRegistry_PoCErr(t *testing.T) {
 	in := &ReportInput{
 		Raw: &RawAttestation{},

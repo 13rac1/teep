@@ -385,3 +385,28 @@ func TestHandleExplorePage_WithProviders(t *testing.T) {
 		t.Fatalf("HTML parse error: %v", err)
 	}
 }
+
+func TestExploreHandlers_RejectOversizeRequestBodies(t *testing.T) {
+	t.Parallel()
+	s := newExploreTestServer(t, nil)
+	oversize := `{"model":"` + strings.Repeat("a", 4100) + `"}`
+
+	for _, tc := range []struct {
+		name    string
+		path    string
+		handler http.HandlerFunc
+	}{
+		{"attest", "/explore/attest", s.handleExploreAttest},
+		{"infer", "/explore/infer", s.handleExploreInfer},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			req := httptest.NewRequest(http.MethodPost, tc.path, strings.NewReader(oversize))
+			rec := httptest.NewRecorder()
+			tc.handler(rec, req)
+			if rec.Code != http.StatusRequestEntityTooLarge {
+				t.Errorf("status = %d, want 413", rec.Code)
+			}
+		})
+	}
+}

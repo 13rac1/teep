@@ -277,13 +277,17 @@ func (r *DirectResolver) refresh(ctx context.Context) error {
 	}
 	defer resp.Body.Close()
 
-	body, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("HTTP %d", resp.StatusCode)
+	}
+
+	const maxResolverBodyBytes = 4 << 20
+	body, err := io.ReadAll(io.LimitReader(resp.Body, maxResolverBodyBytes+1))
 	if err != nil {
 		return fmt.Errorf("read response: %w", err)
 	}
-
-	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("HTTP %d: %s", resp.StatusCode, provider.Truncate(string(body), 256))
+	if len(body) > maxResolverBodyBytes {
+		return fmt.Errorf("response exceeds %d bytes", maxResolverBodyBytes)
 	}
 
 	var pr proxyResponse

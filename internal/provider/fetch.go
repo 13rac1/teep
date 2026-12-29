@@ -23,8 +23,9 @@ func SetUserAgent(req *http.Request) {
 }
 
 // FetchAttestationJSON performs a GET to url with a Bearer token, reads up to
-// limit bytes, and returns the response body. Returns an error with the
-// truncated body for non-200 responses.
+// limit bytes, and returns the response body. For non-200 responses, it
+// returns the HTTP status code and bounded, printable, API-key-redacted error
+// text via UpstreamErrorMessage.
 func FetchAttestationJSON(ctx context.Context, client *http.Client, url, apiKey string, limit int64) ([]byte, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, http.NoBody)
 	if err != nil {
@@ -40,16 +41,16 @@ func FetchAttestationJSON(ctx context.Context, client *http.Client, url, apiKey 
 	}
 	defer resp.Body.Close()
 
+	if resp.StatusCode != http.StatusOK {
+		return nil, formatAttestationHTTPError(resp, apiKey, limit)
+	}
+
 	body, err := io.ReadAll(io.LimitReader(resp.Body, limit+1))
 	if err != nil {
 		return nil, fmt.Errorf("read attestation response body: %w", err)
 	}
 	if int64(len(body)) > limit {
 		return nil, fmt.Errorf("attestation response body exceeds size limit %d", limit)
-	}
-
-	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("attestation endpoint returned HTTP %d: %s", resp.StatusCode, Truncate(string(body), 512))
 	}
 
 	return body, nil
@@ -82,6 +83,10 @@ func FetchAttestationWithTLS(ctx context.Context, client *http.Client, url, apiK
 
 	peerSPKIHex = tlsct.PeerSPKI(resp.TLS)
 
+	if resp.StatusCode != http.StatusOK {
+		return nil, "", formatAttestationHTTPError(resp, apiKey, limit)
+	}
+
 	body, err = io.ReadAll(io.LimitReader(resp.Body, limit+1))
 	if err != nil {
 		return nil, "", fmt.Errorf("read attestation response body: %w", err)
@@ -90,17 +95,25 @@ func FetchAttestationWithTLS(ctx context.Context, client *http.Client, url, apiK
 		return nil, "", fmt.Errorf("attestation response body exceeds size limit %d", limit)
 	}
 
-	if resp.StatusCode != http.StatusOK {
-		return nil, "", fmt.Errorf("attestation endpoint returned HTTP %d: %s", resp.StatusCode, Truncate(string(body), 512))
-	}
-
 	return body, peerSPKIHex, nil
 }
 
-// Truncate returns s truncated to n characters with "..." appended if needed.
-func Truncate(s string, n int) string {
-	if len(s) <= n {
-		return s
+// formatAttestationHTTPError builds a non-200 attestation fetch error. It reads
+// at most min(limit, maxUpstreamRedactionBody)+1 bytes (returning status only
+// when limit <= 0) so oversize error bodies are omitted without truncation, and
+// sanitizes and redacts error text via UpstreamErrorMessage so echoed API keys
+// and control characters never leak.
+func formatAttestationHTTPError(resp *http.Response, apiKey string, limit int64) error {
+	if limit <= 0 {
+		return fmt.Errorf("attestation endpoint returned HTTP %d", resp.StatusCode)
 	}
-	return s[:n] + "..."
+	errLimit := min(limit, int64(maxUpstreamRedactionBody))
+	body, err := io.ReadAll(io.LimitReader(resp.Body, errLimit+1))
+	if err != nil || int64(len(body)) > errLimit {
+		return fmt.Errorf("attestation endpoint returned HTTP %d", resp.StatusCode)
+	}
+	if msg := UpstreamErrorMessage(body, apiKey, ""); msg != "" {
+		return fmt.Errorf("attestation endpoint returned HTTP %d: %s", resp.StatusCode, msg)
+	}
+	return fmt.Errorf("attestation endpoint returned HTTP %d", resp.StatusCode)
 }

@@ -862,6 +862,35 @@ func TestRedactKeyDoesNotContainFullKey(t *testing.T) {
 	}
 }
 
+func TestIsBoundedLogMetadataToken(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name string
+		in   string
+		want bool
+	}{
+		{"empty", "", false},
+		{"simple path", "/v1/chat/completions", true},
+		{"max length", strings.Repeat("a", MaxLogMetadataTokenBytes), true},
+		{"oversize", strings.Repeat("a", MaxLogMetadataTokenBytes+1), false},
+		{"space", "has space", false},
+		{"tab", "has\ttab", false},
+		{"newline", "has\nnewline", false},
+		{"nul", "has\x00nul", false},
+		{"del", "has\x7fdel", false},
+		{"non-ascii", "caf\u00e9", false},
+		{"all printable bounds", "!~", true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			if got := IsBoundedLogMetadataToken(tc.in); got != tc.want {
+				t.Errorf("IsBoundedLogMetadataToken(%q) = %v, want %v", tc.in, got, tc.want)
+			}
+		})
+	}
+}
+
 // --- HTTP client ---
 
 func TestNewAttestationClient(t *testing.T) {

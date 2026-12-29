@@ -290,8 +290,7 @@ func (sv *SigstoreVerifier) fetchBounded(ctx context.Context, url string, limit 
 	defer resp.Body.Close()
 
 	if resp.StatusCode != http.StatusOK {
-		errBody, _ := io.ReadAll(io.LimitReader(resp.Body, 256))
-		return nil, fmt.Errorf("GET %s returned HTTP %d: %s", url, resp.StatusCode, truncate(string(errBody), 256))
+		return nil, fmt.Errorf("GET %s returned HTTP %d", url, resp.StatusCode)
 	}
 
 	body, err := io.ReadAll(io.LimitReader(resp.Body, limit+1))
@@ -303,13 +302,6 @@ func (sv *SigstoreVerifier) fetchBounded(ctx context.Context, url string, limit 
 	}
 
 	return body, nil
-}
-
-func truncate(s string, n int) string {
-	if len(s) <= n {
-		return s
-	}
-	return s[:n] + "..."
 }
 
 // newTrustedRootFetcher retains the dependency's one-attempt download policy.

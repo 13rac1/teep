@@ -50,12 +50,13 @@ func (s *Server) checkHost(w http.ResponseWriter, r *http.Request) bool {
 	}
 	ctx := reqid.WithID(r.Context(), reqid.New())
 	if err != nil {
-		// Do not log the raw Host value when normalization fails.
-		slog.WarnContext(ctx, "blocked request: invalid host header",
-			"method", r.Method, "path", r.URL.Path)
+		// Do not log malformed Host headers.
+		s.log().WarnContext(ctx, "blocked request: invalid host header",
+			slog.String("method", logMethod(r.Method)), logPathAttr(r.URL.Path))
 	} else {
-		slog.WarnContext(ctx, "blocked request: host not in allowlist",
-			"method", r.Method, "path", r.URL.Path, "host", norm)
+		// norm is validated by config.NormalizeHost (printable ASCII hostname or IP with optional port).
+		s.log().WarnContext(ctx, "blocked request: host not in allowlist",
+			slog.String("method", logMethod(r.Method)), logPathAttr(r.URL.Path), slog.String("host", norm))
 	}
 	http.Error(w, "host not allowed", http.StatusForbidden)
 	return false
@@ -68,8 +69,8 @@ func (s *Server) checkHost(w http.ResponseWriter, r *http.Request) bool {
 func (s *Server) checkCrossOrigin(w http.ResponseWriter, r *http.Request) bool {
 	if err := s.crossOrigin.Check(r); err != nil {
 		ctx := reqid.WithID(r.Context(), reqid.New())
-		slog.WarnContext(ctx, "blocked request: cross-origin state-changing request",
-			"method", r.Method, "path", r.URL.Path, "err", err)
+		s.log().WarnContext(ctx, "blocked request: cross-origin state-changing request",
+			slog.String("method", logMethod(r.Method)), logPathAttr(r.URL.Path), slog.Any("err", err))
 		http.Error(w, "cross-origin request blocked", http.StatusForbidden)
 		return false
 	}
@@ -86,8 +87,8 @@ func (s *Server) requireAPIKey(next http.HandlerFunc) http.HandlerFunc {
 		reason := s.verifyAPIKey(r)
 		if reason != "" {
 			ctx := reqid.WithID(r.Context(), reqid.New())
-			slog.WarnContext(ctx, "blocked request: unauthorized",
-				"method", r.Method, "path", r.URL.Path, "reason", reason)
+			s.log().WarnContext(ctx, "blocked request: unauthorized",
+				slog.String("method", logMethod(r.Method)), logPathAttr(r.URL.Path), slog.String("reason", reason))
 			w.Header().Set("WWW-Authenticate", "Bearer")
 			http.Error(w, "unauthorized", http.StatusUnauthorized)
 			return

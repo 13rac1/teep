@@ -129,12 +129,24 @@ const hkdfInfoVenice = "ecdsa_encryption"
 //
 // HKDF is used without salt per the Venice protocol. info="ecdsa_encryption".
 func EncryptVenice(plaintext []byte, recipientPubKey *secp256k1.PublicKey) (string, error) {
+	return encryptVenice(plaintext, recipientPubKey, deriveKeyVenice)
+}
+
+// encryptVenice is the unexported implementation of EncryptVenice; deriveKey
+// is injected for unit-test ephemeral-key and AES-key zeroing checks.
+func encryptVenice(
+	plaintext []byte,
+	recipientPubKey *secp256k1.PublicKey,
+	deriveKey func(*secp256k1.PrivateKey, *secp256k1.PublicKey) []byte,
+) (string, error) {
 	ephemeralPriv, err := secp256k1.GeneratePrivateKey()
 	if err != nil {
 		return "", fmt.Errorf("generate ephemeral key: %w", err)
 	}
+	defer ephemeralPriv.Zero()
 
-	aesKey := deriveKeyVenice(ephemeralPriv, recipientPubKey)
+	aesKey := deriveKey(ephemeralPriv, recipientPubKey)
+	defer clear(aesKey)
 
 	nonce := make([]byte, 12)
 	if _, err := io.ReadFull(rand.Reader, nonce); err != nil {
@@ -155,6 +167,16 @@ func EncryptVenice(plaintext []byte, recipientPubKey *secp256k1.PublicKey) (stri
 // DecryptVenice decrypts a hex-encoded Venice E2EE ciphertext using the session's
 // private key. Returns an error if decryption fails.
 func DecryptVenice(ciphertextHex string, privateKey *secp256k1.PrivateKey) ([]byte, error) {
+	return decryptVenice(ciphertextHex, privateKey, deriveKeyVenice)
+}
+
+// decryptVenice is the unexported implementation of DecryptVenice; deriveKey
+// is injected for unit-test AES-key zeroing checks.
+func decryptVenice(
+	ciphertextHex string,
+	privateKey *secp256k1.PrivateKey,
+	deriveKey func(*secp256k1.PrivateKey, *secp256k1.PublicKey) []byte,
+) ([]byte, error) {
 	raw, err := hex.DecodeString(ciphertextHex)
 	if err != nil {
 		return nil, fmt.Errorf("decode hex: %w", err)
@@ -174,7 +196,8 @@ func DecryptVenice(ciphertextHex string, privateKey *secp256k1.PrivateKey) ([]by
 		return nil, fmt.Errorf("parse ephemeral public key: %w", err)
 	}
 
-	aesKey := deriveKeyVenice(privateKey, ephemeralPub)
+	aesKey := deriveKey(privateKey, ephemeralPub)
+	defer clear(aesKey)
 
 	plaintext, err := aesgcmOpen(aesKey, nonce, ciphertext)
 	if err != nil {
