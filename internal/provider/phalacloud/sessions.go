@@ -54,8 +54,9 @@ type sessionSet struct {
 // and the gateway sends the whole record even when teep stops reading, so
 // the next GET starts only while the rest of the limit holds the largest
 // record fetched so far. At most maxModelCVMBundles bundles of the Phala
-// model CVM are fetched. Sessions of other verifiers are not fetched: teep
-// cannot verify their evidence.
+// model CVM are fetched. Sessions of other verifiers or with unsupported
+// extension channel_binding types are not fetched: teep cannot verify their
+// evidence or bindings.
 //
 // Every request goes over a client pinned to the TLS key that the report
 // binds, so the API key is sent only to that key, and each response must
@@ -114,14 +115,18 @@ func listsModelHost(entries []*aci.Session) bool {
 }
 
 // selectBundles groups the list entries by evidence digest and orders the
-// bundles for fetching. Entries of a verifier that teep does not verify are
-// refused at once.
+// bundles for fetching. Entries of a verifier or extension channel_binding
+// type that teep does not verify are refused at once.
 func selectBundles(entries []*aci.Session, set *sessionSet) [][]*aci.Session {
 	byDigest := map[string][]*aci.Session{}
 	var digests []string
 	for _, s := range entries {
 		if s.VerifierID != verifierPhalaDirect && s.VerifierID != verifierChutes && s.VerifierID != verifierNearGateway {
 			set.refuse(s, "teep does not verify the evidence of "+s.VerifierID)
+			continue
+		}
+		if bt, ok := s.UnsupportedChannelBinding(); ok {
+			set.refuse(s, fmt.Sprintf("teep does not verify channel_binding type %q", bt))
 			continue
 		}
 		if _, ok := byDigest[s.EvidenceDigest]; !ok {

@@ -110,8 +110,9 @@ records (`GET /v1/aci/sessions/{id}`):
 - Such a GET starts only while the rest of the limit holds the largest
   of these records fetched so far, because the gateway sends a whole record
   even when teep stops reading.
-- Sessions of another verifier are not fetched: teep does not verify their
-  evidence.
+- Sessions of another verifier or with an unsupported extension channel
+  binding (such as `proxy_image_sha256`) are refused per entry and not
+  fetched: teep does not verify their evidence or bindings.
 - Every session request carries the API key, so it goes over a client
   pinned to the TLS key that the report binds, before any request bytes,
   and each response must have come over that key. `teep verify --capture`

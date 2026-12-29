@@ -46,7 +46,9 @@ var sessionClaimNames = []string{
 }
 
 // ChannelBinding is one channel_binding entry of a session (ACI/1 §8.2).
-// The fields of the other type are empty.
+// The fields of the other type are empty. Unsupported is true for a list
+// entry carrying a non-core ACI/1 Appendix B extension type (such as
+// proxy_image_sha256); callers must refuse and never pin such a session.
 type ChannelBinding struct {
 	Type            string
 	Origin          string // tls_spki_sha256
@@ -55,6 +57,7 @@ type ChannelBinding struct {
 	KeyID           string // e2ee_public_key_sha256, optional
 	Algorithm       string // e2ee_public_key_sha256
 	PublicKeySHA256 string // e2ee_public_key_sha256
+	Unsupported     bool
 }
 
 // SessionClaim is one typed claim (ACI/1 §8.3). Source and Reason are empty
@@ -93,6 +96,17 @@ type Session struct {
 	// value is the parsed record in the ACI canonical value space, without
 	// session_id, for RebuildSession.
 	value map[string]any
+}
+
+// UnsupportedChannelBinding reports the first channel_binding type in s that
+// teep does not implement. Callers must refuse and never pin such a session.
+func (s *Session) UnsupportedChannelBinding() (string, bool) {
+	for _, b := range s.ChannelBindings {
+		if b.Unsupported {
+			return b.Type, true
+		}
+	}
+	return "", false
 }
 
 // SessionEvidence is a decoded evidence data URI.
@@ -371,9 +385,24 @@ func checkSessionAbsent(r *sessionJSON, prefix string, missing []string, full bo
 	}
 	for i, b := range r.ChannelBinding {
 		at := fmt.Sprintf("channel_binding[%d].", i)
-		members, ok := bindingMembers[b.Type]
-		if !ok || absent[at+"type"] {
+		if absent[at+"type"] || strings.TrimSpace(b.Type) == "" || strings.TrimSpace(b.Type) != b.Type {
 			return fmt.Errorf("channel_binding[%d]: type %q is not a channel binding of ACI/1", i, b.Type)
+		}
+		members, ok := bindingMembers[b.Type]
+		if !ok {
+			if full {
+				return fmt.Errorf("channel_binding[%d]: type %q is not a channel binding of ACI/1", i, b.Type)
+			}
+			// List entries may carry ACI/1 Appendix B extension bindings (such as
+			// proxy_image_sha256) that teep does not verify. Allow core binding
+			// members to be absent here so the session list parses and callers
+			// refuse this entry individually without aborting valid siblings.
+			for _, m := range allBindingMembers {
+				if m != "type" {
+					allowed[at+m] = true
+				}
+			}
+			continue
 		}
 		for _, m := range allBindingMembers {
 			required := slices.Contains(members.required, m)
@@ -473,7 +502,7 @@ func sessionFromJSON(r *sessionJSON, full bool) (*Session, error) {
 		}
 	}
 	var err error
-	if s.ChannelBindings, err = channelBindings(r.ChannelBinding); err != nil {
+	if s.ChannelBindings, err = channelBindings(r.ChannelBinding, full); err != nil {
 		return nil, err
 	}
 	if s.Claims, err = sessionClaims(&r.Claims); err != nil {
@@ -489,7 +518,7 @@ func sessionFromJSON(r *sessionJSON, full bool) (*Session, error) {
 	return s, nil
 }
 
-func channelBindings(entries []channelBindingJSON) ([]ChannelBinding, error) {
+func channelBindings(entries []channelBindingJSON, full bool) ([]ChannelBinding, error) {
 	if len(entries) == 0 || len(entries) > maxChannelBindings {
 		return nil, fmt.Errorf("channel_binding: expected 1 to %d entries", maxChannelBindings)
 	}
@@ -507,7 +536,10 @@ func channelBindings(entries []channelBindingJSON) ([]ChannelBinding, error) {
 			}
 			out = append(out, ChannelBinding{Type: b.Type, Provider: b.Provider, KeyID: b.KeyID, Algorithm: b.Algorithm, PublicKeySHA256: b.PublicKeySHA256})
 		default:
-			return nil, fmt.Errorf("channel_binding[%d]: type %q is not a channel binding of ACI/1", i, b.Type)
+			if full || strings.TrimSpace(b.Type) == "" || strings.TrimSpace(b.Type) != b.Type {
+				return nil, fmt.Errorf("channel_binding[%d]: type %q is not a channel binding of ACI/1", i, b.Type)
+			}
+			out = append(out, ChannelBinding{Type: b.Type, Unsupported: true})
 		}
 	}
 	return out, nil

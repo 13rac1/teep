@@ -399,3 +399,111 @@ func TestRebuildSessionKeepsUnknownEvidenceMembers(t *testing.T) {
 		t.Fatalf("rebuilt id %s, want %s", rebuilt.ID, id)
 	}
 }
+
+func TestParseSessionListExtensionChannelBinding(t *testing.T) {
+	var list map[string]any
+	if err := json.Unmarshal(readTestdata(t, "session_list.json"), &list); err != nil {
+		t.Fatal(err)
+	}
+	sessions := list["sessions"].([]any)
+	// Clone the first entry as a privatemode session using the draft
+	// proxy_image_sha256 extension binding alongside the remaining valid siblings.
+	rawFirst, err := json.Marshal(sessions[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	var privatemode map[string]any
+	if err := json.Unmarshal(rawFirst, &privatemode); err != nil {
+		t.Fatal(err)
+	}
+	privatemode["session_id"] = strings.Repeat("aa", 32)
+	privatemode["upstream_name"] = "privatemode"
+	privatemode["verifier_id"] = "privatemode-proxy/co-deployed-contrast/v1"
+	privatemode["endpoint"] = "http://privatemode-proxy:8080"
+	privatemode["channel_binding"] = []any{map[string]any{
+		"type":               "proxy_image_sha256",
+		"provider":           "privatemode",
+		"proxy_image_digest": "sha256:" + strings.Repeat("bb", 32),
+		"credential_sha256":  strings.Repeat("cc", 32),
+	}}
+	list["sessions"] = append([]any{privatemode}, sessions...)
+	body, err := json.Marshal(list)
+	if err != nil {
+		t.Fatal(err)
+	}
+	entries, _, err := ParseSessionList(body)
+	if err != nil {
+		t.Fatalf("ParseSessionList refused list with extension binding: %v", err)
+	}
+	if len(entries) != len(sessions)+1 {
+		t.Fatalf("entries = %d, want %d", len(entries), len(sessions)+1)
+	}
+	if bt, ok := entries[0].UnsupportedChannelBinding(); !ok || bt != "proxy_image_sha256" {
+		t.Fatalf("entries[0].UnsupportedChannelBinding() = (%q, %v), want (proxy_image_sha256, true)", bt, ok)
+	}
+	if !slices.Contains(entries[0].Unknown, "channel_binding[0].proxy_image_digest") ||
+		!slices.Contains(entries[0].Unknown, "channel_binding[0].credential_sha256") {
+		t.Fatalf("entries[0].Unknown = %q, want extension fields recorded", entries[0].Unknown)
+	}
+	if bt, ok := entries[1].UnsupportedChannelBinding(); ok || bt != "" {
+		t.Fatalf("entries[1].UnsupportedChannelBinding() = (%q, %v), want (\"\", false)", bt, ok)
+	}
+
+	// Empty, whitespace-padded, or null binding entries stay rejected in session lists.
+	for _, badType := range []string{"", " ", " proxy_image_sha256", "proxy_image_sha256 "} {
+		privatemode["channel_binding"].([]any)[0].(map[string]any)["type"] = badType
+		badBody, err := json.Marshal(list)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, _, err := ParseSessionList(badBody); err == nil {
+			t.Errorf("ParseSessionList accepted malformed binding type %q", badType)
+		}
+	}
+	privatemode["channel_binding"] = []any{nil}
+	if badBody, err := json.Marshal(list); err != nil {
+		t.Fatal(err)
+	} else if _, _, err := ParseSessionList(badBody); err == nil {
+		t.Error("ParseSessionList accepted null channel_binding entry")
+	}
+
+	// Mixed core + extension bindings still validate the core binding strictly.
+	privatemode["channel_binding"] = []any{
+		map[string]any{"type": BindingTLSSPKI, "spki_sha256": strings.Repeat("dd", 32)}, // missing origin
+		map[string]any{"type": "proxy_image_sha256", "provider": "privatemode"},
+	}
+	if badBody, err := json.Marshal(list); err != nil {
+		t.Fatal(err)
+	} else if _, _, err := ParseSessionList(badBody); err == nil {
+		t.Error("ParseSessionList accepted malformed core binding alongside extension binding")
+	}
+
+	// Full records (ParseSession and RebuildSession) reject extension channel bindings fail-closed.
+	fullVal, err := sessionValue(readTestdata(t, "session_phala_direct.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	fullVal["channel_binding"] = []any{map[string]any{
+		"type":               "proxy_image_sha256",
+		"provider":           "privatemode",
+		"proxy_image_digest": "sha256:" + strings.Repeat("bb", 32),
+		"credential_sha256":  strings.Repeat("cc", 32),
+	}}
+	canonical, err := canonicalize(fullVal)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sum := sha256.Sum256(canonical)
+	if _, err := ParseSession(canonical, hex.EncodeToString(sum[:])); err == nil {
+		t.Fatal("ParseSession accepted full record with unsupported extension channel_binding")
+	}
+	phalaRaw := readTestdata(t, "session_phala_direct.json")
+	phalaSum := sha256.Sum256(phalaRaw)
+	phalaFull, err := ParseSession(phalaRaw, hex.EncodeToString(phalaSum[:]))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := RebuildSession(entries[0], phalaFull); err == nil {
+		t.Fatal("RebuildSession accepted entry with unsupported extension channel_binding")
+	}
+}
