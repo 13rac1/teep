@@ -168,15 +168,16 @@ var factorRegistry = []factorInfo{
 		Name:    attestation.FactorTEETCBCurrent,
 		Tier:    2,
 		Summary: "TEE meets the platform currency policy",
-		Description: "For TDX, only UpToDate passes. SWHardeningNeeded fails because the quote does not prove software mitigations. " +
-			"Teep reports advisory IDs when available. Without an Intel PCS status, this check skips and reports the raw TCB version. " +
-			"For SEV-SNP, teep checks minimum firmware and microcode levels.",
+		Description: "For TDX, teep checks Intel PCS collateral and only UpToDate passes. SWHardeningNeeded fails because the quote does not prove software mitigations. " +
+			"Online collateral errors and missing or unrecognized TCB statuses fail closed, while --offline mode skips this TDX check and reports the raw TCB version. " +
+			"Teep reports advisory IDs when available. For SEV-SNP, teep checks minimum firmware and microcode levels.",
 	},
 	{
 		Name:    attestation.FactorTEETCBNotRevoked,
 		Tier:    2,
 		Summary: "TEE passes the platform revocation or version check",
-		Description: "For TDX, Revoked fails. An empty Intel PCS status skips the check. Other nonempty statuses pass this factor. " +
+		Description: "For TDX, teep requires verified Intel PCS collateral including the PCK revocation list and a recognized TCB status other than Revoked. " +
+			"Online collateral errors and missing or unrecognized statuses fail closed, while --offline mode skips this TDX check. " +
 			"For SEV-SNP, teep checks minimum versions without consulting the AMD revocation list.",
 	},
 	{

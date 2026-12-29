@@ -1962,7 +1962,7 @@ func evalIntelPCSCollateral(in *ReportInput) []FactorResult {
 func evalTEETCBCurrent(in *ReportInput) []FactorResult {
 	switch {
 	case in.TDX != nil && in.TDX.ParseErr == nil:
-		return evalTDXTCBCurrent(in)
+		return evalTDXTCB(in.TDX, TierBinding, FactorTEETCBCurrent, true, "")
 	case in.SEV != nil && in.SEV.ParseErr == nil:
 		return evalSEVTCBCurrent(in)
 	default:
@@ -1970,36 +1970,57 @@ func evalTEETCBCurrent(in *ReportInput) []FactorResult {
 	}
 }
 
-func evalTDXTCBCurrent(in *ReportInput) []FactorResult {
-	if in.TDX.TcbStatus == pcs.TcbComponentStatusUpToDate {
-		detail := "TCB is UpToDate per Intel PCS"
-		if len(in.TDX.AdvisoryIDs) > 0 {
-			detail += fmt.Sprintf(" (advisories: %s)", strings.Join(in.TDX.AdvisoryIDs, ", "))
+// evalTDXTCB evaluates Intel PCS TCB currency (checkCurrent == true) or
+// revocation (checkCurrent == false) for a parsed TDX quote. Online TDX
+// verification checks the PCK revocation list before publishing a TcbStatus,
+// so any collateral error or missing/unknown online status fails closed.
+func evalTDXTCB(q *TDXVerifyResult, tier, name string, checkCurrent bool, scope string) []FactorResult {
+	prefix := ""
+	if scope != "" {
+		prefix = scope + " "
+	}
+	if q.CollateralErr != nil {
+		return factor(tier, name, Fail,
+			fmt.Sprintf("%sIntel PCS collateral verification failed: %v", prefix, q.CollateralErr))
+	}
+	if q.offline {
+		if checkCurrent && len(q.TeeTCBSVN) > 0 {
+			return factor(tier, name, Skip,
+				fmt.Sprintf("%sTEE_TCB_SVN: %s (offline; Intel PCS collateral not fetched)", prefix, hex.EncodeToString(q.TeeTCBSVN)))
 		}
-		return factor(TierBinding, FactorTEETCBCurrent, Pass, detail)
+		return factor(tier, name, Skip, prefix+"offline; Intel PCS collateral not fetched")
 	}
-	if in.TDX.TcbStatus == pcs.TcbComponentStatusSwHardeningNeeded || in.TDX.TcbStatus == pcs.TcbComponentStatusConfigurationAndSWHardeningNeeded {
-		detail := fmt.Sprintf("TCB status: %s — software/config mitigations required for known advisories", in.TDX.TcbStatus)
-		if len(in.TDX.AdvisoryIDs) > 0 {
-			detail += fmt.Sprintf(" (%s)", strings.Join(in.TDX.AdvisoryIDs, ", "))
+	advisories := ""
+	if len(q.AdvisoryIDs) > 0 {
+		advisories = fmt.Sprintf(" (advisories: %s)", strings.Join(q.AdvisoryIDs, ", "))
+	}
+	switch q.TcbStatus {
+	case pcs.TcbComponentStatusUpToDate:
+		if checkCurrent {
+			return factor(tier, name, Pass, fmt.Sprintf("%sTCB is UpToDate per Intel PCS%s", prefix, advisories))
 		}
-		return factor(TierBinding, FactorTEETCBCurrent, Fail, detail)
-	}
-	if in.TDX.TcbStatus == pcs.TcbComponentStatusOutOfDate || in.TDX.TcbStatus == pcs.TcbComponentStatusRevoked || in.TDX.TcbStatus == pcs.TcbComponentStatusOutOfDateConfigurationNeeded {
-		detail := fmt.Sprintf("TCB status: %s — firmware has known vulnerabilities", in.TDX.TcbStatus)
-		if len(in.TDX.AdvisoryIDs) > 0 {
-			detail += fmt.Sprintf(" (%s)", strings.Join(in.TDX.AdvisoryIDs, ", "))
+		return factor(tier, name, Pass, fmt.Sprintf("%sTCB status %s is not Revoked; PCK passed Intel revocation checks", prefix, q.TcbStatus))
+	case pcs.TcbComponentStatusRevoked:
+		return factor(tier, name, Fail, fmt.Sprintf("%sTCB status: Revoked — Intel revoked this TCB%s", prefix, advisories))
+	case pcs.TcbComponentStatusSwHardeningNeeded,
+		pcs.TcbComponentStatusConfigurationNeeded,
+		pcs.TcbComponentStatusConfigurationAndSWHardeningNeeded,
+		pcs.TcbComponentStatusRelaunchAdvisedConfigurationNeeded:
+		if checkCurrent {
+			return factor(tier, name, Fail,
+				fmt.Sprintf("%sTCB status: %s — software or configuration mitigations required%s", prefix, q.TcbStatus, advisories))
 		}
-		return factor(TierBinding, FactorTEETCBCurrent, Fail, detail)
+		return factor(tier, name, Pass, fmt.Sprintf("%sTCB status %s is not Revoked; PCK passed Intel revocation checks", prefix, q.TcbStatus))
+	case pcs.TcbComponentStatusOutOfDate,
+		pcs.TcbComponentStatusOutOfDateConfigurationNeeded:
+		if checkCurrent {
+			return factor(tier, name, Fail,
+				fmt.Sprintf("%sTCB status: %s — firmware has known vulnerabilities%s", prefix, q.TcbStatus, advisories))
+		}
+		return factor(tier, name, Pass, fmt.Sprintf("%sTCB status %s is not Revoked; PCK passed Intel revocation checks", prefix, q.TcbStatus))
+	default:
+		return factor(tier, name, Fail, fmt.Sprintf("%smissing or unknown Intel PCS TCB status %q", prefix, q.TcbStatus))
 	}
-	if in.TDX.CollateralErr != nil {
-		svnHex := hex.EncodeToString(in.TDX.TeeTCBSVN)
-		return factor(TierBinding, FactorTEETCBCurrent, Skip,
-			fmt.Sprintf("TEE_TCB_SVN: %s (Intel PCS collateral fetch failed: %v)", svnHex, in.TDX.CollateralErr))
-	}
-	svnHex := hex.EncodeToString(in.TDX.TeeTCBSVN)
-	return factor(TierBinding, FactorTEETCBCurrent, Skip,
-		fmt.Sprintf("TEE_TCB_SVN: %s (offline; full check requires Intel PCS)", svnHex))
 }
 
 func evalSEVTCBCurrent(in *ReportInput) []FactorResult {
@@ -2016,28 +2037,12 @@ func evalSEVTCBCurrent(in *ReportInput) []FactorResult {
 func evalTEETCBNotRevoked(in *ReportInput) []FactorResult {
 	switch {
 	case in.TDX != nil && in.TDX.ParseErr == nil:
-		return evalTDXTCBNotRevoked(in)
+		return evalTDXTCB(in.TDX, TierBinding, FactorTEETCBNotRevoked, false, "")
 	case in.SEV != nil && in.SEV.ParseErr == nil:
 		return evalSEVTCBNotRevoked(in)
 	default:
 		return factor(TierBinding, FactorTEETCBNotRevoked, Skip, "no parseable TEE quote/report")
 	}
-}
-
-func evalTDXTCBNotRevoked(in *ReportInput) []FactorResult {
-	if in.TDX.TcbStatus == "" {
-		if in.TDX.CollateralErr != nil {
-			return factor(TierBinding, FactorTEETCBNotRevoked, Skip,
-				fmt.Sprintf("Intel PCS collateral fetch failed: %v", in.TDX.CollateralErr))
-		}
-		return factor(TierBinding, FactorTEETCBNotRevoked, Skip, "offline; Intel PCS collateral not fetched")
-	}
-	if in.TDX.TcbStatus == pcs.TcbComponentStatusRevoked {
-		return factor(TierBinding, FactorTEETCBNotRevoked, Fail,
-			"TCB status: Revoked — Intel has determined this firmware is fundamentally compromised")
-	}
-	return factor(TierBinding, FactorTEETCBNotRevoked, Pass,
-		fmt.Sprintf("TCB status %s is not Revoked", in.TDX.TcbStatus))
 }
 
 func evalSEVTCBNotRevoked(in *ReportInput) []FactorResult {
@@ -4415,35 +4420,12 @@ func buildMetadata(in *ReportInput) map[string]string {
 	return m
 }
 
-// Online TDX verification checks the PCK revocation list before it
-// publishes a TCB status. A collateral error cannot establish either result.
 func gatewayTDXStatus(in *ReportInput, name string) []FactorResult {
 	q := in.GatewayTDX
-	switch {
-	case in.GatewaySEV != nil || q.ParseErr != nil:
+	if in.GatewaySEV != nil || q.ParseErr != nil {
 		return factor(TierGateway, name, Fail, "invalid or ambiguous gateway quote")
-	case q.CollateralErr != nil:
-		return factor(TierGateway, name, Fail, "gateway Intel PCS collateral verification failed")
-	case q.offline:
-		return factor(TierGateway, name, Skip, "offline verification omits gateway Intel PCS checks")
 	}
-	switch q.TcbStatus {
-	case pcs.TcbComponentStatusRevoked:
-		return factor(TierGateway, name, Fail, "Intel revoked the gateway TCB")
-	case pcs.TcbComponentStatusUpToDate:
-	case pcs.TcbComponentStatusSwHardeningNeeded, pcs.TcbComponentStatusConfigurationNeeded,
-		pcs.TcbComponentStatusConfigurationAndSWHardeningNeeded, pcs.TcbComponentStatusOutOfDate,
-		pcs.TcbComponentStatusOutOfDateConfigurationNeeded, pcs.TcbComponentStatusRelaunchAdvisedConfigurationNeeded:
-		if name == FactorGWTCBCurrent {
-			return factor(TierGateway, name, Fail, fmt.Sprintf("gateway TCB status %s", q.TcbStatus))
-		}
-	default:
-		return factor(TierGateway, name, Fail, "missing or unknown gateway Intel PCS status")
-	}
-	if name == FactorGWTCBCurrent {
-		return factor(TierGateway, name, Pass, "gateway TCB is UpToDate per Intel PCS")
-	}
-	return factor(TierGateway, name, Pass, "gateway TCB and PCK passed Intel revocation checks")
+	return evalTDXTCB(q, TierGateway, name, name == FactorGWTCBCurrent, "gateway")
 }
 
 func evalGatewayTCBCurrent(in *ReportInput) []FactorResult {
@@ -4662,16 +4644,7 @@ func evalComposeManagerTCB(in *ReportInput) []FactorResult {
 	if f := composeManagerPending(in, FactorCMTCB); f != nil {
 		return f
 	}
-	q := in.ComposeManager.Quote
-	switch {
-	case q.CollateralErr != nil:
-		return factor(TierSupplyChain, FactorCMTCB, Fail, fmt.Sprintf("Intel PCS collateral: %v", q.CollateralErr))
-	case q.TcbStatus == "":
-		return factor(TierSupplyChain, FactorCMTCB, Skip, "offline; Intel PCS collateral not fetched")
-	case q.TcbStatus != pcs.TcbComponentStatusUpToDate:
-		return factor(TierSupplyChain, FactorCMTCB, Fail, fmt.Sprintf("compose-manager quote TCB status: %s", q.TcbStatus))
-	}
-	return factor(TierSupplyChain, FactorCMTCB, Pass, "compose-manager quote TCB is UpToDate per Intel PCS")
+	return evalTDXTCB(in.ComposeManager.Quote, TierSupplyChain, FactorCMTCB, true, "compose-manager quote")
 }
 
 // evalComposeManagerActions checks what the bound action log runs: every

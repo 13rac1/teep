@@ -18,6 +18,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/google/go-tdx-guest/pcs"
 )
 
 // nearComposeManagerFixture holds two instances of one NEAR model from one
@@ -658,5 +660,33 @@ func TestComposeManagerRunningImage(t *testing.T) {
 	}
 	if running != a {
 		t.Fatalf("running = %s, want %s", running, a)
+	}
+}
+
+func TestEvalComposeManagerTCB(t *testing.T) {
+	raw := &RawAttestation{BackendFormat: FormatNear}
+	for _, tc := range []struct {
+		name  string
+		quote TDXVerifyResult
+		want  Status
+	}{
+		{"up_to_date", TDXVerifyResult{TcbStatus: pcs.TcbComponentStatusUpToDate}, Pass},
+		{"offline_skip", TDXVerifyResult{offline: true}, Skip},
+		{"online_missing_status", TDXVerifyResult{}, Fail},
+		{"configuration_needed", TDXVerifyResult{TcbStatus: pcs.TcbComponentStatusConfigurationNeeded}, Fail},
+		{"relaunch_advised_configuration_needed", TDXVerifyResult{TcbStatus: pcs.TcbComponentStatusRelaunchAdvisedConfigurationNeeded}, Fail},
+		{"out_of_date", TDXVerifyResult{TcbStatus: pcs.TcbComponentStatusOutOfDate}, Fail},
+		{"revoked", TDXVerifyResult{TcbStatus: pcs.TcbComponentStatusRevoked}, Fail},
+		{"unknown", TDXVerifyResult{TcbStatus: "Unknown"}, Fail},
+		{"collateral_err", TDXVerifyResult{CollateralErr: errors.New("pcs error")}, Fail},
+		{"collateral_err_overrides_status", TDXVerifyResult{TcbStatus: pcs.TcbComponentStatusUpToDate, CollateralErr: errors.New("pcs error")}, Fail},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			in := &ReportInput{
+				Raw:            raw,
+				ComposeManager: &ComposeManagerResult{Quote: &tc.quote},
+			}
+			assertSingleFactor(t, evalComposeManagerTCB(in), tc.want)
+		})
 	}
 }
