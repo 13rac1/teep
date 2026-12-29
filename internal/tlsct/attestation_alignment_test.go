@@ -72,7 +72,7 @@ func testAttestationAdmission(t *testing.T, authority *testtls.Authority, mode s
 		}
 	})
 	defer unblock()
-	client := NewHTTPClientWithBudget(5*time.Second, budget, true)
+	client := NewHTTPClientWithBudget(5*time.Second, budget, CTLive)
 	if mode == "nested_tls12" {
 		client.Transport = NewTLS12FallbackTransportWithBudget(client.Transport, budget, "127.0.0.1")
 	}

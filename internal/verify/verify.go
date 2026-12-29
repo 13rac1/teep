@@ -758,7 +758,7 @@ func sessionClientFactory(ctx context.Context, opts *Options, client *http.Clien
 		if opts.replay || opts.CapturedE2EE != nil {
 			return client, nil
 		}
-		pinned, err := tlsct.NewSPKIPinnedProbeClient(ctx, config.AttestationTimeout, identity, !opts.Offline)
+		pinned, err := tlsct.NewSPKIPinnedProbeClient(ctx, config.AttestationTimeout, identity, tlsct.CTModeForOffline(opts.Offline))
 		if err != nil {
 			return nil, err
 		}

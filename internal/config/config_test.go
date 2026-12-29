@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -17,6 +18,7 @@ import (
 	"time"
 
 	"github.com/13rac1/teep/internal/attestation"
+	"github.com/13rac1/teep/internal/tlsct/testtls"
 )
 
 // writeConfigFile creates a temporary TOML config file with the given content
@@ -903,17 +905,49 @@ func TestNewAttestationClient(t *testing.T) {
 	}
 }
 
-func TestNewAttestationClientOfflineDisablesCT(t *testing.T) {
-	client := NewAttestationClient(true)
-	if client == nil {
-		t.Fatal("NewAttestationClient returned nil")
-	}
-	if client.Timeout != AttestationTimeout {
-		t.Errorf("client Timeout: got %v, want %v", client.Timeout, AttestationTimeout)
-	}
-	if got := fmt.Sprintf("%T", client.Transport); strings.Contains(got, "ctRoundTripper") {
-		t.Fatalf("offline client transport unexpectedly wrapped with CT checker: %s", got)
-	}
+func TestNewAttestationClientOfflineEnforcesEmbeddedCT(t *testing.T) {
+	testtls.RunWithFallbackRoot(t, func(t *testing.T, authority *testtls.Authority) {
+		t.Helper()
+		// Loopback TLS 1.3 + WebPKI succeeds through NewAttestationClient(true).
+		loopback := authority.NewTLSServer(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(http.StatusOK)
+		}))
+		client := NewAttestationClient(true)
+		if client == nil {
+			t.Fatal("NewAttestationClient returned nil")
+		}
+		defer client.CloseIdleConnections()
+		if client.Timeout != AttestationTimeout {
+			t.Errorf("client Timeout: got %v, want %v", client.Timeout, AttestationTimeout)
+		}
+		req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, loopback.URL, http.NoBody)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp, err := client.Do(req)
+		if err != nil {
+			t.Fatalf("NewAttestationClient(true) loopback TLS failed: %v", err)
+		}
+		resp.Body.Close()
+
+		// Public-IP SAN cert lacking SCTs fails closed through NewAttestationClient(true)
+		// without any transport override.
+		srv := authority.NewTLSServerWithIPs(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			t.Error("request reached server despite missing SCT under offline CT")
+			w.WriteHeader(http.StatusOK)
+		}), "example.com", []net.IP{net.IPv4(127, 0, 0, 1), net.IPv4(198, 51, 100, 1)})
+		pubReq, err := http.NewRequestWithContext(t.Context(), http.MethodGet, srv.URL, http.NoBody)
+		if err != nil {
+			t.Fatal(err)
+		}
+		pubResp, err := client.Do(pubReq)
+		if pubResp != nil {
+			pubResp.Body.Close()
+		}
+		if err == nil || !strings.Contains(err.Error(), "no SCTs") {
+			t.Fatalf("NewAttestationClient(true) public-SAN error = %v, want CT failure (no SCTs)", err)
+		}
+	})
 }
 
 // --- Loopback listen-address detection ---

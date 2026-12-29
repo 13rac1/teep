@@ -49,9 +49,9 @@ func newConnectionBudgets(timeout time.Duration) *connectionBudgets {
 // holds no socket permit when it returns. Call it only after the last request
 // through the pool, or at process shutdown: it also closes the sockets of
 // active requests. The pool is not usable after cleanup; each later dial fails.
-func NewHTTPClientWithBudget(timeout time.Duration, budget *SocketBudget, ctEnabled bool) *http.Client {
+func NewHTTPClientWithBudget(timeout time.Duration, budget *SocketBudget, mode CTMode) *http.Client {
 	pool := newBudgetedPool(budget)
-	client := NewHTTPClientWithTransport(timeout, pool.Transport, ctEnabled)
+	client := NewHTTPClientWithTransport(timeout, pool.Transport, mode)
 	client.Transport = pool
 	return client
 }
@@ -60,7 +60,7 @@ func NewHTTPClientWithBudget(timeout time.Duration, budget *SocketBudget, ctEnab
 // must close the pool after the response, even if the request failed.
 func NewProbeClient(ctx context.Context, timeout time.Duration) *http.Client {
 	pool := newPoolForContext(ctx, NewSocketBudget(MaxConnectionsPerHost))
-	client := NewHTTPClientWithTransport(timeout, pool.Transport, true)
+	client := NewHTTPClientWithTransport(timeout, pool.Transport, CTLive)
 	client.Transport = WrapLogging(pool)
 	return client
 }
@@ -72,10 +72,10 @@ func NewSPKIPinnedProbeClient(
 	ctx context.Context,
 	timeout time.Duration,
 	identity TransportIdentity,
-	ctEnabled ...bool,
+	mode ...CTMode,
 ) (*http.Client, error) {
 	pool := newPoolForContext(ctx, NewSocketBudget(MaxConnectionsPerHost))
-	client, err := NewSPKIPinnedHTTPClientWithTransport(timeout, pool.Transport, identity, ctEnabled...)
+	client, err := NewSPKIPinnedHTTPClientWithTransport(timeout, pool.Transport, identity, mode...)
 	if err != nil {
 		pool.CloseIdleConnections()
 		return nil, err

@@ -103,10 +103,10 @@ func testAttesterTLSBinding(t *testing.T, mode string, wantSuccess bool) {
 		base.DialContext = func(ctx context.Context, network, _ string) (net.Conn, error) {
 			return (&net.Dialer{Timeout: time.Second}).DialContext(ctx, network, ts.Listener.Addr().String())
 		}
-		client := tlsct.NewHTTPClientWithTransport(5*time.Second, base, false)
+		client := tlsct.NewHTTPClientWithTransport(5*time.Second, base, tlsct.CTDisabled)
 		defer client.CloseIdleConnections()
-		// The test certificate has no public-log SCTs. The attester selects
-		// offline CT policy to test the attestation TLS binding.
+		// The test certificate has no public-log SCTs. The unit test injects
+		// CTDisabled clients to test the attestation TLS binding.
 		a := phalacloud.NewAttester("https://tee.redpill.ai", "sk-test-key-123", true)
 		a.SetClient(client)
 		// The session requests go to the same test server, over a client
@@ -116,7 +116,7 @@ func testAttesterTLSBinding(t *testing.T, mode string, wantSuccess bool) {
 			sessionIdentity = identity
 			pinnedBase := tlsct.NewPooledTransport()
 			pinnedBase.DialContext = base.DialContext
-			return tlsct.NewSPKIPinnedHTTPClientWithTransport(5*time.Second, pinnedBase, identity, false)
+			return tlsct.NewSPKIPinnedHTTPClientWithTransport(5*time.Second, pinnedBase, identity, tlsct.CTDisabled)
 		})
 		raw, err := a.FetchAttestation(context.Background(), "phala/test-model", nonce)
 		if !wantSuccess {

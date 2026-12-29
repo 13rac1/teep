@@ -69,7 +69,7 @@ func TestHTTP2ConcurrentStreamConnectionBound(t *testing.T) {
 			storeMax(&peak, open.Add(1))
 			return &countedConn{Conn: conn, open: &open}, nil
 		}
-		client, err := NewSPKIPinnedHTTPClientWithTransport(0, transport, pinnedTestIdentity(t, server.URL, hex.EncodeToString(fp[:])), true)
+		client, err := NewSPKIPinnedHTTPClientWithTransport(0, transport, pinnedTestIdentity(t, server.URL, hex.EncodeToString(fp[:])), CTLive)
 		if err != nil {
 			t.Fatal(err)
 		}

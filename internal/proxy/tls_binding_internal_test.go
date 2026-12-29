@@ -55,7 +55,7 @@ func newTLSBindingTestServerHandle() *Server {
 		cache:           attestation.NewCache(time.Minute),
 		negCache:        attestation.NewNegativeCache(time.Minute),
 		signingKeyCache: attestation.NewSigningKeyCache(time.Minute),
-		upstreamClient:  tlsct.NewHTTPClientWithTransport(0, newUpstreamTransport(), false),
+		upstreamClient:  tlsct.NewHTTPClientWithTransport(0, newUpstreamTransport(), tlsct.CTDisabled),
 		pinnedUpstreams: newPinnedUpstreamPools(),
 		stats:           stats{startTime: time.Now(), models: make(map[string]*modelStats)},
 	}

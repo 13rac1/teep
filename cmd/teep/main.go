@@ -49,7 +49,7 @@ func main() {
 	// Serve flags.
 	serveFlags := ff.NewFlagSet("serve").SetParent(rootFlags)
 	serveOffline := serveFlags.BoolLong("offline",
-		"skip external verification (Intel PCS, Proof of Cloud, Certificate Transparency)")
+		"skip external verification (Intel PCS, AMD KDS, NVIDIA NRAS, Sigstore/Rekor, Proof of Cloud, compose-manager GitHub checks); Certificate Transparency uses the embedded log list")
 	serveForce := registerForceFlag(serveFlags)
 
 	// Verify flags.
@@ -61,7 +61,7 @@ func main() {
 	reverifyDir := verifyFlags.StringLong("reverify", "",
 		"re-verify from a captured attestation directory")
 	verifyOffline := verifyFlags.BoolLong("offline",
-		"skip external verification (Intel PCS, Proof of Cloud, Certificate Transparency)")
+		"skip external verification (Intel PCS, AMD KDS, NVIDIA NRAS, Sigstore/Rekor, Proof of Cloud, compose-manager GitHub checks, live E2EE probes); Certificate Transparency uses the embedded log list")
 	updateConfig := verifyFlags.BoolLong("update-config",
 		"write observed measurements to the config file ($TEEP_CONFIG)")
 	configOut := verifyFlags.StringLong("config-out", "",

@@ -854,8 +854,10 @@ Example TOML:
   api_key_env = "CHUTES_API_KEY"
 
 Flags:
-  --offline           Skip external verification (Intel PCS, Proof of Cloud,
-                      Certificate Transparency).
+  --offline           Skip external verification (Intel PCS, AMD KDS,
+                      NVIDIA NRAS, Sigstore/Rekor, Proof of Cloud, and
+                      compose-manager GitHub checks). Certificate
+                      Transparency stays enforced using the embedded log list.
   --log-level LEVEL   Set log verbosity: debug, info, warn, error (default: info).
 `)
 }
@@ -891,8 +893,10 @@ Optional flags:
                     stderr and exits 1. The provider must be configured; the
                     API key can be a placeholder.
   --offline         Skip external verification (Intel PCS collateral,
-                    Proof of Cloud registry, Certificate Transparency).
-                    PPID is still extracted locally.
+                    AMD KDS, NVIDIA NRAS, Sigstore/Rekor, Proof of Cloud
+                    registry, compose-manager GitHub checks, and live E2EE
+                    probes). Certificate Transparency stays enforced using
+                    the embedded log list, and PPID is still extracted locally.
   --update-config   Write observed TDX measurements to the config file at
                     $TEEP_CONFIG. Adds values to [providers.X.policy] with
                     deduplication. Creates a .bak backup of the original file.

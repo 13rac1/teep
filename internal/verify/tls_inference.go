@@ -108,7 +108,7 @@ func runTLSVerification(ctx context.Context, opts *Options, route *provider.Reso
 			if client != nil {
 				client.CloseIdleConnections()
 			}
-			client, err = tlsct.NewSPKIPinnedProbeClient(logical, 0, selected, !opts.Offline)
+			client, err = tlsct.NewSPKIPinnedProbeClient(logical, 0, selected, tlsct.CTModeForOffline(opts.Offline))
 			if err != nil {
 				return current, false, err
 			}

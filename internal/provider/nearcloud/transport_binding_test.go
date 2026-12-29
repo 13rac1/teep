@@ -109,10 +109,10 @@ func testGatewayTransportBinding(t *testing.T, mode string, wantSuccess bool) {
 		base.DialContext = func(ctx context.Context, network, _ string) (net.Conn, error) {
 			return (&net.Dialer{Timeout: time.Second}).DialContext(ctx, network, ts.Listener.Addr().String())
 		}
-		client := tlsct.NewHTTPClientWithTransport(5*time.Second, base, false)
+		client := tlsct.NewHTTPClientWithTransport(5*time.Second, base, tlsct.CTDisabled)
 		defer client.CloseIdleConnections()
 		// The synthetic public-host certificate has no public-log SCTs.
-		// This unit test selects offline CT policy to test attestation binding.
+		// This unit test injects a CTDisabled client to test attestation binding.
 		a := NewAttester("test-key", true)
 		a.SetClient(client)
 		raw, err := a.FetchAttestation(context.Background(), "test-model", nonce)

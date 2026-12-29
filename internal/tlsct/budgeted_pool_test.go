@@ -37,7 +37,7 @@ func TestBudgetedPoolCleanupClosesCompletedDial(t *testing.T) {
 			server.TLS.NextProtos = []string{"h2"}
 		})
 		budget := NewSocketBudget(2)
-		client := NewHTTPClientWithBudget(5*time.Second, budget, true)
+		client := NewHTTPClientWithBudget(5*time.Second, budget, CTLive)
 		defer client.CloseIdleConnections()
 		handshook := make(chan struct{})
 		proceed := make(chan struct{})
@@ -91,7 +91,7 @@ func TestBudgetedPoolCleanupWaitsForConnectingDial(t *testing.T) {
 		<-release
 		return ctx.Err()
 	}}
-	client := NewHTTPClientWithBudget(5*time.Second, budget, false)
+	client := NewHTTPClientWithBudget(5*time.Second, budget, CTDisabled)
 	ctx, cancel := context.WithCancel(t.Context())
 	result := make(chan error, 1)
 	go func() { result <- admissionRequest(ctx, client, server.URL) }()
@@ -142,7 +142,7 @@ func TestBudgetedPoolCleanupEndsDialOfWaitingRequest(t *testing.T) {
 		<-ctx.Done()
 		return ctx.Err()
 	}}
-	client := NewHTTPClientWithBudget(time.Minute, budget, false)
+	client := NewHTTPClientWithBudget(time.Minute, budget, CTDisabled)
 	result := make(chan error, 1)
 	go func() { result <- admissionRequest(t.Context(), client, server.URL) }()
 	select {
@@ -195,7 +195,7 @@ func TestBudgetedPoolConcurrentRequestsAndCleanup(t *testing.T) {
 			server.EnableHTTP2 = true
 		})
 		budget := NewSocketBudget(4)
-		client := NewHTTPClientWithBudget(5*time.Second, budget, true)
+		client := NewHTTPClientWithBudget(5*time.Second, budget, CTLive)
 		const workers = 8
 		completed := make(chan struct{}, workers)
 		cleaned := make(chan struct{})

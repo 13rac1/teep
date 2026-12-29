@@ -18,7 +18,7 @@ func TestPinnedProxySelectionPreservesCause(t *testing.T) {
 		cause := &url.Error{Op: "parse", URL: "https://user:secret@proxy.invalid", Err: errors.New("invalid proxy")}
 		base := &http.Transport{Proxy: func(*http.Request) (*url.URL, error) { return nil, cause }}
 		identity := pinnedTestIdentity(t, upstream.URL, certificateSPKI(t, upstream))
-		client, err := NewSPKIPinnedHTTPClientWithTransport(0, base, identity, false)
+		client, err := NewSPKIPinnedHTTPClientWithTransport(0, base, identity, CTDisabled)
 		if client != nil {
 			client.CloseIdleConnections()
 			t.Fatal("proxy selection failure returned a client")

@@ -32,7 +32,31 @@ const (
 
 const ctEnabledDefault = true
 
-var defaultChecker = NewChecker()
+// CTMode selects how Certificate Transparency verification obtains the CT log list.
+type CTMode int
+
+const (
+	// CTLive enforces CT using Google's live all_logs_list.json (cached 24h).
+	CTLive CTMode = iota
+	// CTOffline enforces CT using the embedded all_logs_list.json snapshot
+	// without making external network requests for the log list.
+	CTOffline
+	// CTDisabled disables CT verification (unit tests with custom roots only).
+	CTDisabled
+)
+
+// CTModeForOffline returns CTOffline when offline is true and CTLive otherwise.
+func CTModeForOffline(offline bool) CTMode {
+	if offline {
+		return CTOffline
+	}
+	return CTLive
+}
+
+var (
+	defaultChecker = NewChecker()
+	offlineChecker = NewOfflineChecker()
+)
 
 // TLS verification callbacks do not expose a request context. The HTTP
 // client's hard timeout bounds log-list retrieval on this context.
@@ -49,6 +73,7 @@ type Checker struct {
 	mu      sync.Mutex
 	entries map[string]certCacheEntry
 	enabled atomic.Bool
+	offline bool
 
 	logListMu   sync.RWMutex
 	logList     *loglist3.LogList
@@ -94,8 +119,8 @@ func (c *Checker) SetEnabled(enabled bool) {
 // NewHTTPClient returns an HTTP client that enforces CT during public HTTPS
 // TLS handshakes, before sending HTTP requests. All outgoing requests are
 // logged at DEBUG level via WrapLogging.
-func NewHTTPClient(timeout time.Duration, ctEnabled ...bool) *http.Client {
-	client := NewHTTPClientWithTransport(timeout, NewPooledTransport(), ctEnabled...)
+func NewHTTPClient(timeout time.Duration, mode ...CTMode) *http.Client {
+	client := NewHTTPClientWithTransport(timeout, NewPooledTransport(), mode...)
 	client.Transport = WrapLogging(client.Transport)
 	return client
 }
@@ -103,7 +128,7 @@ func NewHTTPClient(timeout time.Duration, ctEnabled ...bool) *http.Client {
 // NewHTTPClientWithTransport returns an HTTP client that enforces CT during
 // every public HTTPS TLS handshake, before any HTTP request bytes are sent,
 // while using the provided base transport settings.
-func NewHTTPClientWithTransport(timeout time.Duration, base *http.Transport, ctEnabled ...bool) *http.Client {
+func NewHTTPClientWithTransport(timeout time.Duration, base *http.Transport, mode ...CTMode) *http.Client {
 	if base == nil {
 		base = NewPooledTransport()
 	}
@@ -115,9 +140,9 @@ func NewHTTPClientWithTransport(timeout time.Duration, base *http.Transport, ctE
 			tlsConfig.MinVersion = tls.VersionTLS13
 		}
 	}
-	if ctEnabledFromOpt(ctEnabled...) {
+	if checker := checkerForMode(ctModeFromOpt(mode...)); checker != nil {
 		validateCTTransport(base)
-		addCTVerifyConnection(tlsConfig, defaultChecker)
+		addCTVerifyConnection(tlsConfig, checker)
 	}
 	base.TLSClientConfig = tlsConfig
 	return &http.Client{
@@ -141,11 +166,29 @@ func validateCTTransport(base *http.Transport) {
 	}
 }
 
-func ctEnabledFromOpt(enabled ...bool) bool {
-	if len(enabled) == 0 {
-		return ctEnabledDefault
+func ctModeFromOpt(mode ...CTMode) CTMode {
+	if len(mode) == 0 {
+		return CTLive
 	}
-	return enabled[0]
+	switch mode[0] {
+	case CTLive, CTOffline, CTDisabled:
+		return mode[0]
+	default:
+		panic(fmt.Sprintf("tlsct: invalid CTMode %d", mode[0]))
+	}
+}
+
+func checkerForMode(mode CTMode) *Checker {
+	switch mode {
+	case CTLive:
+		return defaultChecker
+	case CTOffline:
+		return offlineChecker
+	case CTDisabled:
+		return nil
+	default:
+		panic(fmt.Sprintf("tlsct: invalid CTMode %d", mode))
+	}
 }
 
 func addCTVerifyConnection(config *tls.Config, checker *Checker) {
@@ -481,6 +524,9 @@ func (c *Checker) addCacheEntry(key string) {
 }
 
 func (c *Checker) loadLogList(parentCtx context.Context) (*loglist3.LogList, error) {
+	if c.offline {
+		return loadEmbeddedLogList()
+	}
 	return c.loadLogListWithRequest(func() (*http.Request, func(), error) {
 		ctx, cancel := context.WithTimeout(parentCtx, 20*time.Second)
 		req, err := http.NewRequestWithContext(ctx, http.MethodGet, loglist3.AllLogListURL, http.NoBody)
@@ -494,8 +540,12 @@ func (c *Checker) loadLogList(parentCtx context.Context) (*loglist3.LogList, err
 
 // loadLogListForHandshake is used by tls.Config.VerifyConnection, which does
 // not expose a request context. logListHTTP has a hard 20-second client
-// timeout, so the handshake remains bounded.
+// timeout, so the handshake remains bounded. Offline checkers return the
+// embedded log list without network access.
 func (c *Checker) loadLogListForHandshake() (*loglist3.LogList, error) {
+	if c.offline {
+		return loadEmbeddedLogList()
+	}
 	return c.loadLogListWithRequest(func() (*http.Request, func(), error) {
 		req, err := http.NewRequestWithContext(tlsHandshakeContext, http.MethodGet, loglist3.AllLogListURL, http.NoBody)
 		return req, func() {}, err

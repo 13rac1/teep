@@ -49,18 +49,18 @@ type Attester struct {
 // and API key. Uses an extended timeout because Phala Cloud's multi-instance
 // attestation endpoint is slow.
 func NewAttester(baseURL, apiKey string, offline ...bool) *Attester {
-	ctEnabled := len(offline) == 0 || !offline[0]
+	ctMode := tlsct.CTModeForOffline(len(offline) > 0 && offline[0])
 	client := tlsct.NewHTTPClientWithTransport(attestationTimeout, &http.Transport{
 		MaxIdleConnsPerHost: 10,
 		IdleConnTimeout:     90 * time.Second,
-	}, ctEnabled)
+	}, ctMode)
 	client.Transport = tlsct.WrapLogging(client.Transport)
 	return &Attester{
 		baseURL: baseURL,
 		apiKey:  apiKey,
 		client:  client,
 		sessionClient: func(identity tlsct.TransportIdentity) (*http.Client, error) {
-			pinned, err := tlsct.NewSPKIPinnedHTTPClientWithTransport(attestationTimeout, tlsct.NewPooledTransport(), identity, ctEnabled)
+			pinned, err := tlsct.NewSPKIPinnedHTTPClientWithTransport(attestationTimeout, tlsct.NewPooledTransport(), identity, ctMode)
 			if err != nil {
 				return nil, err
 			}

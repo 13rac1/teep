@@ -43,7 +43,7 @@ func NewSPKIPinnedHTTPClientWithTransport(
 	timeout time.Duration,
 	base *http.Transport,
 	identity TransportIdentity,
-	ctEnabled ...bool,
+	mode ...CTMode,
 ) (*http.Client, error) {
 	if identity.Authority() == "" {
 		return nil, errors.New("SPKI-pinned client requires a transport identity")
@@ -70,8 +70,9 @@ func NewSPKIPinnedHTTPClientWithTransport(
 	}
 	base.TLSClientConfig = tlsConfig
 
-	client := NewHTTPClientWithTransport(timeout, base, ctEnabled...)
-	if err := configurePinnedProxy(base, identity.Authority(), ctEnabledFromOpt(ctEnabled...)); err != nil {
+	ctMode := ctModeFromOpt(mode...)
+	client := NewHTTPClientWithTransport(timeout, base, ctMode)
+	if err := configurePinnedProxy(base, identity.Authority(), ctMode); err != nil {
 		return nil, err
 	}
 	return client, nil

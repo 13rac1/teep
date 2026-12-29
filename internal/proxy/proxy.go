@@ -765,7 +765,7 @@ func New(cfg *config.Config) (*Server, error) {
 	s.gatewaySources = attestation.NewGatewaySources(s.authorizations.lifecycle.Done(), attestClient, cfg.Offline)
 
 	upstreamTransport := newUpstreamTransport()
-	upstreamClient := tlsct.NewHTTPClientWithTransport(0, upstreamTransport, !cfg.Offline)
+	upstreamClient := tlsct.NewHTTPClientWithTransport(0, upstreamTransport, tlsct.CTModeForOffline(cfg.Offline))
 	upstreamClient.Transport = tlsct.WrapCounting(
 		tlsct.WrapLogging(upstreamClient.Transport),
 		onReq, onErr)

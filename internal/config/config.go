@@ -216,9 +216,9 @@ type Config struct {
 	// checks per-provider Go defaults before the global default.
 	GlobalAllowFailDefined bool
 
-	// Offline skips external verification calls (Intel PCS collateral,
-	// Proof of Cloud registry, and Certificate Transparency checks).
-	// Set via --offline flag at runtime.
+	// Offline skips external verification calls (Intel PCS collateral and
+	// Proof of Cloud registry) and checks Certificate Transparency against
+	// the embedded log list. Set via --offline flag at runtime.
 	Offline bool
 
 	// Force forwards requests even when enforced attestation factors fail.
@@ -969,8 +969,8 @@ func (t *RetryTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 // NewAttestationClient returns an *http.Client with a 30-second timeout and
 // tuned transport, suitable for fetching attestation data from TEE provider
 // endpoints. The default MaxIdleConnsPerHost (2) is too low for providers
-// that serve multiple models from the same host. In offline mode, CT checks
-// are disabled to avoid external CT log list downloads.
+// that serve multiple models from the same host. In offline mode, CT stays
+// enforced using the embedded CT log list without downloading over the network.
 //
 // AMD KDS (kdsintf.amd.com) only supports TLS 1.2, so a TLS 1.2 fallback
 // transport routes KDS requests to a separate base while everything else

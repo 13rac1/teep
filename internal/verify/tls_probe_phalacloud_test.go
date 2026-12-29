@@ -216,7 +216,7 @@ func TestStandalonePhalaCloudProbe(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			client, err := tlsct.NewSPKIPinnedHTTPClientWithTransport(0, tlsct.NewPooledTransport(), identity, false)
+			client, err := tlsct.NewSPKIPinnedHTTPClientWithTransport(0, tlsct.NewPooledTransport(), identity, tlsct.CTDisabled)
 			if err != nil {
 				t.Fatal(err)
 			}

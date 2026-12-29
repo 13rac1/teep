@@ -36,7 +36,7 @@ func TestPooledTransportHandshakeBudgets(t *testing.T) {
 				}
 				base := newPooledTransport(time.Second, tc.budget)
 				base.MaxConnsPerHost = 1
-				client := NewHTTPClientWithTransport(time.Second, base, true)
+				client := NewHTTPClientWithTransport(time.Second, base, CTLive)
 				defer base.CloseIdleConnections()
 				for range 2 {
 					resp, err := client.Get(ts.URL)
@@ -71,7 +71,7 @@ func TestPooledTransportHTTP2(t *testing.T) {
 		if base.MaxConnsPerHost != 16 || base.TLSHandshakeTimeout != 5*time.Minute || base.DialContext == nil {
 			t.Fatal("missing finite transport limits")
 		}
-		client := NewHTTPClientWithTransport(5*time.Second, base, true)
+		client := NewHTTPClientWithTransport(5*time.Second, base, CTLive)
 		defer base.CloseIdleConnections()
 		resp, err := client.Get(ts.URL)
 		if err != nil {
@@ -98,7 +98,7 @@ func TestPooledTransportConnectionWaitCancellation(t *testing.T) {
 		base := NewPooledTransport()
 		base.MaxConnsPerHost = 1
 		base.ForceAttemptHTTP2 = false
-		client := NewHTTPClientWithTransport(5*time.Second, base, true)
+		client := NewHTTPClientWithTransport(5*time.Second, base, CTLive)
 		defer base.CloseIdleConnections()
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
@@ -182,7 +182,7 @@ func TestSocketBudgetRejectsInvalidConfiguration(t *testing.T) {
 		"zero limit":                  func() { NewSocketBudget(0) },
 		"attestation limit below two": func() { NewAttestationSocketBudget(1) },
 		"fresh view of nil budget":    func() { (*SocketBudget)(nil).Fresh() },
-		"client with nil budget":      func() { NewHTTPClientWithBudget(time.Second, nil, false) },
+		"client with nil budget":      func() { NewHTTPClientWithBudget(time.Second, nil, CTDisabled) },
 	} {
 		t.Run(name, func(t *testing.T) {
 			defer func() {

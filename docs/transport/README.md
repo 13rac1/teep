@@ -51,7 +51,11 @@ CT verification obtains log public keys from Google's
 [all-logs list](https://www.gstatic.com/ct/log_list/v3/all_logs_list.json),
 cached in memory for 24 hours. If the list request returns an HTTP status
 other than 200, teep rejects the response. The error includes the numeric
-status and omits the reason phrase and response body.
+status and omits the reason phrase and response body. In `--offline` mode,
+CT stays enforced across all providers using the embedded
+`all_logs_list.json` snapshot in `internal/tlsct/` without making external
+network requests for the log list (offline mode does not reflect CT logs
+added or retired after the compiled snapshot until `teep` is updated).
 
 SCT log IDs can identify either RFC 6962 logs
 or Static CT API logs (`tiled_logs`). Both use SCT signature verification;

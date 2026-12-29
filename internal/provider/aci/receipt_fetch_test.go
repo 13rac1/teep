@@ -234,7 +234,7 @@ func TestReceiptPinFailure(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		client, err := tlsct.NewSPKIPinnedHTTPClientWithTransport(0, &http.Transport{Proxy: nil}, identity, false)
+		client, err := tlsct.NewSPKIPinnedHTTPClientWithTransport(0, &http.Transport{Proxy: nil}, identity, tlsct.CTDisabled)
 		if err != nil {
 			t.Fatal(err)
 		}
