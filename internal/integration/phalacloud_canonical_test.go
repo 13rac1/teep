@@ -262,9 +262,9 @@ func assertGatewayComponents(t *testing.T, report *attestation.VerificationRepor
 	if f.Status != attestation.Fail || f.Enforced {
 		t.Fatalf("component recognition status=%v enforced=%t", f.Status, f.Enforced)
 	}
-	for _, part := range []string{"no attested model", "grafana/alloy", "ghcr.io/phala-network/cvm-log-collector"} {
+	for _, part := range []string{"no attested model", "7 gateway component(s) recognized"} {
 		if !strings.Contains(f.Detail, part) {
-			t.Errorf("missing component finding for %s", part)
+			t.Errorf("component detail %q missing %q", f.Detail, part)
 		}
 	}
 }
