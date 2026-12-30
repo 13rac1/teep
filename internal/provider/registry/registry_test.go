@@ -1,8 +1,10 @@
 package registry
 
 import (
+	"context"
 	"crypto/sha256"
 	"errors"
+	"net/http"
 	"strings"
 	"testing"
 
@@ -12,6 +14,7 @@ import (
 	"github.com/13rac1/teep/internal/provider"
 	"github.com/13rac1/teep/internal/provider/tinfoil"
 	"github.com/13rac1/teep/internal/provider/venice"
+	"github.com/13rac1/teep/internal/tlsct/testtls"
 )
 
 func TestNew_UnknownProvider(t *testing.T) {
@@ -36,6 +39,59 @@ func TestNew_Nanogpt(t *testing.T) {
 	if p.ChatPath != "/v1/chat/completions" {
 		t.Errorf("ChatPath = %q, want /v1/chat/completions", p.ChatPath)
 	}
+}
+
+func TestNew_Nanogpt_BaseURLValidationAndNormalization(t *testing.T) {
+	for _, bad := range []string{
+		"http://nano-gpt.com/api",
+		"https://user:pass@nano-gpt.com/api",
+		"https://nano-gpt.com/api?foo=bar",
+		"https://nano-gpt.com/api#frag",
+		"https://nano-gpt.com/api/../v1",
+		"https://nano-gpt.com/api//",
+	} {
+		cp := &config.Provider{Name: "nanogpt", BaseURL: bad, APIKey: "test-key"}
+		if _, err := New(cp, false, attestation.MeasurementPolicy{}, attestation.MeasurementPolicy{}); err == nil {
+			t.Errorf("New(nanogpt, %q) succeeded, want error", bad)
+		}
+	}
+
+	var attestPath, modelsPath string
+	testtls.RunWithFallbackRoot(t, func(t *testing.T, authority *testtls.Authority) {
+		t.Helper()
+		ts := authority.NewTLSServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch {
+			case strings.HasSuffix(r.URL.Path, "/tee/attestation"):
+				attestPath = r.URL.Path
+				w.WriteHeader(http.StatusInternalServerError)
+			case strings.HasSuffix(r.URL.Path, "/models"):
+				modelsPath = r.URL.Path
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = w.Write([]byte(`{"object":"list","data":[]}`))
+			default:
+				http.NotFound(w, r)
+			}
+		}))
+		cp := &config.Provider{Name: "nanogpt", BaseURL: ts.URL + "/api/", APIKey: "test-key"}
+		p, err := New(cp, true, attestation.MeasurementPolicy{}, attestation.MeasurementPolicy{})
+		if err != nil {
+			t.Fatalf("New(nanogpt trailing slash): %v", err)
+		}
+		if p.BaseURL != ts.URL+"/api" || p.BasePathPrefix != "/api" {
+			t.Fatalf("normalized BaseURL=%q BasePathPrefix=%q, want %q and /api", p.BaseURL, p.BasePathPrefix, ts.URL+"/api")
+		}
+		p.Attester.(interface{ SetClient(*http.Client) }).SetClient(ts.Client())
+		_, _ = p.Attester.FetchAttestation(context.Background(), "TEE/model", attestation.NewNonce())
+		if attestPath != "/api/v1/tee/attestation" {
+			t.Errorf("attestation path = %q, want /api/v1/tee/attestation", attestPath)
+		}
+		if _, err := p.ModelLister.ListModels(context.Background()); err != nil {
+			t.Fatalf("ListModels: %v", err)
+		}
+		if modelsPath != "/api/v1/models" {
+			t.Errorf("models path = %q, want /api/v1/models", modelsPath)
+		}
+	})
 }
 
 // NanoGPT relays Chutes evidence: teep serve checks its quote with the
@@ -99,9 +155,45 @@ func TestNew_Phalacloud_RootPathAllowed(t *testing.T) {
 	if err != nil {
 		t.Fatalf("unexpected error for phalacloud with root slash: %v", err)
 	}
+	if p.BaseURL != "https://api.redpill.ai" {
+		t.Errorf("BaseURL = %q, want https://api.redpill.ai", p.BaseURL)
+	}
 	if p.ChatPath != "/v1/chat/completions" {
 		t.Errorf("ChatPath = %q, want /v1/chat/completions", p.ChatPath)
 	}
+
+	var attestPath, modelsPath string
+	testtls.RunWithFallbackRoot(t, func(t *testing.T, authority *testtls.Authority) {
+		t.Helper()
+		ts := authority.NewTLSServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch {
+			case strings.HasSuffix(r.URL.Path, "/aci/attestation"):
+				attestPath = r.URL.Path
+				w.WriteHeader(http.StatusInternalServerError)
+			case strings.HasSuffix(r.URL.Path, "/models"):
+				modelsPath = r.URL.Path
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = w.Write([]byte(`{"object":"list","data":[]}`))
+			default:
+				http.NotFound(w, r)
+			}
+		}))
+		p2, err := New(&config.Provider{Name: "phalacloud", BaseURL: ts.URL + "/", APIKey: "test-key"}, true, attestation.MeasurementPolicy{}, attestation.MeasurementPolicy{})
+		if err != nil {
+			t.Fatalf("New(phalacloud trailing slash): %v", err)
+		}
+		p2.Attester.(interface{ SetClient(*http.Client) }).SetClient(ts.Client())
+		_, _ = p2.Attester.FetchAttestation(context.Background(), "model", attestation.NewNonce())
+		if attestPath != "/v1/aci/attestation" {
+			t.Errorf("attestation path = %q, want /v1/aci/attestation", attestPath)
+		}
+		if _, err := p2.ModelLister.ListModels(context.Background()); err != nil {
+			t.Fatalf("ListModels: %v", err)
+		}
+		if modelsPath != "/v1/models" {
+			t.Errorf("models path = %q, want /v1/models", modelsPath)
+		}
+	})
 }
 
 func TestNew_Venice(t *testing.T) {

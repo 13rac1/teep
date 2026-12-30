@@ -2263,6 +2263,10 @@ func TestValidateProviderOriginOnlyBaseURL(t *testing.T) {
 		{"fragment", "https://tee.redpill.ai#frag", true, ""},
 		{"bare_fragment", "https://tee.redpill.ai#", true, ""},
 		{"userinfo_redacted", "https://alice:super-secret-pass@tee.redpill.ai", true, "super-secret-pass"},
+		{"username_secret", "https://sk-secret-user@tee.redpill.ai", true, "sk-secret-user"},
+		{"path_secret", "https://tee.redpill.ai/sk-secret-path", true, "sk-secret-path"},
+		{"query_secret", "https://tee.redpill.ai?api_key=sk-secret-query", true, "sk-secret-query"},
+		{"fragment_secret", "https://tee.redpill.ai#sk-secret-frag", true, "sk-secret-frag"},
 	} {
 		for _, provName := range []string{"phalacloud", "chutes"} {
 			t.Run(provName+"/"+tc.name, func(t *testing.T) {
@@ -2277,6 +2281,40 @@ func TestValidateProviderOriginOnlyBaseURL(t *testing.T) {
 				}
 				if tc.forbidStr != "" && err != nil && strings.Contains(err.Error(), tc.forbidStr) {
 					t.Fatalf("Validate(%s, %q) leaked credential in error: %v", provName, tc.baseURL, err)
+				}
+			})
+		}
+	}
+}
+
+func TestValidateProviderPathPrefixURLOmitsCredentials(t *testing.T) {
+	const marker = "sk-synthetic-marker-999"
+	cases := []struct {
+		name    string
+		baseURL string
+	}{
+		{"username", "https://" + marker + "@nano-gpt.com/api"},
+		{"userinfo_password", "https://user:" + marker + "@nano-gpt.com/api"},
+		{"query", "https://nano-gpt.com/api?key=" + marker},
+		{"fragment", "https://nano-gpt.com/api#" + marker},
+		{"escaped_path", "https://nano-gpt.com/" + marker + "%2Fapi"},
+		{"dot_segment_path", "https://nano-gpt.com/" + marker + "/../api"},
+		{"invalid_path_char", "https://nano-gpt.com/" + marker + " bad"},
+	}
+	for _, provName := range []string{"nanogpt", "venice"} {
+		for _, tc := range cases {
+			t.Run(provName+"/"+tc.name, func(t *testing.T) {
+				p := &Provider{
+					Name:    provName,
+					APIKey:  "test-key",
+					BaseURL: tc.baseURL,
+				}
+				err := p.Validate()
+				if err == nil {
+					t.Fatalf("Validate(%s, %q) succeeded, want error", provName, tc.baseURL)
+				}
+				if strings.Contains(err.Error(), marker) {
+					t.Fatalf("Validate(%s, %q) leaked marker in error: %v", provName, tc.baseURL, err)
 				}
 			})
 		}

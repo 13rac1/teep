@@ -225,19 +225,22 @@ func New(
 		if err != nil {
 			return nil, err
 		}
-		route, err := provider.NewResolvedRoute(u.Scheme+"://"+u.Host, "")
+		origin := u.Scheme + "://" + u.Host
+		route, err := provider.NewResolvedRoute(origin, "")
 		if err != nil {
 			return nil, err
 		}
 		p.StaticRoute = route
-		p.BasePathPrefix = strings.TrimRight(u.Path, "/")
+		p.BasePathPrefix = strings.TrimSuffix(u.Path, "/")
+		normalizedBaseURL := origin + p.BasePathPrefix
+		p.BaseURL = normalizedBaseURL
 		p.UsesTLSBinding = false
 		p.SkipSigningKeyCache = false
 		p.SEVCertsFromProvider = false
 		p.UnprobedModels = provider.NoUnprobedModels
 		p.ChatPath = "/v1/chat/completions"
-		p.Attester = nanogpt.NewAttester(cp.BaseURL, cp.APIKey, offline)
-		p.ModelLister = nanogpt.NewModelLister(cp.BaseURL, cp.APIKey, config.NewAttestationClient(offline))
+		p.Attester = nanogpt.NewAttester(normalizedBaseURL, cp.APIKey, offline)
+		p.ModelLister = nanogpt.NewModelLister(normalizedBaseURL, cp.APIKey, config.NewAttestationClient(offline))
 		p.Preparer = nanogpt.NewPreparer(cp.APIKey)
 		// E2EE v2 to the ACI/1 gateway key; it refuses other formats.
 		p.Encryptor = aci.NewE2EE()
@@ -269,14 +272,16 @@ func New(
 		if err != nil {
 			return nil, err
 		}
+		normalizedBaseURL := u.Scheme + "://" + u.Host
+		p.BaseURL = normalizedBaseURL
 		p.ChatPath = "/v1/chat/completions"
 		p.EmbeddingsPath = "/v1/embeddings"
-		p.Attester = phalacloud.NewAttester(cp.BaseURL, cp.APIKey, offline)
+		p.Attester = phalacloud.NewAttester(normalizedBaseURL, cp.APIKey, offline)
 		p.Preparer = phalacloud.NewPreparer(cp.APIKey)
 		// E2EE v2 to the ACI/1 gateway key; it refuses other formats.
 		p.Encryptor = aci.NewE2EE()
 		p.ModelLister = provider.NewValidatingModelLister(
-			provider.NewModelLister(cp.BaseURL, cp.APIKey, config.NewAttestationClient(offline)),
+			provider.NewModelLister(normalizedBaseURL, cp.APIKey, config.NewAttestationClient(offline)),
 			provider.ValidatePhalaEntry,
 		)
 		p.ReportDataVerifier = multi.Verifier{
@@ -293,7 +298,6 @@ func New(
 		p.UsesTLSBinding = true
 		p.SkipSigningKeyCache = false
 		p.SEVCertsFromProvider = false
-		p.BaseURL = u.Scheme + "://" + u.Host
 		route, err := provider.NewResolvedRoute(p.BaseURL, "")
 		if err != nil {
 			return nil, err

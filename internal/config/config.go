@@ -20,6 +20,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	stdpath "path"
 	"regexp"
 	"slices"
 	"strconv"
@@ -790,6 +791,7 @@ var knownProviderDefaults = map[string]struct {
 	nearV4        bool
 	nearOrigin    bool
 	originOnlyURL bool
+	pathPrefixURL bool
 	e2ee          bool
 }{
 	"venice":     {baseURL: "https://api.venice.ai", keyEnvVar: "VENICE_API_KEY", e2ee: true, veniceRoutes: true},
@@ -799,7 +801,7 @@ var knownProviderDefaults = map[string]struct {
 	// cannot encrypt to a dstack-format model, so E2EE on would serve no
 	// NanoGPT model. Without E2EE the request goes in plaintext over TLS to
 	// NanoGPT's servers. SEE: docs/providers/nanogpt/nanogpt_support.md.
-	"nanogpt": {baseURL: "https://nano-gpt.com/api", keyEnvVar: "NANOGPT_API_KEY"},
+	"nanogpt": {baseURL: "https://nano-gpt.com/api", keyEnvVar: "NANOGPT_API_KEY", pathPrefixURL: true},
 	// tee.redpill.ai is a TEE-only domain of the private-ai-gateway: the
 	// gateway routes its requests only to verified TEE upstreams.
 	"phalacloud":       {baseURL: "https://tee.redpill.ai", keyEnvVar: "PHALA_API_KEY", e2ee: true, originOnlyURL: true},
@@ -1055,7 +1057,40 @@ func (p *Provider) Validate() error {
 			base.RawQuery = ""
 			base.ForceQuery = false
 			base.Fragment = ""
-			return fmt.Errorf("%s base_url %q must not include a path suffix, query, fragment, or userinfo; use %q", p.Name, u.Redacted(), base.String())
+			return fmt.Errorf("%s base_url must not include a path suffix, query, fragment, or userinfo; use %q", p.Name, base.String())
+		}
+	}
+	if d.pathPrefixURL {
+		if err := validatePathPrefixURL(p.Name, p.BaseURL); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func validatePathPrefixURL(name, rawURL string) error {
+	u, err := url.Parse(rawURL)
+	if err != nil || u.Scheme != "https" || u.Host == "" || u.Opaque != "" {
+		return fmt.Errorf("%s base_url is invalid: must be an https URL", name)
+	}
+	if u.User != nil || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" || u.RawFragment != "" || strings.ContainsAny(rawURL, "?#") {
+		return fmt.Errorf("%s base_url must not include userinfo, query, or fragment", name)
+	}
+	if _, err := tlsct.HTTPSOriginAuthority("https://" + u.Host); err != nil {
+		return fmt.Errorf("%s base_url authority is invalid: %w", name, err)
+	}
+	if u.RawPath != "" || strings.Contains(rawURL, "%") {
+		return fmt.Errorf("%s base_url must use a clean unescaped path", name)
+	}
+	trimmed := strings.TrimSuffix(u.Path, "/")
+	if trimmed != "" {
+		if strings.HasSuffix(trimmed, "/") || stdpath.Clean(trimmed) != trimmed {
+			return fmt.Errorf("%s base_url must use a clean path without dot or empty segments", name)
+		}
+		for i := range len(trimmed) {
+			if trimmed[i] < 0x21 || trimmed[i] > 0x7e {
+				return fmt.Errorf("%s base_url contains invalid path characters", name)
+			}
 		}
 	}
 	return nil

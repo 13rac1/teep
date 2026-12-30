@@ -66,4 +66,35 @@ func TestProviderValidateStaticChecks(t *testing.T) {
 	if err := (&Provider{Name: "phalacloud", BaseURL: "https://tee.redpill.ai/"}).Validate(); err != nil {
 		t.Errorf("Validate rejected phalacloud root slash: %v", err)
 	}
+	for _, bad := range []string{
+		"",
+		"http://nano-gpt.com/api",
+		"https://",
+		"https://user:pass@nano-gpt.com/api",
+		"https://nano-gpt.com/api?x=1",
+		"https://nano-gpt.com/api?",
+		"https://nano-gpt.com/api#frag",
+		"https://nano-gpt.com/api#",
+		"https://nano-gpt.com//",
+		"https://nano-gpt.com/api//",
+		"https://nano-gpt.com/api/../v2",
+		"https://nano-gpt.com/api/./v2",
+		"https://nano-gpt.com/api%2fv2",
+		"https://nano-gpt.com/api bad",
+	} {
+		if err := (&Provider{Name: "nanogpt", BaseURL: bad}).Validate(); err == nil {
+			t.Errorf("Validate accepted invalid nanogpt base_url %q", bad)
+		}
+	}
+	for _, good := range []string{
+		"https://nano-gpt.com",
+		"https://nano-gpt.com/",
+		"https://nano-gpt.com/api",
+		"https://nano-gpt.com/api/",
+		"https://127.0.0.1:8443/api/",
+	} {
+		if err := (&Provider{Name: "nanogpt", BaseURL: good}).Validate(); err != nil {
+			t.Errorf("Validate rejected valid nanogpt base_url %q: %v", good, err)
+		}
+	}
 }
