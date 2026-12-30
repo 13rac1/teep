@@ -271,12 +271,15 @@ func (r *DirectResolver) refresh(ctx context.Context) error {
 	}
 	provider.SetUserAgent(req)
 
-	resp, err := client.Do(req)
+	resp, err := tlsct.DoWithoutRedirects(client, req)
 	if err != nil {
 		return fmt.Errorf("GET %s: %w", r.proxyURL, err)
 	}
 	defer resp.Body.Close()
 
+	if tlsct.IsRedirectStatus(resp.StatusCode) {
+		return fmt.Errorf("HTTP %d redirect", resp.StatusCode)
+	}
 	if resp.StatusCode != http.StatusOK {
 		return fmt.Errorf("HTTP %d", resp.StatusCode)
 	}
