@@ -422,54 +422,90 @@ func TestSupplyChainOpenTelemetrySignerRecognition(t *testing.T) {
 	attestation.AssertSingleFactorForTest(t, attestation.EvalProviderSignerRecognitionForTest(in), attestation.Pass)
 	attestation.AssertSingleFactorForTest(t, attestation.EvalComponentSignatureRecognitionForTest(in), attestation.Pass)
 
+	modelDigest := "1111123411111234111112341111123411111234111112341111123411111234"
+	modelRekor := attestation.RekorProvenance{
+		Digest:            modelDigest,
+		HasCert:           true,
+		SubjectURI:        "https://github.com/nearai/compose-manager/.github/workflows/build.yml@refs/heads/master",
+		OIDCIssuer:        neardirect.GithubOIDC,
+		SourceRepo:        "nearai/compose-manager",
+		SourceRepoURL:     "https://github.com/nearai/compose-manager",
+		SourceCommit:      "0123456789abcdef",
+		RunnerEnv:         "github-hosted",
+		SETVerified:       true,
+		InclusionVerified: true,
+	}
+	nearcloudInv := testDualTierInventory(
+		map[string]string{modelDigest: "nearaidev/compose-manager"},
+		map[string]string{digest: "otel/opentelemetry-collector-contrib"},
+	)
 	in.Provider = "nearcloud"
 	in.SupplyChainPolicy = nearcloud.SupplyChainPolicy()
-	in.Inventory = testGatewayInventory(map[string]string{digest: "otel/opentelemetry-collector-contrib"})
+	in.Inventory = nearcloudInv
+	in.Rekor = []attestation.RekorProvenance{
+		modelRekor,
+		{
+			Digest:            digest,
+			HasCert:           false,
+			KeyFingerprint:    otelKeyFingerprint,
+			SETVerified:       true,
+			InclusionVerified: true,
+		},
+	}
 	attestation.AssertSingleFactorForTest(t, attestation.EvalProviderSignerRecognitionForTest(in), attestation.Pass)
 	attestation.AssertSingleFactorForTest(t, attestation.EvalComponentSignatureRecognitionForTest(in), attestation.Pass)
 
 	// Keyless Fulcio OIDC signing via GitHub Actions release tag workflow.
-	in.Rekor = []attestation.RekorProvenance{{
-		Digest:            digest,
-		HasCert:           true,
-		OIDCIssuer:        neardirect.GithubOIDC,
-		SubjectURI:        "https://github.com/open-telemetry/opentelemetry-collector-releases/.github/workflows/base-release.yaml@refs/tags/v0.165.0",
-		SourceRepo:        "open-telemetry/opentelemetry-collector-releases",
-		KeyFingerprint:    "f379ce1dd4188541000000000000000000000000000000000000000000000000",
-		SETVerified:       true,
-		InclusionVerified: true,
-	}}
+	in.Rekor = []attestation.RekorProvenance{
+		modelRekor,
+		{
+			Digest:            digest,
+			HasCert:           true,
+			OIDCIssuer:        neardirect.GithubOIDC,
+			SubjectURI:        "https://github.com/open-telemetry/opentelemetry-collector-releases/.github/workflows/base-release.yaml@refs/tags/v0.165.0",
+			SourceRepo:        "open-telemetry/opentelemetry-collector-releases",
+			KeyFingerprint:    "f379ce1dd4188541000000000000000000000000000000000000000000000000",
+			SETVerified:       true,
+			InclusionVerified: true,
+		},
+	}
 	attestation.AssertSingleFactorForTest(t, attestation.EvalBuildTransparencyLogForTest(in), attestation.Pass)
 	attestation.AssertSingleFactorForTest(t, attestation.EvalProviderSignerRecognitionForTest(in), attestation.Pass)
 	attestation.AssertSingleFactorForTest(t, attestation.EvalComponentSignatureRecognitionForTest(in), attestation.Pass)
 
 	// Negative: Fulcio cert from a branch (not a release tag) must fail closed.
-	in.Rekor[0].SubjectURI = "https://github.com/open-telemetry/opentelemetry-collector-releases/.github/workflows/base-release.yaml@refs/heads/main"
+	in.Rekor[1].SubjectURI = "https://github.com/open-telemetry/opentelemetry-collector-releases/.github/workflows/base-release.yaml@refs/heads/main"
 	attestation.AssertSingleFactorForTest(t, attestation.EvalBuildTransparencyLogForTest(in), attestation.Fail)
 	attestation.AssertSingleFactorForTest(t, attestation.EvalProviderSignerRecognitionForTest(in), attestation.Fail)
 	attestation.AssertSingleFactorForTest(t, attestation.EvalComponentSignatureRecognitionForTest(in), attestation.Fail)
 
 	// Negative: raw key with unrecognized fingerprint must fail closed.
-	in.Rekor = []attestation.RekorProvenance{{
-		Digest:            digest,
-		HasCert:           false,
-		KeyFingerprint:    "0000000000000000000000000000000000000000000000000000000000000000",
-		SETVerified:       true,
-		InclusionVerified: true,
-	}}
+	in.Rekor = []attestation.RekorProvenance{
+		modelRekor,
+		{
+			Digest:            digest,
+			HasCert:           false,
+			KeyFingerprint:    "0000000000000000000000000000000000000000000000000000000000000000",
+			SETVerified:       true,
+			InclusionVerified: true,
+		},
+	}
 	attestation.AssertSingleFactorForTest(t, attestation.EvalBuildTransparencyLogForTest(in), attestation.Fail)
 	attestation.AssertSingleFactorForTest(t, attestation.EvalProviderSignerRecognitionForTest(in), attestation.Fail)
 	attestation.AssertSingleFactorForTest(t, attestation.EvalComponentSignatureRecognitionForTest(in), attestation.Fail)
 
 	// Negative: non-Fulcio X.509 cert must fail closed even if KeyFingerprint matches.
-	in.Rekor = []attestation.RekorProvenance{{
-		Digest:            digest,
-		HasCert:           false,
-		HasNonFulcioCert:  true,
-		KeyFingerprint:    otelKeyFingerprint,
-		SETVerified:       true,
-		InclusionVerified: true,
-	}}
+	in.Rekor = []attestation.RekorProvenance{
+		modelRekor,
+		{
+			Digest:            digest,
+			HasCert:           false,
+			HasNonFulcioCert:  true,
+			KeyFingerprint:    otelKeyFingerprint,
+			SETVerified:       true,
+			InclusionVerified: true,
+		},
+	}
 	attestation.AssertSingleFactorForTest(t, attestation.EvalBuildTransparencyLogForTest(in), attestation.Fail)
 	attestation.AssertSingleFactorForTest(t, attestation.EvalProviderSignerRecognitionForTest(in), attestation.Fail)
 	attestation.AssertSingleFactorForTest(t, attestation.EvalComponentSignatureRecognitionForTest(in), attestation.Fail)
@@ -480,21 +516,40 @@ func TestSupplyChainNearcloudAlpineSignerRecognition(t *testing.T) {
 	sigKey := attestation.ValidSigningKeyForTest(t)
 	raw := attestation.BuildMinimalRawForTest(nonce, sigKey)
 	digest := "aaaa1234aaaa1234aaaa1234aaaa1234aaaa1234aaaa1234aaaa1234aaaa1234"
+	modelDigest := "bbbb1234bbbb1234bbbb1234bbbb1234bbbb1234bbbb1234bbbb1234bbbb1234"
+	inv := testDualTierInventory(
+		map[string]string{modelDigest: "nearaidev/compose-manager"},
+		map[string]string{digest: "alpine"},
+	)
 	in := &attestation.ReportInput{
 		Provider:          "nearcloud",
 		Raw:               raw,
 		SupplyChainPolicy: nearcloud.SupplyChainPolicy(),
-		Inventory:         testGatewayInventory(map[string]string{digest: "alpine"}),
-		Rekor: []attestation.RekorProvenance{{
-			Digest:            digest,
-			HasCert:           true,
-			SignatureVerified: true,
-			OIDCIssuer:        neardirect.GithubOIDC,
-			SubjectURI:        "https://github.com/docker/github-builder-experimental/.github/workflows/bake.yml@refs/heads/build-distributed",
-			SourceRepo:        "docker/github-builder-experimental",
-			SETVerified:       true,
-			InclusionVerified: true,
-		}},
+		Inventory:         inv,
+		Rekor: []attestation.RekorProvenance{
+			{
+				Digest:            modelDigest,
+				HasCert:           true,
+				SubjectURI:        "https://github.com/nearai/compose-manager/.github/workflows/build.yml@refs/heads/master",
+				OIDCIssuer:        neardirect.GithubOIDC,
+				SourceRepo:        "nearai/compose-manager",
+				SourceRepoURL:     "https://github.com/nearai/compose-manager",
+				SourceCommit:      "0123456789abcdef",
+				RunnerEnv:         "github-hosted",
+				SETVerified:       true,
+				InclusionVerified: true,
+			},
+			{
+				Digest:            digest,
+				HasCert:           true,
+				SignatureVerified: true,
+				OIDCIssuer:        neardirect.GithubOIDC,
+				SubjectURI:        "https://github.com/docker/github-builder-experimental/.github/workflows/bake.yml@refs/heads/build-distributed",
+				SourceRepo:        "docker/github-builder-experimental",
+				SETVerified:       true,
+				InclusionVerified: true,
+			},
+		},
 	}
 
 	attestation.AssertSingleFactorForTest(t, attestation.EvalProviderSignerRecognitionForTest(in), attestation.Pass)
@@ -1208,10 +1263,16 @@ func testInventory(repos map[string]string) attestation.ComposeInventory {
 	return inv
 }
 
-func testGatewayInventory(repos map[string]string) attestation.ComposeInventory {
-	gateways := make(map[string]bool, len(repos))
+func testDualTierInventory(modelRepos, gwRepos map[string]string) attestation.ComposeInventory {
+	repos := make(map[string]string, len(modelRepos)+len(gwRepos))
+	gateways := make(map[string]bool, len(gwRepos))
 	inv := attestation.ComposeInventory{Batches: []attestation.ImageBatch{{Repositories: repos, Gateways: gateways}}}
-	for digest, repo := range repos {
+	for digest, repo := range modelRepos {
+		repos[digest] = repo
+		inv.Images = append(inv.Images, attestation.ComposeImage{Repository: repo, Digest: digest})
+	}
+	for digest, repo := range gwRepos {
+		repos[digest] = repo
 		gateways[digest] = true
 		inv.Images = append(inv.Images, attestation.ComposeImage{Repository: repo, Digest: digest, Gateway: true})
 	}

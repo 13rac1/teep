@@ -436,3 +436,43 @@ func TestGatewayImagesCannotSatisfyHostChecks(t *testing.T) {
 		}
 	}
 }
+
+func TestDualTierGatewayImagesCannotMaskMissingModelHost(t *testing.T) {
+	gwDigest, fp := strings.Repeat("a", 64), strings.Repeat("b", 64)
+	gateway := ExtractComposeDigests(composeDocument(t, "services:\n  proxy: {image: example/gateway@sha256:"+gwDigest+"}"))
+	policy := &SupplyChainPolicy{Images: []ImageProvenance{
+		{Repo: "example/model", ModelTier: true, Provenance: FulcioSigned},
+		{Repo: "example/gateway", GatewayTier: true, Provenance: SigstorePresent, KeyFingerprint: fp, ProviderSignerTrusted: true},
+	}}
+	in := &ReportInput{
+		Raw:               &RawAttestation{BackendFormat: FormatNear},
+		SupplyChainPolicy: policy,
+		Inventory:         ComposeComponents(&ComposeDigests{}, &gateway, policy),
+		Sigstore:          []SigstoreResult{{Digest: gwDigest, OK: true}},
+		Rekor:             []RekorProvenance{{Digest: gwDigest, KeyFingerprint: fp, SETVerified: true, InclusionVerified: true}},
+		AllowFail:         []string{FactorComponentRecognition, FactorComposeBinding},
+	}
+
+	report := BuildReport(in)
+	for _, name := range []string{FactorBuildTransparency, FactorProviderSigner, FactorComponentSignature, FactorSigstoreVerify} {
+		f := findFactor(t, report, name)
+		if f.Status != Fail || !f.Enforced {
+			t.Errorf("%s = status:%v enforced:%v, want enforced Fail when model-host compose is missing (detail=%s)",
+				name, f.Status, f.Enforced, f.Detail)
+		}
+		if !strings.Contains(f.Detail, "inference host compose") {
+			t.Errorf("%s detail = %q, want mention of missing inference host compose", name, f.Detail)
+		}
+	}
+	if !report.Blocked() {
+		t.Fatal("report should block when dual-tier model-host compose evidence is missing")
+	}
+
+	// Gateway lookup failures must still surface their real gateway detail.
+	in.Sigstore = []SigstoreResult{{Digest: gwDigest, OK: false, Status: 404}}
+	in.Rekor = nil
+	f := findFactor(t, BuildReport(in), FactorSigstoreVerify)
+	if f.Status != Fail || !strings.Contains(f.Detail, "Rekor returned no entries") {
+		t.Errorf("sigstore_verification = %v (%s), want gateway lookup failure preserved", f.Status, f.Detail)
+	}
+}

@@ -99,18 +99,24 @@ func (in *ReportInput) composeOnlyGateway() bool {
 	return true
 }
 
-// finishComposeHostFactor ensures an ACI/1 gateway check cannot satisfy an
-// inference-host supply-chain factor, while preserving any real gateway
-// failure detail.
+// finishComposeHostFactor ensures gateway-only compose checks cannot satisfy an
+// inference-host supply-chain factor, while preserving any gateway failure
+// detail.
 func finishComposeHostFactor(in *ReportInput, f FactorResult) []FactorResult {
-	if in.Raw == nil || in.Raw.BackendFormat != FormatACI1 {
+	if in.Raw != nil && in.Raw.BackendFormat == FormatACI1 {
+		if f.Status == Fail && in.composeOnlyGateway() {
+			f.Detail = "ACI/1 publishes no image digests for the inference host. Gateway images require only compose binding."
+		} else if f.Status != Fail {
+			f.Detail = "ACI/1 publishes no image digests for the inference host. Gateway assessment: " + f.Detail
+			f.Status = Fail
+		}
 		return []FactorResult{f}
 	}
-	if f.Status == Fail && in.composeOnlyGateway() {
-		f.Detail = "ACI/1 publishes no image digests for the inference host. Gateway images require only compose binding."
-	} else if f.Status != Fail {
-		f.Detail = "ACI/1 publishes no image digests for the inference host. Gateway assessment: " + f.Detail
-		f.Status = Fail
+	if in.SupplyChainPolicy != nil && len(in.SupplyChainPolicy.ModelRepoNames()) > 0 && len(in.Inventory.Repos(false)) == 0 && len(in.Inventory.Repos(true)) > 0 {
+		if f.Status != Fail {
+			f.Detail = "no attested model component images extracted from inference host compose. Gateway assessment: " + f.Detail
+			f.Status = Fail
+		}
 	}
 	return []FactorResult{f}
 }
