@@ -137,7 +137,9 @@ func recordedNearMetadata(entries []capture.RecordedEntry, selection neardirect.
 			}
 			endpoints = entry.Body
 		case "/backends/count":
-			if count != nil || entry.Method != http.MethodGet || entry.Status != http.StatusOK || parsed.Query().Get("domain") != selection.Canonical || len(parsed.Query()) != 1 || len(parsed.Query()["domain"]) != 1 {
+			query, queryErr := url.ParseQuery(parsed.RawQuery)
+			if count != nil || entry.Method != http.MethodGet || entry.Status != http.StatusOK ||
+				queryErr != nil || query.Get("domain") != selection.Canonical || len(query) != 1 || len(query["domain"]) != 1 {
 				return nil, nil, errors.New("invalid or repeated captured count metadata")
 			}
 			count = entry.Body
