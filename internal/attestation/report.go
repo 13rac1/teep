@@ -907,13 +907,12 @@ var OnlineFactors = []string{
 	FactorCMTCB,
 	FactorCMActions,
 
-	// The gateway measurement is compared against Sigstore reference values,
-	// and the gateway certificate chain and signature need the AMD KDS, so all
-	// three are unavailable offline. FactorSigstoreCode above covers the same
-	// fetch for the core tier.
+	// The SEV-SNP gateway measurement is compared against Sigstore reference
+	// values, which are unavailable offline. FactorSigstoreCode above covers
+	// the same fetch for the core tier. Gateway certificate chain and quote
+	// signature stay out of OnlineFactors: Intel TDX verifies both locally,
+	// and AMD SEV-SNP gateway providers list them in their default allow_fail.
 	FactorGWMeasurement,
-	FactorGWCertChain,
-	FactorGWQuoteSignature,
 	FactorGWTCBCurrent,
 	FactorGWTCBNotRevoked,
 }

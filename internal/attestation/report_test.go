@@ -411,6 +411,62 @@ func TestWithOfflineAllowFailDoesNotMutateInput(t *testing.T) {
 	}
 }
 
+func TestOfflineModeEnforcesTDXGatewayCertChainAndSignature(t *testing.T) {
+	for _, f := range OnlineFactors {
+		if f == FactorGWCertChain || f == FactorGWQuoteSignature {
+			t.Fatalf("OnlineFactors must not waive %q offline", f)
+		}
+	}
+
+	nonce := NewNonce()
+	allowFail := WithOfflineAllowFail(nil)
+
+	// A TDX gateway verifies cert chain and quote signature locally, so
+	// invalid values must still block in --offline mode.
+	tdxReport := BuildReport(&ReportInput{
+		Provider:     "nearcloud",
+		Model:        "test-model",
+		Raw:          &RawAttestation{GatewayIntelQuote: "deadbeef"},
+		Nonce:        nonce,
+		GatewayNonce: nonce,
+		AllowFail:    allowFail,
+		GatewayTDX: &TDXVerifyResult{
+			CertChainErr: errors.New("untrusted root"),
+			SignatureErr: errors.New("bad quote signature"),
+		},
+		Inapplicable: DefaultInapplicableFactors(),
+	})
+	for _, name := range []string{FactorGWCertChain, FactorGWQuoteSignature} {
+		f := findFactor(t, tdxReport, name)
+		if f.Status != Fail || !f.Enforced {
+			t.Errorf("TDX offline %s = (status=%v, enforced=%t), want (Fail, true)", name, f.Status, f.Enforced)
+		}
+	}
+
+	// An offline AMD SEV-SNP gateway with default TinfoilCloud policy emits
+	// Skip (not promoted to Fail) because TinfoilCloudDefaultAllowFail
+	// explicitly allows AMD KDS failures.
+	sevReport := BuildReport(&ReportInput{
+		Provider:     "tinfoil_v3_cloud",
+		Model:        "test-model",
+		Raw:          &RawAttestation{GatewaySEVReportBytes: make([]byte, 1184)},
+		Nonce:        nonce,
+		GatewayNonce: nonce,
+		AllowFail:    WithOfflineAllowFail(TinfoilCloudDefaultAllowFail),
+		GatewaySEV: &SEVVerifyResult{
+			Measurement:    make([]byte, 48),
+			OnlineVerified: false,
+		},
+		Inapplicable: DefaultInapplicableFactors(),
+	})
+	for _, name := range []string{FactorGWCertChain, FactorGWQuoteSignature} {
+		f := findFactor(t, sevReport, name)
+		if f.Status != Skip || f.Enforced {
+			t.Errorf("SEV-SNP offline %s = (status=%v, enforced=%t), want (Skip, false)", name, f.Status, f.Enforced)
+		}
+	}
+}
+
 func TestWithAllowFailAddsNewFactor(t *testing.T) {
 	input := []string{"tee_hardware_config"}
 	result := WithAllowFail(input, "e2ee_usable")
