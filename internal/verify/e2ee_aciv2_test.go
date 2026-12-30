@@ -89,9 +89,10 @@ func TestTestE2EE_ACIv2(t *testing.T) {
 				}))
 				defer ts.Close()
 				raw := &attestation.RawAttestation{BackendFormat: attestation.FormatACI1, SigningKey: gw.PubKeyHex()}
-				got := testE2EE(context.Background(), raw, testProvider(t, "phalacloud", ts.URL), &config.Provider{APIKey: "key", BaseURL: ts.URL}, "TEE/m", false)
+				opts := withProvider(t, &Options{ProviderName: "nanogpt", Provider: &config.Provider{APIKey: "key", BaseURL: ts.URL}, ModelName: "TEE/m"})
+				got := probeUnpinned(context.Background(), opts, opts.prov.StaticRoute, raw)
 				if got == nil || !got.Attempted {
-					t.Fatalf("testE2EE = %+v", got)
+					t.Fatalf("probeUnpinned = %+v", got)
 				}
 				if tc.wantErr == "" {
 					if got.Err != nil || !strings.Contains(got.Detail, "E2EE v2 secp256k1: 2 encrypted fields") {
@@ -106,6 +107,39 @@ func TestTestE2EE_ACIv2(t *testing.T) {
 					t.Fatalf("err = %v, must not contain %q", got.Err, tc.forbidErr)
 				}
 			})
+		}
+	})
+}
+
+func TestNanoGPTProbePreservesBasePathPrefix(t *testing.T) {
+	testtls.RunWithFallbackRoot(t, func(t *testing.T, authority *testtls.Authority) {
+		t.Helper()
+		gw := aciv2test.New(t)
+		var gotPath string
+		ts := authority.NewTLSServer(t, http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+			gotPath = req.URL.Path
+			body, err := io.ReadAll(req.Body)
+			if err != nil {
+				t.Error(err)
+				return
+			}
+			r := gw.ReadRequest(req.Header, body)
+			w.Header().Set("Content-Type", "text/event-stream")
+			_, _ = io.WriteString(w, gw.Stream(r, "chatcmpl-prefix", []string{"Hi"}, true))
+		}))
+		defer ts.Close()
+		raw := &attestation.RawAttestation{BackendFormat: attestation.FormatACI1, SigningKey: gw.PubKeyHex()}
+		opts := withProvider(t, &Options{
+			ProviderName: "nanogpt",
+			Provider:     &config.Provider{APIKey: "key", BaseURL: ts.URL + "/api"},
+			ModelName:    "TEE/m",
+		})
+		got := probeUnpinned(context.Background(), opts, opts.prov.StaticRoute, raw)
+		if got == nil || !got.Attempted || got.Err != nil {
+			t.Fatalf("probeUnpinned = %+v", got)
+		}
+		if gotPath != "/api/v1/chat/completions" {
+			t.Fatalf("request path = %q, want /api/v1/chat/completions", gotPath)
 		}
 	})
 }

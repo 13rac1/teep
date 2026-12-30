@@ -45,6 +45,31 @@ func recordNearSelection(opts *Options, attester provider.Attester) error {
 	return nil
 }
 
+func validateNearV4Replay(manifest *capture.Manifest, prov *provider.Provider, cp *config.Provider) error {
+	configuredV4 := prov.UsesNearV4(manifest.Model)
+	if manifest.NearV4 != configuredV4 {
+		return fmt.Errorf("capture protocol mismatch: capture near_v4=%t, configured near_v4=%t", manifest.NearV4, configuredV4)
+	}
+	if !manifest.NearV4 {
+		return nil
+	}
+	if !cp.E2EE {
+		return errors.New("NEAR v4 capture requires e2ee")
+	}
+	if manifest.TLSInference != nil {
+		return errors.New("NEAR v4 capture cannot carry TLS-only inference outcome")
+	}
+	if manifest.E2EE != nil {
+		if manifest.E2EE.Attempted && manifest.E2EE.KeyType != "ed25519" {
+			return fmt.Errorf("NEAR v4 capture recorded incompatible E2EE key_type %q", manifest.E2EE.KeyType)
+		}
+		if !manifest.E2EE.Attempted && manifest.E2EE.KeyType != "" && manifest.E2EE.KeyType != "ed25519" {
+			return fmt.Errorf("NEAR v4 capture recorded incompatible E2EE key_type %q", manifest.E2EE.KeyType)
+		}
+	}
+	return nil
+}
+
 func validateNearReplay(manifest *capture.Manifest, prov *provider.Provider, cp *config.Provider, entries []capture.RecordedEntry) (provider.ResolvedRoute, error) {
 	if prov.AuthorizationKey != provider.AuthorizationKeyNearModel {
 		return provider.ResolvedRoute{}, nil

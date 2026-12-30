@@ -56,10 +56,20 @@ func TestVerificationCaptureKeepsFinalEvidence(t *testing.T) {
 			state.attestation = state.discovery.Base
 			state.beginEvidence(client)
 			get(client, "/evidence")
+			// Record an E2EE exchange on the first attempt and confirm
+			// beginEvidence clears it before the replacement attempt.
+			e2eeClient := &http.Client{Transport: state.recordE2EE(state.attestation)}
+			get(e2eeClient, "/e2ee-stale")
+			if state.e2ee == nil || len(state.e2ee.Snapshot()) != 1 {
+				t.Fatal("expected recorded E2EE entry on first attempt")
+			}
 			// The preceding request has completed before the next attempt starts.
 			attempt.Store("final evidence")
 			state.attestation = state.discovery.Base
 			state.beginEvidence(client)
+			if state.e2ee != nil {
+				t.Fatal("beginEvidence did not clear prior attempt E2EE recording")
+			}
 			get(client, "/evidence")
 			entries := state.entries()
 			if len(entries) != 2 {

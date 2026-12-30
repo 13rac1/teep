@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/13rac1/teep/internal/attestation"
+	"github.com/13rac1/teep/internal/attestpipeline"
 	"github.com/13rac1/teep/internal/provider"
 	"github.com/13rac1/teep/internal/provider/nearcloud"
 	"github.com/13rac1/teep/internal/provider/tinfoil"
@@ -83,7 +84,7 @@ func TestFetchAttestation_Success(t *testing.T) {
 func TestVerifyTDX_EmptyQuote(t *testing.T) {
 	ctx := context.Background()
 	raw := &attestation.RawAttestation{IntelQuote: ""}
-	result := verifyTDX(ctx, raw, attestation.Nonce{}, testReportDataVerifier(t, "venice"), offlineTDXVerifier)
+	result := attestpipeline.VerifyTDX(ctx, raw, attestation.Nonce{}, testReportDataVerifier(t, "venice"), offlineTDXVerifier)
 	if result != nil {
 		t.Errorf("verifyTDX with empty quote: expected nil, got %v", result)
 	}
@@ -96,7 +97,7 @@ func TestVerifyTDX_EmptyQuote(t *testing.T) {
 func TestVerifyNVIDIA_EmptyPayload(t *testing.T) {
 	ctx := context.Background()
 	raw := &attestation.RawAttestation{} // no NvidiaPayload, no GPUEvidence
-	eat, nras := verifyNVIDIA(ctx, raw, attestation.Nonce{}, nil, true, attestation.DefaultNVIDIAVerifier())
+	eat, nras := attestpipeline.VerifyNVIDIA(ctx, raw, attestation.Nonce{}, nil, true, attestation.DefaultNVIDIAVerifier())
 	if eat != nil {
 		t.Errorf("verifyNVIDIA empty: eat = %v, want nil", eat)
 	}
@@ -111,7 +112,7 @@ func TestVerifyNVIDIA_EmptyPayload(t *testing.T) {
 
 func TestCheckPoC_Offline(t *testing.T) {
 	ctx := context.Background()
-	result := checkPoC(ctx, "some-quote", nil, true, time.Time{})
+	result := attestpipeline.CheckPoC(ctx, "some-quote", nil, true, time.Time{})
 	if result != nil {
 		t.Errorf("checkPoC offline: expected nil, got %v", result)
 	}
@@ -119,7 +120,7 @@ func TestCheckPoC_Offline(t *testing.T) {
 
 func TestCheckPoC_EmptyQuote(t *testing.T) {
 	ctx := context.Background()
-	result := checkPoC(ctx, "", nil, false, time.Time{})
+	result := attestpipeline.CheckPoC(ctx, "", nil, false, time.Time{})
 	if result != nil {
 		t.Errorf("checkPoC empty quote: expected nil, got %v", result)
 	}
@@ -129,7 +130,7 @@ func TestCheckPoC_Online_CanceledContext(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel() // cancel immediately so PoC network calls fail fast
 	// Exercises the non-nil path (offline=false, quote non-empty) without live network.
-	result := checkPoC(ctx, "fake-quote", &http.Client{}, false, time.Time{})
+	result := attestpipeline.CheckPoC(ctx, "fake-quote", &http.Client{}, false, time.Time{})
 	t.Logf("checkPoC canceled ctx result: %v", result)
 	// result may be nil or non-nil depending on PoC quorum logic; we just ensure no panic.
 }
@@ -141,7 +142,7 @@ func TestCheckPoC_Online_CanceledContext(t *testing.T) {
 func TestVerifyGatewayTDX_NoQuote(t *testing.T) {
 	ctx := context.Background()
 	raw := &attestation.RawAttestation{GatewayIntelQuote: ""}
-	tdx, compose, poc := verifyGatewayTDX(ctx, raw, attestation.Nonce{}, nil, true, offlineTDXVerifier, nil, time.Time{})
+	tdx, compose, poc := attestpipeline.VerifyGatewayTDX(ctx, raw, attestation.Nonce{}, nil, true, offlineTDXVerifier, nil, time.Time{})
 	if tdx != nil {
 		t.Errorf("expected nil tdx, got %v", tdx)
 	}
@@ -159,7 +160,7 @@ func TestVerifyGatewayTDX_NoQuote(t *testing.T) {
 
 func TestCheckSigstore_Empty(t *testing.T) {
 	ctx := context.Background()
-	sig, rekor := checkSigstore(ctx, []string{}, nil, nil, nil, nil, false, attestation.NewSupplyChainMemo())
+	sig, rekor := attestpipeline.CheckSigstore(ctx, []string{}, nil, nil, nil, nil, nil, false, attestation.NewSupplyChainMemo())
 	if sig != nil {
 		t.Errorf("expected nil sigstore results for empty digests, got %v", sig)
 	}
@@ -174,7 +175,8 @@ func TestCheckSigstore_Empty(t *testing.T) {
 func TestCheckSigstore_Online_CanceledContext(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	sig, rekor := checkSigstore(ctx, []string{"deadbeefdeadbeefdeadbeef"}, nil, nil, nil, &http.Client{}, false, attestation.NewSupplyChainMemo())
+	c := &http.Client{}
+	sig, rekor := attestpipeline.CheckSigstore(ctx, []string{"deadbeefdeadbeefdeadbeef"}, nil, nil, nil, attestation.NewRekorClient(c), attestation.NewRegistryClient(c), false, attestation.NewSupplyChainMemo())
 	t.Logf("checkSigstore canceled ctx: sig=%v rekor=%v", sig, rekor)
 	// We don't assert specific values — just ensure no panic and code is exercised.
 }
@@ -220,7 +222,7 @@ func TestCheckSigstore_Found_EntryFetchError(t *testing.T) {
 	}
 
 	const digest = "abcd1234abcd1234abcd1234abcd1234abcd1234abcd1234abcd1234abcd1234"
-	sig, rekor := checkSigstore(context.Background(), []string{digest}, nil, nil, nil, client, false, attestation.NewSupplyChainMemo())
+	sig, rekor := attestpipeline.CheckSigstore(context.Background(), []string{digest}, nil, nil, nil, attestation.NewRekorClient(client), attestation.NewRegistryClient(client), false, attestation.NewSupplyChainMemo())
 	t.Logf("sig=%v rekor=%v", sig, rekor)
 	if len(sig) != 1 {
 		t.Fatalf("expected 1 sigstore result, got %d", len(sig))
@@ -252,7 +254,7 @@ func TestCheckSigstore_NotFound_StatusOnly(t *testing.T) {
 	}
 
 	const digest = "abcd1234abcd1234abcd1234abcd1234abcd1234abcd1234abcd1234abcd1234"
-	sig, rekor := checkSigstore(context.Background(), []string{digest}, nil, nil, nil, client, false, attestation.NewSupplyChainMemo())
+	sig, rekor := attestpipeline.CheckSigstore(context.Background(), []string{digest}, nil, nil, nil, attestation.NewRekorClient(client), attestation.NewRegistryClient(client), false, attestation.NewSupplyChainMemo())
 	t.Logf("sig=%v rekor=%v", sig, rekor)
 	if len(sig) != 1 {
 		t.Fatalf("expected 1 sigstore result, got %d", len(sig))
@@ -270,7 +272,7 @@ func TestCheckSigstore_NotFound_StatusOnly(t *testing.T) {
 
 func TestCheckSigstore_Offline(t *testing.T) {
 	ctx := context.Background()
-	sig, rekor := checkSigstore(ctx, []string{"sha256:abc123"}, nil, nil, nil, nil, true, attestation.NewSupplyChainMemo())
+	sig, rekor := attestpipeline.CheckSigstore(ctx, []string{"sha256:abc123"}, nil, nil, nil, nil, nil, true, attestation.NewSupplyChainMemo())
 	if sig != nil {
 		t.Errorf("expected nil sigstore results in offline mode, got %v", sig)
 	}
@@ -286,7 +288,7 @@ func TestCheckSigstore_Offline(t *testing.T) {
 func TestVerifyTDX_WithQuote_ParseError(t *testing.T) {
 	ctx := context.Background()
 	raw := &attestation.RawAttestation{IntelQuote: "not-a-real-tdx-quote"}
-	result := verifyTDX(ctx, raw, attestation.Nonce{}, testReportDataVerifier(t, "venice"), offlineTDXVerifier)
+	result := attestpipeline.VerifyTDX(ctx, raw, attestation.Nonce{}, testReportDataVerifier(t, "venice"), offlineTDXVerifier)
 	if result == nil {
 		t.Fatal("verifyTDX with non-empty quote should return non-nil result")
 	}
@@ -297,7 +299,7 @@ func TestVerifyTDX_WithQuote_NoVerifier(t *testing.T) {
 	ctx := context.Background()
 	// "chutes" has no ReportDataVerifier — exercises the verifier==nil branch.
 	raw := &attestation.RawAttestation{IntelQuote: "not-a-real-tdx-quote"}
-	result := verifyTDX(ctx, raw, attestation.Nonce{}, testReportDataVerifier(t, "chutes"), offlineTDXVerifier)
+	result := attestpipeline.VerifyTDX(ctx, raw, attestation.Nonce{}, testReportDataVerifier(t, "chutes"), offlineTDXVerifier)
 	if result == nil {
 		t.Fatal("verifyTDX with non-empty quote should return non-nil result")
 	}
@@ -310,7 +312,7 @@ func TestVerifyTDX_WithQuote_NoVerifier(t *testing.T) {
 func TestVerifyNVIDIA_WithPayload_Offline(t *testing.T) {
 	ctx := context.Background()
 	raw := &attestation.RawAttestation{NvidiaPayload: `{"version":"1.0"}`}
-	eat, nras := verifyNVIDIA(ctx, raw, attestation.Nonce{}, nil, true, attestation.DefaultNVIDIAVerifier())
+	eat, nras := attestpipeline.VerifyNVIDIA(ctx, raw, attestation.Nonce{}, nil, true, attestation.DefaultNVIDIAVerifier())
 	// With offline=true NRAS is skipped; VerifyNVIDIAPayload runs but will error.
 	if eat == nil {
 		t.Fatal("expected non-nil EAT result for non-empty NvidiaPayload")
@@ -325,7 +327,7 @@ func TestVerifyNVIDIA_WithPayload_NonJSON(t *testing.T) {
 	ctx := context.Background()
 	// Payload starts with non-'{' — NRAS call is skipped even when online.
 	raw := &attestation.RawAttestation{NvidiaPayload: "deadbeef"}
-	eat, nras := verifyNVIDIA(ctx, raw, attestation.Nonce{}, nil, false, attestation.DefaultNVIDIAVerifier())
+	eat, nras := attestpipeline.VerifyNVIDIA(ctx, raw, attestation.Nonce{}, nil, false, attestation.DefaultNVIDIAVerifier())
 	if eat == nil {
 		t.Error("expected non-nil EAT result for non-empty NvidiaPayload")
 	}
@@ -344,7 +346,7 @@ func TestVerifyNVIDIA_GPUEvidence_ValidNonce(t *testing.T) {
 		}},
 		Nonce: nonce.Hex(),
 	}
-	eat, nras := verifyNVIDIA(ctx, raw, nonce, nil, true, attestation.DefaultNVIDIAVerifier())
+	eat, nras := attestpipeline.VerifyNVIDIA(ctx, raw, nonce, nil, true, attestation.DefaultNVIDIAVerifier())
 	// VerifyNVIDIAGPUDirect runs but fails on fake data; NRAS skipped (offline).
 	if eat == nil {
 		t.Fatal("expected non-nil EAT result for GPUEvidence with valid nonce")
@@ -361,7 +363,7 @@ func TestVerifyNVIDIA_WithPayload_JSONOnline_CanceledCtx(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 	raw := &attestation.RawAttestation{NvidiaPayload: `{"version":"1.0"}`}
-	eat, nras := verifyNVIDIA(ctx, raw, attestation.Nonce{}, &http.Client{}, false, attestation.DefaultNVIDIAVerifier())
+	eat, nras := attestpipeline.VerifyNVIDIA(ctx, raw, attestation.Nonce{}, &http.Client{}, false, attestation.DefaultNVIDIAVerifier())
 	if eat == nil {
 		t.Fatal("expected non-nil EAT result for non-empty NvidiaPayload")
 	}
@@ -377,7 +379,7 @@ func TestVerifyNVIDIA_GPUEvidence_BadNonce(t *testing.T) {
 		}},
 		Nonce: "not-a-valid-hex-nonce",
 	}
-	eat, nras := verifyNVIDIA(ctx, raw, attestation.Nonce{}, nil, true, attestation.DefaultNVIDIAVerifier())
+	eat, nras := attestpipeline.VerifyNVIDIA(ctx, raw, attestation.Nonce{}, nil, true, attestation.DefaultNVIDIAVerifier())
 	if eat == nil {
 		t.Fatal("expected non-nil EAT result for bad nonce")
 	}
@@ -407,7 +409,7 @@ func TestVerifyNVIDIA_GPUEvidence_Online_CanceledCtx(t *testing.T) {
 		}},
 		Nonce: nonce.Hex(),
 	}
-	eat, _ := verifyNVIDIA(ctx, raw, nonce, &http.Client{}, false, attestation.DefaultNVIDIAVerifier())
+	eat, _ := attestpipeline.VerifyNVIDIA(ctx, raw, nonce, &http.Client{}, false, attestation.DefaultNVIDIAVerifier())
 	t.Logf("verifyNVIDIA GPU online canceled: eat=%v", eat)
 	// We only verify no panic; eat may be nil or non-nil depending on parsing.
 }
@@ -419,7 +421,7 @@ func TestVerifyNVIDIA_GPUEvidence_Online_CanceledCtx(t *testing.T) {
 func TestVerifySEV_EmptyReport(t *testing.T) {
 	ctx := context.Background()
 	raw := &attestation.RawAttestation{SEVReportBytes: nil}
-	result := verifySEV(ctx, raw, attestation.Nonce{}, testReportDataVerifier(t, "tinfoil_v3_cloud"), attestation.VerifySEVReportOffline)
+	result := attestpipeline.VerifySEV(ctx, raw, attestation.Nonce{}, testReportDataVerifier(t, "tinfoil_v3_cloud"), attestation.VerifySEVReportOffline)
 	if result != nil {
 		t.Errorf("verifySEV with nil report: expected nil, got %v", result)
 	}
@@ -428,7 +430,7 @@ func TestVerifySEV_EmptyReport(t *testing.T) {
 func TestVerifySEV_WithReport_ParseError(t *testing.T) {
 	ctx := context.Background()
 	raw := &attestation.RawAttestation{SEVReportBytes: []byte("not-a-real-sev-report")}
-	result := verifySEV(ctx, raw, attestation.Nonce{}, testReportDataVerifier(t, "tinfoil_v3_cloud"), attestation.VerifySEVReportOffline)
+	result := attestpipeline.VerifySEV(ctx, raw, attestation.Nonce{}, testReportDataVerifier(t, "tinfoil_v3_cloud"), attestation.VerifySEVReportOffline)
 	if result == nil {
 		t.Fatal("verifySEV with non-empty report should return non-nil result")
 	}
@@ -440,7 +442,7 @@ func TestVerifySEV_WithReport_HasRDVerifier(t *testing.T) {
 	// A valid-length (but invalid content) SEV report — 1184 bytes.
 	report := make([]byte, 1184)
 	raw := &attestation.RawAttestation{SEVReportBytes: report}
-	result := verifySEV(ctx, raw, attestation.Nonce{}, testReportDataVerifier(t, "tinfoil_v3_cloud"), attestation.VerifySEVReportOffline)
+	result := attestpipeline.VerifySEV(ctx, raw, attestation.Nonce{}, testReportDataVerifier(t, "tinfoil_v3_cloud"), attestation.VerifySEVReportOffline)
 	if result == nil {
 		t.Fatal("verifySEV with 1184-byte report should return non-nil result")
 	}
@@ -455,8 +457,8 @@ func TestVerifySEV_WithReport_HasRDVerifier(t *testing.T) {
 func TestVerifyTinfoilSupplyChain_NonTinfoilFormat(t *testing.T) {
 	ctx := context.Background()
 	raw := &attestation.RawAttestation{BackendFormat: attestation.FormatDstack}
-	result := verifyTinfoilSupplyChain(ctx, raw, nil, nil, false, "model",
-		attestation.MeasurementPolicy{}, true, nil, tinfoil.NewSigstoreVerifier)
+	result := attestpipeline.VerifyTinfoilSupplyChain(ctx, raw, nil, nil, &provider.Provider{}, "model",
+		true, nil, tinfoil.NewSigstoreVerifier)
 	if result != nil {
 		t.Errorf("verifyTinfoilSupplyChain for non-Tinfoil format: expected nil, got %v", result)
 	}
@@ -465,8 +467,8 @@ func TestVerifyTinfoilSupplyChain_NonTinfoilFormat(t *testing.T) {
 func TestVerifyTinfoilSupplyChain_TinfoilFormat_Offline(t *testing.T) {
 	ctx := context.Background()
 	raw := &attestation.RawAttestation{BackendFormat: attestation.FormatTinfoil}
-	result := verifyTinfoilSupplyChain(ctx, raw, nil, nil, false, "llama3-3-70b",
-		attestation.MeasurementPolicy{}, true, nil, tinfoil.NewSigstoreVerifier)
+	result := attestpipeline.VerifyTinfoilSupplyChain(ctx, raw, nil, nil, &provider.Provider{}, "llama3-3-70b",
+		true, nil, tinfoil.NewSigstoreVerifier)
 	if result == nil {
 		t.Fatal("verifyTinfoilSupplyChain offline: expected non-nil result")
 	}
@@ -480,8 +482,8 @@ func TestVerifyTinfoilSupplyChain_GPUBindingFromSEV(t *testing.T) {
 	sev := &attestation.SEVVerifyResult{
 		ReportDataBindingDetail: "gpu_bound=true, nvswitch_bound=true",
 	}
-	result := verifyTinfoilSupplyChain(ctx, raw, nil, sev, false, "test-model",
-		attestation.MeasurementPolicy{}, true, nil, tinfoil.NewSigstoreVerifier)
+	result := attestpipeline.VerifyTinfoilSupplyChain(ctx, raw, nil, sev, &provider.Provider{}, "test-model",
+		true, nil, tinfoil.NewSigstoreVerifier)
 	if result == nil {
 		t.Fatal("expected non-nil result")
 	}
@@ -500,8 +502,8 @@ func TestVerifyTinfoilSupplyChain_GPUBindingFromTDX(t *testing.T) {
 		ReportDataBindingDetail: "gpu_bound=true",
 		ParseErr:                errors.New("not a real TDX quote"), // prevent TDX policy checks
 	}
-	result := verifyTinfoilSupplyChain(ctx, raw, tdx, nil, false, "test-model",
-		attestation.MeasurementPolicy{}, true, nil, tinfoil.NewSigstoreVerifier)
+	result := attestpipeline.VerifyTinfoilSupplyChain(ctx, raw, tdx, nil, &provider.Provider{}, "test-model",
+		true, nil, tinfoil.NewSigstoreVerifier)
 	if result == nil {
 		t.Fatal("expected non-nil result")
 	}
@@ -513,26 +515,10 @@ func TestVerifyTinfoilSupplyChain_GPUBindingFromTDX(t *testing.T) {
 	}
 }
 
-// --------------------------------------------------------------------------
-// truncTo
-// --------------------------------------------------------------------------
-
-func TestTruncTo(t *testing.T) {
-	if got := truncTo("abcdef", 4); got != "abcd" {
-		t.Errorf("truncTo(abcdef,4) = %q, want abcd", got)
-	}
-	if got := truncTo("ab", 10); got != "ab" {
-		t.Errorf("truncTo(ab,10) = %q, want ab", got)
-	}
-	if got := truncTo("", 5); got != "" {
-		t.Errorf("truncTo('',5) = %q, want ''", got)
-	}
-}
-
 func TestVerifyGatewayTDX_WithQuote_ParseError(t *testing.T) {
 	ctx := context.Background()
 	raw := &attestation.RawAttestation{GatewayIntelQuote: "not-a-real-tdx-quote"}
-	tdx, compose, poc := verifyGatewayTDX(ctx, raw, attestation.Nonce{}, nil, true, offlineTDXVerifier,
+	tdx, compose, poc := attestpipeline.VerifyGatewayTDX(ctx, raw, attestation.Nonce{}, nil, true, offlineTDXVerifier,
 		nearcloud.GatewayReportDataVerifier{}, time.Time{})
 	if tdx == nil {
 		t.Fatal("expected non-nil TDX result for non-empty GatewayIntelQuote")
@@ -574,7 +560,7 @@ func TestVerifyTDX_ParseOK_Tinfoil(t *testing.T) {
 		BackendFormat: attestation.FormatTinfoil,
 	}
 	tdxResult := &attestation.TDXVerifyResult{} // ParseErr == nil
-	result := verifyTDX(ctx, raw, attestation.Nonce{}, testReportDataVerifier(t, "tinfoil_v3_cloud"), stubTDXVerifier(tdxResult))
+	result := attestpipeline.VerifyTDX(ctx, raw, attestation.Nonce{}, testReportDataVerifier(t, "tinfoil_v3_cloud"), stubTDXVerifier(tdxResult))
 	if result == nil {
 		t.Fatal("expected non-nil result")
 	}
@@ -591,7 +577,7 @@ func TestVerifyTDX_ParseOK_Venice(t *testing.T) {
 		BackendFormat: attestation.FormatDstack,
 	}
 	tdxResult := &attestation.TDXVerifyResult{} // ParseErr == nil
-	result := verifyTDX(ctx, raw, attestation.Nonce{}, testReportDataVerifier(t, "venice"), stubTDXVerifier(tdxResult))
+	result := attestpipeline.VerifyTDX(ctx, raw, attestation.Nonce{}, testReportDataVerifier(t, "venice"), stubTDXVerifier(tdxResult))
 	if result == nil {
 		t.Fatal("expected non-nil result")
 	}
@@ -607,7 +593,7 @@ func TestVerifyTDX_ParseOK_NoVerifier(t *testing.T) {
 	}
 	tdxResult := &attestation.TDXVerifyResult{} // ParseErr == nil
 	// A provider without a ReportDataVerifier checks no REPORTDATA binding.
-	result := verifyTDX(ctx, raw, attestation.Nonce{}, nil, stubTDXVerifier(tdxResult))
+	result := attestpipeline.VerifyTDX(ctx, raw, attestation.Nonce{}, nil, stubTDXVerifier(tdxResult))
 	if result == nil {
 		t.Fatal("expected non-nil result")
 	}
@@ -627,7 +613,7 @@ func TestVerifySEV_ParseOK_Tinfoil(t *testing.T) {
 		BackendFormat:  attestation.FormatTinfoil,
 	}
 	sevResult := &attestation.SEVVerifyResult{} // ParseErr == nil
-	result := verifySEV(ctx, raw, attestation.Nonce{}, testReportDataVerifier(t, "tinfoil_v3_cloud"), stubSEVVerifier(sevResult))
+	result := attestpipeline.VerifySEV(ctx, raw, attestation.Nonce{}, testReportDataVerifier(t, "tinfoil_v3_cloud"), stubSEVVerifier(sevResult))
 	if result == nil {
 		t.Fatal("expected non-nil result")
 	}
@@ -643,7 +629,7 @@ func TestVerifySEV_ParseOK_NoVerifier(t *testing.T) {
 	}
 	sevResult := &attestation.SEVVerifyResult{} // ParseErr == nil
 	// A provider without a ReportDataVerifier checks no REPORTDATA binding.
-	result := verifySEV(ctx, raw, attestation.Nonce{}, nil, stubSEVVerifier(sevResult))
+	result := attestpipeline.VerifySEV(ctx, raw, attestation.Nonce{}, nil, stubSEVVerifier(sevResult))
 	if result == nil {
 		t.Fatal("expected non-nil result")
 	}
@@ -660,7 +646,7 @@ func TestVerifyGatewayTDX_ParseOK_NoCompose(t *testing.T) {
 	ctx := context.Background()
 	raw := &attestation.RawAttestation{GatewayIntelQuote: "fakequote"}
 	tdxResult := &attestation.TDXVerifyResult{} // ParseErr == nil
-	tdx, compose, _ := verifyGatewayTDX(ctx, raw, attestation.Nonce{}, nil, true, stubTDXVerifier(tdxResult),
+	tdx, compose, _ := attestpipeline.VerifyGatewayTDX(ctx, raw, attestation.Nonce{}, nil, true, stubTDXVerifier(tdxResult),
 		nearcloud.GatewayReportDataVerifier{}, time.Time{})
 	if tdx == nil {
 		t.Fatal("expected non-nil TDX result")
@@ -679,7 +665,7 @@ func TestVerifyGatewayTDX_ParseOK_WithCompose(t *testing.T) {
 		GatewayAppCompose: `{"docker_compose_file":"services:\n  app:\n    image: myapp:latest\n"}`,
 	}
 	tdxResult := &attestation.TDXVerifyResult{} // ParseErr == nil, MRConfigID zero
-	tdx, compose, _ := verifyGatewayTDX(ctx, raw, attestation.Nonce{}, nil, true, stubTDXVerifier(tdxResult),
+	tdx, compose, _ := attestpipeline.VerifyGatewayTDX(ctx, raw, attestation.Nonce{}, nil, true, stubTDXVerifier(tdxResult),
 		nearcloud.GatewayReportDataVerifier{}, time.Time{})
 	if tdx == nil {
 		t.Fatal("expected non-nil TDX result")
@@ -708,7 +694,7 @@ func TestVerifyTinfoilSupplyChain_TDXPolicyCheck(t *testing.T) {
 	tdxResult := &attestation.TDXVerifyResult{} // ParseErr == nil
 	// Use a model name that maps to a known repo. RepoForModel("gemma4-31b")
 	// returns "tinfoilsh/confidential-gemma4-31b".
-	result := verifyTinfoilSupplyChain(ctx, raw, tdxResult, nil, false, "gemma4-31b", attestation.MeasurementPolicy{}, true, nil, tinfoil.NewSigstoreVerifier)
+	result := attestpipeline.VerifyTinfoilSupplyChain(ctx, raw, tdxResult, nil, &provider.Provider{}, "gemma4-31b", true, nil, tinfoil.NewSigstoreVerifier)
 	if result == nil {
 		t.Fatal("expected non-nil result")
 	}
@@ -747,7 +733,7 @@ func TestVerifyGatewayTDX_MRConfigIDVersion3(t *testing.T) {
 				GatewayAppCompose: tc.compose,
 				GatewayEventLog:   []attestation.EventLogEntry{event("app-id", strings.Repeat("11", 20)), event("instance-id", strings.Repeat("44", 20))},
 			}
-			_, compose, _ := verifyGatewayTDX(context.Background(), raw, attestation.Nonce{}, nil, true,
+			_, compose, _ := attestpipeline.VerifyGatewayTDX(context.Background(), raw, attestation.Nonce{}, nil, true,
 				stubTDXVerifier(&attestation.TDXVerifyResult{MRConfigID: id}), nil, time.Time{})
 			if compose == nil || !compose.Checked || (compose.Err == nil) != tc.pass {
 				t.Fatalf("compose binding = %+v, want pass=%v", compose, tc.pass)
@@ -807,7 +793,7 @@ func TestCheckSigstore_ResolvesSignedIndex(t *testing.T) {
 	policy := &attestation.SupplyChainPolicy{Images: []attestation.ImageProvenance{{
 		Repo: repo, ModelTier: true, Provenance: attestation.SigstorePresent, KeyFingerprint: fingerprint,
 	}}}
-	sig, rekor := checkSigstore(t.Context(), []string{manifest}, map[string]string{manifest: repo}, nil, policy, client, false, attestation.NewSupplyChainMemo())
+	sig, rekor := attestpipeline.CheckSigstore(t.Context(), []string{manifest}, map[string]string{manifest: repo}, nil, policy, attestation.NewRekorClient(client), attestation.NewRegistryClient(client), false, attestation.NewSupplyChainMemo())
 	if len(sig) != 1 || !sig[0].OK || sig[0].Index != indexDigest {
 		t.Fatalf("sigstore = %+v, want a pass through index %s", sig, indexDigest)
 	}

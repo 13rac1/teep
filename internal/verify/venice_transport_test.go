@@ -16,6 +16,7 @@ import (
 	"github.com/13rac1/teep/internal/attestation"
 	"github.com/13rac1/teep/internal/config"
 	"github.com/13rac1/teep/internal/e2ee"
+	"github.com/13rac1/teep/internal/provider"
 	"github.com/13rac1/teep/internal/tlsct/testtls"
 	"github.com/decred/dcrd/dcrec/secp256k1/v4"
 	"golang.org/x/net/http2"
@@ -35,6 +36,31 @@ func (p inspectProbe) RoundTrip(req *http.Request) (*http.Response, error) {
 func (p inspectProbe) CloseIdleConnections() {
 	p.RoundTripper.(interface{ CloseIdleConnections() }).CloseIdleConnections()
 }
+func TestVeniceProbeAuthority(t *testing.T) {
+	testtls.RunWithFallbackRoot(t, func(t *testing.T, a *testtls.Authority) {
+		t.Helper()
+		var calls atomic.Int32
+		upstream := a.NewTLSServer(t, http.HandlerFunc(func(http.ResponseWriter, *http.Request) { calls.Add(1) }))
+		opts := withProvider(t, &Options{ProviderName: "venice", Provider: &config.Provider{APIKey: "test", BaseURL: "https://configured.example"}, ModelName: admissionRoutes()[0].Model})
+		other, err := provider.NewResolvedRoute(upstream.URL, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := standaloneAttesterForRoute(t.Context(), opts, opts.prov.Attester, &other); err == nil {
+			t.Fatal("different authority accepted during verification")
+		}
+		model, err := e2ee.NewVeniceSession()
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer model.Zero()
+		result := probeUnpinned(t.Context(), opts, other, &attestation.RawAttestation{SigningKey: model.ClientPubKeyHex()})
+		if result.Err == nil || calls.Load() != 0 {
+			t.Fatal("different authority accepted during probe")
+		}
+	})
+}
+
 func TestVeniceProbeTransport(t *testing.T) {
 	testtls.RunWithFallbackRoot(t, func(t *testing.T, a *testtls.Authority) {
 		t.Helper()
@@ -72,23 +98,7 @@ func TestVeniceProbeTransport(t *testing.T) {
 							w.WriteHeader(http.StatusForbidden)
 							return
 						}
-						b, err := hex.DecodeString(r.Header.Get("X-Venice-Tee-Client-Pub-Key"))
-						if err != nil {
-							t.Error(err)
-							return
-						}
-						key, err := secp256k1.ParsePubKey(b)
-						if err != nil {
-							t.Error(err)
-							return
-						}
-						ct, err := e2ee.EncryptVenice([]byte("test"), key)
-						if err != nil {
-							t.Error(err)
-							return
-						}
-						w.Header().Set("Content-Type", "text/event-stream")
-						_, _ = fmt.Fprintf(w, "data: {\"choices\":[{\"delta\":{\"content\":%q}}]}\n\ndata: [DONE]\n\n", ct)
+						writeVeniceResponse(t, w, r)
 					}), func(ts *httptest.Server) {
 						ts.Config.ConnState = func(_ net.Conn, state http.ConnState) {
 							if state == http.StateClosed {
@@ -106,11 +116,12 @@ func TestVeniceProbeTransport(t *testing.T) {
 						}
 					})
 					defer ts.Close()
+					opts := withProvider(t, &Options{ProviderName: "venice", Provider: &config.Provider{APIKey: "test", BaseURL: ts.URL}, ModelName: admissionRoutes()[0].Model})
 					if record {
-						var capture verificationCapture
-						ctx = withE2EERecorder(ctx, func(base http.RoundTripper) http.RoundTripper { return capture.recordE2EE(inspectProbe{base, t}) })
+						opts.capture = &verificationCapture{}
 					}
-					got := testE2EEVenice(ctx, raw, &config.Provider{BaseURL: ts.URL, APIKey: "test"}, "/api/v1/chat/completions", "model")
+					ctx = withE2EERecorder(ctx, func(base http.RoundTripper) http.RoundTripper { return inspectProbe{base, t} })
+					got := probeUnpinned(ctx, opts, opts.prov.StaticRoute, raw)
 					if calls.Load() != 1 || (got.Err == nil) != (mode == "success") {
 						t.Fatalf("posts=%d error=%v", calls.Load(), got.Err)
 					}
@@ -123,4 +134,25 @@ func TestVeniceProbeTransport(t *testing.T) {
 			}
 		}
 	})
+}
+
+func writeVeniceResponse(t *testing.T, w http.ResponseWriter, r *http.Request) {
+	t.Helper()
+	b, err := hex.DecodeString(r.Header.Get("X-Venice-Tee-Client-Pub-Key"))
+	if err != nil {
+		t.Error(err)
+		return
+	}
+	key, err := secp256k1.ParsePubKey(b)
+	if err != nil {
+		t.Error(err)
+		return
+	}
+	ct, err := e2ee.EncryptVenice([]byte("test"), key)
+	if err != nil {
+		t.Error(err)
+		return
+	}
+	w.Header().Set("Content-Type", "text/event-stream")
+	_, _ = fmt.Fprintf(w, "data: {\"choices\":[{\"delta\":{\"content\":%q}}]}\n\ndata: [DONE]\n\n", ct)
 }

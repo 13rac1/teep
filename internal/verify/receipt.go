@@ -15,10 +15,11 @@ import (
 
 // probeReceipt is the receipt check of one Phala Cloud probe response.
 type probeReceipt struct {
-	client      *http.Client
-	route       provider.ResolvedRoute
-	pinned      []attestation.ACIPinnedSession
-	requestHash *[32]byte
+	client        *http.Client
+	route         provider.ResolvedRoute
+	pinned        []attestation.ACIPinnedSession
+	requestHash   *[32]byte
+	forwardedHash *[32]byte
 }
 
 // verifyPhalaProbe checks the E2EE v2 stream of a Phala Cloud probe, then
@@ -75,7 +76,7 @@ func verifyProbeReceipt(ctx context.Context, opts *Options, raw *attestation.Raw
 	check := &aci.ReceiptCheck{
 		Keys: raw.ACIReceiptKeys, KeysetDigest: raw.ACIWorkloadKeysetDigest, NotAfter: raw.ACIKeysetNotAfter,
 		Endpoint: "/v1/chat/completions", Method: http.MethodPost, Model: opts.ModelName,
-		ResponseHash: responseHash, RequestHash: pr.requestHash, Sessions: pr.pinned,
+		ResponseHash: responseHash, RequestHash: pr.requestHash, ForwardedHash: pr.forwardedHash, Sessions: pr.pinned,
 	}
 	result := &attestation.ACIReceiptResult{UnknownCount: len(receipt.Unknown)}
 	switch err := aci.VerifyReceipt(receipt, check); {
@@ -85,6 +86,9 @@ func verifyProbeReceipt(ctx context.Context, opts *Options, raw *attestation.Raw
 		result.Detail = "receipt verified, request hash not checked: the request has a value that the gateway can write in another form"
 	default:
 		result.Detail = "receipt verified, including the request hash"
+	}
+	if result.Err == nil {
+		result.TransformationVerified = receipt.TransformationVerified(check)
 	}
 	// Log only the number of unknown members in a receipt
 	// that verified.

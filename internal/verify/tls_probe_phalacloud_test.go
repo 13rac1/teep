@@ -8,6 +8,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"net/http/httptrace"
 	"strconv"
 	"strings"
 	"sync"
@@ -16,11 +17,15 @@ import (
 	"time"
 
 	"github.com/13rac1/teep/internal/attestation"
+	"github.com/13rac1/teep/internal/attestpipeline"
+	capstore "github.com/13rac1/teep/internal/capture"
 	"github.com/13rac1/teep/internal/config"
 	"github.com/13rac1/teep/internal/e2ee"
 	"github.com/13rac1/teep/internal/e2ee/aciv2test"
+	"github.com/13rac1/teep/internal/jsonstrict"
 	"github.com/13rac1/teep/internal/provider"
 	"github.com/13rac1/teep/internal/provider/aci"
+	"github.com/13rac1/teep/internal/provider/venice"
 	"github.com/13rac1/teep/internal/tlsct"
 	"github.com/13rac1/teep/internal/tlsct/testtls"
 )
@@ -70,6 +75,7 @@ type probeGateway struct {
 	// it over the bytes served.
 	streamNoDone  bool
 	streamBadTail bool
+	usageAlias    bool
 	signServed    bool
 	// refuse answers the chat request with session_not_accepted.
 	refuse bool
@@ -140,11 +146,27 @@ func (p *probeGateway) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 		return
 	}
 	r := p.gw.ReadRequest(req.Header, body)
+	defer r.Zero()
+	r.ResponseHeaders(w.Header())
+	if req.Header.Get("X-E2ee-Version") == "2.1" {
+		if content, err := p.gw.DecryptRequestField(r, "messages.0.content", b.Messages[0].Content); err != nil || content != `"Say hello"` {
+			p.t.Error("invalid encrypted v2.1 probe")
+		}
+	}
 	built := p.gw.Stream(r, "chatcmpl-1", []string{"Hel", "lo"}, true)
 	p.stream = built
 	switch {
 	case p.streamNoDone:
 		p.stream = strings.TrimSuffix(built, "data: [DONE]\n\n")
+	case p.usageAlias:
+		event := map[string]any{"id": "chatcmpl-1", "choices": []any{}, "usage": map[string]int{"completion_tokens": 1, "Completion_Tokens": 2}}
+		p.gw.SignEvent(r, event)
+		encoded, err := json.Marshal(event)
+		if err != nil {
+			p.t.Error(err)
+			return
+		}
+		p.stream = strings.TrimSuffix(built, "data: [DONE]\n\n") + "data: " + string(encoded) + "\n\ndata: [DONE]\n\n"
 	case p.streamBadTail:
 		p.stream = strings.TrimSuffix(built, "data: [DONE]\n\n") +
 			`data: {"choices":[{"delta":{"content":"not ciphertext"},"index":0}]}` + "\n\ndata: [DONE]\n\n"
@@ -204,7 +226,7 @@ func TestStandalonePhalaCloudProbe(t *testing.T) {
 			t.Fatal(err)
 		}
 		raw := &attestation.RawAttestation{
-			BackendFormat: attestation.FormatACI1, SigningKey: gw.gw.PubKeyHex(), ACICanonicalReport: true, ACIWorkloadKeysetDigest: gw.digest,
+			BackendFormat: attestation.FormatACI1, SigningKey: gw.gw.PubKeyHex(), ACICanonicalReport: true, ACIV2Permitted: true, ACIWorkloadKeysetDigest: gw.digest,
 			ACIReceiptKeys:    []attestation.ACIReceiptKey{{KeyID: aciv2test.ReceiptKeyID, Algo: "ed25519", PublicKey: gw.gw.ReceiptPublicKeyHex()}},
 			ACIKeysetNotAfter: probeSessionExpires + 3600,
 		}
@@ -225,7 +247,11 @@ func TestStandalonePhalaCloudProbe(t *testing.T) {
 			opts := withProvider(t, &Options{ProviderName: "phalacloud", Provider: &config.Provider{BaseURL: upstream.URL, APIKey: "secret-api-key", E2EE: true}, ModelName: "qwen/model", Logger: receiptLog, capture: capture})
 			ctx, cancel := context.WithTimeout(t.Context(), probeTimeout)
 			defer cancel()
-			got, retry, err := testStandaloneInference(ctx, opts, route, raw, e2ee.NearModelKey{}, pinned, client)
+			got, retry, err := testStandaloneInference(ctx, opts, route, raw, e2ee.NearModelKey{}, &attestation.VerificationReport{
+				BackendFormat: attestation.FormatACI1,
+				ACI:           &attestation.ACIReportState{V2Permitted: true, PinnedSessions: pinned},
+				Factors:       []attestation.FactorResult{{Name: attestation.FactorACIKeyCustody, Status: attestation.Pass}},
+			}, client)
 			lastRetry = retry
 			return got, capture, err
 		}
@@ -243,7 +269,7 @@ func TestStandalonePhalaCloudProbe(t *testing.T) {
 			if !strings.Contains(got.e2ee.Detail, "E2EE v2 secp256k1: 2 encrypted fields") {
 				t.Errorf("detail = %q", got.e2ee.Detail)
 			}
-			if r := got.e2ee.Receipt; r == nil || r.Err != nil || r.Detail != "receipt verified, including the request hash" {
+			if r := got.e2ee.Receipt; r == nil || r.Err != nil || r.TransformationVerified || r.Detail != "receipt verified, including the request hash" {
 				t.Errorf("receipt = %+v", r)
 			}
 			entries := capture.entries()
@@ -258,6 +284,14 @@ func TestStandalonePhalaCloudProbe(t *testing.T) {
 					t.Error("the API key was recorded")
 				}
 			}
+		})
+
+		t.Run("pin removal", func(t *testing.T) {
+			gw.configure(func(p *probeGateway) {
+				p.receipt = func(r *aciv2test.Receipt) { removeProbePin(t, r) }
+			})
+			got, _, err := probe(t, attested)
+			checkProbePinRemoval(t, got, err)
 		})
 
 		otherResponse := func(r *aciv2test.Receipt) { r.Response = []byte("other") }
@@ -393,6 +427,7 @@ func (p *probeGateway) configure(set func(*probeGateway)) {
 	p.served, p.receipt, p.noReceiptID, p.receiptMissing, p.receiptStatus, p.refuse = "", nil, false, false, 0, false
 	p.receiptHangup, p.receiptShort, p.receiptStall = false, false, false
 	p.streamResetAfterDone, p.streamResetAfterFirst = false, false
+	p.usageAlias = false
 	p.streamNoDone, p.streamBadTail, p.signServed = false, false, false
 	if set != nil {
 		set(p)
@@ -501,23 +536,311 @@ func TestStandaloneProbeRefusesKeysetExpiredBeforeDispatch(t *testing.T) {
 		gw := aciv2test.New(t)
 		notAfter := time.Unix(1_800_000_000, 0).Unix()
 		raw := &attestation.RawAttestation{
-			BackendFormat:     attestation.FormatACI1,
-			SigningKey:        gw.PubKeyHex(),
-			ACIKeysetNotAfter: notAfter,
+			BackendFormat:      attestation.FormatACI1,
+			ACICanonicalReport: true,
+			SigningKey:         gw.PubKeyHex(),
+			ACIKeysetNotAfter:  notAfter,
 		}
-		pinned := []attestation.ACIPinnedSession{{ID: pinnedSessionID, EstablishedAt: notAfter - 3600, ExpiresAt: notAfter}}
+		report := &attestation.VerificationReport{
+			BackendFormat: attestation.FormatACI1,
+			Factors:       []attestation.FactorResult{{Name: attestation.FactorACIKeyCustody, Status: attestation.Pass}},
+			ACI: &attestation.ACIReportState{
+				V2Permitted:    true,
+				KeysetNotAfter: notAfter,
+				PinnedSessions: []attestation.ACIPinnedSession{{ID: pinnedSessionID, EstablishedAt: notAfter - 3600, ExpiresAt: notAfter}},
+			},
+		}
 		opts := withProvider(t, &Options{
 			ProviderName: "phalacloud",
 			Provider:     &config.Provider{BaseURL: upstream.URL, APIKey: "test-key", E2EE: true},
 			ModelName:    "qwen/model",
 			now:          func() time.Time { return time.Unix(notAfter, 0) },
 		})
-		_, _, err = testStandaloneInference(t.Context(), opts, route, raw, e2ee.NearModelKey{}, pinned, client)
+		_, _, err = testStandaloneInference(t.Context(), opts, route, raw, e2ee.NearModelKey{}, report, client)
 		if err == nil || !strings.Contains(err.Error(), "expired before probe dispatch") {
 			t.Fatalf("testStandaloneInference err = %v, want expired before probe dispatch", err)
 		}
 		if got := hits.Load(); got != 0 {
 			t.Fatalf("upstream received %d requests after keyset expired, want 0", got)
+		}
+	})
+}
+
+func removeProbePin(t *testing.T, r *aciv2test.Receipt) {
+	t.Helper()
+	if err := jsonstrict.ValidateUniqueFields(r.Request); err != nil {
+		t.Error(err)
+		return
+	}
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(r.Request, &fields); err != nil {
+		t.Error(err)
+		return
+	}
+	delete(fields, "provider")
+	b, err := json.Marshal(fields)
+	if err != nil {
+		t.Error(err)
+		return
+	}
+	r.Forwarded = b
+}
+
+func checkProbePinRemoval(t *testing.T, got *standaloneProbe, err error) {
+	t.Helper()
+	if err != nil || got == nil || got.e2ee == nil || got.e2ee.Receipt == nil || !got.e2ee.Receipt.TransformationVerified {
+		t.Error("pin removal did not verify")
+	}
+}
+
+func TestStandalonePhalaCloudV21(t *testing.T) {
+	testtls.RunWithFallbackRoot(t, func(t *testing.T, a *testtls.Authority) {
+		t.Helper()
+		gw := &probeGateway{t: t, gw: aciv2test.NewV21(t), digest: "sha256:" + strings.Repeat("aa", 32)}
+		ts := a.NewTLSServer(t, gw)
+		defer ts.Close()
+		route, err := provider.NewResolvedRoute(ts.URL, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		fp := sha256.Sum256(ts.Certificate().RawSubjectPublicKeyInfo)
+		identity, err := tlsct.NewTransportIdentity(route.Authority(), hex.EncodeToString(fp[:]))
+		if err != nil {
+			t.Fatal(err)
+		}
+		client, err := tlsct.NewSPKIPinnedHTTPClientWithTransport(0, tlsct.NewPooledTransport(), identity, tlsct.CTDisabled)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer client.CloseIdleConnections()
+		raw := &attestation.RawAttestation{
+			BackendFormat: attestation.FormatACI1, SigningKey: gw.gw.PubKeyHex(), ACICanonicalReport: true, ACIWorkloadKeysetDigest: gw.digest,
+			ACIReceiptKeys:    []attestation.ACIReceiptKey{{KeyID: aciv2test.ReceiptKeyID, Algo: "ed25519", PublicKey: gw.gw.ReceiptPublicKeyHex()}},
+			ACIKeysetNotAfter: probeSessionExpires + 3600,
+		}
+		report := &attestation.VerificationReport{
+			BackendFormat: attestation.FormatACI1,
+			Factors: []attestation.FactorResult{
+				{Name: attestation.FactorACIKeyCustody, Status: attestation.Pass},
+				{Name: attestation.FactorACIX25519Derivation, Status: attestation.Fail},
+			},
+			ACI: &attestation.ACIReportState{
+				V21Key:         gw.gw.X25519KeyHex(),
+				V21KeyID:       "dstack-kms-e2ee-x25519-v1",
+				PinnedSessions: []attestation.ACIPinnedSession{{ID: pinnedSessionID, EstablishedAt: probeSessionExpires - 3600, ExpiresAt: probeSessionExpires}},
+			},
+		}
+		opts := withProvider(t, &Options{ProviderName: "phalacloud", Provider: &config.Provider{BaseURL: ts.URL, APIKey: "secret-api-key", E2EE: true}, ModelName: "qwen/model"})
+		for _, tail := range []string{"valid", "undecryptable", "usage alias"} {
+			gw.configure(func(p *probeGateway) {
+				p.streamBadTail = tail == "undecryptable"
+				p.usageAlias = tail == "usage alias"
+				p.signServed = true
+			})
+			got, retry, err := testStandaloneInference(t.Context(), opts, route, raw, e2ee.NearModelKey{}, report, client)
+			if err != nil || retry || got == nil || got.e2ee == nil || (got.e2ee.Err != nil) != (tail != "valid") {
+				t.Fatalf("unexpected probe result, tail=%s, err=%v", tail, err)
+			}
+			if r := got.e2ee.Receipt; r == nil || r.Err != nil || r.Detail != "receipt verified, including the request hash" {
+				t.Errorf("receipt failed, tail=%s", tail)
+			}
+		}
+		report.ACI.KeysetNotAfter = raw.ACIKeysetNotAfter
+		report.TLSAuthority, report.TLSKeyFP = route.Authority(), hex.EncodeToString(fp[:])
+		report.Factors = append(report.Factors,
+			attestation.FactorResult{Name: attestation.FactorTEEReportData, Status: attestation.Pass},
+			attestation.FactorResult{Name: attestation.FactorE2EEUsable, Status: attestation.Skip, Deferred: true, Enforced: true})
+		t.Run("no retry", func(t *testing.T) {
+			local := *opts
+			prov := *opts.prov
+			prov.AllowAuthorizedRetry = false
+			local.prov = &prov
+			testProbeRetrySuite(t, &local, route, gw, verificationOutcome{raw: raw, report: report.Clone()}, "2.1")
+		})
+		for _, version := range []string{"2", "2.1"} {
+			t.Run("retry "+version, func(t *testing.T) {
+				testProbeRetrySuite(t, opts, route, gw, verificationOutcome{raw: raw, report: report.Clone()}, version)
+			})
+		}
+		for _, tc := range []string{"missing", "expired v2", "expired v2.1", "expired refresh", "expired dial retry"} {
+			t.Run(tc, func(t *testing.T) {
+				if tc == "expired dial retry" {
+					ts.Close()
+				}
+				testProbeKeysetExpiry(t, opts, route, gw, verificationOutcome{raw: raw, report: report.Clone()}, tc)
+			})
+		}
+	})
+}
+
+func testProbeRetrySuite(t *testing.T, opts *Options, route provider.ResolvedRoute, gw *probeGateway, initial verificationOutcome, version string) {
+	t.Helper()
+	gw.configure(func(p *probeGateway) { p.refuse = true })
+	before := gw.calls.Load()
+	refreshed := false
+	refresh := func(context.Context, *Options, *provider.ResolvedRoute) (verificationOutcome, error) {
+		refreshed = true
+		next := initial.report.Clone()
+		if version == "2" {
+			next.ACI.V2Permitted, next.ACI.V21Key, next.ACI.V21KeyID = true, "", ""
+		} else {
+			gw.configure(nil)
+		}
+		return verificationOutcome{report: next, raw: initial.raw}, nil
+	}
+	local := *opts
+	local.Offline = true // The local TLS server has no CT proof.
+	result, err := runProbeAttempts(t.Context(), &local, &route, initial, func() time.Time { return time.Unix(probeSessionExpires, 0) }, refresh)
+	if !local.prov.AllowAuthorizedRetry {
+		if err != nil || refreshed || gw.calls.Load()-before != 1 || result.e2ee == nil || result.e2ee.Err == nil || !result.report.Blocked() {
+			t.Fatalf("single attempt: calls=%d refresh=%v error=%v", gw.calls.Load()-before, refreshed, err)
+		}
+		if _, ok := errors.AsType[*standaloneKeyRejectionError](result.e2ee.Err); !ok {
+			t.Fatal("missing session rejection")
+		}
+		return
+	}
+	if err != nil || !refreshed || result.e2ee == nil {
+		t.Fatalf("refresh = %v, err = %v", refreshed, err)
+	}
+	calls := gw.calls.Load() - before
+	if version == "2" {
+		if calls != 1 || result.e2ee.Err == nil || !strings.Contains(result.e2ee.Err.Error(), "v2.1") || !result.report.Blocked() {
+			t.Fatalf("downgrade: calls %d, err %v", calls, result.e2ee.Err)
+		}
+	} else if calls != 3 || result.e2ee.Err != nil || result.e2ee.Receipt == nil || result.e2ee.Receipt.Err != nil || result.report.Blocked() {
+		t.Fatalf("retry: calls %d, err %v", calls, result.e2ee.Err)
+	}
+}
+
+func testProbeKeysetExpiry(t *testing.T, opts *Options, route provider.ResolvedRoute, gw *probeGateway, initial verificationOutcome, scenario string) {
+	t.Helper()
+	local := *opts
+	local.Offline = true // The local TLS server has no CT proof.
+	before := gw.calls.Load()
+	gw.configure(func(p *probeGateway) { p.refuse = true })
+	ctx := t.Context()
+	expiry := initial.report.ACI.KeysetNotAfter
+	var clock atomic.Int64
+	clock.Store(expiry)
+	var dials atomic.Int32
+	wantCalls := int64(0)
+	switch scenario {
+	case "missing":
+		initial.report.ACI.KeysetNotAfter = 0
+	case "expired v2":
+		initial.report.ACI.V2Permitted, initial.report.ACI.V21Key, initial.report.ACI.V21KeyID = true, "", ""
+		for i := range initial.report.Factors {
+			if initial.report.Factors[i].Name == attestation.FactorACIKeyCustody {
+				initial.report.Factors[i].Status = attestation.Fail
+			}
+		}
+		clock.Store(expiry + 1)
+	case "expired refresh":
+		clock.Store(expiry - 1)
+		wantCalls = 1
+	case "expired dial retry":
+		clock.Store(expiry - 1)
+		ctx = httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{ConnectDone: func(_, _ string, err error) {
+			if err != nil {
+				dials.Add(1)
+				clock.Store(expiry)
+			}
+		}})
+	}
+	now := func() time.Time { return time.Unix(clock.Load(), 0) }
+	refreshed := false
+	refresh := func(context.Context, *Options, *provider.ResolvedRoute) (verificationOutcome, error) {
+		refreshed = true
+		next := initial.report.Clone()
+		next.ACI.KeysetNotAfter = clock.Load()
+		return verificationOutcome{report: next, raw: initial.raw}, nil
+	}
+	got, err := runProbeAttempts(ctx, &local, &route, initial, now, refresh)
+	if calls := int64(gw.calls.Load() - before); calls != wantCalls || refreshed != (scenario == "expired refresh") {
+		t.Errorf("gateway calls = %d, refreshed = %v", calls, refreshed)
+	}
+	if scenario == "expired dial retry" && dials.Load() != 1 {
+		t.Errorf("failed dials = %d, want one", dials.Load())
+	}
+	if err != nil || got.e2ee == nil || got.e2ee.Err == nil || !strings.Contains(got.e2ee.Err.Error(), "not_after") || !got.report.Blocked() {
+		t.Fatal("expected keyset expiry to block the standalone probe")
+	}
+}
+
+func TestRunTLSProbeAttemptsRejectsExpiredAdmission(t *testing.T) {
+	m, entries, err := capstore.Load("../integration/testdata/current/venice_dstack")
+	if err != nil {
+		t.Fatal(err)
+	}
+	nonce, err := attestation.ParseNonce(m.NonceHex)
+	if err != nil {
+		t.Fatal(err)
+	}
+	replayClient := &http.Client{Transport: capstore.NewReplayTransport(entries)}
+	a, err := venice.NewAttester("https://api.venice.ai", "test", admissionRoutes(), false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a.SetClient(replayClient)
+	nrasRaw, err := a.FetchAttestation(t.Context(), m.Model, nonce)
+	if err != nil {
+		t.Fatal(err)
+	}
+	capturedAt := m.CapturedAt.Add(time.Duration(m.DurationMS) * time.Millisecond)
+	_, nras := attestpipeline.VerifyNVIDIA(t.Context(), nrasRaw, nonce, replayClient, false, attestation.DefaultNVIDIAVerifier(), attestpipeline.NRASJWTParserOptions(capturedAt)...)
+	admission := attestation.NVIDIAAdmission(nras)
+	expiredAt := capturedAt.Add(24 * time.Hour)
+	if admission.Check(expiredAt) == nil {
+		t.Fatal("fixture must have expired NRAS claims")
+	}
+
+	testtls.RunWithFallbackRoot(t, func(t *testing.T, authority *testtls.Authority) {
+		t.Helper()
+		gw := &probeGateway{t: t, gw: aciv2test.New(t), digest: "sha256:" + strings.Repeat("aa", 32)}
+		ts := authority.NewTLSServer(t, gw)
+		defer ts.Close()
+		route, err := provider.NewResolvedRoute(ts.URL, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		fp := sha256.Sum256(ts.Certificate().RawSubjectPublicKeyInfo)
+		opts := withProvider(t, &Options{
+			ProviderName: "phalacloud",
+			Provider:     &config.Provider{BaseURL: ts.URL, APIKey: "test", E2EE: true},
+			ModelName:    "qwen/model",
+			Offline:      true,
+		})
+		report := &attestation.VerificationReport{
+			BackendFormat: attestation.FormatACI1,
+			ACI: &attestation.ACIReportState{
+				V2Permitted:    true,
+				KeysetNotAfter: expiredAt.Add(time.Hour).Unix(),
+			},
+			TLSAuthority: route.Authority(),
+			TLSKeyFP:     hex.EncodeToString(fp[:]),
+			Factors: []attestation.FactorResult{
+				{Name: attestation.FactorACIKeyCustody, Status: attestation.Pass},
+				{Name: attestation.FactorE2EEUsable, Status: attestation.Skip, Deferred: true, Enforced: true},
+			},
+		}
+		initial := verificationOutcome{
+			raw:       &attestation.RawAttestation{BackendFormat: attestation.FormatACI1, SigningKey: gw.gw.PubKeyHex(), ACIKeysetNotAfter: expiredAt.Add(time.Hour).Unix()},
+			report:    report,
+			admission: &admission,
+		}
+		got, err := runProbeAttempts(t.Context(), opts, &route, initial, func() time.Time { return expiredAt }, func(context.Context, *Options, *provider.ResolvedRoute) (verificationOutcome, error) {
+			t.Fatal("unexpected refresh on expired admission")
+			return verificationOutcome{}, nil
+		})
+		if err != nil {
+			t.Fatalf("unexpected hard error: %v", err)
+		}
+		if gw.calls.Load() != 0 {
+			t.Fatalf("gateway calls = %d, want 0", gw.calls.Load())
+		}
+		if got.e2ee == nil || got.e2ee.Err == nil || !strings.Contains(got.e2ee.Err.Error(), "NRAS JWT expired") || !got.report.Blocked() {
+			t.Fatalf("expected expired NRAS admission to fail probe, got e2ee=%+v blocked=%v", got.e2ee, got.report.Blocked())
 		}
 	})
 }

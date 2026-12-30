@@ -190,3 +190,103 @@ func TestReceiptReplayPrivacy(t *testing.T) {
 		}
 	}
 }
+
+func TestReplayTransformation(t *testing.T) {
+	for _, verified := range []bool{false, true} {
+		live := &attestation.E2EETestResult{Attempted: true, Receipt: &attestation.ACIReceiptResult{TransformationVerified: verified}}
+		r := e2eeResultFromOutcome(outcomeFromE2EEResult(live))
+		report := &attestation.VerificationReport{Factors: []attestation.FactorResult{{Name: attestation.FactorACIRequestTransformationVerified, Status: attestation.Skip, Deferred: true, Enforced: true}}}
+		report.MarkACIReceipt(r, "")
+		f := report.Factors[0]
+		if verified && (f.Status != attestation.Skip || !f.Deferred) || !verified && (f.Status != attestation.Fail || !report.Blocked()) {
+			t.Errorf("recorded pass=%v, replay %+v", verified, f)
+		}
+	}
+}
+
+func TestCanonicalACICaptureReplayComparison(t *testing.T) {
+	liveProbe := &attestation.E2EETestResult{
+		Attempted: true,
+		Detail:    "ACI v2.1 authenticated chat succeeded",
+		Receipt: &attestation.ACIReceiptResult{
+			Detail:                 "receipt verified",
+			TransformationVerified: true,
+		},
+	}
+	manifestOutcome := outcomeFromE2EEResult(liveProbe)
+
+	base := func(probe *attestation.E2EETestResult) *attestation.VerificationReport {
+		r := &attestation.VerificationReport{
+			Provider:      "phalacloud",
+			Model:         "qwen/qwen3.8-27b",
+			BackendFormat: attestation.FormatACI1,
+			ACI:           &attestation.ACIReportState{Compatibility: false},
+			Factors: []attestation.FactorResult{
+				{Tier: attestation.TierGateway, Name: attestation.FactorGWCertChain, Status: attestation.Pass, Enforced: true, Detail: "gateway certificate chain valid"},
+				{Tier: attestation.TierBinding, Name: attestation.FactorE2EEUsable, Status: attestation.Skip, Deferred: true, Enforced: true},
+				{Tier: attestation.TierBinding, Name: attestation.FactorACIReceiptVerified, Status: attestation.Skip, Deferred: true, Enforced: true},
+				{Tier: attestation.TierBinding, Name: attestation.FactorACIRequestTransformationVerified, Status: attestation.Skip, Deferred: true, Enforced: false},
+			},
+		}
+		r.FinalizeE2EEProbe(probe)
+		r.MarkACIReceipt(probe, "")
+		return r
+	}
+
+	// Live report passes all factors.
+	liveReport := base(liveProbe)
+	liveText := FormatReport(liveReport)
+
+	// Replay refuses to credit the v2.1 exchange or receipt, so raw replay
+	// report text differs from liveText and blocks on e2ee_usable.
+	replayProbe := evidenceE2EEOutcome(&Options{
+		CapturedE2EE: e2eeResultFromOutcome(manifestOutcome),
+	}, &attestation.RawAttestation{ACICanonicalReport: true})
+	replayReport := base(replayProbe)
+	if !replayReport.Blocked() {
+		t.Fatal("replayReport should still block when v2.1 e2ee_usable is enforced and not re-verified")
+	}
+	if FormatReport(replayReport) == liveText {
+		t.Fatal("replay Report.Text must remain downgraded and distinct from liveText")
+	}
+
+	// Projected comparison text matches the saved live report exactly.
+	comparisonText := FormatReport(replayReport.ProjectCapturedProbe(liveE2EEResultFromOutcome(manifestOutcome)))
+	if err := CompareReports(liveText, comparisonText); err != nil {
+		t.Fatalf("expected projected canonical ACI replay comparison to match live report: %v", err)
+	}
+
+	// A genuine evidence change (e.g., gateway cert chain failing) still fails
+	// comparison immediately.
+	tampered := replayReport.Clone()
+	tampered.Factors[0].Status = attestation.Fail
+	tampered.Factors[0].Detail = "gateway cert chain verification failed"
+	tamperedComparison := FormatReport(tampered.ProjectCapturedProbe(liveE2EEResultFromOutcome(manifestOutcome)))
+	if err := CompareReports(liveText, tamperedComparison); err == nil {
+		t.Fatal("expected evidence tampering to fail replay comparison")
+	}
+
+	// A blocked canonical ACI capture with NoAPIKey preserves the blocked-probe
+	// detail ("no probe: the report blocks inference requests") on projection.
+	noKeyProbe := &attestation.E2EETestResult{NoAPIKey: true, APIKeyEnv: "PHALA_API_KEY"}
+	noKeyManifest := outcomeFromE2EEResult(noKeyProbe)
+	blockedLive := &attestation.VerificationReport{
+		Provider:      "phalacloud",
+		Model:         "qwen/qwen3.8-27b",
+		BackendFormat: attestation.FormatACI1,
+		ACI:           &attestation.ACIReportState{Compatibility: false},
+		Factors: []attestation.FactorResult{
+			{Tier: attestation.TierGateway, Name: attestation.FactorGWCertChain, Status: attestation.Fail, Enforced: true, Detail: "gateway cert chain verification failed"},
+			{Tier: attestation.TierBinding, Name: attestation.FactorE2EEUsable, Status: attestation.Skip, Deferred: true, Enforced: true},
+			{Tier: attestation.TierBinding, Name: attestation.FactorACIReceiptVerified, Status: attestation.Skip, Deferred: true, Enforced: true},
+			{Tier: attestation.TierBinding, Name: attestation.FactorACIRequestTransformationVerified, Status: attestation.Skip, Deferred: true, Enforced: false},
+		},
+	}
+	blockedLive.FinalizeE2EEProbe(noKeyProbe)
+	blockedLive.MarkACIReceipt(nil, "no probe: the report blocks inference requests")
+	blockedLiveText := FormatReport(blockedLive)
+	blockedProj := FormatReport(blockedLive.Clone().ProjectCapturedProbe(liveE2EEResultFromOutcome(noKeyManifest)))
+	if err := CompareReports(blockedLiveText, blockedProj); err != nil {
+		t.Fatalf("blocked NoAPIKey canonical ACI projection mismatch: %v", err)
+	}
+}

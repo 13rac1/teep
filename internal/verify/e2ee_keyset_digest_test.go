@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/13rac1/teep/internal/attestation"
 	"github.com/13rac1/teep/internal/config"
@@ -51,14 +52,16 @@ func TestTestE2EE_ACIv2ServedKeysetDigest(t *testing.T) {
 				}))
 				defer ts.Close()
 				raw := &attestation.RawAttestation{
-					BackendFormat:           attestation.FormatACI1,
-					SigningKey:              gw.PubKeyHex(),
-					ACICanonicalReport:      true,
+					BackendFormat:      attestation.FormatACI1,
+					SigningKey:         gw.PubKeyHex(),
+					ACICanonicalReport: true, ACIV2Permitted: true,
 					ACIWorkloadKeysetDigest: verified,
+					ACIKeysetNotAfter:       time.Now().Add(time.Hour).Unix(),
 				}
-				got := testE2EE(context.Background(), raw, testProvider(t, "phalacloud", ts.URL), &config.Provider{APIKey: "key", BaseURL: ts.URL}, "TEE/m", false)
+				opts := withProvider(t, &Options{ProviderName: "nanogpt", Provider: &config.Provider{APIKey: "key", BaseURL: ts.URL}, ModelName: "TEE/m"})
+				got := probeUnpinned(context.Background(), opts, opts.prov.StaticRoute, raw)
 				if got == nil || !got.Attempted {
-					t.Fatalf("testE2EE = %+v", got)
+					t.Fatalf("probeUnpinned = %+v", got)
 				}
 				if tc.wantErr == "" {
 					if got.Err != nil {

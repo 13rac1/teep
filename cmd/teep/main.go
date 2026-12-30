@@ -504,7 +504,7 @@ func runReverify(ctx context.Context, captureDir string) error {
 	if err != nil {
 		return errors.Join(replayErr, fmt.Errorf("read captured report: %w", err))
 	}
-	if err := verify.CompareReports(capturedText, result.Text); err != nil {
+	if err := verify.CompareReports(capturedText, result.ComparisonText); err != nil {
 		return errors.Join(replayErr, fmt.Errorf("report comparison failed: %w", err))
 	}
 	if replayErr != nil {

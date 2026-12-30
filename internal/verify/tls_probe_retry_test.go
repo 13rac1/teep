@@ -23,7 +23,7 @@ func TestStandaloneTLSOnlyConnectionRetry(t *testing.T) {
 	testtls.RunWithFallbackRoot(t, func(t *testing.T, authority *testtls.Authority) {
 		t.Helper()
 		for _, name := range []string{"neardirect", "nearcloud"} {
-			for _, failure := range []string{"first_dial", "every_dial", "capacity"} {
+			for _, failure := range []string{"first_dial", "every_dial", "capacity", "single_attempt"} {
 				t.Run(name+"/"+failure, func(t *testing.T) { testTLSOnlyConnectionRetry(t, authority, name, failure) })
 			}
 		}
@@ -73,13 +73,16 @@ func testTLSOnlyConnectionRetry(t *testing.T, authority *testtls.Authority, name
 	}
 	defer client.CloseIdleConnections()
 	opts := withProvider(t, &Options{ProviderName: name, Provider: &config.Provider{BaseURL: upstream.URL, APIKey: "test", E2EE: false}, ModelName: "model"})
+	if failure == "single_attempt" {
+		opts.prov.AllowAuthorizedRetry = false
+	}
 	attempts := 0
 	probe, err := tlsct.RunInferenceAttempts(t.Context(), func(ctx context.Context) (*standaloneProbe, bool, error) {
 		attempts++
 		return testStandaloneInference(ctx, opts, route, &attestation.RawAttestation{SigningKey: model.ClientEd25519PubHex()}, standaloneTestModelKey(t, model.ClientEd25519PubHex()), nil, client)
 	})
 	wantAttempts, wantReceived := 2, int32(0)
-	if failure == "capacity" {
+	if failure == "capacity" || failure == "single_attempt" {
 		wantAttempts = 1
 	}
 	if failure == "first_dial" {

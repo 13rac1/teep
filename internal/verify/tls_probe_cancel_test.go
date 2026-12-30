@@ -13,14 +13,13 @@ import (
 
 	"github.com/13rac1/teep/internal/attestation"
 	"github.com/13rac1/teep/internal/config"
-	"github.com/13rac1/teep/internal/e2ee"
 	"github.com/13rac1/teep/internal/e2ee/aciv2test"
 	"github.com/13rac1/teep/internal/provider"
 	"github.com/13rac1/teep/internal/tlsct"
 	"github.com/13rac1/teep/internal/tlsct/testtls"
 )
 
-// TestPinnedProbeClosesHTTP2SocketOnCancel verifies that both runTLSProbeAttempts
+// TestPinnedProbeClosesHTTP2SocketOnCancel verifies that both runProbeAttempts
 // and sessionClientFactory use a budgetedPool-backed transport so canceling a
 // mid-stream HTTP/2 request closes the underlying TCP socket immediately rather
 // than leaving it open in the transport pool.
@@ -46,7 +45,7 @@ func TestPinnedProbeClosesHTTP2SocketOnCancel(t *testing.T) {
 			return ts, closed
 		}
 
-		t.Run("runTLSProbeAttempts", func(t *testing.T) {
+		t.Run("runProbeAttempts", func(t *testing.T) {
 			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 			defer cancel()
 
@@ -85,29 +84,31 @@ func TestPinnedProbeClosesHTTP2SocketOnCancel(t *testing.T) {
 			})
 			notAfter := time.Now().Add(time.Hour).Unix()
 			report := &attestation.VerificationReport{
-				BackendFormat:     attestation.FormatACI1,
+				BackendFormat: attestation.FormatACI1,
 				ACI: &attestation.ACIReportState{
+					V2Permitted:    true,
 					KeysetNotAfter: notAfter,
 					PinnedSessions: []attestation.ACIPinnedSession{{ID: pinnedSessionID, EstablishedAt: notAfter - 7200, ExpiresAt: notAfter}},
 				},
-				TLSAuthority:      route.Authority(),
-				TLSKeyFP:          hex.EncodeToString(fp[:]),
+				TLSAuthority: route.Authority(),
+				TLSKeyFP:     hex.EncodeToString(fp[:]),
 				Factors: []attestation.FactorResult{
+					{Name: attestation.FactorACIKeyCustody, Status: attestation.Pass},
 					{Name: attestation.FactorTEEReportData, Status: attestation.Pass},
 					{Name: attestation.FactorE2EEUsable, Status: attestation.Skip, Deferred: true, Enforced: true},
 				},
 			}
-			identity, err := report.TransportIdentity()
-			if err != nil {
-				t.Fatal(err)
+			initial := verificationOutcome{
+				raw:    &attestation.RawAttestation{BackendFormat: attestation.FormatACI1, SigningKey: gw.PubKeyHex(), ACIKeysetNotAfter: notAfter},
+				report: report,
 			}
-			client, err := tlsct.NewSPKIPinnedProbeClient(ctx, 0, identity, tlsct.CTDisabled)
+			_, err = runProbeAttempts(ctx, opts, &route, initial, time.Now, func(context.Context, *Options, *provider.ResolvedRoute) (verificationOutcome, error) {
+				t.Fatal("unexpected refresh after cancellation")
+				return verificationOutcome{}, nil
+			})
 			if err != nil {
-				t.Fatal(err)
+				t.Fatalf("unexpected hard error: %v", err)
 			}
-			raw := &attestation.RawAttestation{BackendFormat: attestation.FormatACI1, SigningKey: gw.PubKeyHex(), ACIKeysetNotAfter: notAfter}
-			_, _, _ = testStandaloneInference(ctx, opts, route, raw, e2ee.NearModelKey{}, report.ACI.PinnedSessions, client)
-			client.CloseIdleConnections()
 			select {
 			case <-closed:
 			case <-time.After(2 * time.Second):

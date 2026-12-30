@@ -1,7 +1,9 @@
 package verify
 
 import (
+	"compress/gzip"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -15,6 +17,7 @@ import (
 	"github.com/13rac1/teep/internal/attestation"
 	"github.com/13rac1/teep/internal/capture"
 	"github.com/13rac1/teep/internal/config"
+	provpkg "github.com/13rac1/teep/internal/provider"
 )
 
 // --------------------------------------------------------------------------
@@ -434,10 +437,10 @@ func TestPrintReportDiff_DifferentLengths(t *testing.T) {
 }
 
 func TestRun_EmptyRaw_NoTDX(t *testing.T) {
-	// Verify nil-guard paths: empty attestation returns a report (not an error).
+	// Missing evidence must fail before the caller can publish a report.
 	cfg := &config.Config{
 		Providers: map[string]*config.Provider{
-			"venice": {Name: "venice", BaseURL: "http://test", APIKey: ""},
+			"venice": {Name: "venice", BaseURL: "https://test", Routes: []config.VeniceRoute{{Model: "test-model", Upstream: "test/model", Protocol: "v1", Format: attestation.FormatDstack}}, APIKey: ""},
 		},
 	}
 	cp := cfg.Providers["venice"]
@@ -455,20 +458,16 @@ func TestRun_EmptyRaw_NoTDX(t *testing.T) {
 		Nonce:        attestation.NewNonce(),
 		CapturedE2EE: &attestation.E2EETestResult{Detail: "skipped in test"},
 	})
-	if err != nil {
-		t.Fatalf("Run with empty raw: %v", err)
+	if err == nil || report != nil || !strings.Contains(err.Error(), "missing required dstack evidence") {
+		t.Fatalf("empty evidence did not fail before verification: %v", err)
 	}
-	if report == nil {
-		t.Fatal("expected non-nil report")
-	}
-	t.Logf("factors: %d", len(report.Factors))
 }
 
 func TestRun_EmptyRaw_WithCapture(t *testing.T) {
 	// Exercises the capture-save and verifyCapture (self-check) code paths.
 	cfg := &config.Config{
 		Providers: map[string]*config.Provider{
-			"venice": {Name: "venice", BaseURL: "http://test", APIKey: ""},
+			"venice": {Name: "venice", BaseURL: "https://test", Routes: []config.VeniceRoute{{Model: "test-model", Upstream: "test/model", Protocol: "v1", Format: attestation.FormatDstack}}, APIKey: ""},
 		},
 	}
 	cp := cfg.Providers["venice"]
@@ -487,13 +486,9 @@ func TestRun_EmptyRaw_WithCapture(t *testing.T) {
 		CapturedE2EE: &attestation.E2EETestResult{Detail: "skipped in test"},
 		CaptureDir:   captureDir,
 	})
-	if err != nil {
-		t.Fatalf("Run with capture: %v", err)
+	if err == nil || report != nil || !strings.Contains(err.Error(), "missing required dstack evidence") {
+		t.Fatalf("empty evidence did not fail before verification: %v", err)
 	}
-	if report == nil {
-		t.Fatal("expected non-nil report")
-	}
-	t.Logf("factors: %d, captureDir: %s", len(report.Factors), captureDir)
 }
 
 // minimalAttestTransport serves a minimal Venice attestation JSON response.
@@ -574,7 +569,7 @@ func (f failTransport) RoundTrip(_ *http.Request) (*http.Response, error) { retu
 func TestRun_CaptureOnFetchError(t *testing.T) {
 	cfg := &config.Config{
 		Providers: map[string]*config.Provider{
-			"venice": {Name: "venice", BaseURL: "http://test", APIKey: ""},
+			"venice": {Name: "venice", BaseURL: "https://test", Routes: []config.VeniceRoute{{Model: "test-model", Upstream: "test/model", Protocol: "v1", Format: attestation.FormatDstack}}, APIKey: ""},
 		},
 	}
 	cp := cfg.Providers["venice"]
@@ -620,5 +615,175 @@ func TestRun_CaptureOnFetchError(t *testing.T) {
 	}
 	if !strings.Contains(m.Error, "fetch attestation") {
 		t.Errorf("manifest.Error = %q, want mention of 'fetch attestation'", m.Error)
+	}
+}
+
+func TestNearV4CaptureAndReplayValidation(t *testing.T) {
+	v4Provider := func(e2eeOn bool) (*provpkg.Provider, *config.Provider) {
+		cp := &config.Provider{Name: "nearcloud", BaseURL: "https://cloud-api.near.ai", NearV4Models: []string{"m"}, E2EE: e2eeOn}
+		opts := &Options{ProviderName: cp.Name, Provider: cp, Config: &config.Config{}}
+		p, err := opts.newProvider()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return p, cp
+	}
+	v3Provider := func() (*provpkg.Provider, *config.Provider) {
+		cp := &config.Provider{Name: "nearcloud", BaseURL: "https://cloud-api.near.ai", E2EE: true}
+		opts := &Options{ProviderName: cp.Name, Provider: cp, Config: &config.Config{}}
+		p, err := opts.newProvider()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return p, cp
+	}
+
+	pV4, cpV4 := v4Provider(true)
+	pV3, cpV3 := v3Provider()
+
+	if err := validateNearV4Replay(&capture.Manifest{Provider: "nearcloud", Model: "m", NearV4: true, E2EE: &capture.E2EEOutcome{Attempted: true, KeyType: "ed25519"}}, pV4, cpV4); err != nil {
+		t.Fatalf("valid near-v4 replay rejected: %v", err)
+	}
+	if err := validateNearV4Replay(&capture.Manifest{Provider: "nearcloud", Model: "m", NearV4: false}, pV4, cpV4); err == nil || !strings.Contains(err.Error(), "protocol mismatch") {
+		t.Fatalf("unversioned capture under v4 config = %v, want protocol mismatch", err)
+	}
+	if err := validateNearV4Replay(&capture.Manifest{Provider: "nearcloud", Model: "m", NearV4: true}, pV3, cpV3); err == nil || !strings.Contains(err.Error(), "protocol mismatch") {
+		t.Fatalf("v4 capture under v3 config = %v, want protocol mismatch", err)
+	}
+	if err := validateNearV4Replay(&capture.Manifest{Provider: "nearcloud", Model: "m", NearV4: true, TLSInference: &capture.TLSInferenceOutcome{Attempted: true}}, pV4, cpV4); err == nil {
+		t.Fatal("v4 capture with TLSInference accepted")
+	}
+	if err := validateNearV4Replay(&capture.Manifest{Provider: "nearcloud", Model: "m", NearV4: true, E2EE: &capture.E2EEOutcome{Attempted: true, KeyType: "ecdsa"}}, pV4, cpV4); err == nil {
+		t.Fatal("v4 capture with ecdsa key_type accepted")
+	}
+	if err := validateNearV4Replay(&capture.Manifest{Provider: "nearcloud", Model: "m", NearV4: true, E2EE: &capture.E2EEOutcome{Attempted: true, KeyType: ""}}, pV4, cpV4); err == nil {
+		t.Fatal("v4 capture with attempted E2EE and empty key_type accepted")
+	}
+	if err := validateNearV4Replay(&capture.Manifest{Provider: "nearcloud", Model: "m", NearV4: true, E2EE: &capture.E2EEOutcome{Attempted: false, KeyType: "ecdsa"}}, pV4, cpV4); err == nil {
+		t.Fatal("v4 capture with unattempted ecdsa key_type accepted")
+	}
+	if err := validateNearV4Replay(&capture.Manifest{Provider: "nearcloud", Model: "m", NearV4: true}, pV4, &config.Provider{Name: "nearcloud", E2EE: false}); err == nil {
+		t.Fatal("v4 capture with e2ee=false accepted in validateNearV4Replay")
+	}
+
+	// Direct verify.Run with incompatible CapturedE2EE, CapturedTLSInference, or disabled E2EE fails closed.
+	for _, tc := range []struct {
+		name string
+		e2ee *attestation.E2EETestResult
+		tls  *attestation.TLSInferenceResult
+	}{
+		{"ecdsa_attempted", &attestation.E2EETestResult{Attempted: true, KeyType: "ecdsa"}, nil},
+		{"empty_attempted", &attestation.E2EETestResult{Attempted: true, KeyType: ""}, nil},
+		{"ecdsa_unattempted", &attestation.E2EETestResult{Attempted: false, KeyType: "ecdsa"}, nil},
+		{"tls_inference", nil, &attestation.TLSInferenceResult{Attempted: true}},
+	} {
+		if _, err := Run(t.Context(), &Options{
+			Provider:             cpV4,
+			ProviderName:         cpV4.Name,
+			ModelName:            "m",
+			Config:               &config.Config{},
+			CapturedE2EE:         tc.e2ee,
+			CapturedTLSInference: tc.tls,
+		}); err == nil {
+			t.Fatalf("Run(%s) accepted invalid near-v4 replay outcome", tc.name)
+		}
+	}
+	cpNoE2EE := &config.Provider{Name: "nearcloud", BaseURL: "https://cloud-api.near.ai", NearV4Models: []string{"m"}, E2EE: false}
+	if _, err := Run(t.Context(), &Options{
+		Provider:     cpNoE2EE,
+		ProviderName: cpNoE2EE.Name,
+		ModelName:    "m",
+		Config:       &config.Config{},
+	}); err == nil {
+		t.Fatal("Run with near-v4 and e2ee=false accepted")
+	}
+
+	// Capture + Replay round-trip records near_v4: true in manifest.json and
+	// refuses replay if re-verified under a non-v4 route config.
+	veniceV4CP := &config.Provider{
+		Name:    "venice",
+		BaseURL: "https://api.venice.ai",
+		E2EE:    true,
+		Routes:  []config.VeniceRoute{{Model: "e2ee-qwen3-8-27b", Upstream: "Qwen/Qwen3.8-27B", Protocol: "near-v4", Format: attestation.FormatNear}},
+	}
+	f, err := os.Open("../provider/venice/testdata/near-v4.json.gz")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	gz, err := gzip.NewReader(f)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, err := io.ReadAll(gz)
+	gz.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var env struct {
+		Nonce string `json:"nonce"`
+	}
+	if err := json.Unmarshal(body, &env); err != nil {
+		t.Fatal(err)
+	}
+	nonce, err := attestation.ParseNonce(env.Nonce)
+	if err != nil {
+		t.Fatal(err)
+	}
+	replayTime := time.Date(2026, 12, 25, 22, 0, 0, 0, time.UTC)
+	entry := capture.RecordedEntry{
+		Method: http.MethodGet,
+		URL:    "https://api.venice.ai/api/v1/tee/attestation/near/4?model=e2ee-qwen3-8-27b&nonce=" + nonce.Hex() + "&signing_algo=ed25519",
+		Status: http.StatusOK,
+		Headers: http.Header{
+			"Content-Type": []string{"application/json"},
+		},
+		Body: body,
+	}
+	captureRoot := t.TempDir()
+	baseClient := &http.Client{Transport: capture.NewReplayTransport([]capture.RecordedEntry{entry})}
+	_, err = Run(t.Context(), &Options{
+		Config:           &config.Config{},
+		Provider:         veniceV4CP,
+		ProviderName:     "venice",
+		ModelName:        "e2ee-qwen3-8-27b",
+		Offline:          false,
+		Client:           baseClient,
+		MetadataClient:   baseClient,
+		Nonce:            nonce,
+		CapturedE2EE:     &attestation.E2EETestResult{Attempted: true, KeyType: "ed25519", Detail: "NEAR v4 synthetic"},
+		CaptureDir:       captureRoot,
+		VerificationTime: replayTime,
+	})
+	if err != nil {
+		t.Fatalf("near-v4 capture Run: %v", err)
+	}
+	dirs, err := os.ReadDir(captureRoot)
+	if err != nil || len(dirs) != 1 {
+		t.Fatalf("capture dirs = %v, %v", dirs, err)
+	}
+	savedDir := filepath.Join(captureRoot, dirs[0].Name())
+	manifest, _, err := capture.Load(savedDir)
+	if err != nil {
+		t.Fatalf("capture.Load: %v", err)
+	}
+	if !manifest.NearV4 {
+		t.Fatal("saved near-v4 manifest missing near_v4=true")
+	}
+	if _, err := Replay(t.Context(), savedDir, func(string) (*config.Config, *config.Provider, error) {
+		return &config.Config{}, veniceV4CP, nil
+	}); err != nil {
+		t.Fatalf("near-v4 Replay failed: %v", err)
+	}
+	veniceV1CP := &config.Provider{
+		Name:    "venice",
+		BaseURL: "https://api.venice.ai",
+		E2EE:    true,
+		Routes:  []config.VeniceRoute{{Model: "e2ee-qwen3-8-27b", Upstream: "Qwen/Qwen3.8-27B", Protocol: "v1", Format: attestation.FormatDstack}},
+	}
+	if _, err := Replay(t.Context(), savedDir, func(string) (*config.Config, *config.Provider, error) {
+		return &config.Config{}, veniceV1CP, nil
+	}); err == nil || !strings.Contains(err.Error(), "protocol mismatch") {
+		t.Fatalf("v4 capture replayed with v1 route = %v, want protocol mismatch", err)
 	}
 }

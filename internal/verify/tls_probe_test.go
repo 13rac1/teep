@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/13rac1/teep/internal/attestation"
@@ -169,4 +171,75 @@ func standaloneTestModelKey(t *testing.T, text string) e2ee.NearModelKey {
 		t.Fatal(err)
 	}
 	return key
+}
+
+func TestStandaloneInferenceRejectsRedirectsWithoutLocationLeak(t *testing.T) {
+	const secretKey = "sk-standalone-redirect-secret"
+	model, err := e2ee.NewNearCloudSession()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer model.Zero()
+
+	for _, tc := range []struct {
+		name     string
+		location string
+		body     string
+	}{
+		{
+			name:     "malformed location containing api key",
+			location: "https://[::1]:bad/redirect?key=" + secretKey + "\t%zz",
+			body:     "redirect body " + secretKey,
+		},
+		{
+			name:     "valid sse body on 302",
+			location: "https://example.com/next",
+			body:     "data: {\"object\":\"chat.completion.chunk\",\"choices\":[{\"delta\":{\"content\":\"hello\"}}]}\n\ndata: [DONE]\n\n",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var hits atomic.Int32
+			upstream := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				hits.Add(1)
+				w.Header().Set("Location", tc.location)
+				w.Header().Set("Content-Type", "text/event-stream")
+				w.WriteHeader(http.StatusFound)
+				_, _ = fmt.Fprint(w, tc.body)
+			}))
+			defer upstream.Close()
+
+			route, err := provider.NewResolvedRoute(upstream.URL, "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			opts := withProvider(t, &Options{
+				ProviderName: "neardirect",
+				Provider:     &config.Provider{BaseURL: upstream.URL, APIKey: secretKey, E2EE: false},
+				ModelName:    "model",
+			})
+			probe, retry, err := testStandaloneInference(
+				t.Context(),
+				opts,
+				route,
+				&attestation.RawAttestation{SigningKey: model.ClientEd25519PubHex()},
+				standaloneTestModelKey(t, model.ClientEd25519PubHex()),
+				nil,
+				upstream.Client(),
+			)
+			if err == nil || probe != nil || retry {
+				t.Fatalf("redirect test = (probe=%v, retry=%v, err=%v), want (nil, false, error)", probe, retry, err)
+			}
+			if hits.Load() != 1 {
+				t.Fatalf("hits = %d, want 1 (must not follow redirects)", hits.Load())
+			}
+			if !strings.Contains(err.Error(), "HTTP 302 redirect") {
+				t.Errorf("err = %q, want HTTP 302 redirect", err)
+			}
+			for _, forbidden := range []string{secretKey, "[::1]:bad", "%zz", "redirect body", "Location"} {
+				if strings.Contains(err.Error(), forbidden) {
+					t.Errorf("err %q leaked forbidden content %q", err, forbidden)
+				}
+			}
+		})
+	}
 }

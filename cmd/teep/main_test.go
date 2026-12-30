@@ -587,7 +587,7 @@ func TestRunReverify_Venice_Fixture(t *testing.T) {
 	fdir := "../../internal/integration/testdata/current/venice_dstack"
 
 	cfgFile := filepath.Join(t.TempDir(), "teep.toml")
-	cfgContent := "[providers.venice]\nbase_url = \"https://api.venice.ai\"\napi_key = \"test-key\"\n"
+	cfgContent := "[providers.venice]\nbase_url = \"https://api.venice.ai\"\napi_key = \"test-key\"\n[[providers.venice.routes]]\nmodel = \"e2ee-qwen3-8-27b\"\nupstream_model = \"Qwen/Qwen3.8-27B\"\nprotocol = \"v1\"\nformat = \"dstack\"\n"
 	if err := os.WriteFile(cfgFile, []byte(cfgContent), 0o600); err != nil {
 		t.Fatalf("write config: %v", err)
 	}
@@ -707,7 +707,7 @@ func TestRunReverify_MissingReport(t *testing.T) {
 	// Deliberately omit report.txt.
 
 	cfgFile := filepath.Join(t.TempDir(), "teep.toml")
-	cfgContent := "[providers.venice]\nbase_url = \"https://api.venice.ai\"\napi_key = \"test-key\"\n"
+	cfgContent := "[providers.venice]\nbase_url = \"https://api.venice.ai\"\napi_key = \"test-key\"\n[[providers.venice.routes]]\nmodel = \"e2ee-qwen3-8-27b\"\nupstream_model = \"Qwen/Qwen3.8-27B\"\nprotocol = \"v1\"\nformat = \"dstack\"\n"
 	if err := os.WriteFile(cfgFile, []byte(cfgContent), 0o600); err != nil {
 		t.Fatalf("write config: %v", err)
 	}
