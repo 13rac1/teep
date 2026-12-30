@@ -341,7 +341,10 @@ func chutesEvidenceNonce(location string) (attestation.Nonce, error) {
 	if err != nil || u.Scheme != "https" || !strings.HasPrefix(u.Path, "/chutes/") || !strings.HasSuffix(u.Path, "/evidence") {
 		return attestation.Nonce{}, fmt.Errorf("chutes evidence location %q is not a chute evidence request", location)
 	}
-	values := u.Query()
+	values, err := url.ParseQuery(u.RawQuery)
+	if err != nil {
+		return attestation.Nonce{}, fmt.Errorf("chutes evidence query: %w", err)
+	}
 	if len(values) != 1 || len(values["nonce"]) != 1 {
 		return attestation.Nonce{}, errors.New("chutes evidence location needs exactly one nonce parameter")
 	}
