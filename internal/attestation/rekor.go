@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/ecdsa"
 	"crypto/sha256"
+	"crypto/subtle"
 	"crypto/x509"
 	"encoding/asn1"
 	"encoding/base64"
@@ -15,6 +16,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"strings"
 	"sync"
 	"unicode/utf8"
 
@@ -533,19 +535,29 @@ func (rc *RekorClient) fetchRekorEntry(ctx context.Context, uuid string) (*rekor
 	}
 
 	// Response is an array of maps: [{"<uuid>": {"body": "<base64>", ...}}]
+	// ValidateUniqueFields checks syntax, rejects trailing tokens, and rejects
+	// duplicate keys inside the array's objects before decoding into a map.
+	if err := jsonstrict.ValidateUniqueFields(respBody); err != nil {
+		return nil, fmt.Errorf("validate entries array: %w", err)
+	}
 	var entries []map[string]json.RawMessage
 	if err := json.Unmarshal(respBody, &entries); err != nil {
 		return nil, fmt.Errorf("decode entries array: %w", err)
 	}
-	if len(entries) == 0 {
-		return nil, errors.New("empty entries response")
+	if len(entries) != 1 {
+		return nil, fmt.Errorf("expected 1 Rekor entry, got %d", len(entries))
+	}
+	if len(entries[0]) != 1 {
+		return nil, fmt.Errorf("expected 1 Rekor entry key, got %d", len(entries[0]))
 	}
 
-	// Get the first entry's value (the map has one key: the UUID).
 	var entryValue json.RawMessage
-	for _, v := range entries[0] {
+	wantUUID := strings.ToLower(uuid)
+	for k, v := range entries[0] {
+		if subtle.ConstantTimeCompare([]byte(strings.ToLower(k)), []byte(wantUUID)) != 1 {
+			return nil, errors.New("rekor entry UUID mismatch")
+		}
 		entryValue = v
-		break
 	}
 
 	var entryObj struct {
@@ -564,7 +576,10 @@ func (rc *RekorClient) fetchRekorEntry(ctx context.Context, uuid string) (*rekor
 			} `json:"inclusionProof"`
 		} `json:"verification"`
 	}
-	if err := json.Unmarshal(entryValue, &entryObj); err != nil {
+	// Production Rekor entries may include an optional "attestation" member
+	// outside entryObj; ignore unknown/missing slices while failing closed on
+	// duplicate keys, case-folded field collisions, and invalid UTF-8.
+	if _, _, err := jsonstrict.Unmarshal(entryValue, &entryObj); err != nil {
 		return nil, fmt.Errorf("decode entry object: %w", err)
 	}
 

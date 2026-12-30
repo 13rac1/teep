@@ -1547,3 +1547,86 @@ func TestFetchRekorProvenances_PreservesOrderAndErrors(t *testing.T) {
 		t.Fatal("results[2].HasCert = true, want false for raw public key provenance")
 	}
 }
+
+func TestFetchRekorEntryRejectsAmbiguousOrMismatchedUUID(t *testing.T) {
+	validBody := buildMockDSSEBody(realFulcioCertPEM)
+	cases := []struct {
+		name    string
+		payload string
+		wantErr string
+	}{
+		{
+			name:    "multiple array elements",
+			payload: fmt.Sprintf(`[{%q:{"body":%q}},{%q:{"body":%q}}]`, testEntryID, validBody, otherEntryID, validBody),
+			wantErr: "expected 1 Rekor entry",
+		},
+		{
+			name:    "multiple map keys",
+			payload: fmt.Sprintf(`[{%q:{"body":%q},%q:{"body":%q}}]`, testEntryID, validBody, otherEntryID, validBody),
+			wantErr: "expected 1 Rekor entry key",
+		},
+		{
+			name:    "mismatched uuid key",
+			payload: fmt.Sprintf(`[{%q:{"body":%q}}]`, otherEntryID, validBody),
+			wantErr: "UUID mismatch",
+		},
+		{
+			name:    "duplicate identical uuid key",
+			payload: fmt.Sprintf(`[{%q:{"body":%q},%q:{"body":%q}}]`, testEntryID, validBody, testEntryID, validBody),
+			wantErr: "duplicate",
+		},
+		{
+			name:    "trailing json token",
+			payload: fmt.Sprintf(`[{%q:{"body":%q}}] {}`, testEntryID, validBody),
+			wantErr: "validate entries array",
+		},
+		{
+			name:    "case-folded entry field",
+			payload: fmt.Sprintf(`[{%q:{"body":%q,"BODY":%q}}]`, testEntryID, validBody, validBody),
+			wantErr: "ambiguous",
+		},
+		{
+			name:    "duplicate entry field",
+			payload: fmt.Sprintf(`[{%q:{"body":%q,"body":%q}}]`, testEntryID, validBody, validBody),
+			wantErr: "duplicate",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			ts := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				fmt.Fprint(w, tc.payload)
+			}))
+			defer ts.Close()
+
+			rc := NewRekorClientWithBase(ts.URL, ts.Client())
+			_, err := rc.fetchRekorEntry(context.Background(), testEntryID)
+			if err == nil {
+				t.Fatalf("fetchRekorEntry succeeded for %s, want error", tc.name)
+			}
+			if !strings.Contains(err.Error(), tc.wantErr) {
+				t.Fatalf("err = %v, want substring %q", err, tc.wantErr)
+			}
+		})
+	}
+
+	// Production Rekor entries can include an optional "attestation" object.
+	t.Run("valid entry with attestation field", func(t *testing.T) {
+		payload := fmt.Sprintf(`[{%q:{"body":%q,"attestation":{"data":"e30="}}}]`, testEntryID, validBody)
+		ts := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			fmt.Fprint(w, payload)
+		}))
+		defer ts.Close()
+
+		rc := NewRekorClientWithBase(ts.URL, ts.Client())
+		entry, err := rc.fetchRekorEntry(context.Background(), testEntryID)
+		if err != nil {
+			t.Fatalf("fetchRekorEntry failed on valid entry with attestation field: %v", err)
+		}
+		if entry.Body != validBody {
+			t.Fatalf("entry.Body mismatch")
+		}
+	})
+}
