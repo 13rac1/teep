@@ -132,6 +132,7 @@ func TestNearScoreEndpointTopLevelScoreRequiresEncryption(t *testing.T) {
 	}{
 		{"plaintext number", 0.5},
 		{"empty string", ""},
+		{"null", nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			body := marshalBody(t, map[string]any{"score": tc.score})
@@ -140,6 +141,19 @@ func TestNearScoreEndpointTopLevelScoreRequiresEncryption(t *testing.T) {
 				t.Fatalf("error %v (output %s); want an ErrDecryptionFailed error containing %q", err, out, want)
 			}
 		})
+	}
+
+	for _, plaintext := range []string{`"0.5"`, `{"score":0.5}`, "null", "[0.5]"} {
+		body := marshalBody(t, map[string]any{"score": encrypt(plaintext)})
+		out, err := DecryptNonStreamResponseForEndpoint(body, session, EndpointScore)
+		if want := "score: decrypted value is not a number"; !errors.Is(err, ErrDecryptionFailed) || !strings.Contains(err.Error(), want) {
+			t.Fatalf("decrypted %s: error %v (output %s); want an ErrDecryptionFailed error containing %q", plaintext, err, out, want)
+		}
+	}
+
+	// The field is optional.
+	if _, err := DecryptNonStreamResponseForEndpoint(marshalBody(t, map[string]any{"object": "list"}), session, EndpointScore); err != nil {
+		t.Fatalf("response without a top-level score: %v", err)
 	}
 
 	out, err := DecryptNonStreamResponseForEndpoint(marshalBody(t, map[string]any{"score": encrypt("0.5")}), session, EndpointScore)

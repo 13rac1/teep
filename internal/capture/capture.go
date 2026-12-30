@@ -29,8 +29,11 @@ import (
 	"github.com/13rac1/teep/internal/jsonstrict"
 )
 
-// RecordedEntry holds metadata for one HTTP request/response pair.
-// Body is saved separately as a .body file (not JSON-encoded).
+// RecordedEntry holds one HTTP request/response pair. Save writes it as the
+// .json file of the pair, with these JSON names, and Body as the .body file;
+// Load reads both back into it. It is the only description of that format,
+// and Load decodes it from capture files, which are untrusted input. A field
+// that is kept only in memory needs the tag json:"-".
 type RecordedEntry struct {
 	Method     string `json:"method"`
 	URL        string `json:"url"`
@@ -41,11 +44,10 @@ type RecordedEntry struct {
 	// PeerSPKIDER is the raw SubjectPublicKeyInfo DER bytes of the TLS peer
 	// leaf certificate. Captured so the replay transport can reconstruct
 	// resp.TLS for TLS-channel-binding verification (e.g. tinfoil).
-	PeerSPKIDER []byte        `json:"peer_spki_der_base64,omitempty"`
-	Headers     http.Header   `json:"headers"`
-	ReqBody     []byte        `json:"req_body_base64,omitempty"`
-	Body        []byte        `json:"-"`
-	Duration    time.Duration `json:"-"`
+	PeerSPKIDER base64Bytes `json:"peer_spki_der_base64,omitempty"`
+	Headers     http.Header `json:"headers"`
+	ReqBody     base64Bytes `json:"req_body_base64,omitempty"`
+	Body        []byte      `json:"-"`
 
 	// Err is the error text of an exchange whose base transport failed
 	// (for example a TLS certificate error). Such an entry has no status,
@@ -59,6 +61,34 @@ type RecordedEntry struct {
 	// arrived. Replay returns them and then this error, so the verifier
 	// sees the same failure.
 	BodyErr string `json:"body_error,omitempty"`
+
+	// DurationMS is the time from the request to the response headers, or
+	// to the transport error, in milliseconds.
+	DurationMS int64 `json:"duration_ms,omitempty"`
+}
+
+// base64Bytes is a []byte member of a capture file. encoding/json writes it
+// as a base64 string. UnmarshalJSON reads only that form, without JSON
+// escapes, and null: the []byte decoding of encoding/json would also take an
+// array of numbers.
+type base64Bytes []byte
+
+// UnmarshalJSON decodes a JSON string of standard base64 without escapes, or
+// null.
+func (b *base64Bytes) UnmarshalJSON(data []byte) error {
+	if string(data) == "null" {
+		*b = nil
+		return nil
+	}
+	if len(data) < 2 || data[0] != '"' || data[len(data)-1] != '"' {
+		return errors.New("expected a base64 string")
+	}
+	out, err := base64.StdEncoding.DecodeString(string(data[1 : len(data)-1]))
+	if err != nil {
+		return fmt.Errorf("base64: %w", err)
+	}
+	*b = out
+	return nil
 }
 
 // errorAfter returns body and then err.
@@ -199,11 +229,11 @@ func (t *RecordingTransport) RoundTrip(req *http.Request) (*http.Response, error
 		// client timeout does not carry it.
 		t.mu.Lock()
 		t.entries = append(t.entries, RecordedEntry{
-			Method:   req.Method,
-			URL:      req.URL.String(),
-			ReqBody:  reqBody,
-			Err:      err.Error(),
-			Duration: elapsed,
+			Method:     req.Method,
+			URL:        req.URL.String(),
+			ReqBody:    reqBody,
+			Err:        err.Error(),
+			DurationMS: elapsed.Milliseconds(),
 		})
 		t.mu.Unlock()
 		return nil, err
@@ -228,15 +258,15 @@ func (t *RecordingTransport) RoundTrip(req *http.Request) (*http.Response, error
 	}
 
 	entry := RecordedEntry{
-		Method:   req.Method,
-		URL:      req.URL.String(),
-		Status:   resp.StatusCode,
-		Proto:    resp.Proto,
-		Headers:  resp.Header.Clone(),
-		ReqBody:  reqBody,
-		Body:     body,
-		BodyErr:  bodyErr,
-		Duration: elapsed,
+		Method:     req.Method,
+		URL:        req.URL.String(),
+		Status:     resp.StatusCode,
+		Proto:      resp.Proto,
+		Headers:    resp.Header.Clone(),
+		ReqBody:    reqBody,
+		Body:       body,
+		BodyErr:    bodyErr,
+		DurationMS: elapsed.Milliseconds(),
 	}
 	if resp.TLS != nil {
 		entry.TLSVersion = tlsVersionName(resp.TLS.Version)
@@ -396,20 +426,8 @@ func Save(dir string, m *Manifest, reportText string, entries []RecordedEntry) (
 		e := &entries[i]
 		basename := fmt.Sprintf("%04d_%s", i+1, hostSlug(e.URL))
 
-		// Metadata JSON (without body).
-		metaJSON, err := json.MarshalIndent(entryMeta{
-			Method:      e.Method,
-			URL:         e.URL,
-			Status:      e.Status,
-			Proto:       e.Proto,
-			TLSVersion:  e.TLSVersion,
-			TLSCipher:   e.TLSCipher,
-			PeerSPKIDER: base64Encode(e.PeerSPKIDER),
-			Headers:     e.Headers,
-			ReqBody:     base64Encode(e.ReqBody),
-			Error:       e.Err,
-			DurationMS:  e.Duration.Milliseconds(),
-		}, "", "  ")
+		// Metadata JSON; Body is the .body file.
+		metaJSON, err := json.MarshalIndent(e, "", "  ")
 		if err != nil {
 			return "", fmt.Errorf("marshal entry %d: %w", i, err)
 		}
@@ -424,28 +442,6 @@ func Save(dir string, m *Manifest, reportText string, entries []RecordedEntry) (
 	}
 
 	return subdir, nil
-}
-
-// entryMeta is the JSON-serialized metadata for one response.
-type entryMeta struct {
-	Method      string      `json:"method"`
-	URL         string      `json:"url"`
-	Status      int         `json:"status"`
-	Proto       string      `json:"proto,omitempty"`
-	TLSVersion  string      `json:"tls_version,omitempty"`
-	TLSCipher   string      `json:"tls_cipher,omitempty"`
-	PeerSPKIDER string      `json:"peer_spki_der_base64,omitempty"`
-	Headers     http.Header `json:"headers"`
-	ReqBody     string      `json:"req_body_base64,omitempty"`
-	Error       string      `json:"error,omitempty"`
-	DurationMS  int64       `json:"duration_ms,omitempty"`
-}
-
-func base64Encode(b []byte) string {
-	if len(b) == 0 {
-		return ""
-	}
-	return base64.StdEncoding.EncodeToString(b)
 }
 
 // maxCaptureFile is the maximum size for any single file read from a capture
@@ -496,47 +492,17 @@ func Load(dir string) (Manifest, []RecordedEntry, error) {
 		if err != nil {
 			return Manifest{}, nil, fmt.Errorf("read %s: %w", jf, err)
 		}
-		var meta entryMeta
-		if _, _, err := jsonstrict.UnmarshalWarn(metaData, &meta, "capture meta file"); err != nil {
+		var entry RecordedEntry
+		if _, _, err := jsonstrict.UnmarshalWarn(metaData, &entry, "capture meta file"); err != nil {
 			return Manifest{}, nil, fmt.Errorf("parse %s: %w", jf, err)
 		}
 
 		bodyFile := strings.TrimSuffix(jf, ".json") + ".body"
-		body, err := readFileBounded(bodyFile)
+		entry.Body, err = readFileBounded(bodyFile)
 		if err != nil {
 			return Manifest{}, nil, fmt.Errorf("read %s: %w", bodyFile, err)
 		}
-
-		var reqBody []byte
-		if meta.ReqBody != "" {
-			reqBody, err = base64.StdEncoding.DecodeString(meta.ReqBody)
-			if err != nil {
-				return Manifest{}, nil, fmt.Errorf("decode req_body in %s: %w", jf, err)
-			}
-		}
-
-		var peerSPKIDER []byte
-		if meta.PeerSPKIDER != "" {
-			peerSPKIDER, err = base64.StdEncoding.DecodeString(meta.PeerSPKIDER)
-			if err != nil {
-				return Manifest{}, nil, fmt.Errorf("decode peer_spki_der in %s: %w", jf, err)
-			}
-		}
-
-		entries = append(entries, RecordedEntry{
-			Method:      meta.Method,
-			URL:         meta.URL,
-			Status:      meta.Status,
-			Proto:       meta.Proto,
-			TLSVersion:  meta.TLSVersion,
-			TLSCipher:   meta.TLSCipher,
-			PeerSPKIDER: peerSPKIDER,
-			Headers:     meta.Headers,
-			ReqBody:     reqBody,
-			Err:         meta.Error,
-			Body:        body,
-			Duration:    time.Duration(meta.DurationMS) * time.Millisecond,
-		})
+		entries = append(entries, entry)
 	}
 
 	return m, entries, nil

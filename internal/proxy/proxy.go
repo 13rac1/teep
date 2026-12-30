@@ -310,7 +310,8 @@ func rewriteMultipartModel(contentType string, body []byte, upstreamModel string
 	}
 	for {
 		p, err := mr.NextPart()
-		if errors.Is(err, io.EOF) {
+		// A wrapped io.EOF is a body that ends early.
+		if errors.Is(err, io.EOF) && errors.Unwrap(err) == nil {
 			break
 		}
 		if err != nil {
@@ -333,10 +334,60 @@ func rewriteMultipartModel(contentType string, body []byte, upstreamModel string
 			return nil, newRequestNormalizationError(errors.New("invalid multipart body"))
 		}
 	}
+	if !isMultipartFramed(body, boundary) {
+		return nil, newRequestNormalizationError(errors.New("multipart body does not start and end at its boundaries"))
+	}
 	if err := mw.Close(); err != nil {
 		return nil, fmt.Errorf("close multipart writer: %w", err)
 	}
 	return out.Bytes(), nil
+}
+
+// isMultipartFramed reports whether the first line of body is a delimiter of
+// boundary, the last line is the close delimiter "--boundary--", and no
+// earlier line starts with the close delimiter. An empty line may precede the
+// first delimiter, and one line end may follow the close delimiter. A line
+// ends as the first delimiter line ends, CRLF or LF, as mime/multipart reads
+// it: in a CRLF body, part content with a bare LF before "--boundary--" is not
+// a line of its own. The header block of a part can still end at a bare LF
+// in a CRLF body, and mime/multipart ends the body at a close delimiter that
+// starts the content of a part, so "\n\n--boundary--" is refused in both.
+//
+// mime/multipart does not report these faults. It returns io.EOF at the close
+// delimiter, but also when the body ends after a delimiter line, before the
+// header of the next part. It skips text before the first delimiter and
+// ignores text after the close delimiter.
+func isMultipartFramed(body []byte, boundary string) bool {
+	delim := "--" + boundary
+	closeDelim := delim + "--"
+
+	first, ok := bytes.CutPrefix(body, []byte("\r\n"))
+	if !ok {
+		first = bytes.TrimPrefix(body, []byte("\n"))
+	}
+	first, _, _ = bytes.Cut(first, []byte("\n"))
+	if line := multipartLine(first); line != delim && line != closeDelim {
+		return false
+	}
+	nl := "\n"
+	if bytes.HasSuffix(first, []byte("\r")) {
+		nl = "\r\n"
+	}
+
+	end := bytes.LastIndexByte(bytes.TrimSuffix(body, []byte("\n")), '\n') + 1
+	if multipartLine(bytes.TrimSuffix(body[end:], []byte("\n"))) != closeDelim {
+		return false
+	}
+	return !bytes.HasPrefix(body[:end], []byte(closeDelim)) &&
+		!bytes.Contains(body[:end], []byte(nl+closeDelim)) &&
+		!bytes.Contains(body[:end], []byte("\n\n"+closeDelim))
+}
+
+// multipartLine returns a line, given without its "\n", without the "\r" of a
+// "\r\n" line end and the spaces and tabs that RFC 2046 allows after a
+// delimiter.
+func multipartLine(line []byte) string {
+	return string(bytes.TrimRight(bytes.TrimSuffix(line, []byte("\r")), " \t"))
 }
 
 // chutesRetryableError returns true if the upstream error or response status
@@ -1397,6 +1448,11 @@ func (s *Server) verifyTinfoilSupplyChain(
 		} else {
 			result.TDXPolicyDetail = fmt.Sprintf("Tinfoil TDX policy checks failed: %v", result.TDXPolicyErr)
 		}
+	}
+
+	if s.cfg.Offline {
+		slog.DebugContext(ctx, "Tinfoil supply chain: skipping Sigstore fetch (offline mode)")
+		return result, time.Since(start)
 	}
 
 	// Sigstore DSSE bundle verification.

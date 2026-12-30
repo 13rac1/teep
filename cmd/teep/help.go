@@ -898,6 +898,7 @@ func printVerifyHelp() {
 
 Usage:
   teep verify PROVIDER --model MODEL [flags]
+  teep verify --reverify DIR
 
 PROVIDER:
   venice, neardirect, nearcloud, nanogpt, phalacloud, chutes,
@@ -921,7 +922,9 @@ Optional flags:
                     verification time) and the new report, then compares the
                     report with the captured one. Prints a difference to
                     stderr and exits 1. The provider must be configured; the
-                    API key can be a placeholder.
+                    API key can be a placeholder. It cannot be combined with
+                    PROVIDER, --model, --capture, --offline, --update-config
+                    or --config-out. An empty DIR is refused.
   --offline         Skip external verification (Intel PCS collateral,
                     Proof of Cloud registry, Certificate Transparency).
                     PPID is still extracted locally.

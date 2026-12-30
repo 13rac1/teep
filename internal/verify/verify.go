@@ -504,7 +504,7 @@ func saveCapture(
 	}
 	var totalDuration time.Duration
 	for i := range entries {
-		totalDuration += entries[i].Duration
+		totalDuration += time.Duration(entries[i].DurationMS) * time.Millisecond
 	}
 	capturedAt := time.Now().UTC()
 	if !opts.VerificationTime.IsZero() {

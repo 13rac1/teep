@@ -163,6 +163,43 @@ func TestVerifyTinfoilSupplyChain_NonTinfoilFormat(t *testing.T) {
 	}
 }
 
+// offlineCountTransport counts requests and answers none of them.
+type offlineCountTransport struct{ n *atomic.Int64 }
+
+func (c offlineCountTransport) RoundTrip(*http.Request) (*http.Response, error) {
+	c.n.Add(1)
+	return nil, errors.New("offline test: no network")
+}
+
+// With --offline, the proxy sends no Sigstore request for Tinfoil, as
+// teep verify --offline does. The checks that need no network, the REPORTDATA
+// binding flags and the TDX policy, still run before it returns.
+func TestVerifyTinfoilSupplyChain_OfflineSendsNoRequest(t *testing.T) {
+	var requests atomic.Int64
+	s := &Server{
+		cfg:          &config.Config{Offline: true},
+		attestClient: &http.Client{Transport: offlineCountTransport{n: &requests}},
+	}
+	route, err := provider.NewResolvedRoute("https://inference.tinfoil.test", "tinfoilsh/confidential-model")
+	if err != nil {
+		t.Fatal(err)
+	}
+	prov := &provider.Provider{Name: "tinfoil", StaticRoute: route}
+	raw := &attestation.RawAttestation{BackendFormat: attestation.FormatTinfoil}
+	tdx := &attestation.TDXVerifyResult{ReportDataBindingDetail: "gpu_bound=true"}
+	result, _ := s.verifyTinfoilSupplyChain(t.Context(), raw, tdx, nil, prov, "model")
+	if n := requests.Load(); n != 0 {
+		t.Fatalf("offline supply chain check sent %d requests, want 0", n)
+	}
+	if result == nil || result.SigstoreVerified || result.SigstoreErr != nil {
+		t.Fatalf("result = %+v, want a result with no Sigstore verdict", result)
+	}
+	// The TDX result holds no measurements, so the policy fails.
+	if !result.GPUHashBound || result.TDXPolicyErr == nil || result.TDXPolicyDetail == "" {
+		t.Fatalf("GPUHashBound %v, TDX policy %v %q; want the binding flag and the policy result", result.GPUHashBound, result.TDXPolicyErr, result.TDXPolicyDetail)
+	}
+}
+
 // --------------------------------------------------------------------------
 // annotateModel
 // --------------------------------------------------------------------------
@@ -294,6 +331,64 @@ func TestRewriteMultipartModel_Success(t *testing.T) {
 	}
 	if gotFile != "data" {
 		t.Errorf("file = %q, want data", gotFile)
+	}
+}
+
+// A body cut at a part boundary has no final boundary. It is refused with
+// HTTP 400, also when a whole part is missing. A body with text before its
+// first boundary or after its final boundary is refused too, because the rewrite
+// would drop that text.
+func TestRewriteMultipartModel_RefusesBodyOutsideItsBoundaries(t *testing.T) {
+	const ct = "multipart/form-data; boundary=b"
+	modelPart := "--b\r\nContent-Disposition: form-data; name=\"model\"\r\n\r\nold\r\n"
+	filePart := "--b\r\nContent-Disposition: form-data; name=\"file\"; filename=\"a.wav\"\r\n\r\ndata\r\n"
+	complete := modelPart + filePart + "--b--\r\n"
+	noLineEnd := strings.TrimSuffix(complete, "\r\n")
+	large := modelPart + strings.Replace(filePart, "\r\ndata\r\n", "\r\n"+strings.Repeat("0123456789\r\n--", 4<<10)+"\r\n", 1) + "--b--\r\n"
+	for _, body := range []string{
+		complete, noLineEnd, noLineEnd + " \t", noLineEnd + " \t\r\n",
+		"\r\n" + complete, strings.Replace(complete, "--b\r\n", "--b \t\r\n", 1),
+		strings.ReplaceAll(complete, "\r\n", "\n"), large,
+		// In a CRLF body, a bare LF before the close delimiter is part
+		// content, as mime/multipart reads it.
+		strings.Replace(complete, "\r\ndata\r\n", "\r\nx\n--b--y\r\n", 1),
+	} {
+		if _, err := rewriteMultipartModel(ct, []byte(body), "new"); err != nil {
+			t.Fatalf("complete body of %d bytes, start %.40q: %v", len(body), body, err)
+		}
+	}
+	for _, tc := range []struct{ name, body string }{
+		{"cut after the last part", modelPart + filePart + "--b\r\n"},
+		{"cut before the file part", modelPart + "--b\r\n"},
+		{"cut after the last part, no line end", modelPart + filePart},
+		{"cut inside the final boundary", modelPart + filePart + "--b-"},
+		{"text after the final boundary", complete + "epilogue\r\n"},
+		{"text and a second final boundary", complete + "epilogue\r\n--b--\r\n"},
+		{"two final boundaries", complete + "--b--\r\n"},
+		{"a part after the final boundary", complete + complete},
+		{"blank line after the final boundary", complete + "\r\n"},
+		{"text before the first boundary", "preamble\r\n" + complete},
+		{"text that starts as the first boundary", "--bc\r\n" + complete},
+		{"two final boundaries, LF", strings.ReplaceAll(complete+"--b--\r\n", "\r\n", "\n")},
+		// mime/multipart reads a header block that ends at a bare LF also
+		// in a CRLF body, and ends the body at the close delimiter after it.
+		{"final boundary after part headers that end at an LF", modelPart + "--b\r\n\n--b--\r\nhidden\r\n--b--\r\n"},
+		{"final boundary after a header line that ends at an LF", modelPart + "--b\r\nContent-Disposition: form-data; name=\"file\"\n\n--b--\r\n" + filePart + "--b--\r\n"},
+		{"final boundary in a line of an LF body", strings.ReplaceAll(strings.Replace(complete, "\r\ndata\r\n", "\r\nx\r\n--b--y\r\n", 1), "\r\n", "\n")},
+		// The framing check accepts this body; mime/multipart then refuses
+		// a close delimiter that is the first line.
+		{"no part, final boundary with an LF line end", "--b--\n"},
+		{"empty", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := rewriteMultipartModel(ct, []byte(tc.body), "new")
+			if err == nil || got != nil {
+				t.Fatalf("got %q, %v; want an error and no body", got, err)
+			}
+			if status := normalizationStatusCode(err); status != http.StatusBadRequest {
+				t.Fatalf("status = %d, want 400", status)
+			}
+		})
 	}
 }
 

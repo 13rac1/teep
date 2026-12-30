@@ -432,7 +432,9 @@ E2EE success. See [standalone modes and captures](docs/providers/near/near_attes
 
 `teep verify PROVIDER --model MODEL --capture DIR` saves the requests and
 responses of a verification. `teep verify --reverify DIR` verifies a saved
-capture again with this teep:
+capture again with this teep. It refuses `--reverify` with no directory, a
+PROVIDER and every other verify flag, such as `--model` or `--offline`;
+`--log-level` stays allowed.
 
 1. Build teep with `make build`, so that the report names its version and
    commit.

@@ -100,11 +100,11 @@ func main() {
 			},
 			{
 				Name:      "verify",
-				Usage:     "teep verify (--model M [flags] PROVIDER | --reverify DIR [flags])",
+				Usage:     "teep verify (--model M [flags] PROVIDER | --reverify DIR)",
 				ShortHelp: "Fetch and verify attestation, print report",
 				Flags:     verifyFlags,
 				Exec: func(ctx context.Context, args []string) error {
-					if err := verifyArgsConflict(*reverifyDir, args); err != nil {
+					if err := verifyArgsConflict(args, verifyFlags); err != nil {
 						fmt.Fprintf(os.Stderr, "teep %v\n\n", err)
 						printVerifyHelp()
 						return errSilentExit
@@ -221,13 +221,35 @@ func parseSlogLevel(s string) slog.Level {
 	}
 }
 
-// verifyArgsConflict returns an error if reverifyDir and positional provider
-// args are both present (they are mutually exclusive).
-func verifyArgsConflict(reverifyDir string, args []string) error {
-	if reverifyDir != "" && len(args) > 0 {
+// verifyArgsConflict returns an error if --reverify is given with an empty
+// directory, or together with a positional provider or with another flag of
+// the verify command. A re-verification uses none of them. The flags of a
+// parent flag set, such as --log-level, stay allowed. It reads --reverify
+// from verifyFlags, so a flag that is given counts also when its value is
+// empty.
+func verifyArgsConflict(args []string, verifyFlags *ff.FlagSet) error {
+	reverify, ok := verifyFlags.GetFlag("reverify")
+	if !ok || !reverify.IsSet() {
+		return nil
+	}
+	if reverify.GetValue() == "" {
+		return errors.New("verify: --reverify needs a capture directory")
+	}
+	if len(args) > 0 {
 		return errors.New("verify: PROVIDER and --reverify are mutually exclusive")
 	}
-	return nil
+	return verifyFlags.WalkFlags(func(f ff.Flag) error {
+		name, ok := f.GetLongName()
+		if f.GetFlags() != ff.Flags(verifyFlags) || name == "reverify" || !f.IsSet() {
+			return nil
+		}
+		shown := "--" + name
+		if !ok {
+			short, _ := f.GetShortName()
+			shown = "-" + string(short)
+		}
+		return fmt.Errorf("verify: %s and --reverify are mutually exclusive", shown)
+	})
 }
 
 // normalizeArgs reorders trailing flags in subcommand arguments so they precede

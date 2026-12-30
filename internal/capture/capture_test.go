@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -46,9 +47,9 @@ func TestRecordingTransport(t *testing.T) {
 		t.Fatalf("entries = %d, want 1", len(rec.Snapshot()))
 	}
 	e := rec.Snapshot()[0]
-	t.Logf("entry: method=%s url=%s status=%d proto=%s duration=%s", e.Method, e.URL, e.Status, e.Proto, e.Duration)
-	if e.Duration < 0 {
-		t.Error("Duration should be >= 0")
+	t.Logf("entry: method=%s url=%s status=%d proto=%s duration=%dms", e.Method, e.URL, e.Status, e.Proto, e.DurationMS)
+	if e.DurationMS < 0 {
+		t.Error("DurationMS should be >= 0")
 	}
 	if e.Method != http.MethodPost {
 		t.Errorf("method = %q, want POST", e.Method)
@@ -241,16 +242,16 @@ func TestSaveAndLoad(t *testing.T) {
 			Headers:    http.Header{"Content-Type": {"application/json"}},
 			ReqBody:    []byte(`{"nonce":"abcdef0123456789"}`),
 			Body:       []byte(`{"attestation":"raw-evidence-data","quote":"base64..."}`),
-			Duration:   542 * time.Millisecond,
+			DurationMS: 542,
 		},
 		{
-			Method:   http.MethodGet,
-			URL:      "https://api.trustedservices.intel.com/tcb",
-			Status:   200,
-			Proto:    "HTTP/1.1",
-			Headers:  http.Header{"Content-Type": {"application/json"}},
-			Body:     []byte(`{"tcbInfo":"collateral-data"}`),
-			Duration: 123 * time.Millisecond,
+			Method:     http.MethodGet,
+			URL:        "https://api.trustedservices.intel.com/tcb",
+			Status:     200,
+			Proto:      "HTTP/1.1",
+			Headers:    http.Header{"Content-Type": {"application/json"}},
+			Body:       []byte(`{"tcbInfo":"collateral-data"}`),
+			DurationMS: 123,
 		},
 	}
 
@@ -303,7 +304,7 @@ func TestSaveAndLoad(t *testing.T) {
 	}
 	for i, got := range loadedEntries {
 		want := entries[i]
-		t.Logf("entry %d: method=%s url=%s status=%d bodyLen=%d duration=%s", i, got.Method, got.URL, got.Status, len(got.Body), got.Duration)
+		t.Logf("entry %d: method=%s url=%s status=%d bodyLen=%d duration=%dms", i, got.Method, got.URL, got.Status, len(got.Body), got.DurationMS)
 		if got.Method != want.Method {
 			t.Errorf("entry %d method = %q, want %q", i, got.Method, want.Method)
 		}
@@ -322,8 +323,8 @@ func TestSaveAndLoad(t *testing.T) {
 		if got.TLSVersion != want.TLSVersion {
 			t.Errorf("entry %d TLS version = %q, want %q", i, got.TLSVersion, want.TLSVersion)
 		}
-		if got.Duration != want.Duration {
-			t.Errorf("entry %d duration = %s, want %s", i, got.Duration, want.Duration)
+		if got.DurationMS != want.DurationMS {
+			t.Errorf("entry %d duration = %dms, want %dms", i, got.DurationMS, want.DurationMS)
 		}
 	}
 }
@@ -393,6 +394,43 @@ func TestSaveAndLoad_NilE2EE(t *testing.T) {
 	t.Logf("loaded E2EE: %v", loaded.E2EE)
 	if loaded.E2EE != nil {
 		t.Errorf("E2EE should be nil for capture without E2EE, got %+v", loaded.E2EE)
+	}
+}
+
+// A response body that stopped with an error replays with the same error
+// after Save and Load, not as a complete body.
+func TestSaveAndLoad_BodyErrorReplays(t *testing.T) {
+	const url = "https://api.example.test/v1/attestation"
+	entries := []RecordedEntry{{
+		Method:  http.MethodGet,
+		URL:     url,
+		Status:  http.StatusOK,
+		Headers: http.Header{},
+		Body:    []byte(`{"a":1}`),
+		BodyErr: "unexpected EOF",
+	}}
+	m := &Manifest{Provider: "venice", Model: "test-model", NonceHex: "0123456789abcdef",
+		CapturedAt: time.Date(2026, 4, 4, 12, 0, 0, 0, time.UTC)}
+	subdir, err := Save(t.TempDir(), m, "report\n", entries)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, loaded, err := Load(subdir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, url, http.NoBody)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp, err := NewReplayTransport(loaded).RoundTrip(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	body, err := io.ReadAll(resp.Body)
+	if string(body) != `{"a":1}` || err == nil || err.Error() != "unexpected EOF" {
+		t.Fatalf("replayed body %q, error %v; want the stored body and the error \"unexpected EOF\"", body, err)
 	}
 }
 
@@ -542,15 +580,15 @@ func TestRecordingTransport_TLS(t *testing.T) {
 		t.Fatalf("entries = %d, want 1", len(rec.Snapshot()))
 	}
 	e := rec.Snapshot()[0]
-	t.Logf("TLS version: %q, cipher: %q, duration: %s", e.TLSVersion, e.TLSCipher, e.Duration)
+	t.Logf("TLS version: %q, cipher: %q, duration: %dms", e.TLSVersion, e.TLSCipher, e.DurationMS)
 	if e.TLSVersion == "" {
 		t.Error("TLSVersion should be set for TLS connection")
 	}
 	if e.TLSCipher == "" {
 		t.Error("TLSCipher should be set for TLS connection")
 	}
-	if e.Duration < 0 {
-		t.Error("Duration should be >= 0")
+	if e.DurationMS < 0 {
+		t.Error("DurationMS should be >= 0")
 	}
 }
 
@@ -1028,4 +1066,94 @@ func TestCaptureTransports_RejectOversizeBodies(t *testing.T) {
 			t.Fatalf("err = %v, want oversize request error", err)
 		}
 	})
+}
+
+// Save and Load write and read RecordedEntry itself, so each field with a JSON
+// name, and Body, comes back from a capture. The test sets every field and
+// requires each one back; a new field without a value here fails the test.
+func TestSaveAndLoad_KeepsEveryEntryField(t *testing.T) {
+	entry := RecordedEntry{
+		Method:      http.MethodPost,
+		URL:         "https://api.example.test/v1/chat",
+		Status:      http.StatusOK,
+		Proto:       "HTTP/2.0",
+		TLSVersion:  "TLS 1.3",
+		TLSCipher:   "TLS_AES_128_GCM_SHA256",
+		PeerSPKIDER: []byte{0x30, 0x01},
+		Headers:     http.Header{"Content-Type": {"application/json"}},
+		ReqBody:     []byte(`{"q":1}`),
+		Body:        []byte(`{"a":1}`),
+		DurationMS:  1500,
+		Err:         "dial failed",
+		BodyErr:     "unexpected EOF",
+	}
+	v := reflect.ValueOf(entry)
+	for i := range v.NumField() {
+		if v.Field(i).IsZero() {
+			t.Fatalf("field %s has no value in this test", v.Type().Field(i).Name)
+		}
+	}
+	m := &Manifest{Provider: "venice", Model: "test-model", NonceHex: "0123456789abcdef",
+		CapturedAt: time.Date(2026, 4, 4, 12, 0, 0, 0, time.UTC)}
+	subdir, err := Save(t.TempDir(), m, "report\n", []RecordedEntry{entry})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, loaded, err := Load(subdir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(loaded) != 1 || !reflect.DeepEqual(loaded[0], entry) {
+		t.Fatalf("loaded %+v, want %+v", loaded, entry)
+	}
+}
+
+// Save writes the base64 members as strings. Load refuses any other JSON form
+// of them, such as the array of numbers that encoding/json would take for a
+// []byte, a string that is not base64 and a string with JSON escapes. It
+// reads null as no value.
+func TestLoad_RefusesBase64MemberNotAString(t *testing.T) {
+	entry := RecordedEntry{Method: http.MethodGet, URL: "https://api.example.test/v1", Status: http.StatusOK,
+		Headers: http.Header{}, PeerSPKIDER: []byte{0x30, 0x01}, ReqBody: []byte{0x30, 0x01}}
+	m := &Manifest{Provider: "venice", Model: "test-model", NonceHex: "0123456789abcdef",
+		CapturedAt: time.Date(2026, 4, 4, 12, 0, 0, 0, time.UTC)}
+	for _, member := range []string{"peer_spki_der_base64", "req_body_base64"} {
+		for name, value := range map[string]string{"array": `[48,1]`, "number": `48`, "not base64": `"MAE*"`, "escape": `"\u004dAE="`, "null": `null`} {
+			t.Run(member+"/"+name, func(t *testing.T) {
+				subdir, err := Save(t.TempDir(), m, "report\n", []RecordedEntry{entry})
+				if err != nil {
+					t.Fatal(err)
+				}
+				files, err := filepath.Glob(filepath.Join(subdir, "responses", "*.json"))
+				if err != nil || len(files) != 1 {
+					t.Fatalf("entry files %v, %v", files, err)
+				}
+				data, err := os.ReadFile(files[0])
+				if err != nil {
+					t.Fatal(err)
+				}
+				saved := `"` + member + `": "MAE="`
+				if !bytes.Contains(data, []byte(saved)) {
+					t.Fatalf("entry file has no %s: %s", saved, data)
+				}
+				data = bytes.Replace(data, []byte(saved), []byte(`"`+member+`": `+value), 1)
+				if err := os.WriteFile(files[0], data, 0o600); err != nil {
+					t.Fatal(err)
+				}
+				_, loaded, err := Load(subdir)
+				if value == `null` {
+					if err != nil || len(loaded) != 1 {
+						t.Fatalf("Load of %s null: %+v, %v", member, loaded, err)
+					}
+					if got := map[string]base64Bytes{"peer_spki_der_base64": loaded[0].PeerSPKIDER, "req_body_base64": loaded[0].ReqBody}[member]; got != nil {
+						t.Fatalf("%s null loaded as %v, want nil", member, got)
+					}
+					return
+				}
+				if err == nil {
+					t.Fatalf("Load accepted %s %s: %+v", member, value, loaded)
+				}
+			})
+		}
+	}
 }
