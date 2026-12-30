@@ -1,0 +1,11 @@
+{
+  "method": "GET",
+  "url": "https://certificates.trustedservices.intel.com/IntelSGXRootCA.der",
+  "status": 200,
+  "proto": "HTTP/2.0",
+  "tls_version": "TLS 1.3",
+  "tls_cipher": "TLS_AES_128_GCM_SHA256",
+  "peer_spki_der_base64": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAzPOwbK3JldhULM6dpnO9YX02rJfYzLfZaZnBKpZb1ja0L8EnZ+ARfoFKK0y6XCDw6edOYqDQ7axK8rS4ksaSCGFmQLETXmougFB0RKlvxRb/ZPQ3Wi74WTDpRwAjVn9IyGhk+JnEerDCRw8cVl7zdj9I255UupSSG8/jXDSLDndcNdtK7TGYgU3DSXA7mxCMHJUwd8X0Bmc8IijoWrw7AXhvr5jbekXO5eljcOxQXOJfGH9OTO7KJ6NeYry8HIcm7UH35VbbJb7oR+orgCsfvI87Ybw3rZ3glT24zNLMX6ivscRRW88rZihTj8yX6FLDjjQz9IkXBpeV5x2cvUXmLQIDAQAB",
+  "headers": {},
+  "duration_ms": 186
+}

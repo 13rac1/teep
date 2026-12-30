@@ -81,7 +81,7 @@ func TestVerifyRun_GatewayACI_Fixtures(t *testing.T) {
 				"gateway_compose_binding",
 				"gateway_event_log_integrity",
 			})
-			for _, name := range []string{"tee_quote_present", "tee_reportdata_binding", "aci_backend_named", "nonce_match", "gateway_nonce_match"} {
+			for _, name := range []string{"aci_keyset_binding", "aci_session_verified", "aci_session_host_attested", "tee_quote_present", "tee_reportdata_binding", "aci_backend_named", "nonce_match", "gateway_nonce_match"} {
 				f := findFactor(t, report, name)
 				if f.Status != attestation.Fail || f.Enforced {
 					t.Errorf("%s: status=%s enforced=%v, want an allowed Fail", name, f.Status, f.Enforced)

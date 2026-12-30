@@ -26,6 +26,11 @@ func buildVerifyRunConfig(providerName, baseURL string) (*config.Config, *config
 // veniceReplayConfig loads the normal TOML defaults without live credentials.
 func veniceReplayConfig(t *testing.T, baseURL string, disabled bool) (*config.Config, *config.Provider) {
 	t.Helper()
+	return loadVenicePolicy(t, baseURL, disabled, true)
+}
+
+func loadVenicePolicy(t *testing.T, baseURL string, disabled, historical bool) (*config.Config, *config.Provider) {
+	t.Helper()
 	for _, name := range []string{"TEEP_API_KEY", "TEEP_ALLOWED_HOSTS"} {
 		t.Setenv(name, "")
 		if err := os.Unsetenv(name); err != nil {
@@ -39,6 +44,24 @@ func veniceReplayConfig(t *testing.T, baseURL string, disabled bool) (*config.Co
 	data := "[providers.venice]\n"
 	if disabled {
 		data += "e2ee = false\n"
+	}
+	if historical {
+		data += `[[providers.venice.routes]]
+model="e2ee-qwen3-8-27b"
+upstream_model="Qwen/Qwen3.8-27B"
+protocol="v1"
+format="dstack"
+[[providers.venice.routes]]
+model="e2ee-gpt-oss-120b-p"
+upstream_model="openai/gpt-oss-120b"
+protocol="v1"
+format="aci/1"
+[[providers.venice.routes]]
+model="e2ee-glm-5-2-p"
+upstream_model="z-ai/glm-5.2"
+protocol="v1"
+format="aci/1"
+`
 	}
 	if err := os.WriteFile(path, []byte(data), 0o600); err != nil {
 		t.Fatal(err)
@@ -89,7 +112,7 @@ func TestVerifyRun_Venice_Fixture(t *testing.T) {
 		t.Fatalf("verify.Run: %v", err)
 	}
 	logReportScore(t, report)
-	assertNoEnforcedFailures(t, report)
+	assertMissingActions(t, report)
 
 	assertMustPass(t, report, []string{"nonce_match", "tee_quote_present", "signing_key_present"})
 
@@ -180,7 +203,7 @@ func TestVerifyRun_WithCapture_Venice(t *testing.T) {
 		t.Fatal("expected non-nil report")
 	}
 	logReportScore(t, report)
-	assertNoEnforcedFailures(t, report)
+	assertMissingActions(t, report)
 
 	dirs, readErr := os.ReadDir(captureDir)
 	if readErr != nil {

@@ -48,7 +48,11 @@ func TestLauncherIndexCoverage(t *testing.T) {
 					t.Fatal(err)
 				}
 				if include {
-					assertNoEnforcedFailures(t, result.Report)
+					if name == "venice_dstack" {
+						assertMissingActions(t, result.Report)
+					} else {
+						assertNoEnforcedFailures(t, result.Report)
+					}
 					assertMustPass(t, result.Report, []string{attestation.FactorBuildTransparency, attestation.FactorProviderSigner, attestation.FactorComponentSignature, attestation.FactorSigstoreVerify})
 				} else {
 					assertMissingLauncher(t, result.Report)
@@ -60,8 +64,12 @@ func TestLauncherIndexCoverage(t *testing.T) {
 
 func assertMissingLauncher(t *testing.T, report *attestation.VerificationReport) {
 	t.Helper()
-	if len(report.BlockedFactors()) != 3 {
-		t.Errorf("expected exactly three blocking provenance failures, got %d", len(report.BlockedFactors()))
+	want := 3
+	if report.E2EEBindingFactor == attestation.FactorTEEReportData && findFactor(t, report, attestation.FactorCMActions).Enforced {
+		want++
+	}
+	if len(report.BlockedFactors()) != want {
+		t.Errorf("expected %d blocking failures, got %d", want, len(report.BlockedFactors()))
 	}
 	for _, name := range []string{attestation.FactorBuildTransparency, attestation.FactorProviderSigner, attestation.FactorComponentSignature} {
 		f := findFactor(t, report, name)

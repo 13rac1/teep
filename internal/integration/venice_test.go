@@ -154,3 +154,12 @@ func assertVeniceReport(t *testing.T, report *attestation.VerificationReport) {
 	}
 	assertMissingLauncher(t, report)
 }
+
+func assertMissingActions(t *testing.T, report *attestation.VerificationReport) {
+	t.Helper()
+	assertMustPass(t, report, []string{attestation.FactorCMQuote, attestation.FactorCMTCB})
+	blocked := report.BlockedFactors()
+	if len(blocked) != 1 || blocked[0].Name != attestation.FactorCMActions || blocked[0].Status != attestation.Fail {
+		t.Errorf("expected only missing action sources to block")
+	}
+}

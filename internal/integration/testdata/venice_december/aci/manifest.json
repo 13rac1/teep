@@ -1,0 +1,12 @@
+{
+  "provider": "venice",
+  "model": "e2ee-qwen-2-5-7b-p",
+  "nonce_hex": "3e3000da41876dfeddbf269898b18bfa243de9b70cd42c46732bf505fc226ebb",
+  "captured_at": "2026-12-24T02:34:40.184092Z",
+  "duration_ms": 11575,
+  "e2ee": {
+    "attempted": true,
+    "detail": "E2EE venice: 9 encrypted fields decrypted across 12 chunks",
+    "key_type": "ecdsa"
+  }
+}

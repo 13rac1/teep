@@ -28,6 +28,7 @@ func TestVerifyRun_PhalaCloudCanonical_Fixture(t *testing.T) {
 		t.Fatalf("first request %q is not the canonical report", env.entries[0].URL)
 	}
 	cfg, cp := buildVerifyRunConfig(env.manifest.Provider, "https://tee.redpill.ai")
+	cp.E2EE = true
 	report, err := verify.Run(context.Background(), &verify.Options{
 		Config:           cfg,
 		Provider:         cp,
@@ -42,11 +43,12 @@ func TestVerifyRun_PhalaCloudCanonical_Fixture(t *testing.T) {
 		t.Fatalf("verify.Run: %v", err)
 	}
 	logReportScore(t, report)
-	assertNoEnforcedFailures(t, report)
+	assertPhalaSuiteSelection(t, report)
 	assertGatewayComponents(t, report)
 	assertMustPass(t, report, []string{
 		"signing_key_present",
 		"aci_key_custody",
+		"aci_keyset_binding",
 		"gateway_tee_quote_present",
 		"gateway_tee_quote_structure",
 		"gateway_tee_cert_chain",
@@ -182,6 +184,7 @@ func TestVerifyRun_PhalaCloudRapid_Fixture(t *testing.T) {
 		t.Fatalf("first request %q is not the canonical report", env.entries[0].URL)
 	}
 	cfg, cp := buildVerifyRunConfig(env.manifest.Provider, "https://rapid.inference.phala.com")
+	cp.E2EE = true
 	report, err := verify.Run(context.Background(), &verify.Options{
 		Config:           cfg,
 		Provider:         cp,
@@ -196,10 +199,11 @@ func TestVerifyRun_PhalaCloudRapid_Fixture(t *testing.T) {
 		t.Fatalf("verify.Run: %v", err)
 	}
 	logReportScore(t, report)
-	assertNoEnforcedFailures(t, report)
+	assertPhalaSuiteSelection(t, report)
 	assertGatewayComponents(t, report)
 	assertMustPass(t, report, []string{
 		"aci_key_custody",
+		"aci_keyset_binding",
 		"aci_session_verified",
 		"gateway_tee_measurement",
 		"gateway_tee_boot_config",
@@ -265,6 +269,23 @@ func assertGatewayComponents(t *testing.T, report *attestation.VerificationRepor
 	for _, part := range []string{"no attested model", "7 gateway component(s) recognized"} {
 		if !strings.Contains(f.Detail, part) {
 			t.Errorf("component detail %q missing %q", f.Detail, part)
+		}
+	}
+}
+
+// A successful historical v2 exchange cannot authorize a new request
+// under a keyset that requires v2.1.
+func assertPhalaSuiteSelection(t *testing.T, report *attestation.VerificationReport) {
+	t.Helper()
+	if report.Blocked() || report.ACI == nil || report.ACI.V2Permitted || len(report.ACI.V21Key) != 64 || report.ACI.V21KeyID == "" || report.ValidateACISuite() != nil {
+		t.Fatalf("expected a verified canonical v2.1 selection, blocked factors %v", report.BlockedFactors())
+	}
+	if f := findFactor(t, report, attestation.FactorACIX25519Derivation); f.Status != attestation.Fail || f.Enforced {
+		t.Error("missing X25519 derivation gap")
+	}
+	for _, name := range []string{attestation.FactorE2EEUsable, attestation.FactorACIReceiptVerified} {
+		if f := findFactor(t, report, name); f.Status != attestation.Skip {
+			t.Errorf("%s: historical v2 evidence produced %s", name, f.Status)
 		}
 	}
 }

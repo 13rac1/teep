@@ -1,0 +1,12 @@
+{
+  "provider": "venice",
+  "model": "e2ee-glm-5-3-flash",
+  "nonce_hex": "159c3413aeb45d92d97128f2f53ce7bf65de07414ac26989d925709e173ab8e5",
+  "captured_at": "2026-12-24T02:34:25.578327Z",
+  "duration_ms": 13729,
+  "e2ee": {
+    "attempted": true,
+    "detail": "E2EE venice: 75 encrypted fields decrypted across 77 chunks",
+    "key_type": "ecdsa"
+  }
+}

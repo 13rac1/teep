@@ -72,7 +72,11 @@ func testConcurrentVeniceFormats(t *testing.T, disabled bool) {
 			t.Errorf("verify %s: %v", got.model, got.err)
 			continue
 		}
-		assertNoEnforcedFailures(t, got.report)
+		if got.binding == attestation.FactorGWReportData {
+			assertNoEnforcedFailures(t, got.report)
+		} else {
+			assertMissingActions(t, got.report)
+		}
 		if got.report.Model != got.model || got.report.E2EEBindingFactor != got.binding || !got.report.ReportDataBindingPassed() {
 			t.Errorf("%s: authorization used another model or binding factor", got.model)
 		}
