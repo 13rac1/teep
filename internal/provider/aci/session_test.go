@@ -296,15 +296,33 @@ func TestEvidencePartsRejectsMalformedBundles(t *testing.T) {
 		"duplicate Content-Location": "--b\r\nContent-Type: application/json\r\nContent-ID: <a>\r\nContent-Location: https://a.example/x\r\nContent-Location: https://b.example/y\r\nDigest: " + digestOf("{}") + "\r\n\r\n{}\r\n--b--\r\n",
 		"no parts":                   "--b--\r\n",
 		"no Content-ID":              "--b\r\nContent-Type: application/json\r\nDigest: " + digestOf("{}") + "\r\n\r\n{}\r\n--b--\r\n",
+		"truncated missing closing":  good + "--b\r\n",
+		"truncated mid next headers": good + "--b\r\nContent-Type: application/json\r\n",
+		"truncated without boundary": good,
+		"space before Content-Type":  "--b\r\nContent-Type : application/json\r\nContent-ID: <a>\r\nDigest: " + digestOf("{}") + "\r\n\r\n{}\r\n--b--\r\n",
+		"space before Content-ID":    "--b\r\nContent-Type: application/json\r\nContent-ID : <a>\r\nDigest: " + digestOf("{}") + "\r\n\r\n{}\r\n--b--\r\n",
+		"space before Digest":        "--b\r\nContent-Type: application/json\r\nContent-ID: <a>\r\nDigest : " + digestOf("{}") + "\r\n\r\n{}\r\n--b--\r\n",
+		"decoy LF close hides space": part("<a>", digestOf("x\n--b--\r\n"), "x\n--b--\r\n") + "--b\r\nContent-Type : application/json\r\nContent-ID: <b>\r\nDigest: " + digestOf("{}") + "\r\n\r\n{}\r\n--b--\r\n",
 	} {
 		e := &SessionEvidence{MediaType: "multipart/mixed", Params: map[string]string{"boundary": "b"}, Data: []byte(bundle)}
 		if _, err := e.Parts(); err == nil {
 			t.Errorf("%s accepted", name)
 		}
 	}
-	ok := &SessionEvidence{MediaType: "multipart/mixed", Params: map[string]string{"boundary": "b"}, Data: []byte(good + "--b--\r\n")}
-	if parts, err := ok.Parts(); err != nil || len(parts) != 1 || string(parts[0].Body) != "{}" {
-		t.Fatalf("good bundle: %v %v", parts, err)
+	decoyBody := "x\n--b--\r\ny\n--b\r\nz"
+	for name, tc := range map[string]struct {
+		bundle   string
+		wantBody string
+	}{
+		"with trailing CRLF":      {good + "--b--\r\n", "{}"},
+		"without trailing CRLF":   {good + "--b--", "{}"},
+		"LF without trailing LF":  {"--b\nContent-Type: application/json\nContent-ID: <a>\nDigest: " + digestOf("{}") + "\n\n{}\n--b--", "{}"},
+		"CRLF body with LF decoy": {part("<a>", digestOf(decoyBody), decoyBody) + "--b--\r\n", decoyBody},
+	} {
+		ok := &SessionEvidence{MediaType: "multipart/mixed", Params: map[string]string{"boundary": "b"}, Data: []byte(tc.bundle)}
+		if parts, err := ok.Parts(); err != nil || len(parts) != 1 || string(parts[0].Body) != tc.wantBody {
+			t.Fatalf("good bundle (%s): %v %v", name, parts, err)
+		}
 	}
 	if _, err := (&SessionEvidence{MediaType: "application/json"}).Parts(); err == nil {
 		t.Error("JSON evidence returned parts")

@@ -629,7 +629,14 @@ func (e *SessionEvidence) Parts() ([]EvidencePart, error) {
 	if e.MediaType != "multipart/mixed" || e.Params["boundary"] == "" {
 		return nil, fmt.Errorf("evidence is %s, not a multipart/mixed bundle", e.MediaType)
 	}
-	reader := multipart.NewReader(bytes.NewReader(e.Data), e.Params["boundary"])
+	boundary := e.Params["boundary"]
+	nl, err := checkMultipartPartHeaders(e.Data, boundary)
+	if err != nil {
+		return nil, fmt.Errorf("evidence bundle: %w", err)
+	}
+	// A physical EOF inside a part header must not look like the clean io.EOF
+	// that multipart.Reader returns after the closing delimiter.
+	reader := multipart.NewReader(io.MultiReader(bytes.NewReader(e.Data), bytes.NewReader(nl), truncatedEvidence{}), boundary)
 	var parts []EvidencePart
 	seen := map[string]bool{}
 	for {
@@ -681,6 +688,136 @@ func (e *SessionEvidence) Parts() ([]EvidencePart, error) {
 		return nil, errors.New("evidence bundle has no parts")
 	}
 	return parts, nil
+}
+
+type truncatedEvidence struct{}
+
+func (truncatedEvidence) Read([]byte) (int, error) { return 0, io.ErrUnexpectedEOF }
+
+// checkMultipartPartHeaders verifies that a multipart payload closes with
+// --<boundary>-- using the same CRLF/LF delimiter rules as mime/multipart.Reader
+// and that every part header line has a strict header name without whitespace
+// before the colon (which textproto.ReadMIMEHeader trims). It returns the
+// active line ending ("\r\n" or "\n") for the closing delimiter wrapper.
+func checkMultipartPartHeaders(body []byte, boundary string) ([]byte, error) {
+	dash := []byte("--" + boundary)
+	nl := []byte("\r\n")
+	pos := 0
+	partsSeen := 0
+	for {
+		idx, lineNL, closing, err := findMultipartBoundaryLine(body, pos, dash, nl, partsSeen == 0)
+		if err != nil {
+			return nil, err
+		}
+		if idx < 0 {
+			return nil, errors.New("missing closing multipart boundary")
+		}
+		if closing {
+			return nl, nil
+		}
+		if partsSeen == 0 {
+			nl = lineNL
+		}
+		partsSeen++
+		after := idx + len(dash)
+		for after < len(body) && (body[after] == ' ' || body[after] == '\t') {
+			after++
+		}
+		after += len(nl)
+		nextPos, err := validateMultipartHeaderBlock(body, after)
+		if err != nil {
+			return nil, err
+		}
+		pos = nextPos
+	}
+}
+
+func validateMultipartHeaderBlock(body []byte, start int) (int, error) {
+	after := start
+	for {
+		nl := bytes.IndexByte(body[after:], '\n')
+		if nl < 0 {
+			return 0, errors.New("truncated multipart part headers")
+		}
+		line := body[after : after+nl]
+		if len(line) > 0 && line[len(line)-1] == '\r' {
+			line = line[:len(line)-1]
+		}
+		after += nl + 1
+		if len(line) == 0 {
+			return after, nil
+		}
+		colon := bytes.IndexByte(line, ':')
+		if colon <= 0 {
+			return 0, errors.New("invalid multipart part header")
+		}
+		for _, b := range line[:colon] {
+			if b == ' ' || b == '\t' || b < 0x21 || b > 0x7e {
+				return 0, errors.New("invalid multipart part header name")
+			}
+		}
+	}
+}
+
+func findMultipartBoundaryLine(body []byte, start int, dash, nl []byte, first bool) (idx int, lineNL []byte, closing bool, err error) {
+	for pos := start; pos < len(body); {
+		rel := bytes.Index(body[pos:], dash)
+		if rel < 0 {
+			return -1, nil, false, nil
+		}
+		idx = pos + rel
+		anchored := idx == 0 || body[idx-1] == '\n'
+		if !first {
+			anchored = idx == start || (idx >= start+len(nl) && bytes.HasPrefix(body[idx-len(nl):], nl))
+		}
+		if anchored {
+			matched, lnl, isClose, cerr := classifyMultipartBoundary(body, idx+len(dash), nl, first)
+			if cerr != nil {
+				return -1, nil, false, cerr
+			}
+			if matched {
+				return idx, lnl, isClose, nil
+			}
+		}
+		pos = idx + 1
+	}
+	return -1, nil, false, nil
+}
+
+func classifyMultipartBoundary(body []byte, after int, nl []byte, first bool) (matched bool, lineNL []byte, closing bool, err error) {
+	if bytes.HasPrefix(body[after:], []byte("--")) {
+		end := after + 2
+		for end < len(body) && (body[end] == ' ' || body[end] == '\t') {
+			end++
+		}
+		if end == len(body) || bytes.HasPrefix(body[end:], nl) {
+			return true, nl, true, nil
+		}
+		if !first {
+			return false, nil, false, errors.New("malformed closing multipart boundary")
+		}
+		return false, nil, false, nil
+	}
+	end := after
+	for end < len(body) && (body[end] == ' ' || body[end] == '\t') {
+		end++
+	}
+	if first {
+		if bytes.HasPrefix(body[end:], []byte("\r\n")) {
+			return true, []byte("\r\n"), false, nil
+		}
+		if bytes.HasPrefix(body[end:], []byte("\n")) {
+			return true, []byte("\n"), false, nil
+		}
+		return false, nil, false, nil
+	}
+	if bytes.HasPrefix(body[end:], nl) {
+		return true, nl, false, nil
+	}
+	if after == len(body) || body[after] == ' ' || body[after] == '\t' || body[after] == '\r' || body[after] == '\n' {
+		return false, nil, false, errors.New("malformed multipart boundary")
+	}
+	return false, nil, false, nil
 }
 
 func singlePartHeader(h textproto.MIMEHeader, key string) (string, error) {
