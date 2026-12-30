@@ -163,9 +163,14 @@ func nearcloudAttestationJSON(spkiHash, nonceHex, mode string) string {
 	for i := range entries {
 		entries[i] = fmt.Sprintf(model, payload, spkiHash, nonceHex, fmt.Sprintf("%040x", i+1))
 	}
+	gwAddr := strings.Repeat("aa", 32)
+	addrBytes, _ := hex.DecodeString(gwAddr)
+	fpBytes, _ := hex.DecodeString(spkiHash)
+	sum := sha256.Sum256(append(addrBytes, fpBytes...))
+	reportData := hex.EncodeToString(sum[:]) + strings.ToLower(nonceHex)
 	return fmt.Sprintf(`{
 		"gateway_attestation": {
-"signing_address":"ab", "signing_algo":"ecdsa", "report_data":"ab", "vpc":{"vpc_server_app_id":"ab","vpc_hostname":"test.internal"},
+"signing_address":%q, "signing_algo":"ed25519", "report_data":%q, "vpc":{"vpc_server_app_id":"ab","vpc_hostname":"test.internal"},
 			"request_nonce": %q,
 			"intel_quote": "deadbeef",
 			"event_log": "[]",
@@ -175,7 +180,7 @@ func nearcloudAttestationJSON(spkiHash, nonceHex, mode string) string {
 			}
 		},
 		"model_attestations": [%s]
- }`, nonceHex, spkiHash, strings.Join(entries, ","))
+ }`, gwAddr, reportData, nonceHex, spkiHash, strings.Join(entries, ","))
 }
 
 func assertGatewayFetchLimit(t *testing.T, mode string, err error) {

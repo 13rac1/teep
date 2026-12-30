@@ -33,15 +33,9 @@ func (g *gatewayResponse) UnmarshalJSON(data []byte) error {
 }
 
 type gatewayAttestation struct {
-	RequestNonce       string                    `json:"request_nonce"`
-	SigningAddress     string                    `json:"signing_address"`
-	SigningAlgo        string                    `json:"signing_algo"`
-	IntelQuote         string                    `json:"intel_quote"`
-	EventLog           nearparse.EncodedEventLog `json:"event_log"`
-	TLSCertFingerprint string                    `json:"tls_cert_fingerprint"`
-	ReportData         string                    `json:"report_data"`
-	VPC                *gatewayVPC               `json:"vpc,omitempty"`
-	Info               nearparse.DecodedInfo     `json:"info"`
+	nearparse.GatewayEvidence
+	TLSCertFingerprint string      `json:"tls_cert_fingerprint"`
+	VPC                *gatewayVPC `json:"vpc,omitempty"`
 	unknown            []string
 }
 
@@ -52,8 +46,7 @@ func (g *gatewayAttestation) UnmarshalJSON(data []byte) error {
 	if err != nil {
 		return err
 	}
-	unknown = append(unknown, out.Info.UnknownFields("nearcloud.gateway_attestation")...)
-	unknown = append(unknown, out.EventLog.Log.UnknownFields("nearcloud.gateway_attestation.event_log")...)
+	unknown = append(unknown, out.UnknownFields("nearcloud.gateway_attestation")...)
 	if out.VPC != nil {
 		unknown = append(unknown, out.VPC.unknown...)
 	}
@@ -100,30 +93,34 @@ func ParseGatewayResponse(_ context.Context, body []byte, model string) (*Gatewa
 			return nil, nil, errors.New("nearcloud: forbidden direct representation")
 		}
 	}
-	selected, match, unknown, err := envelope.ModelAttestations.Select(model, "nearcloud.model_attestations")
-	if err != nil {
-		return nil, nil, err
-	}
 	gateway := envelope.GatewayAttestation
 	if strings.TrimSpace(gateway.IntelQuote) == "" {
 		return nil, nil, errors.New("nearcloud: missing gateway_attestation.intel_quote")
 	}
-	unknown = append(unknown, envelope.unknown...)
-	unknown = append(unknown, gateway.unknown...)
-	unknown = append(unknown, envelope.OHTTPAttestation.UnknownFields("nearcloud")...)
-	raw := selected[0].Raw(body)
-	raw.UnknownFields = unknown
-	raw.ModelNameMatch = string(match)
-	if len(selected) > 1 {
-		raw.ModelInstanceID = selected[0].Fields.Info.Info.InstanceID
-		for i := 1; i < len(selected); i++ {
-			replica := selected[i].Raw(body)
-			replica.ModelNameMatch = raw.ModelNameMatch
-			replica.ModelInstanceID = selected[i].Fields.Info.Info.InstanceID
-			raw.Replicas = append(raw.Replicas, replica)
-		}
+	if err := gateway.CheckSigningAlgo(false); err != nil {
+		return nil, nil, fmt.Errorf("nearcloud: %w", err)
 	}
-	gw := &GatewayRaw{NonceHex: gateway.RequestNonce, SigningAddress: gateway.SigningAddress, IntelQuote: gateway.IntelQuote,
-		AppCompose: gateway.Info.Info.TCBInfo.AppCompose, TLSCertFingerprint: gateway.TLSCertFingerprint, EventLog: gateway.EventLog.Log.Values()}
+	if err := gateway.CheckReportData(true, gateway.TLSCertFingerprint); err != nil {
+		return nil, nil, fmt.Errorf("nearcloud: %w", err)
+	}
+	extraUnknown := append([]string(nil), envelope.unknown...)
+	extraUnknown = append(extraUnknown, gateway.unknown...)
+	extraUnknown = append(extraUnknown, envelope.OHTTPAttestation.UnknownFields("nearcloud")...)
+	raw, _, err := nearparse.AssembleGatewayReplicas(body, envelope.ModelAttestations, model, &gateway.GatewayEvidence, extraUnknown, nearparse.GatewayPolicy{
+		RequireTLSBinding: true,
+		ModelPath:         "nearcloud.model_attestations",
+	})
+	if err != nil {
+		return nil, nil, err
+	}
+	gw := &GatewayRaw{
+		NonceHex:           gateway.RequestNonce,
+		SigningAddress:     gateway.SigningAddress,
+		IntelQuote:         gateway.IntelQuote,
+		AppCompose:         gateway.Info.Info.TCBInfo.AppCompose,
+		TLSCertFingerprint: gateway.TLSCertFingerprint,
+		EventLog:           gateway.EventLog.Log.Values(),
+		evidence:           gateway.GatewayEvidence,
+	}
 	return gw, raw, nil
 }

@@ -4,6 +4,8 @@ import (
 	"context"
 	"testing"
 
+	"github.com/13rac1/teep/internal/attestation"
+	"github.com/13rac1/teep/internal/config"
 	"github.com/13rac1/teep/internal/provider/venice"
 )
 
@@ -27,10 +29,18 @@ func FuzzParseAttestationResponse(f *testing.F) {
 	f.Add([]byte(`not json`))
 	f.Add([]byte(`{"event_log":12345}`))
 
+	routes := []config.VeniceRoute{
+		{Model: "llama3", Upstream: "org/llama3", Protocol: "v1", Format: attestation.FormatDstack},
+		{Model: "llama3", Upstream: "org/llama3", Protocol: "v1", Format: attestation.FormatACI1},
+		{Model: "llama3", Upstream: "org/llama3", Protocol: "near-v4", Format: attestation.FormatNear},
+	}
+	nonce := attestation.NewNonce()
 	f.Fuzz(func(t *testing.T, body []byte) {
-		result, err := venice.ParseAttestationResponse(context.Background(), body)
-		if err == nil && result == nil {
-			t.Error("ParseAttestationResponse returned nil, nil")
+		for _, route := range routes {
+			result, err := venice.ParseAttestationResponse(context.Background(), body, route, nonce)
+			if err == nil && result == nil {
+				t.Error("ParseAttestationResponse returned nil, nil")
+			}
 		}
 	})
 }

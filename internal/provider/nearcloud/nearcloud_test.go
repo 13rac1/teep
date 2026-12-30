@@ -2,6 +2,8 @@ package nearcloud_test
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -12,11 +14,28 @@ import (
 	"github.com/13rac1/teep/internal/provider/nearcloud"
 )
 
+const (
+	testGatewayAddrHex = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	testNonceHex       = "1111111111111111111111111111111111111111111111111111111111111111"
+	testSPKIHashHex    = "2222222222222222222222222222222222222222222222222222222222222222"
+)
+
+func testGatewayReportData(addrHex, spkiHash, nonceHex string) string {
+	addr, err1 := hex.DecodeString(addrHex)
+	fp, err2 := hex.DecodeString(spkiHash)
+	if err1 != nil || err2 != nil {
+		return "invalid"
+	}
+	sum := sha256.Sum256(append(addr, fp...))
+	return hex.EncodeToString(sum[:]) + strings.ToLower(nonceHex)
+}
+
 // minimalGatewayJSON builds a minimal combined gateway+model attestation JSON.
-func minimalGatewayJSON(model, nonceHex, spkiHash string) string {
+func minimalGatewayJSON(model, nonceHex string) string {
+	reportData := testGatewayReportData(testGatewayAddrHex, testSPKIHashHex, nonceHex)
 	return fmt.Sprintf(`{
 		"gateway_attestation": {
-"signing_address":"ab", "signing_algo":"ecdsa", "report_data":"ab", "vpc":{"vpc_server_app_id":"ab","vpc_hostname":"test.internal"},
+"signing_address":%q, "signing_algo":"ed25519", "report_data":%q, "vpc":{"vpc_server_app_id":"ab","vpc_hostname":"test.internal"},
 			"request_nonce": %q,
 			"intel_quote": "deadbeef",
 			"event_log": "[]",
@@ -38,11 +57,11 @@ func minimalGatewayJSON(model, nonceHex, spkiHash string) string {
 "event_log":[],"info":{"app_name":"app","compose_hash":"ab","os_image_hash":"ab","device_id":"ab","tcb_info":{"app_compose":"test-compose"}}
 			}
 		]
-	}`, nonceHex, spkiHash, model, spkiHash, nonceHex)
+	}`, testGatewayAddrHex, reportData, nonceHex, testSPKIHashHex, model, testSPKIHashHex, nonceHex)
 }
 
 func TestParseGatewayResponse_HappyPath(t *testing.T) {
-	body := []byte(minimalGatewayJSON("test-model", "abc123", "sha256:fp"))
+	body := []byte(minimalGatewayJSON("test-model", testNonceHex))
 	gw, raw, err := nearcloud.ParseGatewayResponse(context.Background(), body, "test-model")
 	if err != nil {
 		t.Fatalf("ParseGatewayResponse: %v", err)
@@ -53,17 +72,17 @@ func TestParseGatewayResponse_HappyPath(t *testing.T) {
 	t.Logf("model: nonce=%s, model=%s, signing_key=%s",
 		raw.Nonce, raw.Model, raw.SigningKey)
 
-	if gw.NonceHex != "abc123" {
-		t.Errorf("NonceHex = %q, want %q", gw.NonceHex, "abc123")
+	if gw.NonceHex != testNonceHex {
+		t.Errorf("NonceHex = %q, want %q", gw.NonceHex, testNonceHex)
 	}
 	if gw.AppCompose != "test-compose" {
 		t.Errorf("AppCompose = %q, want %q", gw.AppCompose, "test-compose")
 	}
-	if gw.TLSCertFingerprint != "sha256:fp" {
-		t.Errorf("TLSCertFingerprint = %q, want %q", gw.TLSCertFingerprint, "sha256:fp")
+	if gw.TLSCertFingerprint != testSPKIHashHex {
+		t.Errorf("TLSCertFingerprint = %q, want %q", gw.TLSCertFingerprint, testSPKIHashHex)
 	}
-	if raw.Nonce != "abc123" {
-		t.Errorf("raw.Nonce = %q, want %q", raw.Nonce, "abc123")
+	if raw.Nonce != testNonceHex {
+		t.Errorf("raw.Nonce = %q, want %q", raw.Nonce, testNonceHex)
 	}
 	if raw.Model != "test-model" {
 		t.Errorf("raw.Model = %q, want %q", raw.Model, "test-model")
@@ -90,7 +109,7 @@ func TestParseGatewayResponse_EventLog(t *testing.T) {
 }
 
 func TestParseGatewayResponse_EmptyEventLog(t *testing.T) {
-	body := []byte(minimalGatewayJSON("m", "abc", "fp"))
+	body := []byte(minimalGatewayJSON("m", testNonceHex))
 	gw, _, err := nearcloud.ParseGatewayResponse(context.Background(), body, "m")
 	if err != nil {
 		t.Fatalf("ParseGatewayResponse: %v", err)
@@ -254,7 +273,7 @@ func TestAttester_FetchAttestation_HappyPath(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		t.Logf("request: %s %s", r.Method, r.URL.String())
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(minimalGatewayJSON("test-model", nonce.Hex(), "sha256:fp")))
+		_, _ = w.Write([]byte(minimalGatewayJSON("test-model", nonce.Hex())))
 	}))
 	defer srv.Close()
 
@@ -264,7 +283,7 @@ func TestAttester_FetchAttestation_HappyPath(t *testing.T) {
 	// hardcodes the host, we test via ParseGatewayResponse instead for
 	// unit tests. The integration test covers the full flow.
 	// Instead, test the parsing path that FetchAttestation uses.
-	body := []byte(minimalGatewayJSON("test-model", nonce.Hex(), "sha256:fp"))
+	body := []byte(minimalGatewayJSON("test-model", nonce.Hex()))
 	gw, raw, err := nearcloud.ParseGatewayResponse(context.Background(), body, "test-model")
 	if err != nil {
 		t.Fatalf("ParseGatewayResponse: %v", err)
@@ -294,8 +313,8 @@ func TestAttester_FetchAttestation_HappyPath(t *testing.T) {
 	if raw.GatewayAppCompose != "test-compose" {
 		t.Errorf("GatewayAppCompose = %q, want %q", raw.GatewayAppCompose, "test-compose")
 	}
-	if raw.GatewayTLSFingerprint != "sha256:fp" {
-		t.Errorf("GatewayTLSFingerprint = %q, want %q", raw.GatewayTLSFingerprint, "sha256:fp")
+	if raw.GatewayTLSFingerprint != testSPKIHashHex {
+		t.Errorf("GatewayTLSFingerprint = %q, want %q", raw.GatewayTLSFingerprint, testSPKIHashHex)
 	}
 
 	// Verify NewAttester doesn't panic.

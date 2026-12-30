@@ -2,9 +2,12 @@ package provider
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
+	"strconv"
+	"time"
 
 	"github.com/13rac1/teep/internal/tlsct"
 )
@@ -42,7 +45,13 @@ func FetchAttestationJSON(ctx context.Context, client *http.Client, url, apiKey 
 	defer resp.Body.Close()
 
 	if resp.StatusCode != http.StatusOK {
-		return nil, formatAttestationHTTPError(resp, apiKey, limit)
+		err := formatAttestationHTTPError(resp, apiKey, limit)
+		if resp.StatusCode == http.StatusTooManyRequests {
+			if delay := attestationRetryDelay(resp.Header.Values("Retry-After"), time.Now()); delay > 0 {
+				return nil, &attestationRateLimitError{error: err, delay: delay}
+			}
+		}
+		return nil, err
 	}
 
 	body, err := io.ReadAll(io.LimitReader(resp.Body, limit+1))
@@ -116,4 +125,46 @@ func formatAttestationHTTPError(resp *http.Response, apiKey string, limit int64)
 		return fmt.Errorf("attestation endpoint returned HTTP %d: %s", resp.StatusCode, msg)
 	}
 	return fmt.Errorf("attestation endpoint returned HTTP %d", resp.StatusCode)
+}
+
+type attestationRateLimitError struct {
+	error
+	delay time.Duration
+}
+
+// AttestationCooldown returns the minimum delay requested by a supported
+// attestation endpoint. Zero leaves the cache policy unchanged.
+func (p *Provider) AttestationCooldown(err error) time.Duration {
+	var limit *attestationRateLimitError
+	if p.HonorAttestationRetryAfter && errors.As(err, &limit) {
+		return limit.delay
+	}
+	return 0
+}
+
+// Only one complete delay or HTTP date can extend the default cooldown.
+// Discard excessive values instead of converting them to the maximum.
+func attestationRetryDelay(values []string, now time.Time) time.Duration {
+	if len(values) != 1 {
+		return 0
+	}
+	value := values[0]
+	var delay time.Duration
+	if seconds, err := strconv.ParseUint(value, 10, 8); err == nil {
+		delay = time.Duration(seconds) * time.Second
+	} else {
+		date, err := http.ParseTime(value)
+		// ParseTime also accepts fractional seconds, arbitrary RFC 850
+		// zones and mismatched weekdays. Require an HTTP date on the wire.
+		if err != nil || (value != date.Format(http.TimeFormat) &&
+			value != date.Format("Monday, 02-Jan-06 15:04:05 GMT") &&
+			value != date.Format(time.ANSIC)) {
+			return 0
+		}
+		delay = date.Sub(now)
+	}
+	if delay < 30*time.Second || delay > time.Minute {
+		return 0
+	}
+	return delay
 }

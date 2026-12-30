@@ -5,6 +5,7 @@ import (
 
 	"github.com/13rac1/teep/internal/attestation"
 	"github.com/13rac1/teep/internal/e2ee"
+	"github.com/13rac1/teep/internal/provider"
 )
 
 // E2EE implements provider.RequestEncryptor for NEAR AI E2EE
@@ -35,6 +36,12 @@ func (n *E2EE) EncryptRequest(body []byte, raw *attestation.RawAttestation, endp
 		return e2ee.EncryptResult{}, err
 	}
 	return n.EncryptRequestWithModelKey(body, modelKey, endpoint)
+}
+
+// EncryptInference implements provider.InferenceEncryptor using the validated
+// model key from the acquired authorization.
+func (n *E2EE) EncryptInference(in *provider.InferenceInput) (e2ee.EncryptResult, error) {
+	return n.EncryptRequestWithModelKey(in.Body, in.ModelKey, in.Endpoint)
 }
 
 // EncryptRequestWithModelKey uses the key from the acquired authorization.

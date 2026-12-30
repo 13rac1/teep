@@ -312,6 +312,8 @@ type ReceiptCheck struct {
 	// RequestHash is the sha256 of the restored request, or nil when teep
 	// cannot reproduce the gateway's form; the request is then not checked.
 	RequestHash *[32]byte
+	// ForwardedHash is the independently computed hash after pin removal.
+	ForwardedHash *[32]byte
 	// Sessions lists the sessions that the request pinned, with their
 	// periods.
 	Sessions []attestation.ACIPinnedSession

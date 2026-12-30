@@ -8,6 +8,7 @@ import (
 	"github.com/golang-jwt/jwt/v5"
 
 	"github.com/13rac1/teep/internal/attestation"
+	"github.com/13rac1/teep/internal/config"
 	"github.com/13rac1/teep/internal/defaults"
 	"github.com/13rac1/teep/internal/provider/venice"
 )
@@ -16,8 +17,13 @@ func TestIntegration_Venice_Fixture(t *testing.T) {
 	ctx := context.Background()
 	env := loadFixture(t, "venice_dstack")
 
-	// Fetch attestation through replay.
-	attester := venice.NewAttester("https://api.venice.ai", "", true)
+	// Fetch historical v1 dstack attestation through replay using an explicit v1 route.
+	attester, err := venice.NewAttester("https://api.venice.ai", "", []config.VeniceRoute{
+		{Model: env.manifest.Model, Upstream: "Qwen/Qwen3.8-27B", Protocol: "v1", Format: attestation.FormatDstack},
+	}, true)
+	if err != nil {
+		t.Fatal(err)
+	}
 	attester.SetClient(env.client)
 	raw, err := attester.FetchAttestation(ctx, env.manifest.Model, env.nonce)
 	if err != nil {
@@ -96,11 +102,11 @@ func TestIntegration_Venice_Fixture(t *testing.T) {
 	// Build report with provider defaults.
 	modelPolicy, _ := defaults.MeasurementDefaults("venice")
 	report := attestation.BuildReport(&attestation.ReportInput{
-		Provider:          "venice",
-		Model:             env.manifest.Model,
-		Raw:               raw,
-		Nonce:             env.nonce,
-		TDX:               tdxResult,
+		Provider: "venice",
+		Model:    env.manifest.Model,
+		Raw:      raw,
+		Nonce:    env.nonce,
+		TDX:      tdxResult, ComposeManager: verifyComposeManager(t, &env, raw, tdxResult),
 		Nvidia:            nvidiaResult,
 		NvidiaNRAS:        nrasResult,
 		PoC:               pocResult,

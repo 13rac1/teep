@@ -12,6 +12,7 @@ import (
 
 	"github.com/13rac1/teep/internal/attestation"
 	"github.com/13rac1/teep/internal/capture"
+	"github.com/13rac1/teep/internal/config"
 	"github.com/13rac1/teep/internal/provider/venice"
 	"github.com/13rac1/teep/internal/verify"
 )
@@ -153,13 +154,15 @@ func loadAllACIRaws(t *testing.T) []aciFixtureRaw {
 	names := []string{"venice_aci", "venice_aci_2"}
 	raws := make([]aciFixtureRaw, 0, len(names))
 	for _, name := range names {
+		env := loadFixture(t, name)
 		dir := findFixtureDir(t, name)
 		body, err := os.ReadFile(filepath.Join(dir,
 			"responses", "0001_api.venice.ai_api_v1_tee_attestation.body"))
 		if err != nil {
 			t.Fatalf("read fixture attestation body: %v", err)
 		}
-		raw, err := venice.ParseAttestationResponse(context.Background(), body)
+		route := config.VeniceRoute{Model: env.manifest.Model, Upstream: env.manifest.Model, Protocol: "v1", Format: attestation.FormatACI1}
+		raw, err := venice.ParseAttestationResponse(context.Background(), body, route, env.nonce)
 		if err != nil {
 			t.Fatalf("parse %s: %v", name, err)
 		}

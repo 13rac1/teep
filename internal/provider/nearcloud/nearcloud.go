@@ -40,6 +40,7 @@ type GatewayRaw struct {
 	AppCompose         string
 	TLSCertFingerprint string
 	EventLog           []attestation.EventLogEntry
+	evidence           nearparse.GatewayEvidence
 }
 
 // Attester fetches attestation from the NEAR AI cloud gateway for use by
@@ -89,24 +90,8 @@ func (a *Attester) FetchAttestation(ctx context.Context, model string, nonce att
 	if err := tlsct.CompareSPKIFingerprints(peerSPKI, gwRaw.TLSCertFingerprint); err != nil {
 		return nil, fmt.Errorf("nearcloud: gateway attestation TLS binding: %w", err)
 	}
-	setGateway(raw, gwRaw)
-	for _, replica := range raw.Replicas {
-		setGateway(replica, gwRaw)
-	}
+	nearparse.AttachGatewayFields(raw, &gwRaw.evidence, gwRaw.TLSCertFingerprint, gatewayHost)
 	return raw, nil
-}
-
-// setGateway copies the gateway evidence and transport identity to the
-// attestation of one model instance.
-func setGateway(raw *attestation.RawAttestation, gwRaw *GatewayRaw) {
-	raw.TransportTLSFingerprint = gwRaw.TLSCertFingerprint
-	raw.TransportTLSAuthority = gatewayHost
-	raw.GatewayIntelQuote = gwRaw.IntelQuote
-	raw.GatewayNonceHex = gwRaw.NonceHex
-	raw.GatewayAppCompose = gwRaw.AppCompose
-	raw.GatewayEventLog = gwRaw.EventLog
-	raw.GatewaySigningAddress = gwRaw.SigningAddress
-	raw.GatewayTLSFingerprint = gwRaw.TLSCertFingerprint
 }
 
 // CloseIdleConnections releases idle connections owned by this component.

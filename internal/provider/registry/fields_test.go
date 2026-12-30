@@ -56,7 +56,7 @@ type fields struct {
 
 var wantFields = map[string]fields{
 	"venice": {attester: &venice.Attester{}, gatewayRD: venice.ReportDataVerifier{}, chatPath: "/api/v1/chat/completions",
-		e2eeTest: provider.E2EETestVenice, unprobed: provider.NoUnprobedModels},
+		e2eeTest: provider.E2EETestNone, unprobed: provider.NoUnprobedModels},
 	"neardirect": {attester: &neardirect.Attester{}, chatPath: "/v1/chat/completions", tlsBinding: true,
 		unprobed: nearroute.UnprobedKind},
 	"nearcloud": {attester: &nearcloud.Attester{}, gatewayRD: nearcloud.GatewayReportDataVerifier{}, chatPath: "/v1/chat/completions",

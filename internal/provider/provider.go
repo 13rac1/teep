@@ -45,7 +45,9 @@ type E2EEMaterialFetcher interface {
 // PreparationData is immutable authenticated material acquired with this request's authorization.
 // It must not be populated from inbound headers or inference bodies.
 type PreparationData struct {
+	Model    string
 	ModelKey e2ee.NearModelKey
+	NearV4   *e2ee.NearV4
 }
 
 // RequestPreparer injects provider-specific headers into an outgoing upstream
@@ -61,15 +63,24 @@ type RequestPreparer interface {
 // protocol. The endpoint identifies the canonical route kind (chat,
 // embeddings, images, etc.) used to select field-encryption policy.
 //
-// Exactly one of EncryptResult.Session, .Chutes, or .EHBP is non-nil:
-//   - Venice/NearCloud: Session (field-level Decryptor)
+// Exactly one of EncryptResult.Session, .Chutes, .EHBP, or .NearV4 is non-nil:
+//   - Venice/NearCloud/ACI: Session (field-level Decryptor)
 //   - Chutes: Chutes (full-body relay state)
 //   - Tinfoil/EHBP: EHBP (full-body state, decrypted before relay)
+//   - NEAR v4: NearV4 (sealed chat frame session)
 type RequestEncryptor interface {
 	EncryptRequest(body []byte, raw *attestation.RawAttestation, endpoint e2ee.EndpointType) (e2ee.EncryptResult, error)
 	// CoversE2EE reports whether the provider's E2EE covers endpoint. With
 	// E2EE enabled, teep refuses an endpoint that it does not cover.
 	CoversE2EE(endpoint e2ee.EndpointType) bool
+}
+
+// InferenceEncryptor is an optional interface for RequestEncryptor
+// implementations that consume the validated InferenceInput directly (such as
+// validated NEAR model keys, route-scoped protocol selection, or relay model
+// rewriting).
+type InferenceEncryptor interface {
+	EncryptInference(input *InferenceInput) (e2ee.EncryptResult, error)
 }
 
 // ModelLister fetches the list of available models from a provider.
@@ -119,6 +130,10 @@ const (
 	ReportRouteStatic
 )
 
+// RejectionClassifier inspects a documented pre-inference rejection envelope
+// and restores the bounded response body for normal error handling.
+type RejectionClassifier func(resp *http.Response, path, chatPath string, nearV4 bool) (bool, error)
+
 // AuthorizationKeyKind is the kind of E2EE key of an authorization.
 type AuthorizationKeyKind int
 
@@ -131,6 +146,13 @@ const (
 	AuthorizationKeyEHBP
 	// AuthorizationKeyACIv2 is a secp256k1 key of E2EE v2.
 	AuthorizationKeyACIv2
+	// AuthorizationKeySecp256k1 is an uncompressed secp256k1 model or gateway key.
+	AuthorizationKeySecp256k1
+	// AuthorizationKeyMLKEM768 is a Chutes ML-KEM-768 model key.
+	AuthorizationKeyMLKEM768
+	// AuthorizationKeyByFormat selects the cryptographic key kind by
+	// attestation.BackendFormat via Provider.AuthorizationKeyFormats.
+	AuthorizationKeyByFormat
 )
 
 // E2EETestKind selects the encrypted request that teep verify sends to test
@@ -139,10 +161,8 @@ type E2EETestKind int
 
 const (
 	// E2EETestNone sends no E2EE test request from the evidence path. The
-	// TLS-binding providers test E2EE with their inference request.
+	// shared authorization path tests E2EE with its inference request.
 	E2EETestNone E2EETestKind = iota
-	// E2EETestVenice sends a Venice E2EE request.
-	E2EETestVenice
 	// E2EETestChutes sends a Chutes E2EE request.
 	E2EETestChutes
 	// E2EETestACIv2 sends an E2EE v2 request to the ACI/1 gateway key.
@@ -158,11 +178,19 @@ func NoUnprobedModels(string) (string, bool) { return "", false }
 //
 // The zero value is not useful; construct with registry.New or fill fields directly.
 type Provider struct {
+	NearV4Selected func(string) bool
+	// NearV4RelayModel maps an exact relay ID to its configured sealed model.
+	NearV4RelayModel func(string) string
 	// Name is the canonical provider identifier (e.g. "venice", "neardirect").
 	Name string
 
 	// BaseURL is the upstream API root (e.g. "https://api.venice.ai").
 	BaseURL string
+
+	// BasePathPrefix is an optional validated path prefix from BaseURL (such as
+	// "/api" for NanoGPT) prepended to endpoint paths when StaticRoute carries
+	// only the canonical HTTPS origin.
+	BasePathPrefix string
 
 	// APIKey is the resolved API key. Never log this directly; use
 	// config.RedactKey.
@@ -225,24 +253,47 @@ type Provider struct {
 
 	// E2EEMaterialFetcher provides lightweight E2EE material from a nonce
 	// pool for providers that separate attestation from E2EE key exchange
-	// (Chutes). When set, buildUpstreamBody uses this instead of full
-	// re-attestation for cache-hit E2EE requests.
+	// (Chutes). When set, the proxy uses this instead of full re-attestation
+	// for cache-hit E2EE requests.
 	E2EEMaterialFetcher E2EEMaterialFetcher
 
 	// Attester fetches raw attestation from the provider's attestation endpoint.
 	// May be nil if the provider does not support attestation.
 	Attester Attester
 
-	// StaticRoute is the validated origin for a static TLS-binding provider.
+	// StaticRoute is the validated origin for a static provider.
 	StaticRoute ResolvedRoute
 
 	// ReportRoute selects the route of a report request that names no
 	// authority. The zero value resolves the route as a request does.
 	ReportRoute ReportRouteKind
 
-	// AuthorizationKey is the kind of E2EE key that an authorization of a
-	// TLS-binding provider checks. The zero value accepts no key.
+	// AuthorizationKey is the kind of E2EE key that an authorization checks.
+	// The zero value accepts no key.
 	AuthorizationKey AuthorizationKeyKind
+	// AuthorizationKeyFormats maps attestation.BackendFormat to its
+	// cryptographic key kind when AuthorizationKey is AuthorizationKeyByFormat.
+	AuthorizationKeyFormats map[attestation.BackendFormat]AuthorizationKeyKind
+	// KeyOnlyAuthorization authorizes key-bound E2EE routes without TLS SPKI
+	// pinning.
+	KeyOnlyAuthorization bool
+	// StickyE2EEFailure records a persistent per-scope E2EE failure state on
+	// post-relay decryption failures until a fresh re-verification publishes.
+	StickyE2EEFailure bool
+	// HonorAttestationRetryAfter honors one bounded HTTP 429 Retry-After delay
+	// on attestation fetch errors.
+	HonorAttestationRetryAfter bool
+	// SingleChatRequestOnly restricts encrypted chat requests to n=1 before
+	// model rewriting.
+	SingleChatRequestOnly bool
+	// ClassifyRejection inspects a documented pre-inference rejection envelope
+	// for this provider and restores the bounded response body. Every
+	// constructed provider assigns a classifier (or NoKeyRejection).
+	ClassifyRejection RejectionClassifier
+
+	// AllowAuthorizedRetry permits one retry in the shared inference loop
+	// for the proxy and standalone verification. It does not control invalidation.
+	AllowAuthorizedRetry bool
 
 	// RoutesByModelKey states that the gateway routes a request by the
 	// attested model key, also with E2EE off: the authorization checks the
@@ -352,4 +403,27 @@ func (p *Provider) GatewayBindsE2EEKey(format attestation.BackendFormat) bool {
 	default:
 		return false
 	}
+}
+
+// UsesAuthorization selects the shared store for proxy requests and the
+// corresponding admission checks for standalone probes. A probe can encrypt
+// even when the operator has disabled proxy encryption.
+func (p *Provider) UsesAuthorization(encrypted bool) bool {
+	return p.UsesTLSBinding || (encrypted && p.KeyOnlyAuthorization)
+}
+
+// UsesNearV4 selects sealed chat before authorization for an exact model.
+func (p *Provider) UsesNearV4(model string) bool {
+	return p.NearV4Selected != nil && p.NearV4Selected(model) || p.NearV4RelayModel != nil && p.NearV4RelayModel(model) != ""
+}
+
+// UsesStrictChatSchema reports whether the provider's active E2EE encryptor
+// validates chat requests against a closed field schema that rejects proxy
+// extension fields such as chat_template_kwargs.
+func (p *Provider) UsesStrictChatSchema() bool {
+	if p == nil || !p.E2EE || p.Encryptor == nil {
+		return false
+	}
+	s, ok := p.Encryptor.(interface{ StrictChatSchema() bool })
+	return ok && s.StrictChatSchema()
 }

@@ -1759,7 +1759,7 @@ base_url = "https://example.com"
 gateway_compose_hash_allow = ["` + hash + `"]
 
 [providers.venice]
-base_url = "https://example.com"
+base_url = "https://api.venice.ai"
 `
 	path := writeConfigFile(t, toml, 0o600)
 	setenv(t, "TEEP_CONFIG", path)
@@ -2181,8 +2181,7 @@ func TestMergedAllowFail_TOMLOverridesFormatLayer(t *testing.T) {
 // prove the E2EE key is the gateway's KMS-issued, hardware-bound key must
 // never be waived by default — together they are the whole of what
 // authorizes E2EE for ACI/1. The NVIDIA factors stay enforced in the shared
-// ACI/1 list; only the Venice list allows them, because the Venice response
-// carries no GPU evidence.
+// ACI/1 list. Some Venice responses lack GPU evidence.
 func TestVeniceACIAllowFail_KeyBindingFactorsStayEnforced(t *testing.T) {
 	keyBinding := []string{
 		attestation.FactorACIKeyCustody,
@@ -2211,6 +2210,32 @@ func TestVeniceACIAllowFail_KeyBindingFactorsStayEnforced(t *testing.T) {
 	}
 }
 
+func TestMergedAllowFail_ACIKeysetBinding(t *testing.T) {
+	const binding = attestation.FactorACIKeysetBinding
+	for _, tc := range []struct {
+		name    string
+		format  attestation.BackendFormat
+		allowed bool
+	}{
+		{"venice", attestation.FormatACI1, true},
+		{"nanogpt", attestation.FormatACI1, true},
+		{"phalacloud", attestation.FormatACI1, false},
+		{"venice", attestation.FormatDstack, false},
+		{"nanogpt", attestation.FormatDstack, false},
+	} {
+		for _, offline := range []bool{false, true} {
+			defaults := MergedAllowFail(tc.name, tc.format, &Config{}, offline)
+			if slices.Contains(defaults, binding) != tc.allowed {
+				t.Errorf("%s %s offline=%t: wrong keyset policy", tc.name, tc.format, offline)
+			}
+			strict := &Config{ProviderAllowFail: map[string][]string{tc.name: {}}}
+			if slices.Contains(MergedAllowFail(tc.name, tc.format, strict, offline), binding) {
+				t.Errorf("%s: explicit policy lost", tc.name)
+			}
+		}
+	}
+}
+
 // The gateway MRTD allowance of the ACI/1 list reaches every provider that
 // routes ACI/1 responses through the private-ai-gateway.
 func TestMergedAllowFail_ACIGatewayMeasurement(t *testing.T) {
@@ -2222,11 +2247,38 @@ func TestMergedAllowFail_ACIGatewayMeasurement(t *testing.T) {
 	}
 }
 
-func TestLoadRejectsPlaintextChutesBaseURL(t *testing.T) {
-	path := writeConfigFile(t, "[providers.chutes]\napi_key = \"test-key\"\nbase_url = \"http://api.chutes.ai\"\n", 0o600)
-	setenv(t, "TEEP_CONFIG", path)
-	clearProviderEnv(t)
-	if _, err := Load(); err == nil {
-		t.Fatal("Load accepted plaintext http:// Chutes base_url")
+func TestValidateProviderOriginOnlyBaseURL(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		baseURL   string
+		wantErr   bool
+		forbidStr string
+	}{
+		{"valid_origin", "https://tee.redpill.ai", false, ""},
+		{"valid_trailing_slash", "https://tee.redpill.ai/", false, ""},
+		{"http_scheme", "http://tee.redpill.ai", true, ""},
+		{"path_suffix", "https://tee.redpill.ai/v1", true, ""},
+		{"query", "https://tee.redpill.ai?a=1", true, ""},
+		{"bare_query", "https://tee.redpill.ai?", true, ""},
+		{"fragment", "https://tee.redpill.ai#frag", true, ""},
+		{"bare_fragment", "https://tee.redpill.ai#", true, ""},
+		{"userinfo_redacted", "https://alice:super-secret-pass@tee.redpill.ai", true, "super-secret-pass"},
+	} {
+		for _, provName := range []string{"phalacloud", "chutes"} {
+			t.Run(provName+"/"+tc.name, func(t *testing.T) {
+				p := &Provider{
+					Name:    provName,
+					APIKey:  "test-key",
+					BaseURL: tc.baseURL,
+				}
+				err := p.Validate()
+				if (err != nil) != tc.wantErr {
+					t.Fatalf("Validate(%s, %q) = %v, wantErr=%v", provName, tc.baseURL, err, tc.wantErr)
+				}
+				if tc.forbidStr != "" && err != nil && strings.Contains(err.Error(), tc.forbidStr) {
+					t.Fatalf("Validate(%s, %q) leaked credential in error: %v", provName, tc.baseURL, err)
+				}
+			})
+		}
 	}
 }

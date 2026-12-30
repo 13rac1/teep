@@ -70,6 +70,7 @@ func TestBuildReportGatewayVariantBody(t *testing.T) {
 		{attestation.FactorGWNonceMatch, attestation.Fail, "no echoed nonce; freshness rests on gateway_tee_reportdata_binding"},
 		{attestation.FactorNvidiaClientNonce, attestation.Pass, "matches client nonce"},
 		{attestation.FactorGWReportData, attestation.Pass, "REPORTDATA binds enclave key"},
+		{attestation.FactorACIKeysetBinding, attestation.Fail, "compatibility REPORTDATA"},
 		{attestation.FactorACIKeyCustody, attestation.Pass, "e2ee key custody chain verified to accepted KMS root"},
 		{attestation.FactorACIBackendNamed, attestation.Fail, "the attestation binds no backend for the requested model"},
 		{attestation.FactorResponseSchema, attestation.Pass, ""},

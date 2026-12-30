@@ -6,14 +6,44 @@ import (
 
 	"github.com/13rac1/teep/internal/attestation"
 	"github.com/13rac1/teep/internal/e2ee"
+	"github.com/13rac1/teep/internal/provider"
 )
 
-// E2EE implements provider.RequestEncryptor for Venice E2EE
-// (secp256k1 ECDH + AES-256-GCM).
-type E2EE struct{}
+// chatPath is the Venice API path for chat completions.
+const chatPath = "/api/v1/chat/completions"
 
-// NewE2EE returns a Venice RequestEncryptor.
+// E2EE implements provider.RequestEncryptor and provider.InferenceEncryptor
+// for Venice E2EE (secp256k1 ECDH + AES-256-GCM for v1 routes, and relayed
+// NEAR v4 sealing for configured near-v4 routes).
+type E2EE struct {
+	relayModel func(string) string
+}
+
+// NewE2EE returns a Venice RequestEncryptor for v1 secp256k1 routes.
 func NewE2EE() *E2EE { return &E2EE{} }
+
+// NewE2EEWithRelay returns a Venice RequestEncryptor that seals configured
+// NEAR v4 relay routes and encrypts v1 routes with secp256k1 E2EE.
+func NewE2EEWithRelay(relayModel func(string) string) *E2EE {
+	return &E2EE{relayModel: relayModel}
+}
+
+// EncryptInference selects relayed NEAR v4 sealing for configured near-v4
+// routes and Venice v1 secp256k1 encryption for all other routes.
+func (v *E2EE) EncryptInference(in *provider.InferenceInput) (e2ee.EncryptResult, error) {
+	if v.relayModel != nil {
+		if upstream := v.relayModel(in.Model); upstream != "" {
+			if in.Endpoint != e2ee.EndpointChat || in.Path != chatPath || in.BackendFormat != attestation.FormatNear {
+				return e2ee.EncryptResult{}, e2ee.ErrEndpointNotCovered
+			}
+			return e2ee.SealRelayedNearChat(in.Body, in.ModelKey, in.Model, upstream, in.Stream)
+		}
+	}
+	return v.EncryptRequest(in.Body, &attestation.RawAttestation{
+		SigningKey:    in.SigningKey,
+		BackendFormat: in.BackendFormat,
+	}, in.Endpoint)
+}
 
 // EncryptRequest encrypts the request body for Venice E2EE
 // (secp256k1 ECDH + AES-256-GCM), encrypting each message content and forcing
@@ -26,6 +56,9 @@ func (v *E2EE) EncryptRequest(body []byte, raw *attestation.RawAttestation, endp
 		return e2ee.EncryptResult{}, fmt.Errorf("venice E2EE: endpoint %q: %w", endpoint, e2ee.ErrEndpointNotCovered)
 	}
 
+	if err := e2ee.CheckSingleChatRequest(body); err != nil {
+		return e2ee.EncryptResult{}, err
+	}
 	session, err := e2ee.NewVeniceSession()
 	if err != nil {
 		return e2ee.EncryptResult{}, fmt.Errorf("create venice E2EE session: %w", err)

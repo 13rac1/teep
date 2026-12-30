@@ -105,14 +105,19 @@ func TestNew_Phalacloud_RootPathAllowed(t *testing.T) {
 }
 
 func TestNew_Venice(t *testing.T) {
-	cp := &config.Provider{Name: "venice", BaseURL: "https://api.venice.ai", APIKey: "test-key"}
+	cp := &config.Provider{Name: "venice", BaseURL: "https://api.venice.ai", APIKey: "test-key", E2EE: true}
 	p, err := New(cp, false, attestation.MeasurementPolicy{}, attestation.MeasurementPolicy{})
-	t.Logf("New(venice): err=%v ChatPath=%s", err, p.ChatPath)
 	if err != nil {
 		t.Fatalf("unexpected error for venice: %v", err)
 	}
+	t.Logf("New(venice): ChatPath=%s", p.ChatPath)
 	if p.ChatPath != "/api/v1/chat/completions" {
 		t.Errorf("ChatPath = %q, want /api/v1/chat/completions", p.ChatPath)
+	}
+	// Default Venice routes include near-v4, so e2ee=false without explicit v1 routes fails loudly.
+	noE2EE := &config.Provider{Name: "venice", BaseURL: "https://api.venice.ai", APIKey: "test-key", E2EE: false}
+	if _, err := New(noE2EE, false, attestation.MeasurementPolicy{}, attestation.MeasurementPolicy{}); err == nil {
+		t.Fatal("New(venice, e2ee=false) succeeded despite default near-v4 routes")
 	}
 }
 
@@ -187,9 +192,11 @@ func TestValidate(t *testing.T) {
 		p    *provider.Provider
 		want string
 	}{
-		{"no REPORTDATA verifier", &provider.Provider{SupplyChainPolicy: attestation.NoSupplyChainPolicy()}, "ReportDataVerifier is nil"},
-		{"no supply-chain policy", &provider.Provider{ReportDataVerifier: venice.ReportDataVerifier{}}, "supply chain policy is nil"},
-		{"both set", &provider.Provider{ReportDataVerifier: venice.ReportDataVerifier{}, SupplyChainPolicy: attestation.NoSupplyChainPolicy()}, ""},
+		{"no REPORTDATA verifier", &provider.Provider{SupplyChainPolicy: attestation.NoSupplyChainPolicy(), ClassifyRejection: provider.NoKeyRejection}, "ReportDataVerifier is nil"},
+		{"no rejection classifier", &provider.Provider{ReportDataVerifier: venice.ReportDataVerifier{}, SupplyChainPolicy: attestation.NoSupplyChainPolicy()}, "ClassifyRejection is nil"},
+		{"empty by-format key map", &provider.Provider{ReportDataVerifier: venice.ReportDataVerifier{}, SupplyChainPolicy: attestation.NoSupplyChainPolicy(), ClassifyRejection: provider.NoKeyRejection, AuthorizationKey: provider.AuthorizationKeyByFormat}, "AuthorizationKeyFormats"},
+		{"no supply-chain policy", &provider.Provider{ReportDataVerifier: venice.ReportDataVerifier{}, ClassifyRejection: provider.NoKeyRejection}, "supply chain policy is nil"},
+		{"all required set", &provider.Provider{ReportDataVerifier: venice.ReportDataVerifier{}, SupplyChainPolicy: attestation.NoSupplyChainPolicy(), ClassifyRejection: provider.NoKeyRejection}, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			err := validate(tc.p)

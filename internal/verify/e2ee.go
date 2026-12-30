@@ -67,9 +67,10 @@ func testE2EE(ctx context.Context, raw *attestation.RawAttestation, prov *provid
 		return &attestation.E2EETestResult{NoAPIKey: true, APIKeyEnv: envVar}
 	}
 
-	switch prov.E2EETest {
-	case provider.E2EETestVenice:
+	if prov.KeyOnlyAuthorization {
 		return testE2EEVenice(ctx, raw, cp, prov.ChatPath, model)
+	}
+	switch prov.E2EETest {
 	case provider.E2EETestChutes:
 		return testE2EEChutes(ctx, raw, cp, prov.ChatPath, model)
 	case provider.E2EETestACIv2:

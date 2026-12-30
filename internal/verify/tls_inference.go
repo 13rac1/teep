@@ -284,7 +284,7 @@ func testStandaloneInference(ctx context.Context, opts *Options, route provider.
 		return &standaloneProbe{e2ee: verifyEHBPStreamResponse(resp, encrypted.EHBP)}, false, nil
 	}
 	if v2, ok := encrypted.Session.(*e2ee.ACIv2Session); ok && prov.ACISessions {
-		pr := &probeReceipt{client: client, route: route, pinned: pinned, requestHash: provider.ReceiptRequestHash(encrypted)}
+		pr := &probeReceipt{client: client, route: route, pinned: pinned, requestHash: provider.ReceiptRequestHash(&encrypted)}
 		return &standaloneProbe{e2ee: verifyPhalaProbe(ctx, opts, raw, resp, v2, pr)}, false, nil
 	}
 	return &standaloneProbe{e2ee: verifyE2EEStreamResponse(resp, encrypted.Session, opts.ProviderName, opts.log())}, false, nil

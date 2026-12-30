@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"crypto/subtle"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"reflect"
@@ -12,6 +13,7 @@ import (
 	"github.com/13rac1/teep/internal/attestation"
 	"github.com/13rac1/teep/internal/e2ee"
 	"github.com/13rac1/teep/internal/jsonstrict"
+	"golang.org/x/crypto/curve25519"
 )
 
 // CanonicalPath is the path of the ACI/1 attestation report (§4). ACI/1
@@ -68,8 +70,8 @@ func jsonMemberNames(t reflect.Type) []string {
 // only in letter case (an ambiguous document). A member that teep does not
 // define is returned in UnknownFields (response_schema) and read by no
 // check; inside workload_keyset it stays in the keyset digest (digestValue).
-// The E2EE key that teep encrypts to is the single keyset entry of the E2EE
-// v2 secp256k1 suite. provider names the provider in errors.
+// The secp256k1 key remains necessary for custody verification even
+// when the keyset requires v2.1. Only the keyset controls suite selection.
 func ParseCanonical(ctx context.Context, body []byte, provider string) (*attestation.RawAttestation, error) {
 	var report aciCanonicalReport
 	unknown, missing, err := jsonstrict.Unmarshal(body, &report)
@@ -110,6 +112,14 @@ func ParseCanonical(ctx context.Context, body []byte, provider string) (*attesta
 	}
 	raw.ACICanonicalReport = true
 	ks := &report.Attestation.WorkloadKeyset
+	selected, permitV2, err := canonicalSuite(ks)
+	if err != nil {
+		return nil, fmt.Errorf("%s aci/1: %w", provider, err)
+	}
+	raw.ACIV2Permitted = permitV2
+	if selected != nil {
+		raw.ACIV21Key, raw.ACIV21KeyID = selected.PublicKey, selected.KeyID
+	}
 	for _, k := range ks.ReceiptSigningKeys {
 		raw.ACIReceiptKeys = append(raw.ACIReceiptKeys, attestation.ACIReceiptKey{KeyID: k.KeyID, Algo: k.Algo, PublicKey: strings.ToLower(k.PublicKey)})
 	}
@@ -119,6 +129,87 @@ func ParseCanonical(ctx context.Context, body []byte, provider string) (*attesta
 	}
 	raw.ACIKeysetNotAfter = notAfter
 	return raw, nil
+}
+
+const (
+	x25519Algo = "x25519-aes-256-gcm-hkdf-sha256"
+	ohttpAlgo  = "ohttp-mlkem768-x25519-hkdf-sha256-aes-256-gcm"
+)
+
+// canonicalSuite runs after canonicalE2EEKey found the unique secp256k1
+// key. ACI E2EE §10.1 permits the two X25519 suites to share a key ID.
+// A v2.1 entry always requires v2.1. An unknown suite cannot authorize v2.
+func canonicalSuite(ks *aciWorkloadKeyset) (*aciKey, bool, error) {
+	var selected, legacy *aciKey
+	unknown, ohttp := false, false
+	for i := range ks.E2EEPublicKeys {
+		key := &ks.E2EEPublicKeys[i]
+		switch key.Algo {
+		case e2ee.ACIv2Algo:
+		case ohttpAlgo:
+			ohttp = true
+		case x25519Algo:
+			if legacy != nil {
+				return nil, false, errors.New("duplicate v2 X25519 key")
+			}
+			legacy = key
+		case e2ee.ACIv21Algo:
+			if selected != nil {
+				return nil, false, errors.New("duplicate v2.1 X25519 key")
+			}
+			selected = key
+		default:
+			unknown = true
+		}
+	}
+	if ohttp && selected == nil {
+		return nil, false, errors.New("OHTTP requires a separate v2.1 key for chat")
+	}
+	if selected == nil {
+		return nil, !unknown, nil
+	}
+	if unknown {
+		return nil, false, errors.New("unknown encryption suite alongside v2.1")
+	}
+	if strings.TrimSpace(selected.KeyID) == "" || strings.TrimSpace(selected.KeyID) != selected.KeyID {
+		return nil, false, errors.New("invalid v2.1 key ID")
+	}
+	public, err := decodeX25519(selected.PublicKey)
+	if err != nil {
+		return nil, false, err
+	}
+	for _, key := range ks.E2EEPublicKeys {
+		if key.Algo == e2ee.ACIv21Algo || key.KeyID != selected.KeyID {
+			continue
+		}
+		legacyPublic, err := decodeX25519(key.PublicKey)
+		if key.Algo != x25519Algo || err != nil || subtle.ConstantTimeCompare(legacyPublic, public) != 1 {
+			return nil, false, errors.New("conflicting v2.1 key ID")
+		}
+	}
+	// X25519 rejects low-order points on agreement. A public scalar
+	// suffices for validation. The request session generates its own secret.
+	if _, err := curve25519.X25519(curve25519.Basepoint, public); err != nil {
+		return nil, false, errors.New("invalid v2.1 X25519 public key")
+	}
+	// Normalize a copy only. The canonical statement binds the keyset
+	// with each public key encoded exactly as the gateway served it.
+	normalized := *selected
+	normalized.PublicKey = hex.EncodeToString(public)
+	return &normalized, false, nil
+}
+
+// E2EE §4 permits hex public keys with an optional 0x prefix.
+func decodeX25519(key string) ([]byte, error) {
+	key = strings.TrimPrefix(key, "0x")
+	if len(key) != 2*curve25519.PointSize {
+		return nil, errors.New("v2.1 requires a 32-byte X25519 public key")
+	}
+	public, err := hex.DecodeString(key)
+	if err != nil {
+		return nil, errors.New("invalid v2.1 X25519 public key encoding")
+	}
+	return public, nil
 }
 
 // canonicalE2EEKey returns the public key of the single keyset E2EE entry of

@@ -60,6 +60,10 @@ func receiptFixture(t *testing.T) (*Receipt, *ReceiptCheck) {
 	if err != nil || requestHash == nil {
 		t.Fatalf("restored request hash: %v, %v", requestHash, err)
 	}
+	forwardedHash, err := ForwardedRequestHash([]byte(restored))
+	if err != nil || forwardedHash == nil {
+		t.Fatalf("expected pin removal digest: %v", err)
+	}
 	var pinned []string
 	var b struct {
 		Provider struct {
@@ -86,7 +90,7 @@ func receiptFixture(t *testing.T) (*Receipt, *ReceiptCheck) {
 	return r, &ReceiptCheck{
 		Keys: raw.ACIReceiptKeys, KeysetDigest: raw.ACIWorkloadKeysetDigest, NotAfter: raw.ACIKeysetNotAfter,
 		Endpoint: "/v1/chat/completions", Method: "POST", Model: "qwen/qwen3.8-27b",
-		ResponseHash: sha256.Sum256(response), RequestHash: requestHash, Sessions: sessions,
+		ResponseHash: sha256.Sum256(response), RequestHash: requestHash, ForwardedHash: forwardedHash, Sessions: sessions,
 	}
 }
 

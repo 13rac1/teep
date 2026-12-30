@@ -13,7 +13,7 @@ func cloudFixture(t *testing.T) map[string]any {
 	var wrapper struct {
 		Value map[string]any `json:"value"`
 	}
-	if _, _, err := jsonstrict.Unmarshal([]byte(`{"value":`+minimalGatewayJSON("m", "abc", "fp")+`}`), &wrapper); err != nil {
+	if _, _, err := jsonstrict.Unmarshal([]byte(`{"value":`+minimalGatewayJSON("m", testNonceHex)+`}`), &wrapper); err != nil {
 		t.Fatal(err)
 	}
 	return wrapper.Value

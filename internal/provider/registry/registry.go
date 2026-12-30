@@ -46,6 +46,9 @@ func New(
 	if err := Disabled(cp.Name); err != nil {
 		return nil, err
 	}
+	if err := cp.Validate(); err != nil {
+		return nil, err
+	}
 	p := &provider.Provider{
 		Name:                     cp.Name,
 		BaseURL:                  cp.BaseURL,
@@ -54,24 +57,53 @@ func New(
 		MeasurementPolicy:        policy,
 		GatewayMeasurementPolicy: gatewayPolicy,
 	}
+	if cp.NearV4Models != nil {
+		selected, err := cp.NearV4Selection()
+		if err != nil {
+			return nil, err
+		}
+		p.NearV4Selected = selected
+	}
 	switch cp.Name {
 	case "venice":
 		p.Inapplicable = attestation.DefaultInapplicableFactors()
 		p.E2EEKeyBinding = provider.E2EEKeyBoundByACIGateway
 		p.RouterEvidence = false
-		p.E2EETest = provider.E2EETestVenice
-		p.AuthorizationKey = provider.AuthorizationKeyNone
+		p.E2EETest = provider.E2EETestNone
+		p.AuthorizationKey = provider.AuthorizationKeyByFormat
+		p.AuthorizationKeyFormats = map[attestation.BackendFormat]provider.AuthorizationKeyKind{
+			attestation.FormatDstack: provider.AuthorizationKeySecp256k1,
+			attestation.FormatACI1:   provider.AuthorizationKeySecp256k1,
+			attestation.FormatNear:   provider.AuthorizationKeyNearModel,
+		}
+		p.KeyOnlyAuthorization = true
+		p.StickyE2EEFailure = false
+		p.HonorAttestationRetryAfter = true
+		p.SingleChatRequestOnly = true
+		p.AllowAuthorizedRetry = false
 		p.RoutesByModelKey = false
 		p.ACISessions = false
-		p.ReportRoute = provider.ReportRouteResolve
+		p.ReportRoute = provider.ReportRouteStatic
+		route, err := provider.NewResolvedRoute(cp.BaseURL, "")
+		if err != nil {
+			return nil, err
+		}
+		p.StaticRoute = route
 		p.UsesTLSBinding = false
 		p.SkipSigningKeyCache = false
 		p.SEVCertsFromProvider = false
 		p.UnprobedModels = provider.NoUnprobedModels
 		p.ChatPath = "/api/v1/chat/completions"
-		p.Attester = venice.NewAttester(cp.BaseURL, cp.APIKey, offline)
+		p.ClassifyRejection = provider.NearV4RelayRejection
+		attester, err := venice.NewAttester(cp.BaseURL, cp.APIKey, cp.Routes, offline)
+		if err != nil {
+			return nil, err
+		}
+		p.Attester = attester
+		p.NearV4RelayModel = attester.V4Upstream
+		p.ValidateModel = attester.ValidateModel
 		p.Preparer = venice.NewPreparer(cp.APIKey)
-		p.Encryptor = venice.NewE2EE()
+		p.Encryptor = venice.NewE2EEWithRelay(attester.V4Upstream)
 		p.ReportDataVerifier = venice.ReportDataVerifier{}
 		// The ACI/1 gateway quote binds the same keccak256(signing key)+nonce
 		// REPORTDATA as the dstack model quote, so the verifier is shared.
@@ -87,11 +119,14 @@ func New(
 		p.ACISessions = false
 		p.UnprobedModels = nearroute.UnprobedKind
 		p.AuthorizationKey = provider.AuthorizationKeyNearModel
+		p.KeyOnlyAuthorization = false
+		p.StickyE2EEFailure = false
+		p.HonorAttestationRetryAfter = false
+		p.SingleChatRequestOnly = true
+		p.ClassifyRejection = provider.NearDirectRejection
+		p.AllowAuthorizedRetry = true
 		p.ValidateModel = nearroute.ValidateModel
 		p.ReportRoute = provider.ReportRouteEstablished
-		if _, err := nearroute.ParseOrigin(cp.BaseURL); err != nil {
-			return nil, err
-		}
 		p.ChatPath = "/v1/chat/completions"
 		p.EmbeddingsPath = "/v1/embeddings"
 		p.AudioPath = "/v1/audio/transcriptions"
@@ -128,6 +163,12 @@ func New(
 		p.ACISessions = false
 		p.UnprobedModels = nearroute.UnprobedKind
 		p.AuthorizationKey = provider.AuthorizationKeyNearModel
+		p.KeyOnlyAuthorization = false
+		p.StickyE2EEFailure = false
+		p.HonorAttestationRetryAfter = false
+		p.SingleChatRequestOnly = true
+		p.ClassifyRejection = provider.NearCloudRejection
+		p.AllowAuthorizedRetry = true
 		p.RoutesByModelKey = true
 		p.ValidateModel = nearroute.ValidateModel
 		p.ReportRoute = provider.ReportRouteStatic
@@ -141,7 +182,7 @@ func New(
 		p.PrivacyRedactPath = "/v1/privacy/redact"
 		p.ImagesEditsPath = "/v1/images/edits"
 		p.ResponsesPath = "/v1/responses"
-		p.Encryptor = neardirect.NewE2EE()
+		p.Encryptor = nearcloud.NewE2EE(p.NearV4Selected)
 		rdVerifier := neardirect.ReportDataVerifier{}
 		p.Attester = nearcloud.NewAttester(cp.APIKey, offline)
 		p.Preparer = nearcloud.NewPreparer(cp.APIKey)
@@ -167,10 +208,29 @@ func New(
 		p.E2EEKeyBinding = provider.E2EEKeyBoundByACIGateway
 		p.RouterEvidence = false
 		p.E2EETest = provider.E2EETestACIv2
-		p.AuthorizationKey = provider.AuthorizationKeyNone
+		p.AuthorizationKey = provider.AuthorizationKeyByFormat
+		p.AuthorizationKeyFormats = map[attestation.BackendFormat]provider.AuthorizationKeyKind{
+			attestation.FormatACI1: provider.AuthorizationKeyACIv2,
+		}
+		p.KeyOnlyAuthorization = false
+		p.StickyE2EEFailure = true
+		p.HonorAttestationRetryAfter = false
+		p.SingleChatRequestOnly = false
+		p.ClassifyRejection = provider.NoKeyRejection
+		p.AllowAuthorizedRetry = false
 		p.RoutesByModelKey = false
 		p.ACISessions = false
-		p.ReportRoute = provider.ReportRouteResolve
+		p.ReportRoute = provider.ReportRouteStatic
+		u, err := url.Parse(cp.BaseURL)
+		if err != nil {
+			return nil, err
+		}
+		route, err := provider.NewResolvedRoute(u.Scheme+"://"+u.Host, "")
+		if err != nil {
+			return nil, err
+		}
+		p.StaticRoute = route
+		p.BasePathPrefix = strings.TrimRight(u.Path, "/")
 		p.UsesTLSBinding = false
 		p.SkipSigningKeyCache = false
 		p.SEVCertsFromProvider = false
@@ -198,18 +258,16 @@ func New(
 		p.ReportRoute = provider.ReportRouteResolve
 		p.UnprobedModels = phalacloud.UnprobedKind
 		p.AuthorizationKey = provider.AuthorizationKeyACIv2
+		p.KeyOnlyAuthorization = false
+		p.StickyE2EEFailure = false
+		p.HonorAttestationRetryAfter = false
+		p.SingleChatRequestOnly = false
+		p.ClassifyRejection = provider.ACISessionRejection
+		p.AllowAuthorizedRetry = true
 		p.ACISessions = true
 		u, err := url.Parse(cp.BaseURL)
-		if err != nil || u.Scheme == "" || u.Host == "" {
-			return nil, fmt.Errorf("phalacloud base_url %q is invalid: must be an absolute URL", cp.BaseURL)
-		}
-		if path := strings.TrimSuffix(u.EscapedPath(), "/"); path != "" {
-			base := *u
-			base.Path = ""
-			base.RawPath = ""
-			base.RawQuery = ""
-			base.Fragment = ""
-			return nil, fmt.Errorf("phalacloud base_url %q must not include a path suffix; use %q", cp.BaseURL, base.String())
+		if err != nil {
+			return nil, err
 		}
 		p.ChatPath = "/v1/chat/completions"
 		p.EmbeddingsPath = "/v1/embeddings"
@@ -246,19 +304,30 @@ func New(
 		p.E2EEKeyBinding = provider.E2EEKeyBoundByModel
 		p.RouterEvidence = false
 		p.E2EETest = provider.E2EETestChutes
-		p.AuthorizationKey = provider.AuthorizationKeyNone
+		p.AuthorizationKey = provider.AuthorizationKeyMLKEM768
+		p.KeyOnlyAuthorization = false
+		p.StickyE2EEFailure = false
+		p.HonorAttestationRetryAfter = false
+		p.SingleChatRequestOnly = false
+		p.ClassifyRejection = provider.NoKeyRejection
+		p.AllowAuthorizedRetry = false
 		p.RoutesByModelKey = false
 		p.ACISessions = false
-		p.ReportRoute = provider.ReportRouteResolve
+		p.ReportRoute = provider.ReportRouteStatic
 		p.UsesTLSBinding = false
 		p.SEVCertsFromProvider = false
 		p.UnprobedModels = provider.NoUnprobedModels
 		p.BaseURL = chutesProvider.DefaultLLMBaseURL
+		route, err := provider.NewResolvedRoute(p.BaseURL, "")
+		if err != nil {
+			return nil, err
+		}
 		platformAuthority, err := tlsct.HTTPSOriginAuthority(strings.TrimSuffix(cp.BaseURL, "/"))
 		if err != nil {
 			return nil, fmt.Errorf("chutes platform base_url: %w", err)
 		}
 		platformBaseURL := "https://" + platformAuthority
+		p.StaticRoute = route
 		p.ChatPath = "/v1/chat/completions"
 		p.EmbeddingsPath = "/v1/embeddings"
 		p.SkipSigningKeyCache = true
@@ -284,6 +353,12 @@ func New(
 		p.ReportRoute = provider.ReportRouteResolve
 		p.UnprobedModels = tinfoil.UnprobedKind
 		p.AuthorizationKey = provider.AuthorizationKeyEHBP
+		p.KeyOnlyAuthorization = false
+		p.StickyE2EEFailure = false
+		p.HonorAttestationRetryAfter = false
+		p.SingleChatRequestOnly = false
+		p.ClassifyRejection = provider.EHBPRejection
+		p.AllowAuthorizedRetry = true
 		p.SEVCertsFromProvider = true
 		p.ChatPath = "/v1/chat/completions"
 		p.EmbeddingsPath = "/v1/embeddings"
@@ -322,6 +397,12 @@ func New(
 		p.ReportRoute = provider.ReportRouteResolve
 		p.UnprobedModels = tinfoil.UnprobedKind
 		p.AuthorizationKey = provider.AuthorizationKeyEHBP
+		p.KeyOnlyAuthorization = false
+		p.StickyE2EEFailure = false
+		p.HonorAttestationRetryAfter = false
+		p.SingleChatRequestOnly = false
+		p.ClassifyRejection = provider.EHBPRejection
+		p.AllowAuthorizedRetry = true
 		p.SEVCertsFromProvider = true
 		resolver := tinfoil.NewDirectResolver(cp.APIKey, offline)
 		p.BaseURL = tinfoil.DefaultBaseURL // fallback for model discovery
@@ -370,8 +451,30 @@ func validate(p *provider.Provider) error {
 	if p.ReportDataVerifier == nil {
 		return errors.New("ReportDataVerifier is nil; each provider must verify the REPORTDATA binding")
 	}
+	if p.AuthorizationKey == provider.AuthorizationKeyByFormat && len(p.AuthorizationKeyFormats) == 0 {
+		return errors.New("AuthorizationKeyByFormat requires non-empty AuthorizationKeyFormats")
+	}
+	if p.ClassifyRejection == nil {
+		return errors.New("ClassifyRejection is nil; each provider must set a rejection classifier")
+	}
 	// Every provider sets a real SupplyChainPolicy or the
 	// NoSupplyChainPolicy sentinel, never nil; a malformed policy is a
 	// startup error, not a request-time skip (SEE: NoSupplyChainSurface).
 	return p.SupplyChainPolicy.Validate()
+}
+
+// ForModel scopes the relay verification policies to one immutable route.
+// Native NEAR verifies a TLS fingerprint that the relay does not publish.
+func ForModel(p *provider.Provider, cfg *config.Config, model string) *provider.Provider {
+	if p.NearV4RelayModel == nil || p.NearV4RelayModel(model) == "" {
+		return p
+	}
+	scoped := *p
+	scoped.E2EEKeyBinding = provider.E2EEKeyBoundByModel
+	scoped.ReportDataVerifier = venice.NearVerifier{}
+	scoped.GatewayReportDataVerifier = venice.NearVerifier{Gateway: true}
+	scoped.MeasurementPolicy = config.MergedMeasurementPolicy(p.Name, cfg, nearcloud.DefaultMeasurementPolicy())
+	scoped.GatewayMeasurementPolicy = config.MergedGatewayMeasurementPolicy(p.Name, cfg, nearcloud.DefaultGatewayMeasurementPolicy())
+	scoped.SupplyChainPolicy = nearcloud.SupplyChainPolicy()
+	return &scoped
 }
