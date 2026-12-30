@@ -62,7 +62,7 @@ func PrepareInference(ctx context.Context, prov *Provider, route ResolvedRoute, 
 	}
 	req, err := prepareInferenceRequest(ctx, prov, route, input, encrypted)
 	if err != nil {
-		e2ee.ZeroSessions(encrypted.Session, encrypted.Chutes, encrypted.EHBP)
+		e2ee.ZeroSessions(nil, encrypted.Session, encrypted.Chutes, encrypted.EHBP)
 		return nil, e2ee.EncryptResult{}, err
 	}
 	return req, encrypted, nil

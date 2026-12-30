@@ -241,7 +241,7 @@ func testStandaloneInference(ctx context.Context, opts *Options, route provider.
 	if err != nil {
 		return nil, false, err
 	}
-	defer e2ee.ZeroSessions(encrypted.Session, encrypted.Chutes, encrypted.EHBP)
+	defer e2ee.ZeroSessions(nil, encrypted.Session, encrypted.Chutes, encrypted.EHBP)
 	if opts.capture != nil {
 		// Record the exchange around the pinned transport, which still
 		// checks the attested SPKI before it sends the request.

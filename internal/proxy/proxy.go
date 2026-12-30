@@ -2322,7 +2322,7 @@ func (s *Server) relayWithRetry(
 			}
 			resp.Body.Close()
 			ur.Cancel()
-			e2ee.ZeroSessions(session, meta, nil)
+			e2ee.ZeroSessions(nil, session, meta, nil)
 		}
 
 		if err := refuseUncheckedRelaySuccess(ctx, ar, prov.Name, upstreamModel, resp.StatusCode); err != nil {
@@ -2381,7 +2381,7 @@ func (s *Server) relayWithRetry(
 		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 10<<20))
 		resp.Body.Close()
 		ur.Cancel()
-		e2ee.ZeroSessions(session, meta, nil)
+		e2ee.ZeroSessions(nil, session, meta, nil)
 
 		if relayErr == nil {
 			// Relay succeeded.
@@ -3150,7 +3150,7 @@ func (s *Server) doUpstreamRoundtrip(
 		upstreamReq, reqErr := http.NewRequestWithContext(attemptCtx, http.MethodPost, upstreamURL, bytes.NewReader(ub.Body))
 		if reqErr != nil {
 			cancel()
-			e2ee.ZeroSessions(session, meta, nil)
+			e2ee.ZeroSessions(nil, session, meta, nil)
 			return &upstreamResult{E2EEDur: e2eeDur, UpstreamDur: upstreamDur},
 				&httpError{http.StatusInternalServerError, "e2ee_failed", fmt.Errorf("build upstream request: %w", reqErr)}
 		}
@@ -3160,7 +3160,7 @@ func (s *Server) doUpstreamRoundtrip(
 
 		if prepErr := provider.PrepareInferenceHeaders(upstreamReq, prov, session, meta, stream, endpointPath, provider.PreparationData{}); prepErr != nil {
 			cancel()
-			e2ee.ZeroSessions(session, meta, nil)
+			e2ee.ZeroSessions(nil, session, meta, nil)
 			return &upstreamResult{E2EEDur: e2eeDur, UpstreamDur: upstreamDur},
 				&httpError{http.StatusInternalServerError, "e2ee_failed", fmt.Errorf("prepare upstream headers: %w", prepErr)}
 		}
@@ -3170,7 +3170,7 @@ func (s *Server) doUpstreamRoundtrip(
 		upstreamDur += time.Since(upstreamDoStart)
 		if sendErr != nil {
 			cancel()
-			e2ee.ZeroSessions(session, meta, nil)
+			e2ee.ZeroSessions(nil, session, meta, nil)
 			return &upstreamResult{E2EEDur: e2eeDur, UpstreamDur: upstreamDur}, sendErr
 		}
 		resp, err = sent.resp, sent.err
@@ -3191,7 +3191,7 @@ func (s *Server) doUpstreamRoundtrip(
 					"instance_id", ub.InstanceID, "attempt", attempt+1,
 					"err", err, "status", respStatusCode(resp))
 			}
-			e2ee.ZeroSessions(session, meta, nil)
+			e2ee.ZeroSessions(nil, session, meta, nil)
 			if resp != nil {
 				_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 10<<20))
 				resp.Body.Close()
@@ -3206,7 +3206,7 @@ func (s *Server) doUpstreamRoundtrip(
 		if cancel != nil {
 			cancel()
 		}
-		e2ee.ZeroSessions(session, meta, nil)
+		e2ee.ZeroSessions(nil, session, meta, nil)
 		if resp != nil {
 			_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 10<<20))
 			resp.Body.Close()
@@ -3337,7 +3337,7 @@ func (s *Server) buildUpstreamBody(
 		return nil, err
 	}
 	if result.EHBP != nil || result.BodyReader != nil {
-		e2ee.ZeroSessions(result.Session, result.Chutes, result.EHBP)
+		e2ee.ZeroSessions(nil, result.Session, result.Chutes, result.EHBP)
 		return nil, errors.New("streaming request encryption requires authorized inference")
 	}
 	return &upstreamBody{

@@ -173,7 +173,7 @@ func (n *noopDecryptor) Zero()                                                  
 
 func TestZeroE2EE_WithSession(t *testing.T) {
 	dec := &noopDecryptor{}
-	e2ee.ZeroSessions(dec, nil, nil)
+	e2ee.ZeroSessions(nil, dec, nil, nil)
 	if !dec.zeroed {
 		t.Error("Zero() not called on non-nil session")
 	}
@@ -185,7 +185,7 @@ func TestZeroE2EE_WithMeta(t *testing.T) {
 		t.Fatalf("NewChutesSession: %v", err)
 	}
 	meta := &e2ee.ChutesE2EE{Session: sess}
-	e2ee.ZeroSessions(nil, meta, nil)
+	e2ee.ZeroSessions(nil, nil, meta, nil)
 	t.Log("zeroE2EE with meta.Session completed without panic")
 }
 

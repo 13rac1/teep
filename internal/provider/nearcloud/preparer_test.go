@@ -85,14 +85,14 @@ func TestNearCloudPreparationBothModes(t *testing.T) {
 			if (result.Session != nil) != encrypted {
 				t.Error("wrong encryption mode")
 			}
-			e2ee.ZeroSessions(result.Session, result.Chutes, result.EHBP)
+			e2ee.ZeroSessions(nil, result.Session, result.Chutes, result.EHBP)
 		}
 	}
 	for _, encrypted := range []bool{false, true} {
 		for _, key := range []string{"", "invalid", strings.Repeat("zz", 32), key} {
 			prov := &provider.Provider{Name: "nearcloud", AuthorizationKey: provider.AuthorizationKeyNearModel, RoutesByModelKey: true, E2EE: encrypted, Encryptor: neardirect.NewE2EE(), Preparer: nearcloud.NewPreparer("test")}
 			_, result, err := provider.PrepareInference(t.Context(), prov, route, &provider.InferenceInput{Body: []byte(`{"model":"model","messages":[{"role":"user","content":"test"}]}`), SigningKey: key, Path: "/v1/chat/completions", Endpoint: e2ee.EndpointChat})
-			e2ee.ZeroSessions(result.Session, result.Chutes, result.EHBP)
+			e2ee.ZeroSessions(nil, result.Session, result.Chutes, result.EHBP)
 			if err == nil {
 				t.Fatal("accepted absent typed routing key or used raw string key")
 			}

@@ -344,7 +344,7 @@ func cleanupAuthorized(ur *upstreamResult) {
 	if ur.Resp != nil {
 		ur.Resp.Body.Close()
 	}
-	e2ee.ZeroSessions(ur.Session, ur.Meta, ur.EHBP)
+	e2ee.ZeroSessions(nil, ur.Session, ur.Meta, ur.EHBP)
 	if ur.Cancel != nil {
 		ur.Cancel()
 	}

@@ -108,14 +108,25 @@ type Decryptor interface {
 }
 
 // EncryptResult carries the outcome of a single EncryptRequest call.
-// Exactly one of Session, Chutes, or EHBP is non-nil for E2EE requests.
+// Exactly one of Session, NearV4, Chutes, or EHBP is non-nil for E2EE requests.
 // For EHBP, BodyReader is set instead of Body (streaming encryption).
 type EncryptResult struct {
-	Body       []byte       // field-level E2EE (Venice, NearCloud)
-	BodyReader io.Reader    // EHBP streaming encrypted body
-	Session    Decryptor    // Venice, NearCloud field-level E2EE
-	Chutes     *ChutesE2EE  // Chutes full-body relay state
-	EHBP       *EHBPSession // Tinfoil EHBP full-body state
+	NearV4 *NearV4
+	// ACIForwardedHash covers the expected plaintext after session pin removal.
+	ACIForwardedHash *[32]byte
+	Body             []byte       // field-level E2EE (Venice, NearCloud)
+	BodyReader       io.Reader    // EHBP streaming encrypted body
+	Session          Decryptor    // Venice, NearCloud field-level E2EE
+	Chutes           *ChutesE2EE  // Chutes full-body relay state
+	EHBP             *EHBPSession // Tinfoil EHBP full-body state
+}
+
+// Zero zeroes ephemeral key material across every session attached to r.
+func (r *EncryptResult) Zero() {
+	if r == nil {
+		return
+	}
+	ZeroSessions(r.NearV4, r.Session, r.Chutes, r.EHBP)
 }
 
 // ChutesE2EE carries the per-request state for the Chutes E2EE protocol:
@@ -130,7 +141,10 @@ type ChutesE2EE struct {
 }
 
 // ZeroSessions zeroes crypto material from all E2EE session types.
-func ZeroSessions(session Decryptor, meta *ChutesE2EE, ehbp *EHBPSession) {
+func ZeroSessions(nearV4 *NearV4, session Decryptor, meta *ChutesE2EE, ehbp *EHBPSession) {
+	if nearV4 != nil {
+		nearV4.Zero()
+	}
 	if session != nil {
 		session.Zero()
 	}
