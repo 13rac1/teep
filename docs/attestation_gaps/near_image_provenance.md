@@ -333,6 +333,26 @@ separate [dstack boot-measurement gap](dstack_integrity.md).
 
 ## Teep Status
 
+[PR #261](https://github.com/13rac1/teep/pull/261) connects a pinned
+platform manifest to an OCI index. Both [serve](../../internal/proxy/proxy.go)
+and [verify](../../internal/verify/attest.go) use the [shared resolver](../../internal/attestation/instances.go).
+This establishes which index contains the pinned manifest. It cannot
+by itself establish who signed that index.
+
+The [Rekor client](../../internal/attestation/rekor.go) checks inclusion
+against a supplied root without authenticating the signed checkpoint
+([#167](https://github.com/13rac1/teep/issues/167)). It reads identity
+claims without verifying the certificate chain to a trusted Fulcio root
+([#164](https://github.com/13rac1/teep/issues/164)). For a repository
+without a signer rule, the order of the returned entries can affect
+which identity teep evaluates ([#277](https://github.com/13rac1/teep/issues/277)).
+The [build transparency check](../../internal/attestation/report.go)
+can accept a GitHub Actions issuer for an unlisted image without establishing
+which repository authorized that workflow. Separate signer factors can
+still fail. The checkpoint and chain gaps affect both direct and index
+lookups.
+A matching digest alone cannot establish an authorized publisher.
+
 - **Current policy and resolver status:** Teep reports `sigstore_verification`
   failures as allowed by default for both NEAR providers and for Venice dstack.
   Teep uses Docker Hub tags to find an index that lists the platform
@@ -392,13 +412,13 @@ once tree order and finality are established independently before signing.
 The NEAR defaults and the Venice dstack default allow `sigstore_verification`
 to fail to accommodate this launcher manifest. This permits
 absent entries and lookup errors for every model image, plus gateway images for
-NearCloud. The exception is not restricted to the affected launcher digest.
+NearCloud. The exception is not restricted to this launcher digest.
 Restoring default enforcement is a separate policy change and requires live
 fleet evidence that every instance passes.
 
-The [verify path](../../internal/verify/attest.go) and
-[proxy path](../../internal/proxy/proxy.go) fetch provenance only for digests
-whose Rekor search, directly or through a signed index, succeeded. The
+The shared [verification pipeline](../../internal/attestpipeline/pipeline.go)
+fetches provenance only for digests whose Rekor search, directly or through a
+signed index, succeeded. The
 `build_transparency_log` factor and both signer checks
 require evidence for every repository and digest pair that needs a
 signer. A service with only a tag supplies no digest for a verifier to

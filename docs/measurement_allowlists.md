@@ -35,11 +35,11 @@ Set the provider API keys in the environment. For a new file, use
 configuration for verification. Set it to the new file after creation.
 
 ```sh
-teep verify --model e2ee-qwen3-32b --config-out "$HOME/.config/teep/config.toml" venice
+teep verify --model e2ee-glm-5-3-flash --config-out "$HOME/.config/teep/config.toml" venice
 export TEEP_CONFIG="$HOME/.config/teep/config.toml"
 
 # Additional models append and deduplicate
-teep verify --model e2ee-deepseek-r1-0528 --update-config venice
+teep verify --model e2ee-glm-5-3-p --update-config venice
 teep verify --model qwen2.5-72b-instruct --update-config neardirect
 ```
 
@@ -123,8 +123,10 @@ rtmr2_allow = [
 
 ### Gateway policy
 
-For providers with a separate gateway CVM (nearcloud, and Venice, Phala
-Cloud and NanoGPT for their ACI/1 models):
+Use gateway overrides for NearCloud and for ACI/1 models on Venice,
+Phala Cloud and NanoGPT. [Venice sealed routes](providers/venice/venice_support.md#sealed-chat-through-near)
+use the NearCloud gateway defaults and the Venice gateway overrides.
+A Venice override applies to both gateway formats.
 
 ```toml
 [providers.nearcloud.policy]
@@ -136,20 +138,19 @@ gateway_rtmr2_allow = ["..."]
 ```
 
 The captured ACI/1 gateway evidence matches non-dev dstack releases:
-`dstack-0.5.12` for Venice and NanoGPT, `dstack-0.5.15` for Phala Cloud at
-`tee.redpill.ai`, and `dstack-0.6.7` for Phala Cloud at
-`rapid.inference.phala.com`.
-The Go defaults (`aci.GatewayMeasurementPolicy`) check MRTD/MRSEAM against
-the shared dstack gateway allowlist, and RTMR1/RTMR2 against the values of
-the reproduced release images (below). They omit RTMR0, which depends on the
-CPU count and memory of the VM. `gateway_tee_measurement`,
-`gateway_tee_hardware_config`, and `gateway_tee_boot_config` are allowed to
-fail by default because the compiled allowlists change only with a teep
-release. An operator who wants RTMR enforcement pins the approved values in
-the policy section of each provider that uses the gateway (or in the global
-policy), omits the corresponding factor from `allow_fail`, and refreshes them
-when the gateway redeploys. See [the ACI/1 gateway attestation
-gaps](attestation_gaps/aci_gateway.md).
+`dstack-0.5.12` for Venice in November 2026 and NanoGPT, `dstack-0.5.15` for
+Phala Cloud at `tee.redpill.ai`, and `dstack-0.6.7` for Phala Cloud at
+`rapid.inference.phala.com` (the [Venice ACI/1 replay fixture](../internal/integration/testdata/current/venice_aci/report.txt)
+also records dstack-0.6.7 MRTD `2a674327c50218db...`).
+
+The Go defaults (`aci.GatewayMeasurementPolicy`) check MRTD, MRSEAM, RTMR1, and
+RTMR2 against reproduced release images while omitting hardware-dependent
+RTMR0. `gateway_tee_measurement`, `gateway_tee_hardware_config`, and
+`gateway_tee_boot_config` remain allowed to fail by default because compiled
+allowlists change only with a teep release. Operators who want enforcement pin
+approved values in `[providers.<name>.policy]` (or `[policy]`), omit those
+factors from `allow_fail`, and refresh values on gateway redeploys (see
+[ACI/1 gateway attestation gaps](attestation_gaps/aci_gateway.md)).
 
 `gateway_compose_hash_allow` lists the sha256 of the gateway app_compose
 values the gateway may run (32 bytes of hex, not 48). When it is set,
@@ -184,47 +185,36 @@ app_compose, fails):
 - the Intel TDX module measurement MRSEAM matches `gateway_mrseam_allow`.
   The effective policy can use compiled defaults. Teep checks membership
   before it looks up a cached commit or sends a GitHub request.
-- the gateway MRTD, RTMR1 and RTMR2 are in `gateway_mrtd_allow`,
-  `gateway_rtmr1_allow` and `gateway_rtmr2_allow`, which must be set. The host
-  sets MRConfigID, so the compose runs as stated only on a known guest OS.
-  The default ACI/1 and NearCloud gateway policies list the RTMR1 and RTMR2
-  of reproduced non-dev release images. `teep verify --update-config`
-  records the observed values, which trusts them on first use: a dev image
-  recorded once passes the rule from then on. Set RTMR1 and RTMR2 only to
-  the values of a reproduced non-dev build of the guest OS image, as the
-  defaults do. The rule checks these values itself: `gateway_tee_measurement` and `gateway_tee_boot_config` stay in the
-  default `allow_fail`. RTMR0 depends on the VM's CPU count and memory, so it
-  is not checked.
-- the commit is on `refs/heads/main` of the GitHub repository the compose
-  names and descends from `gateway_min_commit`, by GitHub's compare API
-  (`refs/heads/main...<commit>` is `behind` or `identical`, and
-  `<commit>...<gateway_min_commit>` is `behind` or `identical`).
-  Commit IDs must use lowercase hexadecimal. Each merge base must equal
-  the expected ancestor. Teep checks the
-  candidate base in the second answer. Both answers must agree with the
-  reported distance and contain no forward commits or changed files.
-  This order avoids a large forward diff. Incomplete answers and responses
-  over 1 MiB fail the check.
-  `gateway_min_commit` is a full commit id, required with the rule. This
-  proves that the commit is published on `main`. It does not
-  prove that anyone reviewed the commit, or that it is the newest: every
-  commit on `main` after the minimum passes, including each
-  intermediate commit of a pull request merged with a merge commit.
-  Teep requires `main` for each approved template. The [gateway release workflow](https://github.com/Dstack-TEE/private-ai-gateway/blob/a4b52d3838054dd913fc31648904c03d979491e0/.github/workflows/gateway-release.yml#L18-L20)
-  also permits tags. A tag alone does not establish ancestry. Teep sends
-  these requests only when every check above passed.
-  Concurrent checks of one repository, minimum commit and commit share one
-  pair of requests.
-  A confirmed commit is kept for one hour; a refusal that GitHub answered is
-  kept for one minute. A rate limit answer is an HTTP 429, or an HTTP 403
-  with `Retry-After`, with `x-ratelimit-remaining: 0`, or with a message that
-  contains "rate limit". After one, teep sends no request
-  for any commit until the time that `Retry-After` gives (seconds or an HTTP
-  date) or `x-ratelimit-reset` gives, else for one minute, at most one hour.
-  Another HTTP 403 refuses only its own commit.
-  Offline, or with GitHub unreachable, an unconfirmed commit fails. The
-  request is unauthenticated, so the quota is 60 requests an hour for each
-  address.
+- the gateway MRTD, RTMR1, and RTMR2 are in `gateway_mrtd_allow`,
+  `gateway_rtmr1_allow`, and `gateway_rtmr2_allow` (checked by the template
+  rule itself while `gateway_tee_measurement` and `gateway_tee_boot_config`
+  stay in default `allow_fail`; RTMR0 is omitted). Because the host supplies
+  MRConfigID, set RTMR1 and RTMR2 only from reproduced non-dev OS builds rather
+  than trusting an observed `dev` image via `--update-config`.
+- the commit is on `refs/heads/main` of the GitHub repository named in the
+  compose and descends from `gateway_min_commit`:
+  - **Compare API checks:** Teep queries GitHub's compare API in both
+    directions (`refs/heads/main...<commit>` and
+    `<commit>...<gateway_min_commit>`) and requires each result to be `behind`
+    or `identical` with matching distance, zero forward commits or changed
+    files, and matching merge-base commits. Both commit IDs must be lowercase
+    hexadecimal, and incomplete responses or bodies over 1 MiB fail.
+  - **Ancestry scope:** `gateway_min_commit` is a required full commit hash
+    proving publication on `main` at or after the minimum. It does not prove
+    code review or that the commit is the latest on `main`; tags alone (which
+    the [gateway release workflow](https://github.com/Dstack-TEE/private-ai-gateway/blob/a4b52d3838054dd913fc31648904c03d979491e0/.github/workflows/gateway-release.yml#L18-L20)
+    also permits) do not establish ancestry.
+  - **Request preconditions, caching, and rate limits:** Teep sends compare requests
+    only after every quote, measurement, and template check above passes, and
+    coalesces concurrent lookups for the same repository, minimum commit, and
+    candidate commit. Confirmed commits cache for 1 hour and GitHub refusals
+    cache for 1 minute. Rate-limit responses (HTTP 429, or HTTP 403 with
+    `Retry-After`, `x-ratelimit-remaining: 0`, or `"rate limit"` in the
+    message) pause all lookups until the header reset time (default 1 minute,
+    capped at 1 hour); other HTTP 403 responses refuse only that commit.
+  - **Offline and quota limits:** Unauthenticated GitHub requests share a
+    60-requests-per-hour quota per IP address. In offline mode or when GitHub
+    is unreachable, an unconfirmed commit fails closed.
 
 The gateway compose keys (`gateway_compose_hash_allow`,
 `gateway_compose_template_allow`, `gateway_launcher_digest_allow` and
@@ -553,6 +543,19 @@ releases from `Dstack-TEE/meta-dstack` apply to every dstack GPU provider,
 not only NEAR. Non-GPU `dstack-*` gateway MRTDs stay in
 `DstackGatewayMeasurementPolicy` so GPU model CVMs do not accept gateway-only
 firmware images.
+
+The five December Venice model samples specify the same parameters. The
+release archive has SHA-256
+`6dceb97c57cb2a875bc19293ab0264f01b7c98c287ab2018714a08f3bf2b7dcd`.
+The image digest is
+`3bb7d262416f47db06855d7b7cf7d380538747206014b3c0adcddfef9b7c4ef2`.
+The Venice check used [dstack-mr at v0.5.15](https://github.com/Dstack-TEE/dstack/blob/95f2351ad6cb9419569c7f59ffac02b7e6d2cbc5/dstack-mr/src/machine.rs)
+with a local entry point that ran the MRTD, RTMR1 and RTMR2 calculations
+from `measure_with_logs`. It omitted the independent ACPI calculation for
+RTMR0 because `dstack-acpi-tables` was unavailable. All three results match
+the quoted values. Venice includes the two boot values in the model policy.
+This check does not approve the hardware configuration. Teep compares each
+register separately. A match does not identify a unique release.
 
 ### RTMR0 — Hardware Configuration
 

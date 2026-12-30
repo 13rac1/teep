@@ -160,10 +160,18 @@ Venice dstack deployments that use this launcher.
 
 `compose_manager_quote` and `compose_manager_tcb` are enforced for both `neardirect` and `nearcloud` (implemented in [`internal/attestation/compose_manager.go`](../../internal/attestation/compose_manager.go)). `compose_manager_actions` is evaluated and reported for both providers, and is in the default `allow_fail` list of both; removing it from `allow_fail` enforces it. The two-instance 2026-11-21 DeepSeek-V4.1-Flash-1017 capture referenced above is stored in `internal/attestation/testdata/near_compose_manager.json` (`fccd496a` passes `compose_manager_actions`; `7bb9af0a` fails due to the 5 September GLM `build` deployment).
 
+[Venice sealed chat](../providers/venice/venice_support.md#sealed-chat-through-near)
+also allows `compose_manager_actions` to fail by default. The exception
+applies to every failure of this factor, including missing source files
+and unverifiable image references as well as local builds. Teep still
+reports each failed factor. Venice v1 dstack routes enforce the actions
+factor by default. Both protocols enforce the manager quote and TCB
+checks by default on these deployments.
+
 | Gap | Current Teep Behavior | Limitation / Next Step |
 | --- | --- | --- |
-| In-CVM builds and mutable tags | `compose_manager_actions` rejects `build`, `extends`, `include`, tag-pinned images, non-plain path elements, multi-document YAML files, and logs of more than 128 files; allowed to fail by default. | Enforce `compose_manager_actions` for both NEAR providers when live fleet data shows every instance passes it. |
+| In-CVM builds and mutable tags | `compose_manager_actions` rejects `build`, `extends`, `include`, tag-pinned images, non-plain path elements, multi-document YAML files, and logs of more than 128 files. | Enforce `compose_manager_actions` for both NEAR providers when live fleet data shows every instance passes it. |
 | Commands, volumes, and privileges | `compose_manager_actions` inspects only `image`, `build`, `extends`, and `include` (see [#166](https://github.com/13rac1/teep/issues/166) and [#165](https://github.com/13rac1/teep/issues/165)). | Inspect `command`, `entrypoint`, `volumes`, `privileged`, `/var/run/docker.sock` mounts, and image repositories before enforcing `compose_manager_actions`. |
 | Fork-network commit ambiguity | `compose_manager_actions` fetches files by commit SHA from `raw.githubusercontent.com` under `nearai/cvm-compose-files` (see [#166](https://github.com/13rac1/teep/issues/166)). | Check that each commit is on a branch of `nearai/cvm-compose-files` before enforcing `compose_manager_actions`. |
 | Duplicate TD measurements | `compose_manager_quote` (enforced) verifies that all TD measurements, including `RTMR3`, match the instance quote. | Cannot distinguish two TDs with the same host-supplied instance-id seed until NEAR binds the compose-manager quote to per-instance cryptographic identity. |
-| Post-verification deployments | `teep` checks the compose-manager log once during instance verification; cached authorizations have no expiry. | Deployments applied after verification are unseen until `teep` verifies the instance again. |
+| Post-verification deployments | Teep checks the log during instance verification. [Authorization reuse](../transport/README.md#when-full-attestation-repeats) has a one-hour limit for encrypted Venice requests. Native NEAR has no fixed one-hour limit. | Deployments applied after verification are unseen until `teep` verifies the instance again. |

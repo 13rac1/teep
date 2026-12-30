@@ -119,7 +119,7 @@ path processes user inference traffic, they have wider latitude for bounded,
 printable, API-key-redacted error diagnostics while still prohibiting API-key
 leaks and raw unredacted payloads or headers: `standaloneInferenceError`
 ([internal/verify/tls_inference.go](../internal/verify/tls_inference.go)),
-`doE2EEChutesStreamTest`
+`verifyChutesProbe`
 ([internal/verify/e2ee.go](../internal/verify/e2ee.go)), and
 `FetchAttestationJSON` and `FetchAttestationWithTLS`
 ([internal/provider/fetch.go](../internal/provider/fetch.go)) may report

@@ -117,13 +117,27 @@ For an ACI/1 response:
   `gateway_nonce_match` fail and are allowed (`NanoGPTACIDefaultAllowFail`).
   Freshness rests on `gateway_tee_reportdata_binding`, and the GPU evidence
   nonce on `nvidia_nonce_client_bound`, both enforced.
-- `aci_key_custody` verifies the workload keyset digest and the dstack-KMS
+- [`aci_keyset_binding`](../../attestation_gaps/aci_gateway.md#aci-encryption-suites)
+  fails because the compatibility quote omits the full keyset digest.
+  NanoGPT allows this failure by default on ACI routes. An explicit
+  `allow_fail` list that omits this factor blocks these routes.
+- `aci_key_custody` recomputes the workload keyset digest and verifies the dstack-KMS
   custody chain to the KMS root and gateway app id that Venice and Phala
   Cloud share (`aci.GatewayPins`).
+- The [session and response checks](../../attestation_gaps/aci_gateway.md#compatibility-session-and-receipt-evidence)
+  fail under default policy. Teep reports the session failures during
+  verification and the response failures after a completed exchange.
 - `aci_backend_named` fails: the attestation binds no backend for the
   requested model.
 
 ## TLS and E2EE
+
+The standalone ACI probe sends its encrypted test request only after
+teep evaluates the report policy, verifies the gateway key binding,
+and checks custody, keyset expiry and GPU admission. `verify` and `serve` enforce
+custody by default and support the same [KMS identity exception](../../attestation_gaps/aci_gateway.md#aci-encryption-suites).
+An enforced failure
+prevents the probe even when the server has an API key.
 
 E2EE is off by default for NanoGPT. Without it, teep sends the whole
 request in plaintext over TLS to `nano-gpt.com`: NanoGPT's servers, which no
@@ -136,12 +150,13 @@ With `e2ee = true`, teep encrypts NanoGPT chat requests for ACI/1 models
 with E2EE v2 of the gateway, the secp256k1 suite, to the gateway E2EE key
 that the gateway quote binds. The field coverage and the fail-closed rules
 are in
-[API support](../../api_support.md#phala-cloud-and-nanogpt-e2ee-v2-of-the-private-ai-gateway).
+[API support](../../api_support.md#phala-cloud-and-nanogpt-aci1-private-ai-gateway).
 NanoGPT must forward the E2EE v2 headers, the encrypted fields and the
 model name to the gateway unchanged: the gateway decrypts a request field
 only under the model and request context that teep encrypted it with, and a
-plaintext response fails. E2EE v2 keeps the content confidential against
-NanoGPT but does not authenticate the response against it: NanoGPT can
+plaintext response fails. E2EE v2 protects encrypted request fields.
+The request does not bind the reply key. NanoGPT can substitute its
+own `X-Client-Pub-Key` and read the response. It can also
 encrypt response fields of its own to teep's public key, or drop, reorder
 and repeat chunks, and teep cannot detect it until it verifies the signed
 ACI receipt. Under ACI/1 §7.6 a receipt is fetched with the API key that
@@ -167,22 +182,21 @@ Venice (`ACIDefaultAllowFail`) and the two nonce factors. Other formats keep `Na
 ## Known limitations
 
 - For an ACI/1 model, the machine that runs the model is not attested, and
-  NanoGPT is an unattested hop in front of the gateway. With E2EE it sees
-  the message content and generated content only as ciphertext, but it sees
-  the top-level `model`, `messages[].name`, `stop`, `tool_choice` and the top-level `function_call` (which name a function), and the other request parameters, including provider-specific prompt fields, which pass in plaintext.
+  NanoGPT is an unattested hop in front of the gateway. With E2EE it still sees
+  the top-level `model`, `messages[].name`, `stop`, `tool_choice` and the top-level `function_call` (which name a function), and other
+  [supported request parameters](../../api_support.md#aci-chat-request-fields).
+  Teep refuses unknown request fields when ACI encryption is enabled.
 - teep does not check `X-ACI-Keyset-Digest` on NanoGPT responses: the
   gateway variant binds the signing key, not the keyset digest, so teep
   has no hardware-bound digest to compare with.
-- NanoGPT can forge, drop, reorder or repeat response content: E2EE v2
-  responses are not authenticated against it.
+- NanoGPT can read, forge, drop, reorder or repeat responses under v2.
 - E2EE v2 encrypts only message content in requests. Teep refuses
-  [unsupported free text](../../api_support.md#phala-cloud-and-nanogpt-e2ee-v2-of-the-private-ai-gateway),
+  [unsupported free text](../../api_support.md#phala-cloud-and-nanogpt-aci1-private-ai-gateway),
   including nonempty `messages[].reasoning` and `messages[].reasoning_content`.
   Teep also refuses responses with tool calls.
 - E2EE is off by default for NanoGPT, so NanoGPT's servers read the
-  prompt. With `e2ee = true` it provides confidentiality only: NanoGPT
-  relays the content as ciphertext but can forge responses, and teep cannot
-  fetch NanoGPT's receipts.
+  prompt. With `e2ee = true` teep sends message content as ciphertext.
+  Teep cannot fetch NanoGPT's receipts.
 - NanoGPT does not forward E2EE v2: a live E2EE v2 request on 2026-10-30 (`TEE/gemma-4-26b-a4b-uncensored`) received an SSE stream whose second chunk carried `choices.0.delta.content` in plaintext. teep refused the response (`e2ee_usable` failed: "expected encrypted string but not recognised"). The request content left teep as ciphertext. The gateway did not encrypt the response: this is consistent with NanoGPT not forwarding the E2EE v2 headers, or not forwarding the request to the gateway; a changed model would have made the gateway refuse the request instead. Until NanoGPT forwards E2EE v2, a NanoGPT ACI/1 model does not serve while E2EE is enabled.
 - The TLS key of `nano-gpt.com` is not bound to any attestation.
 - NanoGPT fetched the observed gateway attestation through `api.redpill.ai`,
@@ -193,33 +207,23 @@ Venice (`ACIDefaultAllowFail`) and the two nonce factors. Other formats keep `Na
 
 ## Test coverage
 
-- `TestVerifyRun_GatewayACI_Fixtures`, `TestGatewayACI_PinsDecideCustody`
-  and `TestVerifyRun_ConcurrentACIProviders` in
-  [gateway ACI/1 replay tests](../../../internal/integration/gateway_aci_test.go)
-  replay a live capture of 2026-10-29 from `nano-gpt.com`.
-- `TestFromConfigGatewayACIProviders` in
-  [proxy gateway ACI/1 tests](../../../internal/proxy/gateway_aci_test.go).
-- `TestParseAttestationResponseACI` and `TestSupplyChainPolicyGatewayImages`
-  in [NanoGPT ACI/1 tests](../../../internal/provider/nanogpt/aci_test.go).
-- `TestE2EERoundTrip`, `TestE2EEResponseOfAnotherRequestFails` and
-  `TestE2EERejectsRequest` in
-  [E2EE v2 encryptor tests](../../../internal/provider/aci/e2ee_test.go)
-  check the request against a separate gateway implementation
-  ([`aciv2test`](../../../internal/e2ee/aciv2test/gateway.go)).
-- `TestACIv2DecryptChunkFailsClosed` and `TestACIv2AADTestVectors` in
-  [E2EE v2 session tests](../../../internal/e2ee/aciv2_test.go), the AAD
-  against the gateway's byte-exact test vectors.
-- `TestParseChutesEvidence_RealBody`, `TestParseChutesEvidence_InstanceBound`,
-  `TestParseChutesEvidence_Refused`, `TestParseChutesEvidence_UnknownMember`
-  and `TestAttester_FetchAttestation_BodyBound` in
-  [NanoGPT Chutes evidence tests](../../../internal/provider/nanogpt/chutes_evidence_test.go);
-  `TestParseEvidence_Refused` and the other tests in
-  [Chutes evidence tests](../../../internal/provider/chutes/evidence_test.go).
-- `TestAttester_FetchAttestation_HTTP400Tinfoil` in
-  [NanoGPT tests](../../../internal/provider/nanogpt/nanogpt_test.go).
-- `TestNew_NanogptChutesReportData` in
-  [provider registry tests](../../../internal/provider/registry/registry_test.go).
-- `TestTestE2EE_ACIv2` in
-  [verify E2EE v2 tests](../../../internal/verify/e2ee_aciv2_test.go) and
-  `TestBuildUpstreamBodyACIv2RefusesOtherFormat` in
-  [proxy E2EE v2 tests](../../../internal/proxy/aciv2_cache_test.go).
+- **Gateway ACI/1 replay and custody:**
+  [`internal/integration/gateway_aci_test.go`](../../../internal/integration/gateway_aci_test.go),
+  [`internal/proxy/gateway_aci_test.go`](../../../internal/proxy/gateway_aci_test.go),
+  and [`internal/provider/nanogpt/aci_test.go`](../../../internal/provider/nanogpt/aci_test.go)
+  replay captured `nano-gpt.com` ACI/1 evidence and verify gateway custody pins
+  and image policy.
+- **E2EE v2 encryption and format checks:**
+  [`internal/provider/aci/e2ee_test.go`](../../../internal/provider/aci/e2ee_test.go),
+  [`internal/e2ee/aciv2_test.go`](../../../internal/e2ee/aciv2_test.go),
+  [`internal/verify/e2ee_aciv2_test.go`](../../../internal/verify/e2ee_aciv2_test.go),
+  and [`internal/proxy/aciv2_cache_test.go`](../../../internal/proxy/aciv2_cache_test.go)
+  verify ACI v2 AAD vectors, round trips, and fail-closed rejection of non-ACI
+  formats.
+- **Relayed Chutes evidence and Tinfoil rejection:**
+  [`internal/provider/nanogpt/chutes_evidence_test.go`](../../../internal/provider/nanogpt/chutes_evidence_test.go),
+  [`internal/provider/chutes/evidence_test.go`](../../../internal/provider/chutes/evidence_test.go),
+  [`internal/provider/nanogpt/nanogpt_test.go`](../../../internal/provider/nanogpt/nanogpt_test.go),
+  and [`internal/provider/registry/registry_test.go`](../../../internal/provider/registry/registry_test.go)
+  cover relayed Chutes evidence validation, HTTP 400 Tinfoil handling, and
+  registry construction.

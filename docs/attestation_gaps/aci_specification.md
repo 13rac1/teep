@@ -10,7 +10,7 @@ An ACI/1 aggregator sits between a client and one or more upstream inference mac
 
 - **Data and routing exposure:** Upstream evidence is a gateway-recorded snapshot rather than an answer to the client's challenge, routing configuration is unmeasured, capability advertisements sit outside the hardware quote, and the protocol defines no role for a reseller intermediary.
 - **Trust and lifecycle governance:** The specification defines no release ordering or withdrawal channel to prevent rollback to older vulnerable releases or revoke leaked keys, and no standard way to discover and authenticate the key-release service.
-- **Integrity, stated limits, and sizing:** Streamed content reaches the user before any signed receipt exists, upstream session lists have no size or count bound, and hardware CPU-GPU binding, model-weights proofs, and independent receipt timestamps remain out of scope.
+- **Integrity, stated limits, and sizing:** Streamed content can reach the user before receipt verification, upstream session lists have no size or count bound, and hardware CPU-GPU binding, model-weights proofs, and independent receipt timestamps remain out of scope.
 
 When a client follows the protocol and pins the service's TLS key, encryption terminates inside the attested aggregator and the client can restrict forwarding to upstream sessions it verified itself. Each gap below identifies a property that the protocol alone does not guarantee.
 
@@ -26,7 +26,7 @@ The table below summarizes the gaps in this report and links each one to its imp
 | [Gap 4: No rollback order or deny-list](#gap-4-operator-can-re-deploy-a-superseded-release) | Trust & Lifecycle | Operator re-deploys vulnerable release; leaked keys stay valid | [Add monotonic release order, key lifetime cap, and deny-list](#protocol-changes-aci1-specification) |
 | [Gap 5: No standard custody profile](#gap-5-no-standard-way-to-authenticate-the-key-service) | Trust & Lifecycle | Unpinned verifier accepts attacker-run service and key authority | [Define custody profiles with authenticated key-service root publication](#protocol-changes-aci1-specification) |
 | [Gap 6: Stated ecosystem limits](#gap-6-no-cpu-gpu-binding-model-weights-proof-or-independent-receipt-time) | Integrity & Limits | No CPU-GPU binding, model-weights proof, or independent timestamp | [Bind GPU-CPU, model-signing, and transparency-log extensions](#ecosystem-and-external-extensions) |
-| [Gap 7: Stream precedes receipt](#gap-7-streamed-content-reaches-the-user-before-its-signed-receipt) | Integrity & Limits | Altered or forged streamed content arrives before any receipt | [Authenticate stream chunks incrementally or receipt cancelled streams](#protocol-changes-aci1-specification) |
+| [Gap 7: Stream precedes receipt verification](#gap-7-stream-delivery-before-receipt-verification) | Integrity & Limits | The client can act on incomplete or reordered content before verification | [Authenticate stream chunks incrementally or receipt cancelled streams](#protocol-changes-aci1-specification) |
 | [Gap 8: Unbounded session records](#gap-8-upstream-session-records-have-no-size-limit) | Integrity & Limits | Unbounded session lists force high fetch cost or partial checks | [Bound record size and count; codify shared evidence bundles](#protocol-changes-aci1-specification) |
 
 Each gap below identifies what is exposed, who can exploit it, how the attack works, what limits the attack today, and where current controls fall short.
@@ -85,13 +85,13 @@ Each gap below identifies what is exposed, who can exploit it, how the attack wo
 - **Current controls:** None.
 - **Control gap:** The protocol provides no CPU-GPU cryptographic binding, model-weights proof, or independent receipt timestamping or log; the specification explicitly lists these properties as out-of-scope limits.
 
-#### Gap 7: Streamed Content Reaches the User Before Its Signed Receipt
+#### Gap 7: Stream Delivery Before Receipt Verification
 
-- **Exposure:** Unauthenticated content delivered to the user before any signed receipt exists.
-- **Attacker:** An attacker on the path between the service and the client: a reseller, a relay, or a holder of the service's TLS key.
-- **Attack:** Alter a streamed answer during transmission, or send a forged answer and terminate the stream early.
-- **Current controls:** On a direct, pinned connection (such as Phala Cloud), fetching the signed receipt after stream completion detects path tampering reactively for completed streams.
-- **Control gap:** Nothing authenticates streamed bytes before delivery; a client behind a reseller cannot fetch receipts (the specification ties receipt fetches to the API key that made the request, which the reseller holds); a receipt is signed by the service itself (so it cannot catch a dishonest service); and a client that leaves a stream early may have no receipt covering the bytes it received.
+- **Exposure.** The client can act on a partial response before it verifies the order and completeness of the stream.
+- **Attacker.** A relay that terminates the client connection or a party that can impersonate the service over TLS.
+- **Attack.** With E2EE v2, an intermediary that controls the channel can forge response fields. With v2.1, an intermediary without the request secret can still omit or reorder authenticated objects or end the stream early.
+- **Current controls.** A pinned TLS connection excludes intermediaries without the pinned key. For v2.1, teep also [verifies each object before delivery](../../internal/e2ee/aciv21_response.go). A signed receipt lets teep compare the complete response with the bytes the gateway recorded.
+- **Control gap.** An object MAC does not establish stream order or completeness. The receipt cannot establish client delivery or detect a dishonest gateway that signs its own altered response. A reseller can hold the only API key authorized to fetch the receipt. See [Phala Cloud receipt handling](../providers/phalacloud/phalacloud_support.md#receipts) for the limits after a client disconnects.
 
 #### Gap 8: Upstream Session Records Have No Size Limit
 
@@ -213,13 +213,13 @@ ACI/1 adds auditable records and keyset rules, while replacing a client-challeng
 - **The gap (stated limits):** These are explicit specification limits rather than unstated omissions. See [gpu_cpu_binding.md](gpu_cpu_binding.md) and [model_weights.md](model_weights.md) for the underlying hardware and weight-authentication gaps.
 - **Verifier limit:** GPU evidence does not identify the CPU TEE that the GPU is attached to. A boot-time attestation connects the GPUs to the CVM only through measured OS code inside the CVM, which attests the GPUs that it can reach: the binding is in measured software, not in hardware. `model_weights_provenance` carries only its stated `source`; receipts prove what the gateway signed, not when or whether others were omitted.
 
-### Gap 7: The content of a stream precedes its receipt
+### Gap 7: Stream integrity before receipt verification
 
 **Spec basis:** `spec/aci.md` §7, §7.1; `spec/e2ee-v2.md` §4, §7, §8.
 
 - **What the spec defines:** Receipts hash exact wire bytes (`response.returned`, `e2ee-v2` §8) and are fetched from `GET /v1/aci/receipts/{id}` (§7.1). For streams, the gateway publishes the receipt before the terminal event once the upstream terminal is accepted or the adapter reaches clean EOF; cancellation or failure can leave a reserved ID unpublished, and *"a receipt records the gateway's observed exchange; it does not prove client delivery or model-generation completeness"* (§7.1). E2EE v2 encrypts each field with a fresh ephemeral key (`e2ee-v2` §4), so stream order and truncation rely on the post-stream receipt (`e2ee-v2` §7).
-- **The gap:** Field AEAD tags authenticate ciphertext integrity against the ephemeral key, not who encrypted it or stream continuity (E2EE v2.1 adds per-object `e2ee_mac`, which authenticates each individual chunk's origin against the request key but still does not sequence or detect truncation across chunks). Streamed content is delivered before any receipt exists, and early client disconnect leaves received bytes uncovered by any receipt.
-- **Verifier limit:** Stream receipt verification is reactive, not preventive, and cannot authenticate partial streams after early client disconnect.
+- **The gap.** Field AEAD tags in E2EE v2 protect ciphertext integrity under the ephemeral key. They do not identify the sender or authenticate stream continuity. The E2EE v2.1 `e2ee_mac` authenticates each object under the request key. It does not establish the sequence or completeness of the stream. A client can act on content before teep verifies the receipt. A later failure cannot recall that content.
+- **Verifier limit.** After a client disconnects, teep can still [finish reading the response and check its receipt](../providers/phalacloud/phalacloud_support.md#receipts). A verified hash covers the complete wire response. It cannot establish which bytes the client received. If teep has only a prefix, the receipt for the complete response cannot authenticate that prefix on its own.
 
 ### Gap 8: Session records have no size bound
 
@@ -286,7 +286,7 @@ The changes below are independent and complementary — grouped by whether they 
 | Gap 4 | Teep checks keyset expiry, gateway identity and quote-to-compose binding. The [repository check](../../internal/attestation/report.go) evaluates gateway names even when model repositories are absent. Missing model evidence still fails the aggregate check. | The seven [listed gateway repositories](../../internal/provider/aci/policy.go) require compose binding alone. Teep skips Sigstore lookups for those entries. Compose binding authenticates the image references but cannot prove who published the images. Teep does not verify `source_provenance`. The protocol supplies no rollback order or deny-list channel. See [gateway enforcement and keyset limits](aci_gateway.md#teep-status) and [KMS custody](dstack_kms_key_custody.md#gap-2-unverified-authorization-policy-and-unauthorized-container-releases). |
 | Gap 5 | Checks `aci.GatewayPins` (compiled-in pairs of KMS root and gateway app ID; 2026-11-12 pair and dstack-0.6.7 pairs manually checked against Phala's on-chain contracts, 2026-08-25 pair not checked against the contract and still accepted). | Runtime on-chain contract and KMS CVM quote verification not yet implemented ([aci_gateway.md](aci_gateway.md#verifier-policy-and-enforcement-gaps)). |
 | Gap 6 | `cpu_gpu_chain` and `measured_model_weights` fail and are in default `allow_fail`; Phala Cloud receipts are verified but not persisted. | No protocol evidence exists for CPU-GPU binding or model weights; enforcing would block all ACI/1 requests. |
-| Gap 7 | Verifies every HTTP 200 Phala Cloud receipt: holds non-stream responses (up to 10 MiB) until verified; drains streams to EOF (up to 2 min / 16 MiB after client disconnect) and ends the [authorization generation](../transport/README.md) on gateway-caused failures or `ErrReceiptRouteMismatch` (`proxy/receipt.go:259-268`) for a stream; for a held non-stream response, a route mismatch or a missing receipt fails the request and keeps the generation (and a request-hash mismatch also keeps the generation). | No per-chunk stream signature in ACI/1; holding streams until EOF would disable streaming. |
+| Gap 7 | Phala Cloud requires a verified receipt for success. Teep holds buffered output until verification. The [relay](../../internal/proxy/authorized_inference.go) can reject invalid headers or fail before stream output without fetching a receipt. After stream output, teep [checks the receipt](../../internal/proxy/receipt.go) even on delivery failure when it can finish the exchange. | A gateway failure can end the [authorization generation](../transport/retries.md) after the client has received content. Holding all output until verification would disable streaming. |
 | Gap 8 | Fetches up to 4 Phala model CVM bundles first, then Chutes bundles within an 8 MiB Chutes cap; reconstructs sessions sharing an `evidence.digest` from one full record and pins only verified sessions. | Protocol sets no size or count bound on session records, so unbounded full fetches carry no upper cost limit. |
 
 `teep`'s report records every allowed failure on each request (a few allowed factors are skipped when evidence is absent, such as NVIDIA checks without a GPU payload). As deployments add evidence for these gaps, `teep` can verify them and move the corresponding factors out of default `allow_fail`.

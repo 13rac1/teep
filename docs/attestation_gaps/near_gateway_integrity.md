@@ -57,14 +57,13 @@ HTTP and TLS ports, 8000 and 8444 for A, 8001 and 8002 for B.
 A [second deployment](https://github.com/nearai/cvm-compose-files/blob/cfe77767eb3aab82adfb30a6bce8efee1c6ee2e3/prod/pack-small-models-7gpu.yaml#L2251-L2271)
 can serve several models from one VM.
 
-In multi-proxy deployments, NEAR Cloud can return multiple reports
-sharing the same dstack VM instance ID with distinct quotes and GPU
-payloads (and matching native TLS fingerprints). The compose history
-supports two registrations per VM, but no signed field assigns a
-report to proxy A or B, and repeated quotes from one endpoint could
-produce the same shape. A shared model key cannot identify which
-endpoint handled a request or establish that the batch lists every
-holder.
+In multi-proxy deployments, NEAR Cloud and Venice `near-v4` can return
+multiple reports sharing the same dstack VM instance ID with distinct quotes
+and GPU payloads (and matching native TLS fingerprints). The compose history
+supports two registrations per VM, but no signed field assigns a report to
+proxy A or B, and repeated quotes from one endpoint could produce the same
+shape. A shared model key cannot identify which endpoint handled a request or
+establish that the batch lists every holder.
 
 [Teep](../providers/near/near_attestation.md#nearcloud-model-instances)
 checks every selected report, including those with repeated IDs.
@@ -245,4 +244,4 @@ Citations in this report pin `nearai/cloud-api@ce159d28`, `nearai/inference-prox
 
 - **Current behavior:** `teep` supports both `neardirect` (direct endpoint TLS pinning) and `nearcloud` (gateway TLS pinning + model E2EE). On `nearcloud`, `teep` verifies every instance of the requested model (`nearparse/model.go` `Select`) and blocks the model if any instance fails an enforced factor, enforces model E2EE by default (`e2ee_usable`, sending `X-Encryption-Version: 3` in `internal/provider/inference.go`), and does not use gateway-terminated OHTTP. For NEAR models, `teep` also enforces `compose_manager_quote` and `compose_manager_tcb` and reports `compose_manager_actions` (currently in default `allow_fail`) on every reported instance (see [near_compose_manager.md](near_compose_manager.md)).
 - **Direct endpoint sunset:** `inference-proxy` (`71ab6d13`) announces that direct access with Cloud API keys ends after 18 December 2026 (tracked in [teep#244](https://github.com/13rac1/teep/issues/244)); once retired, only `nearcloud` remains for Cloud API keys.
-- **Planned work:** Adopt E2EE v4 whole-body envelopes in `teep` so encrypted requests avoid the v1–v3 field-level JSON-array defect (reproduced in [teep#255](https://github.com/13rac1/teep/pull/255)) and keep full request/response bodies confidential through `cloud-api` on the five supported JSON endpoints.
+- **Teep coverage.** [NearCloud sealed chat](../api_support.md#nearcloud-sealed-chat) supports explicit v4 selection. Other encrypted NEAR routes still use v3, including the [array handling limitation](https://github.com/13rac1/teep/pull/255). V4 authenticates the normalized request to the model proxy. It cannot prove which bytes the proxy sends to the engine after decryption or which replica holds the shared key.

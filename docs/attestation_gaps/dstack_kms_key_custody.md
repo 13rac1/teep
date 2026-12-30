@@ -282,8 +282,48 @@ Citations in this report pin `Dstack-TEE/dstack@f76d3436`, `nearai/cloud-api@ce1
 
 ---
 
+## ACI X25519 custody
+
+The [gateway](https://github.com/Dstack-TEE/private-ai-gateway/blob/2b840d6ce5b4a842fa5a0cb8b96daf517c7662b6/src/dstack.rs#L192-L208)
+derives an X25519 public key and a compressed secp256k1 public key from
+the same 32 bytes. The [guest agent](https://github.com/Dstack-TEE/dstack/blob/cff41d01d247e0815e1bb81d591cd942e1150d78/dstack/guest-agent/src/rpc_service.rs#L778-L828)
+signs the purpose and the hexadecimal secp256k1 public key. The signature
+does not cover the X25519 public key. The guest agent can also quote
+report data supplied by its caller.
+
+[teep](../../internal/provider/aci/keyset.go) verifies the secp256k1
+custody chain for `aci.e2ee.v1` against the accepted root and application.
+The canonical ACI statement binds the keyset digest to the client nonce
+in the gateway quote. The Venice and NanoGPT compatibility reports bind
+only the signing key and nonce. Neither the canonical quote nor a matching
+copy of the X25519 key in a custody record proves KMS derivation.
+The [keyset binding factor](aci_gateway.md#aci-encryption-suites) describes
+what the gateway signed. A canonical keyset can pass that check while
+`aci_x25519_derivation` fails.
+
+Pinning a key from the same response could detect a later change but
+cannot authenticate the initial key. Independent operator approval
+could restrict the set of acceptable keys. Approval alone cannot prove
+that the KMS derived a key or that only the gateway holds its secret.
+
+The [X25519 role](https://github.com/Dstack-TEE/private-ai-gateway/blob/2b840d6ce5b4a842fa5a0cb8b96daf517c7662b6/src/dstack.rs#L192-L208)
+uses a separate purpose, `aci.e2ee.x25519.v1`. For canonical v2.1, teep also verifies
+the signature chain for this purpose and its secp256k1 counterpart.
+The `aci_x25519_derivation` factor records the remaining failure.
+Phala Cloud allows this failure by default.
+A workload that controls the quoted keyset could name an X25519 key
+whose private key another party holds. That party could decrypt traffic
+encrypted to the key if it obtained the ciphertext. A successful exchange
+does not establish exclusive custody.
+
+Closing this gap requires independently trusted evidence linking the
+exact X25519 public key to the verified application, purpose and KMS
+chain. This is separate from verifying which application received a key
+and which software the KMS permits to obtain it.
+See [the ACI deployments](aci_gateway.md#aci-encryption-suites).
+
 ## Teep Status
 
-- **Venice / Phala / NanoGPT (ACI/1):** `aci_key_custody` verifies the dstack-KMS signature chain against compiled-in pairs of KMS root and gateway app ID captured from earlier live attestations (the 2026-11-12 pair and the dstack-0.6.7 pairs were compared by hand with Phala's on-chain contracts in [keyset.go](../../internal/provider/aci/keyset.go)), but does not verify the `dstack-kms` CVM's own bootstrap quote or on-chain `DstackKms`/`DstackApp` contract state at runtime (see [aci_gateway.md](aci_gateway.md#verifier-policy-and-enforcement-gaps)).
+- **Venice / Phala / NanoGPT (ACI/1):** `aci_key_custody` verifies the secp256k1 dstack-KMS signature chain against compiled-in pairs of KMS root and gateway app ID captured from earlier live attestations (the 2026-11-12 pair and the dstack-0.6.7 pairs were compared by hand with Phala's on-chain contracts in [keyset.go](../../internal/provider/aci/keyset.go)), but does not verify the `dstack-kms` CVM's own bootstrap quote or on-chain `DstackKms`/`DstackApp` contract state at runtime (see [aci_gateway.md](aci_gateway.md#verifier-policy-and-enforcement-gaps)).
 - **NEAR (`neardirect` and `nearcloud`):** `teep` parses `key_provider_info` ([info.go](../../internal/provider/nearparse/info.go)) and replays RTMR3 (`event_log_integrity`), but does not pin NEAR's KMS CA public key, verify NEAR's `dstack-kms` CVM quote, or query any `DstackKms`/`DstackApp` policy.
 - **Planned enforcement:** Once providers publish `dstack-kms` `GetMeta` evidence and on-chain `DstackKms`/`DstackApp` identifiers, `teep` can add KMS-quote verification, RTMR3 `key-provider` pinning, and on-chain authorized-`compose_hash` checks. For Path A (ephemeral per-instance E2EE keys), `teep` already implements pre-inference key-rejection recovery (re-attesting and retrying once for E2EE requests) on NearCloud (HTTP 421 stale-key and HTTP 400 decryption-failure responses), NearDirect, Tinfoil, and Phala Cloud ([retry contracts](../transport/retries.md)). It also implements instance-failover retries on Chutes, so replica restarts and ephemeral key rotations work without multi-recipient wrapping.

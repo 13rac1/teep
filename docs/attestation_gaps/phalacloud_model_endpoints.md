@@ -113,12 +113,13 @@ list has the same API-discovery omission (see
 
 `teep verify` sends no chat probe to the four models listed in `unprobedKinds`
 ([`internal/provider/phalacloud/kinds.go`](../../internal/provider/phalacloud/kinds.go))
-while E2EE is enabled (the default; see
+with either proxy E2EE setting (see
 [Phala Cloud provider support: known limitations](../providers/phalacloud/phalacloud_support.md#known-limitations)).
-When the report does not block, teep logs a warning and two factors stay skipped
+When the report does not block, teep logs a warning and three factors stay skipped
 without blocking: `e2ee_usable`, which the policy allows to fail, gets the
 detail `"not probed: the model serves <kind>; the verify probe sends a chat
-completion"`, and `aci_receipt_verified`, which is enforced, gets the detail
+completion"`. Both `aci_receipt_verified` (enforced) and
+`aci_request_transformation_verified` (allowed to fail) get the detail
 `"no probe: the model serves <kind>; …"`. A blocked report gets no probe either
 and keeps its own details: `e2ee_usable` reads `"E2EE configured; pending live
 test"` and `aci_receipt_verified` reads `"no probe: the report blocks inference
@@ -134,7 +135,7 @@ gateway session, so neither received a probe. Neither run produced a report for
 `mistralai/voxtral-small-24b-2507`.
 
 Because `e2ee_usable` is allowed to fail, a failed probe would not block
-either. Any model not in `unprobedKinds` receives the chat probe, so a new
+either. An eligible model outside `unprobedKinds` receives the chat probe, so a new
 model without chat completions fails `e2ee_usable` and is reported.
 
 `teep serve` routes only chat completions and embeddings for Phala Cloud and

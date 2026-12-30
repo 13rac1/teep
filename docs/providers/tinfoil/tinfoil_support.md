@@ -237,7 +237,7 @@ On 2026-11-14, the six of these ten models that received the chat probe
 verify` sends these ten models no probe. A blocked report keeps its
 failure. If the operator disables proxy encryption and allows
 `e2ee_usable` to fail, the verifier still skips the encrypted diagnostic
-for these models. With encryption enabled and an otherwise eligible
+for these models. With encryption enabled and an otherwise passing
 report, teep logs a warning. `e2ee_usable` stays
 enforced with status `Skip` and detail `"not probed: the model serves <endpoint>;
 the verify probe sends a chat completion"`, and does not block. A model that is
@@ -391,10 +391,10 @@ Both Tinfoil providers share these differences from all existing teep providers:
 ## Authentication Chain Analysis
 
 This section documents the complete authentication chains from hardware root
-of trust through to the user's plaintext, explicitly comparing Tinfoil's
-model against the gaps documented in `docs/attestation_gaps/dstack_integrity.md`
-and `docs/attestation_gaps/model_weights.md`. The code agent must enforce every
-link in these chains.
+of trust through to the user's plaintext, comparing Tinfoil's model against the
+gaps documented in `docs/attestation_gaps/dstack_integrity.md` and
+`docs/attestation_gaps/model_weights.md`. Teep enforces every implemented link
+in these chains.
 
 ### Gap Comparison: Tinfoil vs. Dstack Providers
 

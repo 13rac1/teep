@@ -477,6 +477,10 @@ vLLM provides `VLLM_ENABLE_V1_MULTIPROCESSING=0` (offline single-process schedul
 
 ## Teep Status
 
+The captured Venice replay fixtures for [dstack GLM Flash](../../internal/integration/testdata/venice_december/dstack/report.txt)
+and [ACI compatibility GLM 5.3](../../internal/integration/testdata/current/venice_aci/report.txt)
+both allow the failed `measured_model_weights` check. Neither report supplies hashes for the loaded weights, and quote verification cannot identify them.
+
 Teep returns `Fail` for `measured_model_weights`, with detail `"no model weight hashes"`, for every active provider today. On 2026-11-14, the factor failed (allowed by default) on all 100 models that returned a report across seven providers; five additional models returned an attestation error and no report.
 
 ### Per-provider status

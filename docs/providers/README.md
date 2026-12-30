@@ -84,7 +84,7 @@ Mirror these reference paths when adding a provider or verification logic:
 | `neardirect` | Direct TLS-bound (`UsesTLSBinding: true`) | [NEAR attestation](near/near_attestation.md) |
 | `nearcloud` | Gateway TLS-bound (`UsesTLSBinding: true`) | [NEAR attestation](near/near_attestation.md) |
 | `chutes` | Multi-instance E2EE via unattested relay (`UsesTLSBinding: false`) | [Chutes provider support](chutes/chutes_support.md) |
-| `venice` | ACI/1 gateway and dStack (`UsesTLSBinding: false`) | No provider support doc yet; see [API support](../api_support.md#venice) and [attestation gaps](../attestation_gaps/README.md) |
+| `venice` | NEAR v4 sealed chat, ACI/1 gateway, and explicit v1 dStack relay (`UsesTLSBinding: false`) | [Venice support](venice/venice_support.md) |
 | `nanogpt` | dStack, Chutes, and ACI/1 gateway behind unattested proxy (`UsesTLSBinding: false`) | [NanoGPT provider support](nanogpt/nanogpt_support.md) |
 | `phalacloud` | Gateway TLS-bound (`UsesTLSBinding: true`) | [Phala Cloud provider support](phalacloud/phalacloud_support.md), [stream endings](phalacloud/stream_endings.md) |
 | `tinfoil_v3_cloud` | Gateway TLS-bound (`UsesTLSBinding: true`) | [Tinfoil provider support](tinfoil/tinfoil_support.md) |

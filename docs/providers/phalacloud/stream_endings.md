@@ -11,6 +11,15 @@ preventive ([stream receipt timing](../../attestation_gaps/aci_gateway.md#relay-
 `teep verify` probe follow at the end.
 
 "Content" means at least one upstream line other than a blank separator was relayed to the client: a data chunk (`Chunks`) or a comment, `event:`, `id:` or `retry:` line (`Forwarded`).
+An empty data event, a null choice or an authenticated upstream error
+object is a parse or service failure (rows 9 and 12). It cannot by itself
+invalidate the authorization. A bad MAC or a clear value on a protected
+path is a decryption failure (row 13), even before any content reaches
+the client. A wrong tool container, missing clear tool metadata or a
+tool identity size limit fails the response without a decryption
+failure. Missing encrypted arguments or conflicting identities violate
+the encryption policy.
+
 "Full" means teep read the rest of the response from the gateway (`finishWithin`, its own 30 s bound, body closed at the bound); the receipt fetch then has its own 30 s bound. The upstream request of a Phala stream runs 2 minutes (the drain bound) past teep's attempt deadline, which bounds the relay and the writes, so a full read works after that deadline too. teep checks the attempt deadline before each read from the gateway, not during one: a read that waits at the deadline runs on until the upstream request ends. The wait for the response headers and the authorization run within the upstream deadline too, so they can also pass the attempt deadline by up to 2 minutes. A stream must end within those 30 s and within 1 MiB after the relay stopped; a longer one is the gateway's failure, also when honest.
 "Read" means the bytes read before a read error (`Received`).
 "Client-ended" means positive evidence only (`endedByClient`): the relay error is the downstream write error, or the error of the incoming request's own context, which has ended.
