@@ -3883,3 +3883,32 @@ func TestRelayErrorsRedactProviderKeyNames(t *testing.T) {
 		t.Errorf("non-stream chat error leaked provider key name: %v", err)
 	}
 }
+
+func TestReassembleNonStream_RejectsUnsupportedStructuredDeltaFields(t *testing.T) {
+	session, enc := newNearTestSession(t)
+	defer session.Zero()
+
+	encText := enc("hello")
+	encName := enc("fn")
+	encArgs := enc(`{"x":1}`)
+	encAudio := enc("transcript")
+	for _, tc := range []struct {
+		name  string
+		delta string
+	}{
+		{"function_call", fmt.Sprintf(`{"function_call":{"name":%q,"arguments":%q}}`, encName, encArgs)},
+		{"audio", fmt.Sprintf(`{"audio":{"id":"a1","transcript":%q}}`, encAudio)},
+		{"content_array", fmt.Sprintf(`{"content":[{"type":"text","text":%q}]}`, encText)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			stream := fmt.Sprintf("data: {\"id\":\"1\",\"object\":\"chat.completion.chunk\",\"created\":1,\"model\":\"m\",\"choices\":[{\"index\":0,\"delta\":%s,\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n", tc.delta)
+			out, _, err := ReassembleNonStream(strings.NewReader(stream), session, EndpointChat)
+			if err == nil || out != nil {
+				t.Fatalf("ReassembleNonStream(%s) = (%s, %v), want error rejecting unsupported structured delta field", tc.name, out, err)
+			}
+			if errors.Is(err, ErrDecryptionFailed) {
+				t.Fatalf("ReassembleNonStream(%s) classified unsupported structured field as ErrDecryptionFailed: %v", tc.name, err)
+			}
+		})
+	}
+}

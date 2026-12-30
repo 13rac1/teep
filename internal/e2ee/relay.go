@@ -772,11 +772,14 @@ func plaintextChunkContent(full map[string]json.RawMessage) (map[string]string, 
 		return nil, meta, fmt.Errorf("parse delta object: %w", err)
 	}
 	for key, raw := range delta {
-		if IsNonEncryptedField(key) {
+		if IsNonEncryptedField(key) || key == "tool_calls" || IsJSONNull(raw) {
 			continue
 		}
 		var v string
-		if json.Unmarshal(raw, &v) == nil && v != "" {
+		if err := json.Unmarshal(raw, &v); err != nil {
+			return nil, meta, fmt.Errorf("reassemble: unsupported non-string delta field %s", safeChatFieldCtx("delta", key))
+		}
+		if v != "" {
 			result[key] = v
 		}
 	}
@@ -866,6 +869,16 @@ func decryptSSEChunkContent(data string, session Decryptor, endpoint EndpointTyp
 	if raw, ok := delta["tool_calls"]; ok {
 		if err := json.Unmarshal(raw, &meta.ToolCalls); err != nil {
 			return nil, meta, fmt.Errorf("parse decrypted tool calls: %w", err)
+		}
+	}
+
+	for key, raw := range delta {
+		if IsNonEncryptedField(key) || key == "tool_calls" || IsJSONNull(raw) {
+			continue
+		}
+		var s string
+		if err := json.Unmarshal(raw, &s); err != nil {
+			return nil, chunkMeta{}, fmt.Errorf("reassemble: unsupported non-string delta field %s", safeChatFieldCtx("delta", key))
 		}
 	}
 
