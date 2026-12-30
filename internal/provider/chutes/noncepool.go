@@ -2,6 +2,7 @@ package chutes
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -11,8 +12,11 @@ import (
 
 	"github.com/13rac1/teep/internal/jsonstrict"
 	"github.com/13rac1/teep/internal/provider"
+	"github.com/13rac1/teep/internal/tlsct"
 	"golang.org/x/sync/singleflight"
 )
+
+const noncePoolRefreshTimeout = 30 * time.Second
 
 // modelResolver abstracts model name → chute UUID resolution for testing.
 type modelResolver interface {
@@ -84,14 +88,26 @@ func (p *NoncePool) Take(ctx context.Context, model string) (*provider.E2EEMater
 	if m := p.take(ctx, chuteID); m != nil {
 		return m, nil
 	}
-
-	// Slow path: use singleflight keyed by chuteID so unrelated chutes
-	// can refresh in parallel while preventing thundering herd per chute.
-	_, err, _ = p.refresh.Do(chuteID, func() (any, error) {
-		return nil, p.doRefresh(ctx, chuteID)
-	})
-	if err != nil {
+	if err := ctx.Err(); err != nil {
 		return nil, err
+	}
+
+	// Slow path: use singleflight keyed by chuteID with a bounded server-owned
+	// context so one caller's cancellation does not abort a shared refresh
+	// needed by concurrent callers, while each waiter still observes its own
+	// context cancellation.
+	ch := p.refresh.DoChan(chuteID, func() (any, error) {
+		refreshCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), noncePoolRefreshTimeout)
+		defer cancel()
+		return nil, p.doRefresh(refreshCtx, chuteID)
+	})
+	select {
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	case res := <-ch:
+		if res.Err != nil {
+			return nil, res.Err
+		}
 	}
 
 	if m := p.take(ctx, chuteID); m != nil {
@@ -188,6 +204,9 @@ func (p *NoncePool) doRefresh(ctx context.Context, chuteID string) error {
 	slog.DebugContext(ctx, "nonce pool: fetching fresh instances", "chute_id", chuteID)
 	body, err := provider.FetchAttestationJSON(ctx, p.client, instancesURL.String(), p.apiKey, maxBodySize)
 	if err != nil {
+		if errors.Is(err, tlsct.ErrConnectionCapacity) {
+			return fmt.Errorf("nonce pool: fetch instances for chute %s failed: %w", chuteID, tlsct.ErrConnectionCapacity)
+		}
 		// Do not propagate the underlying error because it may include a
 		// truncated HTTP response body containing single-use nonce material.
 		return fmt.Errorf("nonce pool: fetch instances for chute %s failed", chuteID)

@@ -3,11 +3,15 @@ package chutes
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/13rac1/teep/internal/provider"
 )
 
 func TestNoncePool_Take(t *testing.T) {
@@ -266,6 +270,70 @@ func TestNoncePool_ConcurrentTake(t *testing.T) {
 		t.Errorf("unique nonces = %d, want 50", len(seen))
 	}
 	mu.Unlock()
+}
+
+func TestNoncePool_CallerCancelDoesNotAbortPeerRefresh(t *testing.T) {
+	started := make(chan struct{})
+	release := make(chan struct{})
+	var releaseOnce sync.Once
+	unlock := func() { releaseOnce.Do(func() { close(release) }) }
+	var fetches atomic.Int32
+
+	ts := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if fetches.Add(1) == 1 {
+			close(started)
+			<-release
+		}
+		w.Header().Set("Content-Type", "application/json")
+		resp := map[string]any{
+			"nonce_expires_in": 60,
+			"instances": []map[string]any{{
+				"instance_id": "inst-1",
+				"e2e_pubkey":  "pk-1",
+				"nonces":      []string{"n1", "n2"},
+			}},
+		}
+		_ = json.NewEncoder(w).Encode(resp)
+	}))
+	defer ts.Close()
+	defer unlock()
+
+	pool := NewNoncePool(ts.URL, "key", &fakeResolver{id: "chute-cancel-test"}, ts.Client())
+
+	ctx1, cancel1 := context.WithCancel(context.Background())
+	err1Ch := make(chan error, 1)
+	go func() {
+		_, err := pool.Take(ctx1, "model")
+		err1Ch <- err
+	}()
+
+	<-started
+	mat2Ch := make(chan *provider.E2EEMaterial, 1)
+	err2Ch := make(chan error, 1)
+	go func() {
+		m, err := pool.Take(context.Background(), "model")
+		mat2Ch <- m
+		err2Ch <- err
+	}()
+
+	// Give caller 2 a moment to join singleflight, then cancel caller 1.
+	time.Sleep(25 * time.Millisecond)
+	cancel1()
+
+	if err := <-err1Ch; !errors.Is(err, context.Canceled) {
+		t.Fatalf("caller 1 err = %v, want context.Canceled", err)
+	}
+	unlock()
+
+	if err := <-err2Ch; err != nil {
+		t.Fatalf("caller 2 failed after caller 1 canceled: %v", err)
+	}
+	if mat := <-mat2Ch; mat == nil || mat.InstanceID != "inst-1" {
+		t.Fatalf("caller 2 material = %+v, want inst-1", mat)
+	}
+	if got := fetches.Load(); got != 1 {
+		t.Fatalf("fetches = %d, want 1 shared refresh", got)
+	}
 }
 
 // fakeResolver is a test helper that returns a fixed chute UUID.
