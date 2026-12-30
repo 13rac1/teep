@@ -13,18 +13,37 @@ import (
 	"github.com/13rac1/teep/internal/jsonstrict"
 )
 
-// ModelFields is the required NEAR model report structure.
+// ModelEvidence is common to direct and relayed NEAR reports.
+type ModelEvidence struct {
+	ModelName        string `json:"model_name"`
+	IntelQuote       string `json:"intel_quote"`
+	NvidiaPayload    string `json:"nvidia_payload"`
+	SigningPublicKey string `json:"signing_public_key"`
+	SigningAddress   string `json:"signing_address"`
+	SigningAlgo      string `json:"signing_algo"`
+
+	RequestNonce string      `json:"request_nonce"`
+	EventLog     EventLog    `json:"event_log"`
+	Info         DecodedInfo `json:"info"`
+}
+
+// ModelFields requires the certificate fingerprint for native NEAR.
 type ModelFields struct {
-	ModelName          string      `json:"model_name"`
-	IntelQuote         string      `json:"intel_quote"`
-	NvidiaPayload      string      `json:"nvidia_payload"`
-	SigningPublicKey   string      `json:"signing_public_key"`
-	SigningAddress     string      `json:"signing_address"`
-	SigningAlgo        string      `json:"signing_algo"`
-	TLSCertFingerprint string      `json:"tls_cert_fingerprint"`
-	RequestNonce       string      `json:"request_nonce"`
-	EventLog           EventLog    `json:"event_log"`
-	Info               DecodedInfo `json:"info"`
+	ModelEvidence
+	TLSCertFingerprint string `json:"tls_cert_fingerprint"`
+}
+
+// RelayEvidence contains the model fields that a relay supplies without TLS binding.
+type RelayEvidence struct {
+	ModelEvidence
+	ComposeManagerAttestation *ComposeManagerAttestation `json:"compose_manager_attestation,omitempty"`
+	OHTTPAttestation          *OHTTP                     `json:"ohttp_attestation,omitempty"`
+	OHTTPKeyConfig            *string                    `json:"ohttp_key_config,omitempty"`
+}
+
+// Model builds the common verification inputs without a transport identity.
+func (r *RelayEvidence) Model() Model {
+	return Model{Fields: ModelFields{ModelEvidence: r.ModelEvidence}, composeManager: r.ComposeManagerAttestation, ohttp: r.OHTTPAttestation, ohttpKeyConfig: r.OHTTPKeyConfig}
 }
 
 // Model retains every supported model field after nested validation.

@@ -96,7 +96,7 @@ func TestModelEquality(t *testing.T) {
 	if !equalText("same", "same") || equalText("same", "Same") || equalText("same", "same-longer") {
 		t.Fatal("text comparison")
 	}
-	base := Model{Fields: ModelFields{ModelName: "model", SigningPublicKey: "ab", SigningAddress: "ab", RequestNonce: "cd", TLSCertFingerprint: "ef"}}
+	base := Model{Fields: ModelFields{ModelEvidence: ModelEvidence{ModelName: "model", SigningPublicKey: "ab", SigningAddress: "ab", RequestNonce: "cd"}, TLSCertFingerprint: "ef"}}
 	if !base.Equal(&base) {
 		t.Fatal("identical model differs")
 	}
