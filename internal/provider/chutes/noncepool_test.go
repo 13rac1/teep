@@ -336,6 +336,192 @@ func TestNoncePool_CallerCancelDoesNotAbortPeerRefresh(t *testing.T) {
 	}
 }
 
+func TestNoncePool_InvalidateMidRefreshDiscardsStaleSnapshot(t *testing.T) {
+	const chuteID = "chute-invalidate-race"
+	fetch1Started := make(chan struct{})
+	releaseFetch1 := make(chan struct{})
+	var releaseOnce sync.Once
+	unlockFetch1 := func() { releaseOnce.Do(func() { close(releaseFetch1) }) }
+	var fetches atomic.Int32
+
+	ts := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		n := fetches.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		if n == 1 {
+			close(fetch1Started)
+			<-releaseFetch1
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"nonce_expires_in": 60,
+				"instances": []map[string]any{{
+					"instance_id": "inst-stale",
+					"e2e_pubkey":  "pk-stale",
+					"nonces":      []string{"stale-1", "stale-2"},
+				}},
+			})
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"nonce_expires_in": 60,
+			"instances": []map[string]any{{
+				"instance_id": "inst-fresh",
+				"e2e_pubkey":  "pk-fresh",
+				"nonces":      []string{"fresh-1", "fresh-2"},
+			}},
+		})
+	}))
+	defer ts.Close()
+	defer unlockFetch1()
+
+	pool := NewNoncePool(ts.URL, "key", &fakeResolver{id: chuteID}, ts.Client())
+
+	type takeResult struct {
+		mat *provider.E2EEMaterial
+		err error
+	}
+	res1Ch := make(chan takeResult, 1)
+	go func() {
+		mat, err := pool.Take(context.Background(), "model")
+		res1Ch <- takeResult{mat: mat, err: err}
+	}()
+
+	<-fetch1Started
+	// Invalidate while fetch #1 is in flight.
+	pool.Invalidate(chuteID)
+	unlockFetch1()
+
+	res1 := <-res1Ch
+	if res1.err == nil {
+		t.Fatalf("expected error after invalidated fetch #1 was discarded, got material %+v", res1.mat)
+	}
+	if res1.mat != nil {
+		t.Fatalf("expected nil material for invalidated fetch #1, got %+v", res1.mat)
+	}
+
+	// Verify the stale snapshot was not stored and a subsequent Take fetches fresh epoch.
+	mat2, err := pool.Take(context.Background(), "model")
+	if err != nil {
+		t.Fatalf("Take after invalidation failed: %v", err)
+	}
+	if mat2.InstanceID != "inst-fresh" || mat2.E2ENonce != "fresh-1" {
+		t.Fatalf("material = %+v, want inst-fresh/fresh-1", mat2)
+	}
+	if got := fetches.Load(); got != 2 {
+		t.Fatalf("fetches = %d, want 2", got)
+	}
+}
+
+func TestNoncePool_InvalidateMidRefreshAllowsConcurrentFreshFetchWithoutClobber(t *testing.T) {
+	const chuteID = "chute-invalidate-clobber"
+	fetch1Started := make(chan struct{})
+	releaseFetch1 := make(chan struct{})
+	var releaseOnce sync.Once
+	unlockFetch1 := func() { releaseOnce.Do(func() { close(releaseFetch1) }) }
+	var fetches atomic.Int32
+
+	ts := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		n := fetches.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		if n == 1 {
+			close(fetch1Started)
+			<-releaseFetch1
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"nonce_expires_in": 60,
+				"instances": []map[string]any{{
+					"instance_id": "inst-stale",
+					"e2e_pubkey":  "pk-stale",
+					"nonces":      []string{"stale-1", "stale-2"},
+				}},
+			})
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"nonce_expires_in": 60,
+			"instances": []map[string]any{{
+				"instance_id": "inst-fresh",
+				"e2e_pubkey":  "pk-fresh",
+				"nonces":      []string{"fresh-1", "fresh-2", "fresh-3"},
+			}},
+		})
+	}))
+	defer ts.Close()
+	defer unlockFetch1()
+
+	pool := NewNoncePool(ts.URL, "key", &fakeResolver{id: chuteID}, ts.Client())
+
+	type takeResult struct {
+		mat *provider.E2EEMaterial
+		err error
+	}
+	res1Ch := make(chan takeResult, 1)
+	go func() {
+		mat, err := pool.Take(context.Background(), "model")
+		res1Ch <- takeResult{mat: mat, err: err}
+	}()
+
+	<-fetch1Started
+	// Invalidate while fetch #1 is still blocked; forget allows caller #2 to start fetch #2 immediately.
+	pool.Invalidate(chuteID)
+
+	mat2, err := pool.Take(context.Background(), "model")
+	if err != nil {
+		t.Fatalf("concurrent fresh Take failed: %v", err)
+	}
+	if mat2.InstanceID != "inst-fresh" {
+		t.Fatalf("fresh Take InstanceID = %q, want inst-fresh", mat2.InstanceID)
+	}
+
+	// Now let stale fetch #1 finish and verify it does not overwrite fresh nonces.
+	unlockFetch1()
+	res1 := <-res1Ch
+	if res1.err != nil {
+		t.Fatalf("caller #1 Take failed despite populated fresh pool: %v", res1.err)
+	}
+	if res1.mat.InstanceID != "inst-fresh" {
+		t.Fatalf("caller #1 received stale material %+v", res1.mat)
+	}
+
+	mat3, err := pool.Take(context.Background(), "model")
+	if err != nil {
+		t.Fatalf("subsequent Take failed: %v", err)
+	}
+	if mat3.InstanceID != "inst-fresh" {
+		t.Fatalf("subsequent Take received clobbered material %+v", mat3)
+	}
+	if got := fetches.Load(); got != 2 {
+		t.Fatalf("fetches = %d, want 2", got)
+	}
+}
+
+func TestNoncePool_RefreshEpochCapturedBeforeInvalidate(t *testing.T) {
+	const chuteID = "chute-epoch-before-worker"
+	ts := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"nonce_expires_in": 60,
+			"instances": []map[string]any{{
+				"instance_id": "inst-stale",
+				"e2e_pubkey":  "pk-stale",
+				"nonces":      []string{"stale-1"},
+			}},
+		})
+	}))
+	defer ts.Close()
+
+	pool := NewNoncePool(ts.URL, "key", &fakeResolver{id: chuteID}, ts.Client())
+	// Simulate flight registered at epoch 0, followed by Invalidate before doRefresh runs.
+	pool.mu.Lock()
+	registeredEpoch := pool.epochs[chuteID]
+	pool.mu.Unlock()
+	pool.Invalidate(chuteID)
+
+	if err := pool.doRefresh(context.Background(), chuteID, registeredEpoch); err != nil {
+		t.Fatalf("doRefresh returned unexpected error: %v", err)
+	}
+	if m := pool.take(context.Background(), chuteID); m != nil {
+		t.Fatalf("stale refresh published despite pre-worker invalidation: %+v", m)
+	}
+}
+
 // fakeResolver is a test helper that returns a fixed chute UUID.
 type fakeResolver struct {
 	id string
