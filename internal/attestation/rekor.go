@@ -245,6 +245,33 @@ const (
 
 type rekorMatcher func(*RekorProvenance) rekorMatch
 
+type rekorRequestErrors struct {
+	first       error
+	capacityErr error
+	cancelErr   error
+}
+
+func (e *rekorRequestErrors) add(err error) {
+	if err == nil {
+		return
+	}
+	isCapacity := errors.Is(err, tlsct.ErrConnectionCapacity)
+	isCancel := !isCapacity && (errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded))
+	if e.first == nil && !isCapacity && !isCancel {
+		e.first = err
+	}
+	if e.capacityErr == nil && isCapacity {
+		e.capacityErr = err
+	}
+	if e.cancelErr == nil && isCancel {
+		e.cancelErr = err
+	}
+}
+
+func (e *rekorRequestErrors) err() error {
+	return errors.Join(e.first, e.capacityErr, e.cancelErr)
+}
+
 func (rc *RekorClient) fetchRekorProvenance(ctx context.Context, digest string, matcher rekorMatcher) RekorProvenance {
 	uuids, err := rc.fetchRekorUUIDs(ctx, digest)
 	if err != nil {
@@ -262,13 +289,20 @@ func (rc *RekorClient) fetchRekorProvenance(ctx context.Context, digest string, 
 	var rawKeyFallback *RekorProvenance
 	var fulcioFallback *RekorProvenance
 	var policyFallback *RekorProvenance
-	var lastErr, requestErr error
+	var lastErr error
+	var reqErrs rekorRequestErrors
 	for _, uuid := range uuids {
+		if err := ctx.Err(); err != nil {
+			lastErr = err
+			reqErrs.add(err)
+			break
+		}
 		entry, err := rc.fetchRekorEntry(ctx, uuid)
 		if err != nil {
 			lastErr = fmt.Errorf("fetch Rekor entry %s: %w", uuid, err)
-			if requestErr == nil {
-				requestErr = lastErr
+			reqErrs.add(lastErr)
+			if ctx.Err() != nil {
+				break
 			}
 			continue
 		}
@@ -302,6 +336,7 @@ func (rc *RekorClient) fetchRekorProvenance(ctx context.Context, digest string, 
 			}
 			rc.verifyRekorEntry(entry, &p)
 			if preferPolicyMatch && rekorPolicyMatched(matcher, &p, &policyFallback) {
+				p.requestErr = reqErrs.err()
 				return p
 			}
 			if rawKeyFallback == nil {
@@ -336,6 +371,7 @@ func (rc *RekorClient) fetchRekorProvenance(ctx context.Context, digest string, 
 			}
 			rc.verifyRekorEntry(entry, &p)
 			if preferPolicyMatch && rekorPolicyMatched(matcher, &p, &policyFallback) {
+				p.requestErr = reqErrs.err()
 				return p
 			}
 			if rawKeyFallback == nil {
@@ -355,6 +391,7 @@ func (rc *RekorClient) fetchRekorProvenance(ctx context.Context, digest string, 
 
 		if preferPolicyMatch {
 			if rekorPolicyMatched(matcher, prov, &policyFallback) {
+				prov.requestErr = reqErrs.err()
 				return *prov
 			}
 			if fulcioFallback == nil {
@@ -364,19 +401,20 @@ func (rc *RekorClient) fetchRekorProvenance(ctx context.Context, digest string, 
 			continue
 		}
 
+		prov.requestErr = reqErrs.err()
 		return *prov
 	}
 
 	// No Fulcio-backed entry found; return raw-key fallback if available.
 	for _, fallback := range []*RekorProvenance{policyFallback, fulcioFallback, rawKeyFallback} {
 		if fallback != nil {
-			fallback.requestErr = requestErr
+			fallback.requestErr = reqErrs.err()
 			return *fallback
 		}
 	}
 
 	if lastErr != nil {
-		return RekorProvenance{Digest: digest, Err: lastErr, requestErr: requestErr}
+		return RekorProvenance{Digest: digest, Err: lastErr, requestErr: reqErrs.err()}
 	}
 	return RekorProvenance{Digest: digest, Err: fmt.Errorf("no usable Rekor entry for sha256:%s", digest)}
 }

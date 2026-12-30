@@ -1,6 +1,7 @@
 package attestation
 
 import (
+	"bytes"
 	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
@@ -12,7 +13,9 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"encoding/pem"
+	"errors"
 	"fmt"
+	"io"
 	"math/big"
 	"net/http"
 	"net/http/httptest"
@@ -20,6 +23,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/13rac1/teep/internal/tlsct"
 	"github.com/cyberphone/json-canonicalization/go/src/webpki.org/jsoncanonicalizer"
 	"github.com/transparency-dev/merkle/rfc6962"
 )
@@ -1629,4 +1633,137 @@ func TestFetchRekorEntryRejectsAmbiguousOrMismatchedUUID(t *testing.T) {
 			t.Fatalf("entry.Body mismatch")
 		}
 	})
+}
+
+func TestFetchRekorProvenance_StopsOnCancelAndBoundsRequestErr(t *testing.T) {
+	t.Run("stops immediately on context cancellation", func(t *testing.T) {
+		uuids := make([]string, 200)
+		for i := range uuids {
+			uuids[i] = fmt.Sprintf("%080x", i+1)
+		}
+		indexResp, _ := json.Marshal(uuids)
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+
+		var entryCalls int
+		client := &http.Client{
+			Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+				switch r.URL.Path {
+				case "/api/v1/index/retrieve":
+					return &http.Response{
+						StatusCode: http.StatusOK,
+						Header:     http.Header{"Content-Type": []string{"application/json"}},
+						Body:       io.NopCloser(bytes.NewReader(indexResp)),
+					}, nil
+				case "/api/v1/log/entries/retrieve":
+					entryCalls++
+					cancel()
+					return nil, context.Canceled
+				default:
+					return nil, fmt.Errorf("unexpected path %s", r.URL.Path)
+				}
+			}),
+		}
+
+		rc := NewRekorClientWithBase("https://rekor.example", client)
+		prov := rc.FetchRekorProvenance(ctx, testDigest)
+		if entryCalls != 1 {
+			t.Fatalf("entryCalls = %d, want 1 (loop must stop after cancellation)", entryCalls)
+		}
+		if !errors.Is(prov.requestErr, context.Canceled) {
+			t.Fatalf("requestErr = %v, want context.Canceled", prov.requestErr)
+		}
+	})
+
+	t.Run("bounds requestErr across many failing entries while preserving capacity error", func(t *testing.T) {
+		uuids := make([]string, 200)
+		for i := range uuids {
+			uuids[i] = fmt.Sprintf("%080x", i+1)
+		}
+		indexResp, _ := json.Marshal(uuids)
+
+		calls := 0
+		client := &http.Client{
+			Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+				switch r.URL.Path {
+				case "/api/v1/index/retrieve":
+					return &http.Response{
+						StatusCode: http.StatusOK,
+						Header:     http.Header{"Content-Type": []string{"application/json"}},
+						Body:       io.NopCloser(bytes.NewReader(indexResp)),
+					}, nil
+				case "/api/v1/log/entries/retrieve":
+					calls++
+					if calls == 150 {
+						return nil, tlsct.ErrConnectionCapacity
+					}
+					return &http.Response{
+						StatusCode: http.StatusInternalServerError,
+						Header:     http.Header{"Content-Type": []string{"text/plain"}},
+						Body:       io.NopCloser(strings.NewReader("err")),
+					}, nil
+				default:
+					return nil, fmt.Errorf("unexpected path %s", r.URL.Path)
+				}
+			}),
+		}
+
+		rc := NewRekorClientWithBase("https://rekor.example", client)
+		prov := rc.FetchRekorProvenance(context.Background(), testDigest)
+		if !errors.Is(prov.requestErr, tlsct.ErrConnectionCapacity) {
+			t.Fatalf("requestErr = %v, want tlsct.ErrConnectionCapacity preserved", prov.requestErr)
+		}
+		if gotLen := len(prov.requestErr.Error()); gotLen > 512 {
+			t.Fatalf("requestErr length = %d, want bounded flat error (<= 512 bytes)", gotLen)
+		}
+	})
+}
+
+func TestFetchRekorProvenance_PreservesRequestErrOnEarlyReturn(t *testing.T) {
+	const (
+		capacityUUID = testEntryID
+		fulcioUUID   = otherEntryID
+	)
+	fulcioEntry := buildMockEntryResponse(fulcioUUID, buildMockDSSEBody(realFulcioCertPEM))
+	indexResp, _ := json.Marshal([]string{capacityUUID, fulcioUUID})
+
+	client := &http.Client{
+		Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			switch r.URL.Path {
+			case "/api/v1/index/retrieve":
+				return &http.Response{
+					StatusCode: http.StatusOK,
+					Header:     http.Header{"Content-Type": []string{"application/json"}},
+					Body:       io.NopCloser(bytes.NewReader(indexResp)),
+				}, nil
+			case "/api/v1/log/entries/retrieve":
+				var payload struct {
+					EntryUUIDs []string `json:"entryUUIDs"`
+				}
+				if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
+					t.Fatalf("decode retrieve payload: %v", err)
+				}
+				if len(payload.EntryUUIDs) == 1 && payload.EntryUUIDs[0] == capacityUUID {
+					return nil, fmt.Errorf("local pool busy: %w", tlsct.ErrConnectionCapacity)
+				}
+				return &http.Response{
+					StatusCode: http.StatusOK,
+					Header:     http.Header{"Content-Type": []string{"application/json"}},
+					Body:       io.NopCloser(bytes.NewReader(fulcioEntry)),
+				}, nil
+			default:
+				return &http.Response{StatusCode: http.StatusNotFound, Body: http.NoBody}, nil
+			}
+		}),
+	}
+
+	rc := NewRekorClientWithBase("https://rekor.example", client)
+	prov := rc.FetchRekorProvenance(context.Background(), testDigest)
+	if prov.Err != nil {
+		t.Fatalf("unexpected fatal prov.Err: %v", prov.Err)
+	}
+	in := &ReportInput{Rekor: []RekorProvenance{prov}}
+	if !errors.Is(in.VerificationErrors(), tlsct.ErrConnectionCapacity) {
+		t.Fatalf("VerificationErrors() = %v, want errors.Is(tlsct.ErrConnectionCapacity)", in.VerificationErrors())
+	}
 }

@@ -1069,6 +1069,7 @@ type ACISessionRefusal struct {
 	ID         string
 	VerifierID string
 	Reason     string
+	Err        error
 }
 
 // TinfoilComponentResult holds per-component Tinfoil Sigstore verification.

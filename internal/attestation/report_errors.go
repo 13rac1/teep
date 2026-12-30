@@ -37,7 +37,7 @@ func (in *ReportInput) VerificationErrors() error {
 	}
 	for i := range in.Rekor {
 		result := &in.Rekor[i]
-		errs = append(errs, result.Err, result.SignatureErr, result.SETErr, result.InclusionErr)
+		errs = append(errs, result.Err, result.requestErr, result.SignatureErr, result.SETErr, result.InclusionErr)
 	}
 	if result := in.TinfoilSC; result != nil {
 		errs = append(errs, result.SigstoreErr, result.CodeMatchErr, result.HWMatchErr, result.TDXPolicyErr)
@@ -53,6 +53,12 @@ func (in *ReportInput) VerificationErrors() error {
 	}
 	if in.GatewaySource != nil {
 		errs = append(errs, in.GatewaySource.Err)
+	}
+	if in.ACISessions != nil {
+		errs = append(errs, in.ACISessions.Err)
+		for _, refused := range in.ACISessions.Refused {
+			errs = append(errs, refused.Err)
+		}
 	}
 	if in.E2EETest != nil {
 		errs = append(errs, in.E2EETest.Err)

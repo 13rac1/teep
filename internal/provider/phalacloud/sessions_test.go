@@ -643,3 +643,23 @@ func TestFetchSessionsDoesNotFetchExtensionChannelBinding(t *testing.T) {
 		}
 	})
 }
+
+func TestAuditSessionsPreservesRefusalError(t *testing.T) {
+	phala := loadSession(t, "session_phala_direct.json", phalaDirectSessionID)
+	capErr := errors.New("outbound connection capacity exhausted")
+	auditor := SessionAuditor{
+		Offline: false,
+		TDX: func(_ context.Context, _ string) *attestation.TDXVerifyResult {
+			return &attestation.TDXVerifyResult{CollateralErr: capErr}
+		},
+	}
+	set := &sessionSet{sessions: []*aci.Session{phala}, hostListed: true}
+	res := AuditSessions(context.Background(), auditor, &attestation.RawAttestation{ACISessions: set})
+	if len(res.Refused) != 1 || !errors.Is(res.Refused[0].Err, capErr) {
+		t.Fatalf("refused = %+v, want preserved cause %v", res.Refused, capErr)
+	}
+	in := &attestation.ReportInput{ACISessions: res}
+	if !errors.Is(in.VerificationErrors(), capErr) {
+		t.Fatalf("VerificationErrors() = %v, want %v", in.VerificationErrors(), capErr)
+	}
+}

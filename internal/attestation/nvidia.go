@@ -368,6 +368,7 @@ func (v *NVIDIAVerifier) verifyNVIDIAJWT(ctx context.Context, jwtPayload, jwksUR
 			token, err = jwt.ParseWithClaims(jwtPayload, claims, kf2.Keyfunc, parserOpts...)
 		} else {
 			slog.DebugContext(ctx, "JWKS re-fetch after key rotation failed", "url", jwksURL, "err", err2)
+			err = errors.Join(err, fmt.Errorf("JWKS re-fetch: %w", err2))
 		}
 	}
 

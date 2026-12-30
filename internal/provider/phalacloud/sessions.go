@@ -85,12 +85,12 @@ func (a *Attester) fetchSessions(ctx context.Context, model string, identity tls
 		// model host session (see AuditSessions), so its record is not
 		// fetched and its evidence is not audited.
 		if set.hostListed && gatewayScope(bundle[0]) {
-			set.refuseAll(bundle, notPinnedGatewayScope)
+			set.refuseAll(bundle, notPinnedGatewayScope, nil)
 			continue
 		}
 		if bundle[0].VerifierID == verifierPhalaDirect {
 			if modelCVM == maxModelCVMBundles {
-				set.refuseAll(bundle, fmt.Sprintf("not fetched: the limit of %d Phala model CVM bundles of one verification is reached", maxModelCVMBundles))
+				set.refuseAll(bundle, fmt.Sprintf("not fetched: the limit of %d Phala model CVM bundles of one verification is reached", maxModelCVMBundles), nil)
 				continue
 			}
 			modelCVM++
@@ -98,7 +98,7 @@ func (a *Attester) fetchSessions(ctx context.Context, model string, identity tls
 			continue
 		}
 		if budget <= 0 || budget < largest {
-			set.refuseAll(bundle, "not fetched: the session evidence limit of one verification is reached")
+			set.refuseAll(bundle, "not fetched: the session evidence limit of one verification is reached", nil)
 			continue
 		}
 		fetched := f.fetchBundle(ctx, a.baseURL, bundle, min(budget, aci.MaxSessionBytes), set)
@@ -122,11 +122,11 @@ func selectBundles(entries []*aci.Session, set *sessionSet) [][]*aci.Session {
 	var digests []string
 	for _, s := range entries {
 		if s.VerifierID != verifierPhalaDirect && s.VerifierID != verifierChutes && s.VerifierID != verifierNearGateway {
-			set.refuse(s, "teep does not verify the evidence of "+s.VerifierID)
+			set.refuse(s, "teep does not verify the evidence of "+s.VerifierID, nil)
 			continue
 		}
 		if bt, ok := s.UnsupportedChannelBinding(); ok {
-			set.refuse(s, fmt.Sprintf("teep does not verify channel_binding type %q", bt))
+			set.refuse(s, fmt.Sprintf("teep does not verify channel_binding type %q", bt), nil)
 			continue
 		}
 		if _, ok := byDigest[s.EvidenceDigest]; !ok {
@@ -196,12 +196,12 @@ func (f *sessionFetcher) fetchBundle(ctx context.Context, baseURL string, bundle
 	first := bundle[0]
 	body, err := f.get(ctx, baseURL+aci.SessionsPath+"/"+first.ID, limit)
 	if err != nil {
-		set.refuseAll(bundle, fmt.Sprintf("not fetched: %v", err))
+		set.refuseAll(bundle, fmt.Sprintf("not fetched: %v", err), err)
 		return limit
 	}
 	full, err := aci.ParseSession(body, first.ID)
 	if err != nil {
-		set.refuseAll(bundle, err.Error())
+		set.refuseAll(bundle, err.Error(), err)
 		return int64(len(body))
 	}
 	set.sessions = append(set.sessions, full)
@@ -209,7 +209,7 @@ func (f *sessionFetcher) fetchBundle(ctx context.Context, baseURL string, bundle
 	for _, entry := range bundle[1:] {
 		rebuilt, err := aci.RebuildSession(entry, full)
 		if err != nil {
-			set.refuse(entry, err.Error())
+			set.refuse(entry, err.Error(), err)
 			continue
 		}
 		rebuiltSessions = append(rebuiltSessions, rebuilt)
@@ -225,13 +225,13 @@ func (f *sessionFetcher) fetchBundle(ctx context.Context, baseURL string, bundle
 	return int64(len(body))
 }
 
-func (s *sessionSet) refuse(session *aci.Session, reason string) {
-	s.refused = append(s.refused, attestation.ACISessionRefusal{ID: session.ID, VerifierID: session.VerifierID, Reason: reason})
+func (s *sessionSet) refuse(session *aci.Session, reason string, err error) {
+	s.refused = append(s.refused, attestation.ACISessionRefusal{ID: session.ID, VerifierID: session.VerifierID, Reason: reason, Err: err})
 }
 
-func (s *sessionSet) refuseAll(bundle []*aci.Session, reason string) {
+func (s *sessionSet) refuseAll(bundle []*aci.Session, reason string, err error) {
 	for _, session := range bundle {
-		s.refuse(session, reason)
+		s.refuse(session, reason, err)
 	}
 }
 
@@ -269,7 +269,7 @@ func AuditSessions(ctx context.Context, auditor SessionAuditor, raw *attestation
 			result.UnknownFields = append(result.UnknownFields, fmt.Sprintf("aci_sessions[%s].%s", s.ID[:min(len(s.ID), 12)], path))
 		}
 		if err != nil {
-			result.Refused = append(result.Refused, attestation.ACISessionRefusal{ID: s.ID, VerifierID: s.VerifierID, Reason: err.Error()})
+			result.Refused = append(result.Refused, attestation.ACISessionRefusal{ID: s.ID, VerifierID: s.VerifierID, Reason: err.Error(), Err: err})
 			continue
 		}
 		pinSession(result, s, checks)
