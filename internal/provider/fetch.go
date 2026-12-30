@@ -37,12 +37,16 @@ func FetchAttestationJSON(ctx context.Context, client *http.Client, url, apiKey 
 	req.Header.Set("Authorization", "Bearer "+apiKey)
 	SetUserAgent(req)
 
-	resp, err := client.Do(req)
+	resp, err := tlsct.DoWithoutRedirects(client, req)
 	if err != nil {
 		// Host+Path only — never include query parameters (may contain nonce).
 		return nil, fmt.Errorf("GET %s%s: %w", req.URL.Host, req.URL.Path, err)
 	}
 	defer resp.Body.Close()
+
+	if tlsct.IsRedirectStatus(resp.StatusCode) {
+		return nil, fmt.Errorf("attestation endpoint returned HTTP %d redirect", resp.StatusCode)
+	}
 
 	if resp.StatusCode != http.StatusOK {
 		err := formatAttestationHTTPError(resp, apiKey, limit)
@@ -83,7 +87,7 @@ func FetchAttestationWithTLS(ctx context.Context, client *http.Client, url, apiK
 	req.Header.Set("Authorization", "Bearer "+apiKey)
 	SetUserAgent(req)
 
-	resp, err := client.Do(req)
+	resp, err := tlsct.DoWithoutRedirects(client, req)
 	if err != nil {
 		// Host+Path only — never include query parameters (may contain nonce).
 		return nil, "", fmt.Errorf("GET %s%s: %w", req.URL.Host, req.URL.Path, err)
@@ -91,6 +95,10 @@ func FetchAttestationWithTLS(ctx context.Context, client *http.Client, url, apiK
 	defer resp.Body.Close()
 
 	peerSPKIHex = tlsct.PeerSPKI(resp.TLS)
+
+	if tlsct.IsRedirectStatus(resp.StatusCode) {
+		return nil, "", fmt.Errorf("attestation endpoint returned HTTP %d redirect", resp.StatusCode)
+	}
 
 	if resp.StatusCode != http.StatusOK {
 		return nil, "", formatAttestationHTTPError(resp, apiKey, limit)
