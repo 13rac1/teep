@@ -10,6 +10,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -32,6 +33,7 @@ var ErrRelayFailed = errors.New("relay failed")
 
 // StreamStats holds token throughput metrics collected during SSE relay.
 type StreamStats struct {
+	hasTokenCount bool
 	Chunks        int           // number of SSE data chunks with delta/content
 	Tokens        int           // completion_tokens from usage (0 if unavailable)
 	Duration      time.Duration // time from first to last chunk
@@ -42,7 +44,7 @@ type StreamStats struct {
 
 // EffectiveTokens returns Tokens if available (from usage), else Chunks.
 func (s *StreamStats) EffectiveTokens() int {
-	if s.Tokens > 0 {
+	if s.hasTokenCount || s.Tokens > 0 {
 		return s.Tokens
 	}
 	return s.Chunks
@@ -50,6 +52,14 @@ func (s *StreamStats) EffectiveTokens() int {
 
 // recordChunk updates chunk timing and extracts usage from an SSE data payload.
 func (s *StreamStats) recordChunk(data string, firstChunk *time.Time) {
+	s.recordTime(firstChunk)
+	var u usageInfo
+	if json.Unmarshal([]byte(data), &u) == nil && u.Usage != nil {
+		s.Tokens = u.Usage.CompletionTokens
+	}
+}
+
+func (s *StreamStats) recordTime(firstChunk *time.Time) {
 	now := time.Now()
 	if firstChunk.IsZero() {
 		*firstChunk = now
@@ -57,9 +67,19 @@ func (s *StreamStats) recordChunk(data string, firstChunk *time.Time) {
 	s.Chunks++
 	s.LastChunkAt = now
 	s.Duration = now.Sub(*firstChunk)
-	var u usageInfo
-	if json.Unmarshal([]byte(data), &u) == nil && u.Usage != nil {
-		s.Tokens = u.Usage.CompletionTokens
+}
+
+// ACI clients consume the same metadata that passed response validation.
+// Other protocols have their own rules for reading usage.
+func (s *StreamStats) recordEvent(data string, meta *aciMetadata, firstChunk *time.Time) {
+	if meta == nil {
+		s.recordChunk(data, firstChunk)
+		return
+	}
+	s.recordTime(firstChunk)
+	if meta.tokens != nil {
+		s.Tokens = *meta.tokens
+		s.hasTokenCount = true
 	}
 }
 
@@ -149,41 +169,14 @@ func decryptContentField(fields map[string]json.RawMessage, session Decryptor, c
 		return false, nil
 	}
 
-	var parts []json.RawMessage
-	if err := json.Unmarshal(raw, &parts); err != nil {
-		return false, fmt.Errorf("%s.content: parse array: %w", ctx, err)
-	}
-
-	changed := false
-	for i, partRaw := range parts {
-		if IsJSONNull(partRaw) {
-			continue
-		}
-		if !jsonRawStartsWithToken(partRaw, '{') {
-			return false, fmt.Errorf("%s.content[%d]: expected object, got %s", ctx, i, rawTypeDescription(partRaw))
-		}
-		var part map[string]json.RawMessage
-		if err := json.Unmarshal(partRaw, &part); err != nil {
-			return false, fmt.Errorf("%s.content[%d]: parse object: %w", ctx, i, err)
-		}
-		c, err := decryptMaybeEncryptedStringField(part, "text", session, fmt.Sprintf("%s.content[%d]", ctx, i), EncFieldContentText, endpoint)
+	return checkChatArray(fields, "content", ctx+".content", []string{"text"}, func(i int, part map[string]json.RawMessage) (bool, error) {
+		changed, err := decryptMaybeEncryptedStringField(part, "text", session, fmt.Sprintf("%s.content[%d]", ctx, i), EncFieldContentText, endpoint)
 		if err != nil {
 			return false, err
 		}
-		if !c {
-			continue
-		}
-		partOut, _ := json.Marshal(part) //nolint:errchkjson // re-marshaling previously-unmarshaled JSON
-		parts[i] = partOut
-		changed = true
-	}
-
-	if !changed {
-		return false, nil
-	}
-	partsOut, _ := json.Marshal(parts) //nolint:errchkjson // re-marshaling previously-unmarshaled JSON
-	fields["content"] = partsOut
-	return true, nil
+		extra, err := decryptChatExtensions(part, session, "content[]", endpoint, "text", "type")
+		return changed || extra, err
+	})
 }
 
 func decryptAudioDataField(fields map[string]json.RawMessage, session Decryptor, ctx string, endpoint EndpointType) (bool, error) {
@@ -191,34 +184,50 @@ func decryptAudioDataField(fields map[string]json.RawMessage, session Decryptor,
 	if !ok || IsJSONNull(audioRaw) {
 		return false, nil
 	}
-	var audio map[string]json.RawMessage
-	if err := json.Unmarshal(audioRaw, &audio); err != nil {
-		return false, fmt.Errorf("%s.audio: parse object: %w", ctx, err)
+	audio, err := chatObject(audioRaw, "data")
+	if err != nil {
+		return false, err
 	}
 	c, err := decryptMaybeEncryptedStringField(audio, "data", session, ctx+".audio", EncFieldAudioData, endpoint)
 	if err != nil {
 		return false, err
 	}
-	if !c {
-		return false, nil
+	extra, err := decryptChatExtensions(audio, session, "audio", endpoint, "data")
+	if err != nil || (!c && !extra) {
+		return false, err
 	}
 	audioOut, _ := json.Marshal(audio) //nolint:errchkjson // re-marshaling previously-unmarshaled JSON
 	fields["audio"] = audioOut
 	return true, nil
 }
 
-func decryptFunctionObject(obj map[string]json.RawMessage, session Decryptor, ctx, policyBase string, endpoint EndpointType) (bool, error) {
-	changed := false
-	for _, key := range functionObjectFields {
-		c, err := decryptMaybeEncryptedStringField(obj, key, session, ctx, policyBase+"."+key, endpoint)
+// Apply the session policy to extension fields too. Never include a
+// provider-supplied extension name in a diagnostic.
+func decryptChatExtensions(obj map[string]json.RawMessage, session Decryptor, base string, endpoint EndpointType, known ...string) (bool, error) {
+	var checks chatChecks
+	for key, raw := range obj {
+		if slices.Contains(known, key) || IsJSONNull(raw) || !session.IsResponseFieldEncrypted(base+"."+key, endpoint) {
+			continue
+		}
+		plaintext, err := DecryptFieldOrSkip(raw, session, true, "chat extension")
 		if err != nil {
 			return false, err
 		}
-		if c {
-			changed = true
+		if plaintext != nil {
+			obj[key], err = json.Marshal(string(plaintext))
+			checks.record(true, err)
 		}
 	}
-	return changed, nil
+	return checks.changed, checks.err
+}
+
+func decryptFunctionObject(obj map[string]json.RawMessage, session Decryptor, ctx, policyBase string, endpoint EndpointType) (bool, error) {
+	var checks chatChecks
+	checks.record(decryptChatExtensions(obj, session, policyBase, endpoint, functionObjectFields...))
+	for _, key := range functionObjectFields {
+		checks.record(decryptMaybeEncryptedStringField(obj, key, session, ctx, policyBase+"."+key, endpoint))
+	}
+	return checks.changed, checks.err
 }
 
 func decryptToolCallsField(fields map[string]json.RawMessage, session Decryptor, ctx string, endpoint EndpointType) (bool, error) {
@@ -226,36 +235,24 @@ func decryptToolCallsField(fields map[string]json.RawMessage, session Decryptor,
 	if !ok || IsJSONNull(raw) {
 		return false, nil
 	}
-	var calls []map[string]json.RawMessage
-	if err := json.Unmarshal(raw, &calls); err != nil {
-		return false, fmt.Errorf("%s.tool_calls: parse array: %w", ctx, err)
-	}
-	changed := false
-	for i := range calls {
-		fnRaw, ok := calls[i]["function"]
-		if !ok || IsJSONNull(fnRaw) {
-			continue
-		}
-		var fn map[string]json.RawMessage
-		if err := json.Unmarshal(fnRaw, &fn); err != nil {
-			return false, fmt.Errorf("%s.tool_calls[%d].function: parse object: %w", ctx, i, err)
-		}
-		c, err := decryptFunctionObject(fn, session, fmt.Sprintf("%s.tool_calls[%d].function", ctx, i), "tool_calls[].function", endpoint)
+	return checkChatArray(fields, "tool_calls", ctx+".tool_calls", []string{"function", "id", "index", "type"}, func(_ int, call map[string]json.RawMessage) (bool, error) {
+		extra, err := decryptChatExtensions(call, session, "tool_calls[]", endpoint, "function", "id", "type", "index")
 		if err != nil {
 			return false, err
 		}
-		if c {
-			fnOut, _ := json.Marshal(fn) //nolint:errchkjson // re-marshaling previously-unmarshaled JSON
-			calls[i]["function"] = fnOut
-			changed = true
+		if call["function"] == nil || IsJSONNull(call["function"]) {
+			return extra, nil
 		}
-	}
-	if !changed {
-		return false, nil
-	}
-	callsOut, _ := json.Marshal(calls) //nolint:errchkjson // re-marshaling previously-unmarshaled JSON
-	fields["tool_calls"] = callsOut
-	return true, nil
+		fn, err := chatObject(call["function"], functionObjectFields...)
+		if err != nil {
+			return false, err
+		}
+		changed, err := decryptFunctionObject(fn, session, ctx+".tool_calls[].function", "tool_calls[].function", endpoint)
+		if err == nil && changed {
+			call["function"], err = json.Marshal(fn)
+		}
+		return changed || extra, err
+	})
 }
 
 func decryptFunctionCallField(fields map[string]json.RawMessage, session Decryptor, ctx string, endpoint EndpointType) (bool, error) {
@@ -264,12 +261,11 @@ func decryptFunctionCallField(fields map[string]json.RawMessage, session Decrypt
 		return false, nil
 	}
 	if !jsonRawStartsWithToken(raw, '{') {
-		// Deprecated function_call can be a string; keep unchanged.
-		return false, nil
+		return false, fmt.Errorf("%w: %s.function_call must be an object", ErrDecryptionFailed, ctx)
 	}
-	var fc map[string]json.RawMessage
-	if err := json.Unmarshal(raw, &fc); err != nil {
-		return false, fmt.Errorf("%s.function_call: parse object: %w", ctx, err)
+	fc, err := chatObject(raw, functionObjectFields...)
+	if err != nil {
+		return false, err
 	}
 	changed, err := decryptFunctionObject(fc, session, ctx+".function_call", "function_call", endpoint)
 	if err != nil {
@@ -288,82 +284,43 @@ func decryptChoiceLogprobs(choice map[string]json.RawMessage, session Decryptor,
 	if !ok || IsJSONNull(raw) {
 		return false, nil
 	}
-	if !jsonRawStartsWithToken(raw, '{') {
+	if !jsonRawStartsWithToken(raw, '{') && !anyLogprobsLeafEncrypted(session, endpoint) {
 		return false, nil
 	}
-	var logprobs map[string]json.RawMessage
-	if err := json.Unmarshal(raw, &logprobs); err != nil {
-		return false, fmt.Errorf("%s.logprobs: parse object: %w", ctx, err)
+	logprobs, err := chatObject(raw, "content", "refusal")
+	if err != nil {
+		return false, err
 	}
-	changed := false
+	var checks chatChecks
+	checks.record(decryptChatExtensions(logprobs, session, "logprobs", endpoint, "content", "refusal"))
 	for _, key := range []string{"content", "refusal"} {
-		policyBase := "logprobs." + key + "[]"
-		keyChanged := false
-		entriesRaw, ok := logprobs[key]
-		if !ok || IsJSONNull(entriesRaw) {
-			continue
-		}
-		var entries []map[string]json.RawMessage
-		if err := json.Unmarshal(entriesRaw, &entries); err != nil {
-			return false, fmt.Errorf("%s.logprobs.%s: parse array: %w", ctx, key, err)
-		}
-		for i := range entries {
-			entryChanged, err := decryptLogprobsTokenEntry(entries[i], session, fmt.Sprintf("%s.logprobs.%s[%d]", ctx, key, i), policyBase, endpoint)
-			if err != nil {
-				return false, err
-			}
-			if entryChanged {
-				changed = true
-				keyChanged = true
-			}
-		}
-		if keyChanged {
-			entriesOut, _ := json.Marshal(entries) //nolint:errchkjson // re-marshaling previously-unmarshaled JSON
-			logprobs[key] = entriesOut
-		}
+		checks.record(decryptLogprobEntries(logprobs, key, session, ctx+".logprobs."+key, "logprobs."+key+"[]", endpoint, 0))
 	}
-	if !changed {
-		return false, nil
+	if checks.err != nil || !checks.changed {
+		return false, checks.err
 	}
-	logprobsOut, _ := json.Marshal(logprobs) //nolint:errchkjson // re-marshaling previously-unmarshaled JSON
-	choice["logprobs"] = logprobsOut
-	return true, nil
+	choice["logprobs"], err = json.Marshal(logprobs)
+	return true, err
 }
 
-func decryptLogprobsTokenEntry(entry map[string]json.RawMessage, session Decryptor, ctx, policyBase string, endpoint EndpointType) (bool, error) {
-	changed := false
-	c, err := decryptMaybeEncryptedStringField(entry, "token", session, ctx, policyBase+".token", endpoint)
-	if err := setChanged(&changed, c, err); err != nil {
-		return false, err
-	}
-	c, err = decryptJSONValueField(entry, "bytes", session, ctx+".bytes", policyBase+".bytes", endpoint)
-	if err := setChanged(&changed, c, err); err != nil {
-		return false, err
-	}
-	topRaw, ok := entry["top_logprobs"]
-	if !ok || IsJSONNull(topRaw) {
-		return changed, nil
-	}
-	var top []map[string]json.RawMessage
-	if err := json.Unmarshal(topRaw, &top); err != nil {
-		return false, fmt.Errorf("%s.top_logprobs: parse array: %w", ctx, err)
-	}
-	topChanged := false
-	for i := range top {
-		c, err := decryptLogprobsTokenEntry(top[i], session, fmt.Sprintf("%s.top_logprobs[%d]", ctx, i), policyBase+".top_logprobs[]", endpoint)
-		if err != nil {
-			return false, err
+func decryptLogprobEntries(fields map[string]json.RawMessage, key string, session Decryptor, ctx, policy string, endpoint EndpointType, depth int) (bool, error) {
+	return checkChatArray(fields, key, ctx, []string{"token", "bytes", "top_logprobs"}, func(i int, entry map[string]json.RawMessage) (bool, error) {
+		path := fmt.Sprintf("%s[%d]", ctx, i)
+		if strings.HasPrefix(ctx, "delta.") {
+			path = policy
 		}
-		if c {
-			topChanged = true
+		var checks chatChecks
+		checks.record(decryptChatExtensions(entry, session, policy, endpoint, "token", "bytes", "top_logprobs", "logprob"))
+		checks.record(decryptMaybeEncryptedStringField(entry, "token", session, path, policy+".token", endpoint))
+		checks.record(decryptJSONValueField(entry, "bytes", session, path+".bytes", policy+".bytes", endpoint))
+		if top := entry["top_logprobs"]; top != nil && !IsJSONNull(top) {
+			if depth > 0 {
+				return false, fmt.Errorf("%w: nested top_logprobs exceeds depth limit", ErrDecryptionFailed)
+			}
+			checks.record(decryptLogprobEntries(entry, "top_logprobs", session, path+".top_logprobs", policy+".top_logprobs[]", endpoint, depth+1))
 		}
-	}
-	if topChanged {
-		changed = true
-		topOut, _ := json.Marshal(top) //nolint:errchkjson // re-marshaling previously-unmarshaled JSON
-		entry["top_logprobs"] = topOut
-	}
-	return changed, nil
+		return checks.changed, checks.err
+	})
 }
 
 // safeChatFieldCtx returns a static diagnostic path for known OpenAI response
@@ -434,56 +391,39 @@ func refuseEmptyEncryptedValue(raw json.RawMessage, requiresEncrypted bool, ctx 
 }
 
 func decryptChatObject(fields map[string]json.RawMessage, session Decryptor, ctx string, endpoint EndpointType) (bool, error) {
-	changed := false
-	for key := range fields {
-		if IsNonEncryptedField(key) {
-			continue
-		}
-		if key == "content" {
-			c, err := decryptContentField(fields, session, ctx, endpoint)
-			if err != nil {
-				return false, err
+	var checks chatChecks
+	for key, raw := range fields {
+		switch {
+		case key == "role":
+			var role string
+			if json.Unmarshal(raw, &role) != nil {
+				checks.record(false, errors.New("invalid role"))
 			}
-			if c {
-				changed = true
+		case IsNonEncryptedField(key):
+		case key == "content":
+			checks.record(decryptContentField(fields, session, ctx, endpoint))
+		case key == "audio":
+			if session.IsResponseFieldEncrypted(EncFieldAudioData, endpoint) {
+				checks.record(decryptAudioDataField(fields, session, ctx, endpoint))
 			}
-			continue
+		case key == "tool_calls":
+			if session.IsResponseFieldEncrypted(EncFieldToolCallsFuncName, endpoint) || session.IsResponseFieldEncrypted(EncFieldToolCallsFuncArgs, endpoint) {
+				checks.record(decryptToolCallsField(fields, session, ctx, endpoint))
+			}
+		case key == "function_call":
+			if session.IsResponseFieldEncrypted(EncFieldFuncCallName, endpoint) || session.IsResponseFieldEncrypted(EncFieldFuncCallArgs, endpoint) {
+				checks.record(decryptFunctionCallField(fields, session, ctx, endpoint))
+			}
+		case key == "logprobs" && anyLogprobsLeafEncrypted(session, endpoint):
+			checks.record(decryptChoiceLogprobs(fields, session, ctx, endpoint))
+		default:
+			checks.record(decryptMaybeEncryptedStringField(fields, key, session, ctx, key, endpoint))
 		}
-		// audio, tool_calls, and function_call are structured object/array fields
-		// handled by dedicated helpers below.
-		if key == "audio" || key == "tool_calls" || key == "function_call" {
-			continue
-		}
-		c, err := decryptMaybeEncryptedStringField(fields, key, session, ctx, key, endpoint)
-		if err != nil {
-			return false, err
-		}
-		if c {
-			changed = true
-		}
-	}
-	// Each nested field group is selected by its own canonical encrypted leaf path
-	// rather than by a shared stand-in (audio.data). A future provider that encrypts
-	// tool_calls but not audio, or function_call but not tool_calls, is handled correctly.
-	if session.IsResponseFieldEncrypted(EncFieldAudioData, endpoint) {
-		c, err := decryptAudioDataField(fields, session, ctx, endpoint)
-		if err := setChanged(&changed, c, err); err != nil {
-			return false, err
+		if errors.Is(checks.err, ErrDecryptionFailed) {
+			return false, checks.err
 		}
 	}
-	if session.IsResponseFieldEncrypted(EncFieldToolCallsFuncName, endpoint) {
-		c, err := decryptToolCallsField(fields, session, ctx, endpoint)
-		if err := setChanged(&changed, c, err); err != nil {
-			return false, err
-		}
-	}
-	if session.IsResponseFieldEncrypted(EncFieldFuncCallName, endpoint) {
-		c, err := decryptFunctionCallField(fields, session, ctx, endpoint)
-		if err := setChanged(&changed, c, err); err != nil {
-			return false, err
-		}
-	}
-	return changed, nil
+	return checks.changed, checks.err
 }
 
 func jsonRawStartsWithToken(raw json.RawMessage, token byte) bool {
@@ -492,7 +432,7 @@ func jsonRawStartsWithToken(raw json.RawMessage, token byte) bool {
 }
 
 // logprobLeafEncFields lists all logprobs leaf field enc paths that may be
-// encrypted. anyLogprobsLeafEncrypted and decryptLogprobsTokenEntry both depend
+// encrypted. anyLogprobsLeafEncrypted and decryptLogprobEntries both depend
 // on these paths; keeping them in a shared slice ensures coverage stays in sync
 // when new logprob leaves are added.
 var logprobLeafEncFields = []string{
@@ -572,36 +512,17 @@ func DecryptFieldOrSkip(raw json.RawMessage, session Decryptor, requiresEncrypte
 	if err != nil {
 		return nil, fmt.Errorf("%w: decrypt %s: %w", ErrDecryptionFailed, ctx, err)
 	}
+	if subtle.ConstantTimeCompare([]byte(s), plaintext) == 1 {
+		return nil, fmt.Errorf("%w: %s: expected decrypted plaintext, got unchanged ciphertext", ErrDecryptionFailed, ctx)
+	}
 	return plaintext, nil
 }
 
-// decryptJSONArrayObjects parses an array of JSON objects, lets visit mutate each
-// object, and re-marshals the array if any item changed. If strict is false and raw
-// is not an array of objects, the helper returns (nil, false, nil).
-func decryptJSONArrayObjects(raw json.RawMessage, strict bool, parseContext string, visit func(i int, item map[string]json.RawMessage) (bool, error)) (out json.RawMessage, changed bool, err error) {
-	var items []map[string]json.RawMessage
-	if err := json.Unmarshal(raw, &items); err != nil {
-		if strict {
-			return nil, false, fmt.Errorf("%s: %w", parseContext, err)
-		}
-		return nil, false, nil
-	}
-
-	for i := range items {
-		itemChanged, err := visit(i, items[i])
-		if err != nil {
-			return nil, false, err
-		}
-		if itemChanged {
-			changed = true
-		}
-	}
-
-	if !changed {
-		return nil, false, nil
-	}
-	out, _ = json.Marshal(items) //nolint:errchkjson // re-marshaling previously-unmarshaled JSON
-	return out, true, nil
+// decryptJSONArrayObjects parses a JSON array of objects strictly using
+// jsonstrict.RawArray and chatObject, lets visit mutate each object, and
+// re-marshals the array if any item changed.
+func decryptJSONArrayObjects(raw json.RawMessage, parseContext string, canonicalKeys []string, visit func(i int, item map[string]json.RawMessage) (bool, error)) (out json.RawMessage, changed bool, err error) {
+	return decryptObjectArray(raw, parseContext, true, canonicalKeys, visit)
 }
 
 // applyDecryptedJSON stores a successfully decrypted payload as a json.RawMessage.
@@ -660,95 +581,111 @@ func decryptCompletionChoice(choice map[string]json.RawMessage, session Decrypto
 // Actual provider paths: /v1/chat/completions and /v1/completions (NEAR) or
 // /api/v1/chat/completions (Venice).
 func DecryptSSEChunk(data string, session Decryptor, endpoint EndpointType) (string, error) {
-	var full map[string]json.RawMessage
-	if err := json.Unmarshal([]byte(data), &full); err != nil {
-		return "", fmt.Errorf("parse SSE chunk JSON: %w", err)
-	}
+	out, _, err := decryptStreamEvent(data, session, endpoint)
+	return out, err
+}
 
-	if _, failed := full["error"]; failed {
-		return "", errors.New("upstream SSE error event")
+func decryptStreamEvent(data string, session Decryptor, endpoint EndpointType) (string, *aciMetadata, error) {
+	if aci, ok := session.(*ACIv2Session); ok {
+		event, err := decryptACIv2Chunk(data, aci, endpoint)
+		if err != nil {
+			return "", nil, err
+		}
+		out, err := json.Marshal(event.fields)
+		if err != nil {
+			return "", nil, errors.New("cannot encode decrypted ACI event")
+		}
+		return string(out), &event.metadata, nil
 	}
+	out, err := decryptOtherSSEChunk(data, session, endpoint)
+	return out, nil, err
+}
 
-	if v2, ok := session.(*ACIv2Session); ok {
-		return decryptACIv2Chunk(full, v2, endpoint)
-	}
-
-	choicesRaw, ok := full["choices"]
-	if !ok {
-		return data, nil
-	}
-
-	var choices []map[string]json.RawMessage
-	if err := json.Unmarshal(choicesRaw, &choices); err != nil {
-		return "", fmt.Errorf("parse choices array: %w", err)
-	}
-	if len(choices) == 0 {
-		return data, nil
-	}
-
+func decryptOtherSSEChunk(data string, session Decryptor, endpoint EndpointType) (string, error) {
 	if endpoint == EndpointCompletions {
-		return decryptCompletionsChunk(full, choices, session)
-	}
-
-	deltaRaw, ok := choices[0]["delta"]
-	if !ok {
-		return data, nil
-	}
-
-	var delta map[string]json.RawMessage
-	if err := json.Unmarshal(deltaRaw, &delta); err != nil {
-		return "", fmt.Errorf("parse delta object: %w", err)
-	}
-
-	changed, err := decryptChatObject(delta, session, "delta", endpoint)
-	if err != nil {
-		return "", err
-	}
-	// Check any encrypted logprobs leaf rather than only content[].token, so that
-	// mixed-policy cases (e.g. only refusal[].token encrypted) are handled correctly.
-	// NearCloud/NearDirect report "logprobs" container as false but encrypt leaves.
-	if anyLogprobsLeafEncrypted(session, endpoint) {
-		c, err := decryptChoiceLogprobs(choices[0], session, "choice[0]", endpoint)
-		if err := setChanged(&changed, c, err); err != nil {
+		raw := []byte(data)
+		full, err := jsonstrict.RawFields(raw)
+		if err != nil {
+			return "", fmt.Errorf("parse SSE chunk JSON: %w", err)
+		}
+		if err := checkCaseFold(raw, "choices", "error"); err != nil {
 			return "", err
 		}
+
+		_, hasErr := full["error"]
+		choicesRaw, ok := full["choices"]
+		if !ok {
+			if hasErr {
+				return "", errors.New("upstream SSE error event")
+			}
+			return data, nil
+		}
+
+		rawChoices, err := jsonstrict.RawArray(choicesRaw)
+		if err != nil {
+			return "", fmt.Errorf("parse choices array: %w", err)
+		}
+		if len(rawChoices) == 0 {
+			if hasErr {
+				return "", errors.New("upstream SSE error event")
+			}
+			return data, nil
+		}
+		choices := make([]map[string]json.RawMessage, len(rawChoices))
+		for i, cRaw := range rawChoices {
+			c, err := chatObject(cRaw, "text", "logprobs", "prompt_logprobs", "token_ids", "prompt_token_ids", "index", "finish_reason", "stop_reason", "matched_stop")
+			if err != nil {
+				return "", fmt.Errorf("parse choice[%d]: %w", i, err)
+			}
+			choices[i] = c
+		}
+
+		out, err := decryptCompletionsChunk(full, choices, session)
+		if err != nil {
+			return "", err
+		}
+		if hasErr {
+			return "", errors.New("upstream SSE error event")
+		}
+		return out, nil
 	}
-	if !changed {
-		return data, nil
-	}
-
-	// Re-serialize delta → choices[0] → choices → full.
-	deltaOut, _ := json.Marshal(delta) //nolint:errchkjson // re-marshaling previously-unmarshaled JSON
-	choices[0]["delta"] = deltaOut
-
-	choicesOut, _ := json.Marshal(choices) //nolint:errchkjson // re-marshaling previously-unmarshaled JSON
-	full["choices"] = choicesOut
-
-	out, _ := json.Marshal(full) //nolint:errchkjson // re-marshaling previously-unmarshaled JSON
-	return string(out), nil
-}
-
-// decryptACIv2Chunk decrypts one chat SSE chunk with an E2EE v2 session and
-// returns it with plaintext substituted.
-func decryptACIv2Chunk(full map[string]json.RawMessage, session *ACIv2Session, endpoint EndpointType) (string, error) {
-	if endpoint != EndpointChat {
-		return "", fmt.Errorf("%w: E2EE v2 is defined only for chat completions", ErrDecryptionFailed)
-	}
-	if err := session.DecryptChunk(full); err != nil {
+	event, err := readChatEvent(data, session)
+	if err != nil {
 		return "", err
 	}
-	out, err := json.Marshal(full)
+	if event.changed {
+		event.choice["delta"], err = json.Marshal(event.delta)
+		if err != nil {
+			return "", errors.New("encode decrypted delta")
+		}
+	}
+	if !event.changed && !event.logprobsChanged {
+		return data, nil
+	}
+	event.full["choices"], err = json.Marshal([]map[string]json.RawMessage{event.choice})
 	if err != nil {
-		return "", fmt.Errorf("marshal decrypted SSE chunk: %w", err)
+		return "", errors.New("encode decrypted choice")
+	}
+	out, err := json.Marshal(event.full)
+	if err != nil {
+		return "", errors.New("encode decrypted event")
 	}
 	return string(out), nil
 }
 
-// plaintextChunkContent returns the string fields and the metadata of the
-// first choice's delta of a chunk that an E2EE v2 session already decrypted.
-func plaintextChunkContent(full map[string]json.RawMessage) (map[string]string, chunkMeta, error) {
+func decryptACIv2Chunk(data string, session *ACIv2Session, endpoint EndpointType) (*aciEvent, error) {
+	if endpoint != EndpointChat {
+		return nil, fmt.Errorf("%w: ACI encryption requires chat", ErrDecryptionFailed)
+	}
+	return session.decodeEvent([]byte(data), true)
+}
+
+// Read only the decrypted delta and log probabilities. The checked event
+// supplies all other metadata, including events with no choices.
+func plaintextChunkContent(event *aciEvent) (map[string]string, chunkMeta, error) {
 	result := map[string]string{}
-	var meta chunkMeta
+	meta := chunkMeta{aci: &event.metadata, FinishReason: event.metadata.finish}
+	full := event.fields
 	var choices []map[string]json.RawMessage
 	if raw, ok := full["choices"]; ok && !IsJSONNull(raw) {
 		if err := json.Unmarshal(raw, &choices); err != nil {
@@ -758,9 +695,9 @@ func plaintextChunkContent(full map[string]json.RawMessage) (map[string]string, 
 	if len(choices) == 0 {
 		return result, meta, nil
 	}
-	if raw, ok := choices[0]["finish_reason"]; ok {
-		if err := json.Unmarshal(raw, &meta.FinishReason); err != nil {
-			return nil, meta, fmt.Errorf("parse finish reason: %w", err)
+	if raw := choices[0]["logprobs"]; len(raw) > 0 && !IsJSONNull(raw) {
+		if err := json.Unmarshal(raw, &meta.Logprobs); err != nil {
+			return nil, meta, errors.New("invalid decrypted logprobs")
 		}
 	}
 	deltaRaw, ok := choices[0]["delta"]
@@ -770,6 +707,11 @@ func plaintextChunkContent(full map[string]json.RawMessage) (map[string]string, 
 	var delta map[string]json.RawMessage
 	if err := json.Unmarshal(deltaRaw, &delta); err != nil {
 		return nil, meta, fmt.Errorf("parse delta object: %w", err)
+	}
+	if raw := delta["tool_calls"]; len(raw) > 0 && !IsJSONNull(raw) {
+		if err := json.Unmarshal(raw, &meta.ToolCalls); err != nil {
+			return nil, meta, errors.New("invalid decrypted tool calls")
+		}
 	}
 	for key, raw := range delta {
 		if IsNonEncryptedField(key) || key == "tool_calls" || IsJSONNull(raw) {
@@ -786,86 +728,37 @@ func plaintextChunkContent(full map[string]json.RawMessage) (map[string]string, 
 	return result, meta, nil
 }
 
-// collectOriginalStringFields snapshots all non-metadata, non-empty string
-// fields from delta before decryption. The snapshot is used after
-// decryptChatObject to classify fields as originally-encrypted vs plaintext
-// (via constant-time compare) and to verify that expected ciphertexts were
-// actually decrypted.
-func collectOriginalStringFields(delta map[string]json.RawMessage) map[string]string {
-	result := make(map[string]string, len(delta))
-	for key, raw := range delta {
-		if IsNonEncryptedField(key) {
-			continue
-		}
-		var s string
-		if json.Unmarshal(raw, &s) != nil || s == "" {
-			continue
-		}
-		result[key] = s
-	}
-	return result
-}
-
-// decryptSSEChunkContent decrypts all encrypted fields from the first choice's
+// decryptSSEChunkContent decrypts all encrypted fields from the single choice's
 // delta in one SSE JSON chunk and returns them as a map of field name to
 // plaintext string, together with metadata from that same decrypted delta.
 // The endpoint parameter identifies the proxy route kind (currently only EndpointChat is supported).
 func decryptSSEChunkContent(data string, session Decryptor, endpoint EndpointType) (map[string]string, chunkMeta, error) {
-	var full map[string]json.RawMessage
-	if err := json.Unmarshal([]byte(data), &full); err != nil {
-		return nil, chunkMeta{}, fmt.Errorf("parse SSE chunk JSON: %w", err)
-	}
-
-	if _, failed := full["error"]; failed {
-		return nil, chunkMeta{}, errors.New("upstream SSE error event")
-	}
-
 	if v2, ok := session.(*ACIv2Session); ok {
-		if endpoint != EndpointChat {
-			return nil, chunkMeta{}, fmt.Errorf("%w: E2EE v2 is defined only for chat completions", ErrDecryptionFailed)
-		}
-		if err := v2.DecryptChunk(full); err != nil {
+		full, err := decryptACIv2Chunk(data, v2, endpoint)
+		if err != nil {
 			return nil, chunkMeta{}, err
 		}
 		return plaintextChunkContent(full)
 	}
-
-	choicesRaw, ok := full["choices"]
-	if !ok {
-		return map[string]string{}, chunkMeta{}, nil
-	}
-
-	var choices []map[string]json.RawMessage
-	if err := json.Unmarshal(choicesRaw, &choices); err != nil {
-		return nil, chunkMeta{}, fmt.Errorf("parse choices array: %w", err)
-	}
-	if len(choices) == 0 {
-		return map[string]string{}, chunkMeta{}, nil
-	}
-
-	var meta chunkMeta
-	if raw, ok := choices[0]["finish_reason"]; ok {
-		if err := json.Unmarshal(raw, &meta.FinishReason); err != nil {
-			return nil, meta, fmt.Errorf("parse finish reason: %w", err)
-		}
-	}
-
-	deltaRaw, ok := choices[0]["delta"]
-	if !ok {
-		return map[string]string{}, meta, nil
-	}
-
-	var delta map[string]json.RawMessage
-	if err := json.Unmarshal(deltaRaw, &delta); err != nil {
-		return nil, chunkMeta{}, fmt.Errorf("parse delta object: %w", err)
-	}
-
-	originalStringFields := collectOriginalStringFields(delta)
-
-	if _, err := decryptChatObject(delta, session, "delta", endpoint); err != nil {
+	event, err := readChatEvent(data, session)
+	if err != nil {
 		return nil, chunkMeta{}, err
 	}
-
+	var meta chunkMeta
+	if raw := event.choice["finish_reason"]; raw != nil {
+		if err := json.Unmarshal(raw, &meta.FinishReason); err != nil {
+			return nil, meta, errors.New("parse finish reason")
+		}
+	}
+	if raw := event.choice["logprobs"]; event.logprobsChanged && raw != nil {
+		if err := json.Unmarshal(raw, &meta.Logprobs); err != nil {
+			return nil, meta, errors.New("invalid decrypted logprobs")
+		}
+	}
+	delta := event.delta
+	if delta == nil {
+		return map[string]string{}, meta, nil
+	}
 	if raw, ok := delta["tool_calls"]; ok {
 		if err := json.Unmarshal(raw, &meta.ToolCalls); err != nil {
 			return nil, meta, fmt.Errorf("parse decrypted tool calls: %w", err)
@@ -883,24 +776,13 @@ func decryptSSEChunkContent(data string, session Decryptor, endpoint EndpointTyp
 	}
 
 	result := make(map[string]string)
-	for key, original := range originalStringFields {
+	for key, raw := range delta {
 		if IsNonEncryptedField(key) {
 			continue
 		}
-		raw := delta[key]
 		var s string
 		if json.Unmarshal(raw, &s) != nil || s == "" {
 			continue
-		}
-		if !session.IsEncryptedChunk(original) {
-			if !IsNonEncryptedField(key) && session.IsResponseFieldEncrypted(key, endpoint) {
-				return nil, chunkMeta{}, fmt.Errorf("%w: %s: expected encrypted string before decryption", ErrDecryptionFailed, safeChatFieldCtx("delta", key))
-			}
-			result[key] = s
-			continue
-		}
-		if subtle.ConstantTimeCompare([]byte(original), []byte(s)) == 1 {
-			return nil, chunkMeta{}, fmt.Errorf("%w: %s: expected decrypted plaintext, got unchanged ciphertext", ErrDecryptionFailed, safeChatFieldCtx("delta", key))
 		}
 		result[key] = s
 	}
@@ -920,9 +802,12 @@ func DecryptNonStreamResponseForEndpoint(body []byte, session Decryptor, endpoin
 		return nil, fmt.Errorf("%w: E2EE v2 response is not an SSE stream", ErrDecryptionFailed)
 	}
 
-	var full map[string]json.RawMessage
-	if err := json.Unmarshal(body, &full); err != nil {
+	full, err := jsonstrict.RawFields(body)
+	if err != nil {
 		return nil, fmt.Errorf("parse response JSON: %w", err)
+	}
+	if err := checkCaseFold(body, "choices", "data", "results", "score", "error"); err != nil {
+		return nil, err
 	}
 
 	var changed bool
@@ -1010,6 +895,10 @@ func DecryptNonStreamResponseForEndpoint(body []byte, session Decryptor, endpoin
 		return nil, err
 	}
 
+	if _, failed := full["error"]; failed {
+		return nil, errors.New("upstream error response")
+	}
+
 	if !changed {
 		return body, nil
 	}
@@ -1019,50 +908,35 @@ func DecryptNonStreamResponseForEndpoint(body []byte, session Decryptor, endpoin
 // decryptResponseChoices decrypts content fields in choices[].message objects.
 // Returns the rewritten choices JSON, or nil if nothing was decrypted.
 func decryptResponseChoices(choicesRaw json.RawMessage, session Decryptor, endpoint EndpointType) (json.RawMessage, error) {
-	var choices []map[string]json.RawMessage
-	if err := json.Unmarshal(choicesRaw, &choices); err != nil {
+	rawChoices, err := jsonstrict.RawArray(choicesRaw)
+	if err != nil {
 		return nil, fmt.Errorf("parse choices: %w", err)
 	}
 
+	choices := make([]map[string]json.RawMessage, len(rawChoices))
 	changed := false
-	for i, choice := range choices {
+	for i, cRaw := range rawChoices {
 		if endpoint == EndpointCompletions {
+			choice, err := chatObject(cRaw, "text", "logprobs", "prompt_logprobs", "token_ids", "prompt_token_ids", "index", "finish_reason", "stop_reason", "matched_stop")
+			if err != nil {
+				return nil, fmt.Errorf("parse choice[%d]: %w", i, err)
+			}
+			choices[i] = choice
 			c, err := decryptCompletionChoice(choice, session, i)
 			if err := setChanged(&changed, c, err); err != nil {
 				return nil, err
 			}
 			continue
 		}
-		msgRaw, ok := choice["message"]
-		if !ok {
-			continue
-		}
-		var msg map[string]json.RawMessage
-		if err := json.Unmarshal(msgRaw, &msg); err != nil {
-			return nil, fmt.Errorf("parse choice[%d].message: %w", i, err)
-		}
-
-		c, err := decryptChatObject(msg, session, fmt.Sprintf("choice[%d].message", i), endpoint)
+		choice, err := chatObject(cRaw, "message", "delta", "text", "logprobs", "finish_reason", "index")
 		if err != nil {
+			return nil, fmt.Errorf("parse choice[%d]: %w", i, err)
+		}
+		choices[i] = choice
+		c, err := decryptNonStreamChatChoice(choice, session, i, endpoint)
+		if err := setChanged(&changed, c, err); err != nil {
 			return nil, err
 		}
-		// Check any encrypted logprobs leaf rather than only content[].token.
-		// Providers can encrypt only a subset of logprobs leaves.
-		// Chat completions endpoint path: /v1/chat/completions or /api/v1/chat/completions
-		if anyLogprobsLeafEncrypted(session, endpoint) {
-			if lc, err := decryptChoiceLogprobs(choices[i], session, fmt.Sprintf("choice[%d]", i), endpoint); err != nil {
-				return nil, err
-			} else if lc {
-				c = true
-			}
-		}
-		if !c {
-			continue
-		}
-
-		msgOut, _ := json.Marshal(msg) //nolint:errchkjson // re-marshaling previously-unmarshaled JSON
-		choices[i]["message"] = msgOut
-		changed = true
 	}
 
 	if !changed {
@@ -1070,6 +944,41 @@ func decryptResponseChoices(choicesRaw json.RawMessage, session Decryptor, endpo
 	}
 	out, _ := json.Marshal(choices) //nolint:errchkjson // re-marshaling previously-unmarshaled JSON
 	return out, nil
+}
+
+func decryptNonStreamChatChoice(choice map[string]json.RawMessage, session Decryptor, i int, endpoint EndpointType) (bool, error) {
+	var changed bool
+	if msgRaw, ok := choice["message"]; ok && !IsJSONNull(msgRaw) {
+		msg, err := chatObject(msgRaw, "role", "content", "reasoning", "reasoning_content", "refusal", "function_call", "tool_calls", "audio", "logprobs", "name")
+		if err != nil {
+			return false, fmt.Errorf("parse choice[%d].message: %w", i, err)
+		}
+		c, err := decryptChatObject(msg, session, fmt.Sprintf("choice[%d].message", i), endpoint)
+		if err != nil {
+			return false, err
+		}
+		if c {
+			msgOut, err := json.Marshal(msg)
+			if err != nil {
+				return false, fmt.Errorf("marshal choice[%d].message: %w", i, err)
+			}
+			choice["message"] = msgOut
+			changed = true
+		}
+	}
+	for _, unexpected := range []string{"delta", "text"} {
+		if raw, ok := choice[unexpected]; ok && !IsJSONNull(raw) {
+			return false, fmt.Errorf("%w: unexpected %s in non-stream chat choice", ErrDecryptionFailed, unexpected)
+		}
+	}
+	if anyLogprobsLeafEncrypted(session, endpoint) {
+		if lc, err := decryptChoiceLogprobs(choice, session, fmt.Sprintf("choice[%d]", i), endpoint); err != nil {
+			return false, err
+		} else if lc {
+			changed = true
+		}
+	}
+	return changed, nil
 }
 
 // imageEncryptedFields lists the policy-path constants for fields in an images
@@ -1088,7 +997,7 @@ var functionObjectFields = []string{"name", "arguments"}
 // nothing was decrypted.
 // Image generation endpoint path: /v1/images/generations.
 func decryptResponseImageData(dataRaw json.RawMessage, session Decryptor, endpoint EndpointType) (json.RawMessage, error) {
-	out, changed, err := decryptJSONArrayObjects(dataRaw, true, "parse data as image array", func(i int, item map[string]json.RawMessage) (bool, error) {
+	out, changed, err := decryptJSONArrayObjects(dataRaw, "parse data as image array", imageEncryptedFields, func(i int, item map[string]json.RawMessage) (bool, error) {
 		itemChanged := false
 		for _, field := range imageEncryptedFields {
 			c, err := decryptMaybeEncryptedStringField(item, field, session, fmt.Sprintf("data[%d]", i), field, endpoint)
@@ -1119,7 +1028,7 @@ func decryptResponseDataArrayField(dataRaw json.RawMessage, fieldName, parseCont
 	// Pre-compute once; policyPath, session, and endpoint are fixed across all items.
 	requiresEncrypted := session.IsResponseFieldEncrypted(policyPath, endpoint)
 	sawField := false
-	out, changed, err := decryptJSONArrayObjects(dataRaw, true, parseContext, func(i int, item map[string]json.RawMessage) (bool, error) {
+	out, changed, err := decryptJSONArrayObjects(dataRaw, parseContext, []string{fieldName}, func(i int, item map[string]json.RawMessage) (bool, error) {
 		raw, ok := item[fieldName]
 		if !ok {
 			return false, fmt.Errorf("data[%d].%s: missing", i, fieldName)
@@ -1167,7 +1076,7 @@ func decryptResponseEmbeddingsData(dataRaw json.RawMessage, session Decryptor, e
 func decryptResponseRerankResults(resultsRaw json.RawMessage, session Decryptor, endpoint EndpointType) (json.RawMessage, error) {
 	// The document text policy is fixed across all items.
 	requiresEncrypted := session.IsResponseFieldEncrypted(EncFieldRerankDocumentText, endpoint)
-	out, changed, err := decryptJSONArrayObjects(resultsRaw, true, "parse results", func(i int, item map[string]json.RawMessage) (bool, error) {
+	out, changed, err := decryptJSONArrayObjects(resultsRaw, "parse results", []string{"document", "relevance_score"}, func(i int, item map[string]json.RawMessage) (bool, error) {
 		docChanged, err := decryptRerankDocument(item, i, requiresEncrypted, session, endpoint)
 		if err != nil {
 			return false, err
@@ -1227,8 +1136,8 @@ func decryptRerankDocument(item map[string]json.RawMessage, i int, requiresEncry
 		}
 		return false, nil
 	}
-	var doc map[string]json.RawMessage
-	if err := json.Unmarshal(docRaw, &doc); err != nil {
+	doc, err := chatObject(docRaw, "text")
+	if err != nil {
 		return false, fmt.Errorf("parse results[%d].document: %w", i, err)
 	}
 	if _, ok := doc["text"]; !ok {
@@ -1274,55 +1183,54 @@ const (
 // The endpoint parameter identifies the proxy route kind (currently only EndpointChat is supported).
 // Actual provider paths: /v1/chat/completions (NearCloud) or /api/v1/chat/completions (Venice).
 func ReassembleNonStream(body io.Reader, session Decryptor, endpoint EndpointType) ([]byte, StreamStats, error) {
-	limited := &io.LimitedReader{R: body, N: maxReassemblyInputBytes + 1}
+	return reassembleBounded(body, session, endpoint, maxReassemblyInputBytes, MaxNonStreamResponseBytes)
+}
+
+func reassembleBounded(body io.Reader, session Decryptor, endpoint EndpointType, maxInput int64, maxOutput int) ([]byte, StreamStats, error) {
+	limited := &io.LimitedReader{R: body, N: maxInput + 1}
 	result, stats, err := reassembleNonStream(limited, session, endpoint)
 	if limited.N == 0 {
-		return nil, stats, errors.New("reassembly input exceeds 32 MiB")
+		sizeErr := fmt.Errorf("reassembly input exceeds %d bytes", maxInput)
+		// Scanner read-ahead can reach the limit while processing an
+		// earlier complete event. Preserve its authentication failure.
+		if errors.Is(err, ErrDecryptionFailed) {
+			return nil, stats, errors.Join(sizeErr, err)
+		}
+		return nil, stats, sizeErr
 	}
 	if err != nil {
 		return nil, stats, err
 	}
-	if len(result) > MaxNonStreamResponseBytes {
-		return nil, stats, errors.New("reassembled response exceeds 10 MiB")
+	if len(result) > maxOutput {
+		return nil, stats, fmt.Errorf("reassembled response exceeds %d bytes", maxOutput)
 	}
 	return result, stats, nil
 }
 
-func reassembleNonStream(body io.Reader, session Decryptor, endpoint EndpointType) ([]byte, StreamStats, error) {
-	scanner, cleanup := NewSSEScanner(body)
-	defer cleanup()
-
+func reassembleNonStream(body *io.LimitedReader, session Decryptor, endpoint EndpointType) ([]byte, StreamStats, error) {
 	fields := make(map[string]*strings.Builder)
 	toolCalls := make(map[int]*reassembledToolCall)
+	var unknownToolFields unknownFieldTracker
+	var logprobs map[string][]json.RawMessage
 	var finishReason string
 	var lastData string
+	var responseMeta responseMetadata
 	var stats StreamStats
 	var firstChunk time.Time
-	seenDone := false
 
-	for scanner.Scan() {
-		line := scanner.Text()
-		if err := CheckSSEEvent(line); err != nil {
-			return nil, stats, err
-		}
-		data, isData := SSEData(line)
+	seenDone, scanErr := ScanSSE(body, body.N-1, session, func(_, data string, isData bool) error {
 		if !isData {
-			continue
+			return nil
 		}
-		if data == "[DONE]" {
-			stats.EndMarkerSeen = true
-			if err := FinishSSE(scanner); err != nil {
-				return nil, stats, fmt.Errorf("reassemble completion: %w", err)
-			}
-			seenDone = true
-			break
-		}
-
-		stats.recordChunk(data, &firstChunk)
-
 		decrypted, meta, err := decryptSSEChunkContent(data, session, endpoint)
 		if err != nil {
-			return nil, stats, fmt.Errorf("reassemble: %w", err)
+			return fmt.Errorf("reassemble: %w", err)
+		}
+		stats.recordEvent(data, meta.aci, &firstChunk)
+		if meta.aci != nil {
+			responseMeta = meta.aci.responseMetadata
+		} else {
+			lastData = data
 		}
 		for k, v := range decrypted {
 			b, ok := fields[k]
@@ -1333,36 +1241,43 @@ func reassembleNonStream(body io.Reader, session Decryptor, endpoint EndpointTyp
 			b.WriteString(v)
 		}
 
-		for _, tc := range meta.ToolCalls {
-			if err := mergeToolCallDelta(toolCalls, tc); err != nil {
-				return nil, stats, fmt.Errorf("reassemble: %w", err)
+		if meta.Logprobs != nil && logprobs == nil {
+			logprobs = make(map[string][]json.RawMessage)
+		}
+		for name, entries := range meta.Logprobs {
+			if logprobs[name] == nil && entries != nil {
+				logprobs[name] = entries
+				continue
 			}
+			logprobs[name] = append(logprobs[name], entries...)
+		}
+		if err := mergeChunkToolCalls(toolCalls, meta.ToolCalls, &unknownToolFields); err != nil {
+			return fmt.Errorf("reassemble: %w", err)
 		}
 		if meta.FinishReason != "" {
 			finishReason = meta.FinishReason
 		}
-
-		lastData = data
+		return nil
+	})
+	if seenDone {
+		stats.EndMarkerSeen = true
 	}
-	if err := scanner.Err(); err != nil {
-		return nil, stats, fmt.Errorf("reassemble: scanner: %w", err)
+	unknownToolFields.warn(slog.Default(), "e2ee SSE data")
+	if scanErr != nil {
+		return nil, stats, scanErr
 	}
 
 	if err := CheckSSEEndMarker(session, endpoint, seenDone); err != nil {
 		return nil, stats, err
 	}
 
-	if lastData == "" {
+	if stats.Chunks == 0 {
 		return nil, stats, errors.New("reassemble: no SSE chunks received")
 	}
-
-	var responseMeta struct {
-		ID      string `json:"id"`
-		Model   string `json:"model"`
-		Created int64  `json:"created"`
-	}
-	if err := json.Unmarshal([]byte(lastData), &responseMeta); err != nil {
-		return nil, stats, fmt.Errorf("reassemble: parse metadata from last chunk: %w", err)
+	if lastData != "" {
+		if err := json.Unmarshal([]byte(lastData), &responseMeta); err != nil {
+			return nil, stats, fmt.Errorf("reassemble: parse metadata from last chunk: %w", err)
+		}
 	}
 
 	msg := make(map[string]any, len(fields)+2)
@@ -1383,18 +1298,19 @@ func reassembleNonStream(body io.Reader, session Decryptor, endpoint EndpointTyp
 		finishReason = "stop"
 	}
 
+	choice := map[string]any{"index": 0, "message": msg, "finish_reason": finishReason}
+	if aci, ok := session.(*ACIv2Session); ok && aci.IsV21() && aci.v21.choiceIndex != nil {
+		choice["index"] = *aci.v21.choiceIndex
+	}
+	if logprobs != nil {
+		choice["logprobs"] = logprobs
+	}
 	resp := map[string]any{
 		"id":      responseMeta.ID,
 		"object":  "chat.completion",
 		"created": responseMeta.Created,
 		"model":   responseMeta.Model,
-		"choices": []map[string]any{
-			{
-				"index":         0,
-				"message":       msg,
-				"finish_reason": finishReason,
-			},
-		},
+		"choices": []map[string]any{choice},
 	}
 
 	result, err := json.Marshal(resp)
@@ -1415,6 +1331,8 @@ type reassembledToolCallFunc struct {
 
 // chunkMeta holds tool calls and finish metadata from a decrypted SSE chunk.
 type chunkMeta struct {
+	aci          *aciMetadata
+	Logprobs     map[string][]json.RawMessage
 	ToolCalls    []json.RawMessage
 	FinishReason string
 }
@@ -1432,13 +1350,16 @@ type toolCallDelta struct {
 
 // mergeToolCallDelta merges a streaming tool_call delta into the accumulated
 // tool calls map, keyed by index. Arguments are concatenated across chunks.
-func mergeToolCallDelta(calls map[int]*reassembledToolCall, raw json.RawMessage) error {
+// Unknown JSON fields are returned to the caller policy boundary rather than
+// logged inside this per-chunk parser.
+func mergeToolCallDelta(calls map[int]*reassembledToolCall, raw json.RawMessage) ([]string, error) {
 	var d toolCallDelta
-	if _, _, err := jsonstrict.UnmarshalWarn(raw, &d, "e2ee SSE data"); err != nil {
-		return fmt.Errorf("parse tool_call delta: %w", err)
+	unknown, _, err := jsonstrict.Unmarshal(raw, &d)
+	if err != nil {
+		return unknown, fmt.Errorf("parse tool_call delta: %w", err)
 	}
 	if d.Index == nil {
-		return errors.New("tool_call delta missing required index field")
+		return unknown, errors.New("tool_call delta missing required index field")
 	}
 	idx := *d.Index
 	tc, ok := calls[idx]
@@ -1458,6 +1379,58 @@ func mergeToolCallDelta(calls map[int]*reassembledToolCall, raw json.RawMessage)
 		}
 		tc.Function.Arguments += d.Function.Arguments
 	}
+	return unknown, nil
+}
+
+type unknownFieldTracker struct {
+	seen    map[string]struct{}
+	omitted int
+}
+
+func (t *unknownFieldTracker) add(fields []string) {
+	for _, field := range fields {
+		if len(field) > jsonstrict.MaxWarnFieldPathBytes {
+			t.omitted++
+			continue
+		}
+		if _, ok := t.seen[field]; ok {
+			continue
+		}
+		if len(t.seen) >= jsonstrict.MaxWarnFieldPaths {
+			t.omitted++
+			continue
+		}
+		if t.seen == nil {
+			t.seen = make(map[string]struct{})
+		}
+		t.seen[field] = struct{}{}
+	}
+}
+
+func (t *unknownFieldTracker) warn(logger *slog.Logger, label string) {
+	if len(t.seen) == 0 && t.omitted == 0 {
+		return
+	}
+	names := make([]string, 0, len(t.seen))
+	for name := range t.seen {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	if t.omitted > 0 {
+		logger.Warn("unknown JSON fields", "fields", names, "truncated", true, "omitted", t.omitted, "label", label)
+		return
+	}
+	logger.Warn("unknown JSON fields", "fields", names, "label", label)
+}
+
+func mergeChunkToolCalls(calls map[int]*reassembledToolCall, rawCalls []json.RawMessage, unknownFields *unknownFieldTracker) error {
+	for _, tc := range rawCalls {
+		unknown, err := mergeToolCallDelta(calls, tc)
+		if err != nil {
+			return err
+		}
+		unknownFields.add(unknown)
+	}
 	return nil
 }
 
@@ -1475,121 +1448,122 @@ func sortedToolCalls(calls map[int]*reassembledToolCall) []reassembledToolCall {
 	return result
 }
 
+// A relay can write successful content immediately. Return terminal
+// error output to the transport so it can retire the failed authorization
+// before a client write blocks. A zero status means SSE has already begun.
+type relayError struct {
+	error
+	status  int
+	message string
+}
+
+func (f *relayError) Unwrap() error { return f.error }
+
+// WriteRelayError emits only the fixed public diagnostic selected by the
+// relay. Use the original writer after the transport finishes invalidation.
+func WriteRelayError(w http.ResponseWriter, err error) {
+	failure, ok := errors.AsType[*relayError](err)
+	if !ok {
+		return
+	}
+	if failure.status != 0 {
+		http.Error(w, failure.message, failure.status)
+		return
+	}
+	// The relay checked this capability before starting the stream.
+	if flusher, ok := w.(http.Flusher); ok {
+		WriteSSEError(w, flusher, failure.message)
+	} else {
+		slog.Error("stream error delivery requires a flusher")
+	}
+}
+
 // RelayStream reads an SSE stream from body, decrypts chunks when session is
 // non-nil, and writes the decrypted SSE lines to w. Returns token throughput
 // stats and a non-nil error: ErrDecryptionFailed on decryption failure,
 // ErrRelayFailed on other terminal failures.
 // The endpoint parameter identifies the proxy route kind (currently only EndpointChat is supported).
 func RelayStream(ctx context.Context, w http.ResponseWriter, body io.Reader, session Decryptor, endpoint EndpointType) (StreamStats, error) {
-	flusher, ok := w.(http.Flusher)
-	if !ok {
-		http.Error(w, "streaming not supported", http.StatusInternalServerError)
-		return StreamStats{}, fmt.Errorf("%w: streaming not supported", ErrRelayFailed)
+	sw, err := newSSEStreamWriter(w)
+	if err != nil {
+		return StreamStats{}, err
 	}
-
-	scanner, cleanup := NewSSEScanner(body)
-	defer cleanup()
-
-	if !scanner.Scan() {
-		if err := scanner.Err(); err != nil {
-			http.Error(w, "upstream stream error", http.StatusBadGateway)
-			return StreamStats{}, fmt.Errorf("%w: %w", ErrRelayFailed, err)
-		}
-		http.Error(w, "empty upstream stream", http.StatusBadGateway)
-		return StreamStats{}, fmt.Errorf("%w: empty upstream stream", ErrRelayFailed)
-	}
-
-	w.Header().Set("Content-Type", "text/event-stream")
-	w.Header().Set("Cache-Control", "no-cache")
-	w.Header().Set("X-Accel-Buffering", "no")
-	w.WriteHeader(http.StatusOK)
 
 	var stats StreamStats
 	var firstChunk time.Time
-	var decryptErr error
+	sawLine := false
 
-	process := func(line string) bool {
-		if data, ok := SSEData(line); ok && data == "[DONE]" {
-			stats.EndMarkerSeen = true
-			if err := FinishSSE(scanner); err != nil {
-				decryptErr = fmt.Errorf("%w: SSE completion: %w", ErrRelayFailed, err)
-				WriteSSEError(w, flusher, "stream completion failed")
-				return true
+	seenDone, scanErr := ScanSSE(body, -1, session, func(line, data string, isData bool) error {
+		if !isData {
+			if !sw.headerWritten && line == "" {
+				return nil
 			}
+			sawLine = true
+			sw.writeHeaders()
+			_ = sw.writeLine(line)
+			if line != "" {
+				stats.Forwarded++
+			}
+			return nil
 		}
-		done, written, derr := relaySSELine(ctx, w, flusher, line, session, endpoint)
-		if derr != nil {
-			decryptErr = derr
-		} else if line != "" {
+		sawLine = true
+		if session == nil {
+			sw.writeHeaders()
+			_ = sw.writeData(data)
 			stats.Forwarded++
+			stats.recordEvent(data, nil, &firstChunk)
+			notifyChunk(ctx, len(data))
+			return nil
 		}
-		if !done {
-			if data, ok := SSEData(line); ok && data != "[DONE]" {
-				stats.recordChunk(data, &firstChunk)
-				notifyChunk(ctx, written)
+		decrypted, meta, derr := decryptStreamEvent(data, session, endpoint)
+		if derr != nil {
+			slog.ErrorContext(ctx, "SSE response processing failed", "err", derr)
+			status := http.StatusBadGateway
+			if sw.headerWritten {
+				status = 0
 			}
+			return &relayError{fmt.Errorf("%w: %w", ErrRelayFailed, derr), status, "stream response processing failed"}
 		}
-		return done
+		sw.writeHeaders()
+		_ = sw.writeData(decrypted)
+		stats.Forwarded++
+		stats.recordEvent(data, meta, &firstChunk)
+		notifyChunk(ctx, len(decrypted))
+		return nil
+	})
+	if seenDone {
+		stats.EndMarkerSeen = true
 	}
-
-	if process(scanner.Text()) {
-		return stats, decryptErr
-	}
-	for scanner.Scan() {
-		if process(scanner.Text()) {
-			return stats, decryptErr
+	if scanErr != nil {
+		if _, ok := errors.AsType[*relayError](scanErr); ok {
+			return stats, scanErr
 		}
+		status := http.StatusBadGateway
+		if sw.headerWritten {
+			status = 0
+		}
+		msg := "upstream stream failed"
+		if seenDone {
+			msg = "stream completion failed"
+		}
+		return stats, &relayError{fmt.Errorf("%w: %w", ErrRelayFailed, scanErr), status, msg}
 	}
-
-	if err := scanner.Err(); err != nil {
-		return stats, fmt.Errorf("%w: %w", ErrRelayFailed, err)
+	if seenDone {
+		sw.writeHeaders()
+		_ = sw.writeDone()
+		return stats, nil
+	}
+	if !sawLine {
+		return stats, &relayError{fmt.Errorf("%w: empty upstream stream", ErrRelayFailed), http.StatusBadGateway, "empty upstream stream"}
 	}
 	if err := CheckSSEEndMarker(session, endpoint, false); err != nil {
-		WriteSSEError(w, flusher, "stream completion failed")
-		return stats, fmt.Errorf("%w: %w", ErrRelayFailed, err)
+		status := http.StatusBadGateway
+		if sw.headerWritten {
+			status = 0
+		}
+		return stats, &relayError{fmt.Errorf("%w: %w", ErrRelayFailed, err), status, "stream completion failed"}
 	}
-	return stats, decryptErr
-}
-
-// relaySSELine writes one SSE line, decrypting its payload when required.
-// done ends the stream; written counts plaintext payload bytes. Any processing
-// error is terminal, and cryptographic failures also wrap ErrDecryptionFailed.
-// The endpoint identifies the proxy route kind; only EndpointChat is supported.
-func relaySSELine(ctx context.Context, w http.ResponseWriter, flusher http.Flusher, line string, session Decryptor, endpoint EndpointType) (done bool, written int, err error) {
-	if err := CheckSSEEvent(line); err != nil {
-		WriteSSEError(w, flusher, "upstream stream failed")
-		return true, 0, fmt.Errorf("%w: %w", ErrRelayFailed, err)
-	}
-
-	data, isData := SSEData(line)
-	if !isData {
-		fmt.Fprintf(w, "%s\n", line)
-		flusher.Flush()
-		return false, 0, nil
-	}
-
-	if data == "[DONE]" {
-		fmt.Fprintf(w, "data: [DONE]\n\n")
-		flusher.Flush()
-		return true, 0, nil
-	}
-
-	if session == nil {
-		fmt.Fprintf(w, "data: %s\n\n", data)
-		flusher.Flush()
-		return false, len(data), nil
-	}
-
-	decrypted, err := DecryptSSEChunk(data, session, endpoint)
-	if err != nil {
-		slog.ErrorContext(ctx, "SSE response processing failed", "err", err)
-		WriteSSEError(w, flusher, "stream response processing failed")
-		return true, 0, fmt.Errorf("%w: %w", ErrRelayFailed, err)
-	}
-
-	fmt.Fprintf(w, "data: %s\n\n", decrypted)
-	flusher.Flush()
-	return false, len(decrypted), nil
+	return stats, nil
 }
 
 // RelayReassembledNonStream reads an SSE stream from the E2EE upstream,
@@ -1600,8 +1574,7 @@ func relaySSELine(ctx context.Context, w http.ResponseWriter, flusher http.Flush
 func RelayReassembledNonStream(ctx context.Context, w http.ResponseWriter, body io.Reader, session Decryptor, endpoint EndpointType) (StreamStats, error) {
 	result, stats, err := ReassembleNonStream(body, session, endpoint)
 	if err != nil {
-		http.Error(w, "response reassembly failed", http.StatusBadGateway)
-		return stats, fmt.Errorf("%w: %w", ErrRelayFailed, err)
+		return stats, &relayError{fmt.Errorf("%w: %w", ErrRelayFailed, err), http.StatusBadGateway, "response reassembly failed"}
 	}
 
 	w.Header().Set("Content-Type", "application/json")
@@ -1618,13 +1591,11 @@ func RelayReassembledNonStream(ctx context.Context, w http.ResponseWriter, body 
 func RelayNonStreamForEndpoint(ctx context.Context, w http.ResponseWriter, body io.Reader, session Decryptor, endpoint EndpointType) (StreamStats, error) {
 	responseBody, err := io.ReadAll(io.LimitReader(body, MaxNonStreamResponseBytes+1))
 	if err != nil {
-		http.Error(w, "failed to read upstream response", http.StatusBadGateway)
-		return StreamStats{}, fmt.Errorf("%w: %w", ErrRelayFailed, err)
+		return StreamStats{}, &relayError{fmt.Errorf("%w: %w", ErrRelayFailed, err), http.StatusBadGateway, "failed to read upstream response"}
 	}
 
 	if len(responseBody) > MaxNonStreamResponseBytes {
-		http.Error(w, "upstream response exceeds size limit", http.StatusBadGateway)
-		return StreamStats{}, fmt.Errorf("%w: upstream response exceeds 10 MiB", ErrRelayFailed)
+		return StreamStats{}, &relayError{fmt.Errorf("%w: upstream response exceeds 10 MiB", ErrRelayFailed), http.StatusBadGateway, "upstream response exceeds size limit"}
 	}
 
 	if session == nil {
@@ -1639,8 +1610,7 @@ func RelayNonStreamForEndpoint(ctx context.Context, w http.ResponseWriter, body 
 	decrypted, err := DecryptNonStreamResponseForEndpoint(responseBody, session, endpoint)
 	if err != nil {
 		slog.ErrorContext(ctx, "non-stream decryption failed", "err", err)
-		http.Error(w, "response decryption failed", http.StatusBadGateway)
-		return StreamStats{}, fmt.Errorf("%w: %w", ErrRelayFailed, err)
+		return StreamStats{}, &relayError{fmt.Errorf("%w: %w", ErrRelayFailed, err), http.StatusBadGateway, "response decryption failed"}
 	}
 
 	w.Header().Set("Content-Type", "application/json")

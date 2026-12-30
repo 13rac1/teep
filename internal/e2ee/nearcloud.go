@@ -76,6 +76,16 @@ func newNearCloudSession(
 // ClientEd25519PubHex returns the client's Ed25519 public key as 64 hex chars.
 func (s *NearCloudSession) ClientEd25519PubHex() string { return s.ed25519PubHex }
 
+// Headers returns the NEAR E2EE v3 request headers for this session.
+func (s *NearCloudSession) Headers() map[string]string {
+	return map[string]string{
+		"X-Signing-Algo":       "ed25519",
+		"X-Client-Pub-Key":     s.ClientEd25519PubHex(),
+		"X-Encryption-Version": "3",
+		"X-Encrypt-All-Fields": "true",
+	}
+}
+
 // SetModelKeyEd25519 parses and validates the model's Ed25519 public key (64 hex
 // chars) and converts it to an X25519 public key for encryption.
 func (s *NearCloudSession) SetModelKeyEd25519(ed25519PubHex string) error {
@@ -254,28 +264,39 @@ func boundBody(full map[string]json.RawMessage, session *NearCloudSession) ([]by
 // EncryptXChaCha20WithAAD is EncryptXChaCha20 with associated data, such as
 // the NearRequestAAD of an E2EE v3 request field.
 func EncryptXChaCha20WithAAD(plaintext []byte, recipientX25519Pub *ecdh.PublicKey, aad []byte) (string, error) {
+	wire, secret, err := sealNearRequest(plaintext, recipientX25519Pub, aad)
+	clear(secret)
+	return wire, err
+}
+
+// The caller clears the secret after deriving all response keys.
+func sealNearRequest(plaintext []byte, recipientX25519Pub *ecdh.PublicKey, aad []byte) (ciphertext string, secret []byte, err error) {
 	ephPriv, err := ecdh.X25519().GenerateKey(rand.Reader)
 	if err != nil {
-		return "", fmt.Errorf("generate ephemeral x25519 key: %w", err)
+		return "", nil, fmt.Errorf("generate ephemeral x25519 key: %w", err)
 	}
 
 	shared, err := ephPriv.ECDH(recipientX25519Pub)
 	if err != nil {
-		return "", fmt.Errorf("x25519 ecdh: %w", err)
+		return "", nil, fmt.Errorf("x25519 ecdh: %w", err)
 	}
 
-	defer clear(shared)
+	defer func() {
+		if err != nil {
+			clear(shared)
+		}
+	}()
 	key := deriveKeyEd25519(shared)
 	defer clear(key)
 
 	aead, err := chacha20poly1305.NewX(key)
 	if err != nil {
-		return "", fmt.Errorf("create xchacha20: %w", err)
+		return "", nil, fmt.Errorf("create xchacha20: %w", err)
 	}
 
 	nonce := make([]byte, chacha20poly1305.NonceSizeX) // 24 bytes
-	if _, err := io.ReadFull(rand.Reader, nonce); err != nil {
-		return "", fmt.Errorf("generate nonce: %w", err)
+	if _, err = io.ReadFull(rand.Reader, nonce); err != nil {
+		return "", nil, fmt.Errorf("generate nonce: %w", err)
 	}
 
 	ct := aead.Seal(nil, nonce, plaintext, aad)
@@ -286,7 +307,7 @@ func EncryptXChaCha20WithAAD(plaintext []byte, recipientX25519Pub *ecdh.PublicKe
 	wire = append(wire, nonce...)
 	wire = append(wire, ct...)
 
-	return hex.EncodeToString(wire), nil
+	return hex.EncodeToString(wire), shared, nil
 }
 
 // DecryptXChaCha20 decrypts a hex-encoded NearCloud E2EE ciphertext using the
@@ -363,6 +384,9 @@ func IsEncryptedChunkXChaCha20(s string) bool {
 // name/description/parameters, tool_choice.function.name,
 // function_call.name (object form only). Other fields are preserved unchanged.
 func EncryptChatMessagesNearCloud(body []byte, modelKey NearModelKey) ([]byte, *NearCloudSession, error) {
+	if err := CheckSingleChatRequest(body); err != nil {
+		return nil, nil, err
+	}
 	session, err := NewNearCloudSession()
 	if err != nil {
 		return nil, nil, fmt.Errorf("create NearCloud E2EE session: %w", err)
@@ -720,8 +744,8 @@ func newNearCloudSessionAndBody(body []byte, modelKey NearModelKey, contextName 
 		return nil, nil, fmt.Errorf("set model key ed25519: %w", err)
 	}
 
-	var full map[string]json.RawMessage
-	if err := json.Unmarshal(body, &full); err != nil {
+	full, err := jsonstrict.RawFields(body)
+	if err != nil {
 		session.Zero()
 		return nil, nil, fmt.Errorf("parse body for %s E2EE: %w", contextName, err)
 	}
@@ -734,6 +758,10 @@ func newNearCloudSessionAndBody(body []byte, modelKey NearModelKey, contextName 
 func EncryptImagePromptNearCloud(body []byte, modelKey NearModelKey) ([]byte, *NearCloudSession, error) {
 	session, full, err := newNearCloudSessionAndBody(body, modelKey, "image")
 	if err != nil {
+		return nil, nil, err
+	}
+	if err := checkCaseFold(body, "prompt"); err != nil {
+		session.Zero()
 		return nil, nil, err
 	}
 
@@ -768,6 +796,10 @@ func EncryptImagePromptNearCloud(body []byte, modelKey NearModelKey) ([]byte, *N
 func EncryptEmbeddingsNearCloud(body []byte, modelKey NearModelKey) ([]byte, *NearCloudSession, error) {
 	session, full, err := newNearCloudSessionAndBody(body, modelKey, "embeddings")
 	if err != nil {
+		return nil, nil, err
+	}
+	if err := checkCaseFold(body, "input"); err != nil {
+		session.Zero()
 		return nil, nil, err
 	}
 
@@ -940,6 +972,10 @@ func EncryptRerankNearCloud(body []byte, modelKey NearModelKey) ([]byte, *NearCl
 	}
 
 	// Encrypt query field.
+	if err := checkCaseFold(body, "query", "documents"); err != nil {
+		session.Zero()
+		return nil, nil, err
+	}
 	if err := encryptOptionalStringField(full, "query", "query", session); err != nil {
 		session.Zero()
 		return nil, nil, fmt.Errorf("query: %w", err)
@@ -984,9 +1020,12 @@ func encryptRerankDocument(docRaw json.RawMessage, idx int, session *NearCloudSe
 		}
 		return out, nil
 	case '{':
-		var doc map[string]json.RawMessage
-		if err := json.Unmarshal(docRaw, &doc); err != nil {
+		doc, err := jsonstrict.RawFields(docRaw)
+		if err != nil {
 			return nil, fmt.Errorf("parse document %d object: %w", idx, err)
+		}
+		if err := checkCaseFold(docRaw, "text"); err != nil {
+			return nil, err
 		}
 		if err := encryptOptionalStringField(doc, "text", "documents[].text", session); err != nil {
 			return nil, fmt.Errorf("encrypt document %d text: %w", idx, err)
@@ -1005,6 +1044,10 @@ func encryptRerankDocument(docRaw json.RawMessage, idx int, session *NearCloudSe
 func EncryptScoreNearCloud(body []byte, modelKey NearModelKey) ([]byte, *NearCloudSession, error) {
 	session, full, err := newNearCloudSessionAndBody(body, modelKey, "score")
 	if err != nil {
+		return nil, nil, err
+	}
+	if err := checkCaseFold(body, "text_1", "text_2"); err != nil {
+		session.Zero()
 		return nil, nil, err
 	}
 

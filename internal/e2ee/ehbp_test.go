@@ -13,6 +13,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 
@@ -666,5 +667,31 @@ func TestEHBPEmptyResponse(t *testing.T) {
 	}
 	if len(got) != 0 {
 		t.Fatalf("expected empty response, got %d bytes", len(got))
+	}
+}
+
+func TestEHBPStreamPendingFailure(t *testing.T) {
+	for _, partial := range []string{"event: error", "data: partial", "data: [DONE]\ntrailer"} {
+		priv := generateX25519KeyPair(t)
+		session, err := NewEHBPSession(priv.PublicKey().Bytes())
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(session.Zero)
+		if _, err = io.Copy(io.Discard, session.EncryptRequest(strings.NewReader("{}"))); err != nil {
+			t.Fatal(err)
+		}
+		wire, nonce := serverEncryptResponse(t, priv, session.encapKey, [][]byte{[]byte(partial), []byte("tail")})
+		wire[len(wire)-1] ^= 1
+		body, err := session.DecryptResponse(bytes.NewReader(wire), http.Header{"Ehbp-Response-Nonce": {nonce}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		rec := httptest.NewRecorder()
+		stats, err := RelayStream(t.Context(), rec, body, nil, EndpointChat)
+		body.Close()
+		if !errors.Is(err, ErrDecryptionFailed) || stats.Chunks != 0 || strings.Contains(rec.Body.String(), "partial") || strings.Contains(rec.Body.String(), "[DONE]") {
+			t.Errorf("lost pending authentication failure after %q: %v", partial, err)
+		}
 	}
 }

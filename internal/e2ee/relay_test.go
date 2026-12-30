@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"maps"
 	"net/http"
 	"net/http/httptest"
@@ -15,6 +16,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/13rac1/teep/internal/jsonstrict"
 )
 
 // testVeniceSession creates a Venice session and returns it. The caller
@@ -37,7 +40,7 @@ type fullFieldVeniceSession struct {
 func (s *fullFieldVeniceSession) IsResponseFieldEncrypted(fieldPath string, endpoint EndpointType) bool {
 	// Simulate full-field mode: encrypt everything except metadata
 	switch fieldPath {
-	case "role", "finish_reason", "index", "object", "created", "id", "system_fingerprint":
+	case "content[].image_url", "role", "finish_reason", "index", "object", "created", "id", "system_fingerprint":
 		return false
 	default:
 		return true
@@ -849,6 +852,10 @@ func TestRelayReassembledNonStream_DecryptError(t *testing.T) {
 	if !errors.Is(err, ErrDecryptionFailed) {
 		t.Errorf("error should wrap ErrDecryptionFailed, got: %v", err)
 	}
+	if rec.Body.Len() != 0 {
+		t.Fatal("relay wrote error before transport decision")
+	}
+	WriteRelayError(rec, err)
 	if rec.Code != http.StatusBadGateway {
 		t.Errorf("status = %d, want 502", rec.Code)
 	}
@@ -866,6 +873,10 @@ func TestRelayStream_EmptyBody(t *testing.T) {
 	}
 
 	// Empty body should produce a bad gateway error.
+	if rec.Body.Len() != 0 {
+		t.Fatal("relay wrote error before transport decision")
+	}
+	WriteRelayError(rec, err)
 	if rec.Code != http.StatusBadGateway {
 		t.Errorf("status = %d, want 502", rec.Code)
 	}
@@ -1226,9 +1237,10 @@ func TestDecryptChoiceLogprobs_DoesNotRewriteUntouchedBranch(t *testing.T) {
 
 	encRefusalToken := encryptForClient(t, "blocked", session.VeniceSession)
 	choice := map[string]json.RawMessage{
-		// content contains duplicate keys. If this branch is unnecessarily re-marshaled,
-		// duplicate keys collapse and this exact token sequence disappears.
-		"logprobs": json.RawMessage(`{"content":[{"dup":1,"dup":2}],"refusal":[{"token":"` + encRefusalToken + `"}]}`),
+		// content uses non-alphabetical key order ("logprob" before "bytes").
+		// If this branch is unnecessarily unmarshaled and re-marshaled as a map,
+		// json.Marshal sorts keys alphabetically ("bytes" before "logprob").
+		"logprobs": json.RawMessage(`{"content":[{"logprob":1.00,"bytes":null}],"refusal":[{"token":"` + encRefusalToken + `"}]}`),
 	}
 
 	changed, err := decryptChoiceLogprobs(choice, session, "choice[0]", EndpointChat)
@@ -1245,7 +1257,7 @@ func TestDecryptChoiceLogprobs_DoesNotRewriteUntouchedBranch(t *testing.T) {
 	}
 
 	contentRaw := string(logprobs["content"])
-	if !strings.Contains(contentRaw, `"dup":1,"dup":2`) {
+	if contentRaw != `[{"logprob":1.00,"bytes":null}]` {
 		t.Fatalf("content branch was rewritten unexpectedly: %s", contentRaw)
 	}
 
@@ -2468,6 +2480,10 @@ func TestRelayNonStream_DecryptError_ReturnsDecryptionFailed(t *testing.T) {
 	if !errors.Is(err, ErrDecryptionFailed) {
 		t.Errorf("error should wrap ErrDecryptionFailed, got: %v", err)
 	}
+	if rec.Body.Len() != 0 {
+		t.Fatal("relay wrote error before transport decision")
+	}
+	WriteRelayError(rec, err)
 	if rec.Code != http.StatusBadGateway {
 		t.Errorf("status = %d, want 502", rec.Code)
 	}
@@ -2558,6 +2574,10 @@ func TestRelayStream_MidStreamScannerError_ReturnsRelayFailed(t *testing.T) {
 	if errors.Is(err, ErrDecryptionFailed) {
 		t.Error("error should NOT be ErrDecryptionFailed")
 	}
+	WriteRelayError(rec, err)
+	if !strings.Contains(rec.Body.String(), "event: error\n") || !strings.Contains(rec.Body.String(), "upstream stream failed") {
+		t.Errorf("WriteRelayError did not emit SSE error event: %q", rec.Body.String())
+	}
 }
 
 func TestMergeToolCallDelta_MissingIndex(t *testing.T) {
@@ -2565,7 +2585,7 @@ func TestMergeToolCallDelta_MissingIndex(t *testing.T) {
 
 	// Delta with no "index" field → should error.
 	raw := []byte(`{"id":"call_1","type":"function","function":{"name":"foo","arguments":""}}`)
-	err := mergeToolCallDelta(calls, raw)
+	_, err := mergeToolCallDelta(calls, raw)
 	if err == nil {
 		t.Fatal("expected error for missing index")
 	}
@@ -2582,7 +2602,7 @@ func TestMergeToolCallDelta_NullIndex(t *testing.T) {
 
 	// Delta with explicit null index → should error.
 	raw := []byte(`{"id":"call_1","type":"function","index":null,"function":{"name":"foo","arguments":""}}`)
-	err := mergeToolCallDelta(calls, raw)
+	_, err := mergeToolCallDelta(calls, raw)
 	if err == nil {
 		t.Fatal("expected error for null index")
 	}
@@ -2595,7 +2615,7 @@ func TestMergeToolCallDelta_ValidIndex(t *testing.T) {
 	calls := make(map[int]*reassembledToolCall)
 
 	raw := []byte(`{"id":"call_1","type":"function","index":0,"function":{"name":"foo","arguments":"bar"}}`)
-	if err := mergeToolCallDelta(calls, raw); err != nil {
+	if _, err := mergeToolCallDelta(calls, raw); err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
 	if len(calls) != 1 {
@@ -3563,16 +3583,13 @@ func TestDecryptFunctionCallField_NullPassthrough(t *testing.T) {
 	}
 }
 
-func TestDecryptFunctionCallField_StringPassthrough(t *testing.T) {
+func TestDecryptFunctionCallField_StringRejected(t *testing.T) {
 	session := testFullFieldVeniceSession(t)
 	defer session.Zero()
-	fields := map[string]json.RawMessage{"function_call": json.RawMessage(`"auto"`)}
-	changed, err := decryptFunctionCallField(fields, session, "test", EndpointChat)
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	if changed {
-		t.Fatal("expected no change for string function_call")
+	fields := map[string]json.RawMessage{"function_call": json.RawMessage(`"PLAINTEXT"`)}
+	_, err := decryptFunctionCallField(fields, session, "test", EndpointChat)
+	if !errors.Is(err, ErrDecryptionFailed) {
+		t.Fatalf("expected ErrDecryptionFailed for non-object function_call, got %v", err)
 	}
 }
 
@@ -3769,46 +3786,6 @@ func TestDecryptChoiceLogprobs_NullContentArray(t *testing.T) {
 	}
 }
 
-// ---------------------------------------------------------------------------
-// collectOriginalStringFields
-// ---------------------------------------------------------------------------
-
-func TestCollectOriginalStringFields(t *testing.T) {
-	delta := map[string]json.RawMessage{
-		"content": json.RawMessage(`"hello"`),
-		"role":    json.RawMessage(`"assistant"`),
-		"model":   json.RawMessage(`"gpt-4"`),
-	}
-	result := collectOriginalStringFields(delta)
-	// "role" is a non-encrypted metadata field, should be excluded
-	if _, ok := result["role"]; ok {
-		t.Error("role should be excluded as non-encrypted field")
-	}
-	if _, ok := result["content"]; !ok {
-		t.Error("content should be included")
-	}
-}
-
-func TestCollectOriginalStringFields_EmptyString(t *testing.T) {
-	delta := map[string]json.RawMessage{
-		"content": json.RawMessage(`""`),
-	}
-	result := collectOriginalStringFields(delta)
-	if _, ok := result["content"]; ok {
-		t.Error("empty string should be excluded")
-	}
-}
-
-func TestCollectOriginalStringFields_NonString(t *testing.T) {
-	delta := map[string]json.RawMessage{
-		"content": json.RawMessage(`123`),
-	}
-	result := collectOriginalStringFields(delta)
-	if _, ok := result["content"]; ok {
-		t.Error("non-string should be excluded")
-	}
-}
-
 func TestRelayStreamCancellationProgress(t *testing.T) {
 	for _, done := range []bool{false, true} {
 		t.Run(strconv.FormatBool(done), func(t *testing.T) {
@@ -3847,6 +3824,225 @@ func TestRelayReassembledNonStreamCancellationProgress(t *testing.T) {
 				t.Fatalf("incorrect reassembly progress: %+v", stats)
 			}
 		})
+	}
+}
+
+func TestSingleEncryptedChatChoice(t *testing.T) {
+	s := testVeniceSession(t)
+	defer s.Zero()
+	first := fmt.Sprintf(`{"index":0,"delta":{"content":%q}}`, encryptForClient(t, "valid", s))
+	for _, body := range []string{
+		`{"choices":[` + first + `,{"index":1,"delta":{"content":"clear"}}]}`,
+		`{"choices":[{"index":1,"delta":{"role":"assistant"}}]}`,
+		`{"choices":[{"index":null}]}`,
+		`{"choices":[{"Index":0}]}`,
+		`{"choices":[{"index":1,"index":0}]}`,
+		`{"choices":[{"message":{"content":"clear"}}]}`,
+		`{"choices":[{"text":"clear"}]}`,
+		`{"choices":[{"Delta":{"content":"clear"}}]}`,
+		`{"choices":[{"delta":{"Content":"clear"}}]}`,
+		`{"Choices":[` + first + `]}`, `{"choices":null}`, `{"choices":[null]}`,
+	} {
+		input := "data: " + body + "\n\ndata: [DONE]\n\n"
+		rec := httptest.NewRecorder()
+		stats, err := RelayStream(t.Context(), rec, strings.NewReader(input), s, EndpointChat)
+		if err == nil || stats.Chunks != 0 || strings.Contains(rec.Body.String(), "clear") || strings.Contains(rec.Body.String(), "valid") {
+			t.Error("invalid choice reached stream")
+		}
+		if out, stats, err := ReassembleNonStream(strings.NewReader(input), s, EndpointChat); err == nil || out != nil || stats.Chunks != 0 {
+			t.Error("invalid choice reached reassembly")
+		}
+	}
+	if s.DecryptedFields() != 0 {
+		t.Error("invalid choice confirmed encryption")
+	}
+	input := "data: " + `{"choices":[` + first + `],"usage":null}` + "\n\ndata: " + `{"choices":[],"usage":{"completion_tokens":1}}` + "\n\ndata: [DONE]\n\n"
+	if out, _, err := ReassembleNonStream(strings.NewReader(input), s, EndpointChat); err != nil || !strings.Contains(string(out), "valid") {
+		t.Errorf("valid choice: %v", err)
+	}
+}
+
+func TestSingleEncryptedChatNear(t *testing.T) {
+	pub, _ := ed25519KeyPairHex(t)
+	key := testNearModelKey(t, pub)
+	for _, n := range []string{"2", "null", "1.0", "0"} {
+		out, s, err := EncryptChatMessagesNearCloud([]byte(`{"messages":[],"n":`+n+`}`), key)
+		if s != nil {
+			s.Zero()
+		}
+		if err == nil || s != nil || out != nil {
+			t.Error("accepted unsupported n")
+		}
+	}
+	s := testNearCloudSessionForRegression(t)
+	defer s.Zero()
+	for _, bad := range []string{`{"choices":[{},{}]}`, `{"choices":[{"logprobs":{"content":[{"token":"clear"}]}}]}`} {
+		if out, err := DecryptSSEChunk(bad, s, EndpointChat); !errors.Is(err, ErrDecryptionFailed) || out != "" {
+			t.Errorf("stream returned unchecked choice: %v", err)
+		}
+		if out, _, err := ReassembleNonStream(strings.NewReader("data: "+bad+"\n\ndata: [DONE]\n\n"), s, EndpointChat); !errors.Is(err, ErrDecryptionFailed) || out != nil {
+			t.Errorf("buffered unchecked choice: %v", err)
+		}
+	}
+}
+
+func TestEncryptedChatIndependentFields(t *testing.T) {
+	for _, tc := range []struct {
+		choice string
+		crypto bool
+	}{
+		{`"logprobs":{"content":[{"Token":"clear"}]}`, true},
+		{`"logprobſ":{"content":[{"toKen":"clear"}]}`, true},
+		{`"logprobs":{"content":[{"toKen":"clear"}]}`, true},
+		{`"logprobs":{"content":[{"top_logprobs":[{"Bytes":"clear"}]}]}`, true},
+		{`"logprobs":{"content":[7,{"token":"clear"}]}`, true},
+		{`"logprobs":{"content":[null]}`, false},
+		{`"logprobs":7`, false},
+		{`"delta":{"tool_calls":[{"function":{"Arguments":"clear"}}]}`, true},
+		{`"delta":{"content":[{"Text":"clear"}]}`, true},
+		{`"delta":{"content":"clear"},"logprobs":{"content":7}`, true},
+		{`"delta":{"content":"clear"},"finish_reason":7`, true},
+		{`"delta":{"content":"clear","role":7}`, true},
+		{`"delta":{"tool_calls":[7,{"function":{"arguments":"clear"}}]}`, true},
+		{`"delta":{"content":[7,{"text":"clear"}]}`, true},
+		{`"delta":{"audio":7,"content":"clear"}`, true},
+	} {
+		s := testNearCloudSessionForRegression(t)
+		stream := "data: " + `{"choices":[{` + tc.choice + `}]}` + "\n\ndata: [DONE]\n\n"
+		rec := httptest.NewRecorder()
+		stats, err := RelayStream(t.Context(), rec, strings.NewReader(stream), s, EndpointChat)
+		if stats.Chunks != 0 || err == nil || errors.Is(err, ErrDecryptionFailed) != tc.crypto || strings.Contains(rec.Body.String(), "clear") {
+			t.Errorf("stream %s: %v", tc.choice, err)
+		}
+		if out, _, err := ReassembleNonStream(strings.NewReader(stream), s, EndpointChat); out != nil || err == nil || errors.Is(err, ErrDecryptionFailed) != tc.crypto {
+			t.Errorf("buffered %s: %v", tc.choice, err)
+		}
+	}
+}
+
+func TestEncryptedChatIndependentFieldsWithCiphertext(t *testing.T) {
+	stream, session := reassemblyEncryptedStream(t, 3, false)
+	event, _, _ := strings.Cut(strings.TrimPrefix(stream, "data: "), "\n")
+	for _, extra := range []string{"", `,"tool_calls":[{"function":{"extension":"clear"}}]`, `,"audio":{"transcript":"clear"}`, `,"logprobs":{"content":[{"Token":"clear"}]}`} {
+		data := strings.Replace(event, `}}]}`, extra+`}}]}`, 1)
+		n, _, err := CheckChatStreamEvent(data, session)
+		out, streamErr := DecryptSSEChunk(data, session, EndpointChat)
+		body, _, bufferedErr := ReassembleNonStream(strings.NewReader(strings.Replace(stream, event, data, 1)), session, EndpointChat)
+		if extra == "" {
+			if n != 1 || err != nil || streamErr != nil || bufferedErr != nil || !strings.Contains(out, "xxx") || !bytes.Contains(body, []byte("xxx")) {
+				t.Fatal("valid encrypted content failed")
+			}
+			continue
+		}
+		if n != 0 || out != "" || body != nil || !errors.Is(err, ErrDecryptionFailed) || !errors.Is(streamErr, ErrDecryptionFailed) || !errors.Is(bufferedErr, ErrDecryptionFailed) {
+			t.Errorf("accepted mixed event %s", extra)
+		}
+	}
+}
+
+func TestStrictCompletionsAndNonStreamAliases(t *testing.T) {
+	session := testFullFieldVeniceSession(t)
+	defer session.Zero()
+
+	encText := encryptForClient(t, "ok", session.VeniceSession)
+	encVec := encryptForClient(t, "[0.1,0.2]", session.VeniceSession)
+	encScore := encryptForClient(t, "0.9", session.VeniceSession)
+
+	// Confirm the valid baseline passes before testing each alias/duplicate/depth failure.
+	validComp := fmt.Sprintf(`{"choices":[{"text":%q}]}`, encText)
+	if _, err := DecryptSSEChunk(validComp, session, EndpointCompletions); err != nil {
+		t.Fatalf("valid completions SSE baseline failed: %v", err)
+	}
+	for _, badChunk := range []string{
+		fmt.Sprintf(`{"choices":[{"text":%q}],"Choices":[{"text":"PLAINTEXT"}]}`, encText),
+		fmt.Sprintf(`{"choices":[{"text":%q}],"choices":[{"text":%q}]}`, encText, encText),
+		fmt.Sprintf(`{"choices":[{"text":%q,"Text":"PLAINTEXT"}]}`, encText),
+	} {
+		if _, err := DecryptSSEChunk(badChunk, session, EndpointCompletions); err == nil {
+			t.Errorf("completions SSE accepted ambiguous chunk %s", badChunk)
+		}
+	}
+
+	validNonStream := map[EndpointType]string{
+		EndpointChat:        fmt.Sprintf(`{"choices":[{"message":{"content":%q},"logprobs":{"content":[{"token":%q,"top_logprobs":[{"token":%q}]}]}}]}`, encText, encText, encText),
+		EndpointCompletions: fmt.Sprintf(`{"choices":[{"text":%q}]}`, encText),
+		EndpointImages:      fmt.Sprintf(`{"data":[{"b64_json":%q,"revised_prompt":%q}]}`, encText, encText),
+		EndpointEmbeddings:  fmt.Sprintf(`{"data":[{"embedding":%q}]}`, encVec),
+		EndpointScore:       fmt.Sprintf(`{"data":[{"score":%q}]}`, encScore),
+		EndpointRerank:      fmt.Sprintf(`{"results":[{"document":{"text":%q},"relevance_score":%q}]}`, encText, encScore),
+	}
+	for ep, body := range validNonStream {
+		if _, err := DecryptNonStreamResponseForEndpoint([]byte(body), session, ep); err != nil {
+			t.Fatalf("valid non-stream %s baseline failed: %v", ep, err)
+		}
+	}
+
+	for _, tc := range []struct {
+		name     string
+		endpoint EndpointType
+		body     string
+		crypto   bool
+	}{
+		{"chat top-level alias", EndpointChat, fmt.Sprintf(`{"choices":[{"message":{"content":%q}}],"Choices":[{"message":{"content":"PLAINTEXT"}}]}`, encText), false},
+		{"chat choice message alias", EndpointChat, fmt.Sprintf(`{"choices":[{"message":{"content":%q},"Message":{"content":"PLAINTEXT"}}]}`, encText), false},
+		{"chat choice unexpected delta", EndpointChat, `{"choices":[{"delta":{"content":"PLAINTEXT"}}]}`, true},
+		{"chat choice unexpected text", EndpointChat, `{"choices":[{"text":"PLAINTEXT"}]}`, true},
+		{"chat logprobs depth>1", EndpointChat, fmt.Sprintf(`{"choices":[{"message":{"content":%q},"logprobs":{"content":[{"token":%q,"top_logprobs":[{"token":%q,"top_logprobs":[{"token":%q}]}]}]}}]}`, encText, encText, encText, encText), true},
+		{"completions duplicate choices", EndpointCompletions, fmt.Sprintf(`{"choices":[{"text":%q}],"choices":[{"text":%q}]}`, encText, encText), false},
+		{"images data b64_json alias", EndpointImages, fmt.Sprintf(`{"data":[{"b64_json":%q,"B64_JSON":"PLAINTEXT"}]}`, encText), false},
+		{"images data revised_prompt alias", EndpointImages, fmt.Sprintf(`{"data":[{"b64_json":%q,"Revised_Prompt":"PLAINTEXT"}]}`, encText), false},
+		{"embeddings top-level alias", EndpointEmbeddings, fmt.Sprintf(`{"data":[{"embedding":%q}],"Data":[{"embedding":"PLAINTEXT"}]}`, encVec), false},
+		{"embeddings data item alias", EndpointEmbeddings, fmt.Sprintf(`{"data":[{"embedding":%q,"Embedding":"PLAINTEXT"}]}`, encVec), false},
+		{"score data item alias", EndpointScore, fmt.Sprintf(`{"data":[{"score":%q,"Score":"PLAINTEXT"}]}`, encScore), false},
+		{"rerank top-level alias", EndpointRerank, fmt.Sprintf(`{"results":[{"document":{"text":%q},"relevance_score":%q}],"Results":[{"document":{"text":"PLAINTEXT"}}]}`, encText, encScore), false},
+		{"rerank item document alias", EndpointRerank, fmt.Sprintf(`{"results":[{"document":{"text":%q},"Document":{"text":"PLAINTEXT"},"relevance_score":%q}]}`, encText, encScore), false},
+		{"rerank item score alias", EndpointRerank, fmt.Sprintf(`{"results":[{"document":{"text":%q},"relevance_score":%q,"Relevance_Score":0.9}]}`, encText, encScore), false},
+		{"rerank document text alias", EndpointRerank, fmt.Sprintf(`{"results":[{"document":{"text":%q,"Text":"PLAINTEXT"},"relevance_score":%q}]}`, encText, encScore), false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := DecryptNonStreamResponseForEndpoint([]byte(tc.body), session, tc.endpoint)
+			if err == nil {
+				t.Fatalf("non-stream %s accepted ambiguous body", tc.endpoint)
+			}
+			if tc.crypto && !errors.Is(err, ErrDecryptionFailed) {
+				t.Errorf("err = %v, want ErrDecryptionFailed", err)
+			}
+		})
+	}
+}
+
+func TestMergeToolCallDeltaUnknownFieldsBounded(t *testing.T) {
+	calls := make(map[int]*reassembledToolCall)
+	unknown, err := mergeToolCallDelta(calls, json.RawMessage(`{"index":0,"id":"c1","type":"function","function":{"name":"f","arguments":"{}"},"extra_a":1}`))
+	if err != nil {
+		t.Fatalf("mergeToolCallDelta: %v", err)
+	}
+	if len(unknown) != 1 || unknown[0] != "extra_a" {
+		t.Fatalf("unknown = %v, want [extra_a]", unknown)
+	}
+
+	var tracker unknownFieldTracker
+	oversize := strings.Repeat("x", jsonstrict.MaxWarnFieldPathBytes+1)
+	tracker.add([]string{oversize})
+	for i := range jsonstrict.MaxWarnFieldPaths + 10 {
+		tracker.add([]string{fmt.Sprintf("field_%03d", i)})
+	}
+	// Duplicate of an already-tracked field must not inflate omitted count.
+	tracker.add([]string{"field_000"})
+
+	if len(tracker.seen) != jsonstrict.MaxWarnFieldPaths {
+		t.Fatalf("len(seen) = %d, want %d", len(tracker.seen), jsonstrict.MaxWarnFieldPaths)
+	}
+	if tracker.omitted != 11 {
+		t.Fatalf("omitted = %d, want 11 (1 oversize + 10 overflow)", tracker.omitted)
+	}
+
+	var logBuf bytes.Buffer
+	logger := slog.New(slog.NewTextHandler(&logBuf, nil))
+	tracker.warn(logger, "e2ee SSE data")
+	out := logBuf.String()
+	if !strings.Contains(out, "truncated=true") || !strings.Contains(out, "omitted=11") || strings.Contains(out, oversize) {
+		t.Fatalf("unexpected bounded warning output: %s", out)
 	}
 }
 
@@ -3891,13 +4087,14 @@ func TestReassembleNonStream_RejectsUnsupportedStructuredDeltaFields(t *testing.
 	encText := enc("hello")
 	encName := enc("fn")
 	encArgs := enc(`{"x":1}`)
+	encAudioID := enc("a1")
 	encAudio := enc("transcript")
 	for _, tc := range []struct {
 		name  string
 		delta string
 	}{
 		{"function_call", fmt.Sprintf(`{"function_call":{"name":%q,"arguments":%q}}`, encName, encArgs)},
-		{"audio", fmt.Sprintf(`{"audio":{"id":"a1","transcript":%q}}`, encAudio)},
+		{"audio", fmt.Sprintf(`{"audio":{"id":%q,"transcript":%q}}`, encAudioID, encAudio)},
 		{"content_array", fmt.Sprintf(`{"content":[{"type":"text","text":%q}]}`, encText)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -3910,5 +4107,82 @@ func TestReassembleNonStream_RejectsUnsupportedStructuredDeltaFields(t *testing.
 				t.Fatalf("ReassembleNonStream(%s) classified unsupported structured field as ErrDecryptionFailed: %v", tc.name, err)
 			}
 		})
+	}
+}
+
+func TestDecryptNonStreamResponseForEndpoint_RejectsErrorMember(t *testing.T) {
+	session := testFullFieldVeniceSession(t)
+	defer session.Zero()
+
+	const sentinelMsg = "upstream_secret_error_prose_echo"
+	errorBodies := []string{
+		`{"error":{"message":"` + sentinelMsg + `"}}`,
+		`{"error":null}`,
+	}
+	endpoints := []EndpointType{
+		EndpointChat,
+		EndpointCompletions,
+		EndpointImages,
+		EndpointEmbeddings,
+		EndpointScore,
+		EndpointRerank,
+		EndpointAudio,
+	}
+	for _, ep := range endpoints {
+		for _, body := range errorBodies {
+			t.Run(string(ep)+"/"+body, func(t *testing.T) {
+				_, err := DecryptNonStreamResponseForEndpoint([]byte(body), session, ep)
+				if err == nil {
+					t.Fatalf("DecryptNonStreamResponseForEndpoint(%s, %s) succeeded, want error", ep, body)
+				}
+				if strings.Contains(err.Error(), sentinelMsg) {
+					t.Errorf("error leaked upstream error text: %v", err)
+				}
+			})
+		}
+	}
+
+	// Plaintext protected field must still take priority as ErrDecryptionFailed
+	// even when an "error" member is present.
+	mixed := `{"error":{},"choices":[{"message":{"content":"plaintext"}}]}`
+	if _, err := DecryptNonStreamResponseForEndpoint([]byte(mixed), session, EndpointChat); !errors.Is(err, ErrDecryptionFailed) {
+		t.Fatalf("mixed error+plaintext err = %v, want ErrDecryptionFailed", err)
+	}
+
+	// RelayNonStreamForEndpoint on /v1/score must fail closed and write no response bytes.
+	rec := httptest.NewRecorder()
+	_, err := RelayNonStreamForEndpoint(t.Context(), rec, strings.NewReader(`{"error":{"message":"`+sentinelMsg+`"}}`), session, EndpointScore)
+	if err == nil {
+		t.Fatal("RelayNonStreamForEndpoint on /v1/score accepted HTTP 200 error body")
+	}
+	if strings.Contains(err.Error(), sentinelMsg) {
+		t.Errorf("relay error leaked upstream error text: %v", err)
+	}
+	if rec.Body.Len() != 0 {
+		t.Errorf("relay wrote %d bytes on error response, want 0", rec.Body.Len())
+	}
+	if session.DecryptedFields() != 0 {
+		t.Errorf("DecryptedFields() = %d, want 0", session.DecryptedFields())
+	}
+
+	// Completions SSE: plaintext choice text must still take priority as
+	// ErrDecryptionFailed even when an "error" member is present, while
+	// error-only chunks fail closed without leaking upstream error text.
+	compMixed := `{"error":{},"choices":[{"index":0,"text":"plaintext"}]}`
+	if _, err := DecryptSSEChunk(compMixed, session, EndpointCompletions); !errors.Is(err, ErrDecryptionFailed) {
+		t.Fatalf("completions SSE mixed error+plaintext err = %v, want ErrDecryptionFailed", err)
+	}
+	for _, errChunk := range []string{
+		`{"error":{"message":"` + sentinelMsg + `"}}`,
+		`{"error":null}`,
+		`{"error":{"message":"` + sentinelMsg + `"},"choices":[]}`,
+	} {
+		_, err := DecryptSSEChunk(errChunk, session, EndpointCompletions)
+		if err == nil {
+			t.Fatalf("completions SSE %s succeeded, want error", errChunk)
+		}
+		if strings.Contains(err.Error(), sentinelMsg) {
+			t.Errorf("completions SSE error leaked upstream text: %v", err)
+		}
 	}
 }

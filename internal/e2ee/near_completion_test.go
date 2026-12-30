@@ -89,6 +89,10 @@ func TestNearSSECompletion(t *testing.T) {
 					t.Fatalf("read failure lost: %v", err)
 				}
 				if tc.wantErr {
+					if !stream && rec.Body.Len() != 0 {
+						t.Fatal("wrote buffered response before transport decision")
+					}
+					WriteRelayError(rec, err)
 					if strings.Contains(rec.Body.String(), "data: [DONE]") || (!stream && rec.Code != 502) {
 						t.Fatal("invalid response reported success")
 					}

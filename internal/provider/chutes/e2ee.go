@@ -26,19 +26,18 @@ func (c *E2EE) EncryptRequest(body []byte, raw *attestation.RawAttestation, endp
 	if !c.CoversE2EE(endpoint) {
 		return e2ee.EncryptResult{}, fmt.Errorf("chutes E2EE: endpoint %q: %w", endpoint, e2ee.ErrEndpointNotCovered)
 	}
+	if raw.InstanceID == "" {
+		return e2ee.EncryptResult{}, errors.New("chutes E2EE: instance_id absent from attestation")
+	}
+	if raw.E2ENonce == "" {
+		return e2ee.EncryptResult{}, errors.New("chutes E2EE: e2e_nonce absent from attestation")
+	}
+	if raw.ChuteID == "" {
+		return e2ee.EncryptResult{}, errors.New("chutes E2EE: chute_id absent from attestation")
+	}
 	encPayload, session, err := e2ee.EncryptChatRequestChutes(body, raw.SigningKey)
 	if err != nil {
 		return e2ee.EncryptResult{}, err
-	}
-
-	if raw.InstanceID == "" || raw.E2ENonce == "" {
-		session.Zero()
-		return e2ee.EncryptResult{}, errors.New("chutes E2EE requires instance_id and e2e_nonce from attestation")
-	}
-
-	if raw.ChuteID == "" {
-		session.Zero()
-		return e2ee.EncryptResult{}, errors.New("chutes E2EE requires resolved chute_id from attestation")
 	}
 
 	meta := &e2ee.ChutesE2EE{

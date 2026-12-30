@@ -2036,3 +2036,35 @@ func TestNearCloudEphemeralSecretsZeroed(t *testing.T) {
 		t.Error("session public key must remain intact after clearing private key")
 	}
 }
+
+func TestNearCloudNonChatRejectsDuplicatesAndCaseFoldedAliases(t *testing.T) {
+	peer := testNearCloudSession(t)
+	defer peer.Zero()
+	modelKey := testNearModelKey(t, peer.ClientEd25519PubHex())
+	cases := []struct {
+		name string
+		fn   func([]byte, NearModelKey) ([]byte, *NearCloudSession, error)
+		body string
+	}{
+		{"image case-folded prompt", EncryptImagePromptNearCloud, `{"model":"m","prompt":"x","Prompt":"secret"}`},
+		{"image duplicate prompt", EncryptImagePromptNearCloud, `{"model":"m","prompt":"x","prompt":"secret"}`},
+		{"embeddings case-folded input", EncryptEmbeddingsNearCloud, `{"model":"m","input":"x","Input":"secret"}`},
+		{"embeddings duplicate input", EncryptEmbeddingsNearCloud, `{"model":"m","input":"x","input":"secret"}`},
+		{"rerank case-folded query", EncryptRerankNearCloud, `{"model":"m","query":"x","Query":"secret","documents":["a"]}`},
+		{"rerank case-folded documents", EncryptRerankNearCloud, `{"model":"m","query":"x","Documents":["secret"]}`},
+		{"rerank case-folded document text", EncryptRerankNearCloud, `{"model":"m","query":"x","documents":[{"text":"ok","Text":"secret"}]}`},
+		{"score case-folded text_1", EncryptScoreNearCloud, `{"model":"m","text_1":"x","Text_1":"secret","text_2":"y"}`},
+		{"score case-folded text_2", EncryptScoreNearCloud, `{"model":"m","text_1":"x","text_2":"y","TEXT_2":"secret"}`},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			out, sess, err := tc.fn([]byte(tc.body), modelKey)
+			if sess != nil {
+				sess.Zero()
+			}
+			if err == nil || out != nil {
+				t.Fatalf("accepted ambiguous %s payload: out=%s err=%v", tc.name, out, err)
+			}
+		})
+	}
+}

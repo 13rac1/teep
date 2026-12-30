@@ -1,5 +1,5 @@
 // Package aciv2test implements the gateway side of E2EE v2 of the
-// private-ai-gateway (secp256k1 suite) for tests, from spec/e2ee-v2.md and
+// private-ai-gateway (secp256k1 and v2.1 suites) for tests, from spec/e2ee-v2.md and
 // separately from the client code in package e2ee, so that tests compare two
 // implementations of the specification.
 package aciv2test
@@ -10,6 +10,7 @@ import (
 	"crypto/ed25519"
 	"crypto/rand"
 	"crypto/sha256"
+	"crypto/subtle"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
@@ -31,6 +32,7 @@ const (
 
 // Gateway holds the attested service E2EE key.
 type Gateway struct {
+	xkey       []byte
 	t          testing.TB
 	key        *secp256k1.PrivateKey
 	receiptKey ed25519.PrivateKey
@@ -58,6 +60,7 @@ func (g *Gateway) PubKeyHex() string {
 // Request is the E2EE v2 context of one request, read from its headers and
 // body, as the gateway reads it.
 type Request struct {
+	*request21
 	ClientKey *secp256k1.PublicKey
 	ModelKey  string
 	Model     string
@@ -69,11 +72,15 @@ type Request struct {
 // context.
 func (g *Gateway) ReadRequest(h http.Header, body []byte) Request {
 	g.t.Helper()
-	if h.Get("X-E2ee-Version") != "2" || h.Get("X-Signing-Algo") != "" {
-		g.t.Fatalf("E2EE version headers: %v", h)
+	version := "2"
+	if g.xkey != nil {
+		version = "2.1"
 	}
-	if h.Get("X-Model-Pub-Key") != g.PubKeyHex() {
-		g.t.Fatalf("X-Model-Pub-Key = %q, want the service key", h.Get("X-Model-Pub-Key"))
+	if h.Get("X-E2ee-Version") != version || h.Get("X-Signing-Algo") != "" {
+		g.t.Fatal("invalid E2EE version headers")
+	}
+	if g.xkey == nil && (subtle.ConstantTimeCompare([]byte(h.Get("X-Model-Pub-Key")), []byte(g.PubKeyHex())) != 1 || len(h.Values("X-E2ee-Request-Key")) != 0) {
+		g.t.Fatal("unexpected v2 service key or sealed secret")
 	}
 	nonce := h.Get("X-E2ee-Nonce")
 	if len(nonce) != 64 {
@@ -87,20 +94,26 @@ func (g *Gateway) ReadRequest(h http.Header, body []byte) Request {
 	if err != nil {
 		g.t.Fatal(err)
 	}
-	client, err := secp256k1.ParsePubKey(clientRaw)
-	if err != nil {
-		g.t.Fatal(err)
-	}
 	var b struct {
 		Model string `json:"model"`
 	}
 	if err := json.Unmarshal(body, &b); err != nil {
 		g.t.Fatal(err)
 	}
-	return Request{ClientKey: client, ModelKey: h.Get("X-Model-Pub-Key"), Model: b.Model, Nonce: nonce, Timestamp: ts}
+	r := Request{ModelKey: h.Get("X-Model-Pub-Key"), Model: b.Model, Nonce: nonce, Timestamp: ts}
+	if g.xkey != nil {
+		r.request21 = &request21{xclient: clientRaw}
+		g.read21(&r, h, body)
+	} else {
+		r.ClientKey, err = secp256k1.ParsePubKey(clientRaw)
+		if err != nil {
+			g.t.Fatal(err)
+		}
+	}
+	return r
 }
 
-func (r Request) aad(tb testing.TB, purpose, field string, responseID *string) []byte {
+func (r *Request) aad(tb testing.TB, purpose, field string, responseID *string) []byte {
 	tb.Helper()
 	m := map[string]any{"purpose": purpose, "algo": algo, "model": r.Model, "field": field, "nonce": r.Nonce, "ts": r.Timestamp}
 	if responseID != nil {
@@ -157,6 +170,10 @@ func RestoreContent(plaintext string) json.RawMessage {
 // DecryptRequestField decrypts one request field under its field path.
 func (g *Gateway) DecryptRequestField(r Request, field, ciphertextHex string) (string, error) {
 	g.t.Helper()
+	if g.xkey != nil {
+		pt, err := g.open21(&r, field, ciphertextHex)
+		return string(pt), err
+	}
 	raw, err := hex.DecodeString(ciphertextHex)
 	if err != nil || len(raw) < 93 {
 		return "", fmt.Errorf("bad field %q", field)
@@ -173,6 +190,9 @@ func (g *Gateway) DecryptRequestField(r Request, field, ciphertextHex string) (s
 // response AAD of field and responseID.
 func (g *Gateway) EncryptResponseField(r Request, responseID, field, plaintext string) string {
 	g.t.Helper()
+	if g.xkey != nil {
+		return g.encrypt21(&r, responseID, field, plaintext)
+	}
 	eph, err := secp256k1.GeneratePrivateKey()
 	if err != nil {
 		g.t.Fatal(err)
@@ -194,6 +214,7 @@ func (g *Gateway) Stream(r Request, responseID string, words []string, done bool
 		chunk := map[string]any{"id": responseID, "object": "chat.completion.chunk", "choices": []any{map[string]any{
 			"index": 0, "delta": map[string]any{"content": g.EncryptResponseField(r, responseID, "choices.0.delta.content", w)},
 		}}}
+		g.SignEvent(r, chunk)
 		raw, err := json.Marshal(chunk)
 		if err != nil {
 			g.t.Fatal(err)

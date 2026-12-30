@@ -34,10 +34,11 @@ const (
 )
 
 // ACIv2Session holds the ephemeral client key and the request context of one
-// E2EE v2 request and its response. The response context (model, nonce,
+// E2EE v2 or v2.1 request and its response. The response context (model, nonce,
 // timestamp) is fixed when the session is created, so every response field
 // is checked against the request that the session encrypted.
 type ACIv2Session struct {
+	v21          *aciV21Keys
 	privateKey   *secp256k1.PrivateKey
 	publicKeyHex string
 	modelKeyHex  string
@@ -102,15 +103,20 @@ func parseUncompressedSecp256k1(pubKeyHex string) (*secp256k1.PublicKey, error) 
 	return pub, nil
 }
 
-// Headers returns the five E2EE v2 request headers (spec §3.1).
+// Headers returns the request headers for the selected suite (§3.1, §10.2).
 func (s *ACIv2Session) Headers() map[string]string {
-	return map[string]string{
+	h := map[string]string{
 		"X-E2EE-Version":   ACIv2Version,
 		"X-Client-Pub-Key": s.publicKeyHex,
 		"X-Model-Pub-Key":  s.modelKeyHex,
 		"X-E2EE-Nonce":     s.nonceHex,
 		"X-E2EE-Timestamp": strconv.FormatInt(s.timestamp, 10),
 	}
+	if s.IsV21() {
+		h["X-E2EE-Version"] = "2.1"
+		h["X-E2EE-Request-Key"] = s.v21.sealed
+	}
+	return h
 }
 
 // SetRestoredRequestHash records the sha256 of the restored request; nil
@@ -155,6 +161,9 @@ func aciv2AAD(in *aciv2AADInput) ([]byte, error) {
 // EncryptRequestField encrypts plaintext for the request field path field
 // (for example "messages.0.content") to the attested model key.
 func (s *ACIv2Session) EncryptRequestField(field string, plaintext []byte) (string, error) {
+	if s.IsV21() {
+		return s.encryptV21Field(field, plaintext)
+	}
 	aad, err := s.aad(aciv2RequestPurpose, field, nil)
 	if err != nil {
 		return "", err
@@ -216,7 +225,7 @@ func aciv2ResponseField(key string) bool {
 	return false
 }
 
-// DecryptChunk decrypts, in place, every encrypted field of one chat
+// DecryptChunk decrypts, in place, every encrypted field of one v2 chat
 // completion SSE chunk. It fails closed when a content field is not
 // encrypted, when a field does not decrypt under its field path and the
 // request context, when the chunk carries content that E2EE v2 does not
@@ -228,45 +237,12 @@ func aciv2ResponseField(key string) bool {
 // it: the gateway encrypts each field to the client key with a fresh
 // ephemeral key, and the associated data is public, so a relay can encrypt
 // fields of its own. Only the signed ACI receipt authenticates the
-// response, and teep does not verify it.
+// response. V2.1 requires DecryptResponseObject to authenticate each object.
 func (s *ACIv2Session) DecryptChunk(full map[string]json.RawMessage) error {
-	responseID := ""
-	if raw, ok := full["id"]; ok && !IsJSONNull(raw) {
-		if err := json.Unmarshal(raw, &responseID); err != nil {
-			return fmt.Errorf("%w: E2EE v2 response id is not a string", ErrDecryptionFailed)
-		}
+	if s.IsV21() {
+		return fmt.Errorf("%w: E2EE v2.1 requires a response MAC", ErrDecryptionFailed)
 	}
-	choicesRaw, ok := full["choices"]
-	if !ok || IsJSONNull(choicesRaw) {
-		return nil
-	}
-	var choices []map[string]json.RawMessage
-	if err := json.Unmarshal(choicesRaw, &choices); err != nil {
-		return fmt.Errorf("%w: parse choices array: %w", ErrDecryptionFailed, err)
-	}
-	if len(choices) == 0 {
-		return nil
-	}
-	// teep sends n=1; the reassembled response reads only one choice.
-	if len(choices) > 1 {
-		return fmt.Errorf("%w: E2EE v2 chunk carries %d choices, want 1", ErrDecryptionFailed, len(choices))
-	}
-	if s.responseID == nil {
-		s.responseID = &responseID
-	} else if *s.responseID != responseID {
-		return fmt.Errorf("%w: E2EE v2 stream response id changed", ErrDecryptionFailed)
-	}
-	for pos, choice := range choices {
-		if err := s.decryptChoice(choice, pos, responseID); err != nil {
-			return err
-		}
-	}
-	out, err := json.Marshal(choices)
-	if err != nil {
-		return fmt.Errorf("marshal decrypted choices: %w", err)
-	}
-	full["choices"] = out
-	return nil
+	return s.decryptChatFields(full, nil)
 }
 
 // isEmptyJSONValue reports whether raw is "", [] or {}: a value that carries
@@ -280,7 +256,12 @@ func isEmptyJSONValue(raw json.RawMessage) bool {
 }
 
 // IsEncryptedChunk reports whether val has the E2EE v2 field wire format.
-func (s *ACIv2Session) IsEncryptedChunk(val string) bool { return IsEncryptedChunkVenice(val) }
+func (s *ACIv2Session) IsEncryptedChunk(val string) bool {
+	if s.IsV21() {
+		return validV21Ciphertext(val)
+	}
+	return IsEncryptedChunkVenice(val)
+}
 
 // Decrypt fails: an E2EE v2 field decrypts only with its field path and
 // response id, which DecryptChunk supplies. A relay path that reaches this
@@ -292,11 +273,24 @@ func (s *ACIv2Session) Decrypt(string) ([]byte, error) {
 // IsResponseFieldEncrypted reports the chat stream fields that E2EE v2
 // encrypts. E2EE v2 in teep is defined only for chat completions.
 func (s *ACIv2Session) IsResponseFieldEncrypted(fieldPath string, endpoint EndpointType) bool {
-	return endpoint == EndpointChat && aciv2ResponseField(fieldPath)
+	if endpoint != EndpointChat {
+		return false
+	}
+	if s.IsV21() && (fieldPath == EncFieldRefusal || fieldPath == "logprobs" || fieldPath == EncFieldToolCallsFuncArgs || fieldPath == EncFieldAudioData) {
+		return true
+	}
+	return aciv2ResponseField(fieldPath)
 }
 
-// Zero clears the session private key.
+// Zero clears the session private key and any request secret.
 func (s *ACIv2Session) Zero() {
+	if s.IsV21() {
+		clear(s.v21.private)
+		clear(s.v21.secret)
+		s.v21.private = nil
+		s.v21.secret = nil
+		s.v21.sealed = ""
+	}
 	if s.privateKey != nil {
 		s.privateKey.Zero()
 		s.privateKey = nil
@@ -324,22 +318,56 @@ func (s *ACIv2Session) decryptResponseField(ciphertextHex, responseID, field str
 	return openACIv2(ciphertextHex, s.privateKey, aad)
 }
 
-// decryptChoice decrypts the delta of one streaming choice. The field path
-// index is the choice's "index" member when present and its array position
-// otherwise (spec §5).
-func (s *ACIv2Session) decryptChoice(choice map[string]json.RawMessage, pos int, responseID string) error {
+func (s *ACIv2Session) decryptV2Chat(full, choice map[string]json.RawMessage, schemaErr error) error {
+	responseID := ""
+	if raw, ok := full["id"]; ok && !IsJSONNull(raw) {
+		if err := json.Unmarshal(raw, &responseID); err != nil {
+			if s.responseID != nil {
+				return fmt.Errorf("%w: E2EE v2 stream response id changed", ErrDecryptionFailed)
+			}
+			if choice != nil {
+				before := s.decrypted
+				if choiceErr := s.decryptChoice(choice, ""); errors.Is(choiceErr, ErrDecryptionFailed) {
+					s.decrypted = before
+					return choiceErr
+				}
+				s.decrypted = before
+			}
+			if schemaErr != nil {
+				return schemaErr
+			}
+			return fmt.Errorf("%w: E2EE v2 response id is not a string", ErrDecryptionFailed)
+		}
+	}
+	if s.responseID != nil && full["id"] != nil && *s.responseID != responseID {
+		return fmt.Errorf("%w: E2EE v2 stream response id changed", ErrDecryptionFailed)
+	}
 	if choice == nil {
-		return fmt.Errorf("%w: choices.%d is not an object", ErrDecryptionFailed, pos)
+		return nil
 	}
-	index := pos
-	if raw, ok := choice["index"]; ok {
-		if IsJSONNull(raw) {
-			return fmt.Errorf("%w: choices.%d.index is null", ErrDecryptionFailed, pos)
-		}
-		if err := json.Unmarshal(raw, &index); err != nil || index < 0 {
-			return fmt.Errorf("%w: choices.%d.index is not a non-negative integer", ErrDecryptionFailed, pos)
-		}
+	if s.responseID != nil && full["id"] == nil && *s.responseID != "" {
+		return fmt.Errorf("%w: E2EE v2 stream response id missing", ErrDecryptionFailed)
 	}
+	before := s.decrypted
+	if err := s.decryptChoice(choice, responseID); err != nil {
+		s.decrypted = before
+		return err
+	}
+	out, err := json.Marshal([]map[string]json.RawMessage{choice})
+	if err != nil {
+		s.decrypted = before
+		return fmt.Errorf("marshal decrypted choices: %w", err)
+	}
+	if s.responseID == nil {
+		s.responseID = &responseID
+	}
+	full["choices"] = out
+	return nil
+}
+
+// The only accepted v2 field path uses choice zero.
+func (s *ACIv2Session) decryptChoice(choice map[string]json.RawMessage, responseID string) error {
+	const index = 0
 	for _, key := range []string{"message", "text", "logprobs"} {
 		if raw, ok := choice[key]; ok && !IsJSONNull(raw) {
 			return fmt.Errorf("%w: choices.%d.%s is not encrypted by E2EE v2", ErrDecryptionFailed, index, key)
@@ -351,7 +379,7 @@ func (s *ACIv2Session) decryptChoice(choice map[string]json.RawMessage, pos int,
 	}
 	var delta map[string]json.RawMessage
 	if err := json.Unmarshal(deltaRaw, &delta); err != nil {
-		return fmt.Errorf("%w: choices.%d.delta is not an object", ErrDecryptionFailed, index)
+		return errors.New("invalid ACI delta")
 	}
 	for key, raw := range delta {
 		if key == "role" || IsJSONNull(raw) || isEmptyJSONValue(raw) {

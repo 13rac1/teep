@@ -71,3 +71,53 @@ func TestFinishSSETrailingByteLimit(t *testing.T) {
 		})
 	}
 }
+
+type bytesAndErrReader struct {
+	data []byte
+	err  error
+	done bool
+}
+
+func (r *bytesAndErrReader) Read(p []byte) (int, error) {
+	if r.done {
+		return 0, r.err
+	}
+	r.done = true
+	n := copy(p, r.data)
+	return n, r.err
+}
+
+func TestSSEScannerYieldsCompleteLinesBeforeReadError(t *testing.T) {
+	t.Parallel()
+	// A reader returning complete newline-terminated lines and an incomplete
+	// trailing fragment together with a non-EOF error must yield the complete
+	// lines, discard the incomplete tail, and preserve the read error.
+	r := &bytesAndErrReader{
+		data: []byte("data: {\"id\":\"1\"}\n\ndata: truncated"),
+		err:  io.ErrUnexpectedEOF,
+	}
+	scanner, cleanup := NewSSEScanner(r)
+	defer cleanup()
+
+	var lines []string
+	for scanner.Scan() {
+		lines = append(lines, scanner.Text())
+	}
+	if !errors.Is(scanner.Err(), io.ErrUnexpectedEOF) {
+		t.Fatalf("scanner.Err() = %v, want io.ErrUnexpectedEOF", scanner.Err())
+	}
+	if len(lines) != 2 || lines[0] != `data: {"id":"1"}` || lines[1] != "" {
+		t.Fatalf("lines = %q, want complete event lines without truncated tail", lines)
+	}
+
+	// Verify ScanSSE delivers a complete plaintext event to the decryptor even
+	// when the underlying Read returns the event and a read error together,
+	// so authentication failures are not concealed as plain I/O errors.
+	session := testNearCloudSession(t)
+	plaintextEvent := "data: {\"choices\":[{\"delta\":{\"content\":\"unencrypted-plaintext\"}}]}\n\n"
+	combined := &bytesAndErrReader{data: []byte(plaintextEvent), err: io.ErrUnexpectedEOF}
+	_, _, err := ReassembleNonStream(combined, session, EndpointChat)
+	if !errors.Is(err, ErrDecryptionFailed) {
+		t.Fatalf("ReassembleNonStream with combined bytes+error = %v, want ErrDecryptionFailed", err)
+	}
+}
