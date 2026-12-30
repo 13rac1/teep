@@ -54,14 +54,16 @@ func TestEvalBuildTransparencyLog(t *testing.T) {
 			OK:     true, Status: 200,
 		}}
 		rekor := []attestation.RekorProvenance{{
-			Digest:        sig[0].Digest,
-			HasCert:       true,
-			SubjectURI:    "https://github.com/nearai/compose-manager/.github/workflows/build.yml@refs/heads/master",
-			OIDCIssuer:    "https://token.actions.githubusercontent.com",
-			SourceRepo:    "nearai/compose-manager",
-			SourceRepoURL: "https://github.com/nearai/compose-manager",
-			SourceCommit:  "0123456789abcdef",
-			RunnerEnv:     "github-hosted",
+			Digest:            sig[0].Digest,
+			HasCert:           true,
+			SubjectURI:        "https://github.com/nearai/compose-manager/.github/workflows/build.yml@refs/heads/master",
+			OIDCIssuer:        "https://token.actions.githubusercontent.com",
+			SourceRepo:        "nearai/compose-manager",
+			SourceRepoURL:     "https://github.com/nearai/compose-manager",
+			SourceCommit:      "0123456789abcdef",
+			RunnerEnv:         "github-hosted",
+			SETVerified:       true,
+			InclusionVerified: true,
 		}}
 		attestation.AssertSingleFactorForTest(t, attestation.EvalBuildTransparencyLogForTest(&attestation.ReportInput{
 			Provider:          "neardirect",
@@ -93,14 +95,16 @@ func TestEvalBuildTransparencyLog(t *testing.T) {
 			OK:     true, Status: 200,
 		}}
 		rekor := []attestation.RekorProvenance{{
-			Digest:        sig[0].Digest,
-			HasCert:       true,
-			SubjectURI:    "https://github.com/nearai/compose-manager/.github/workflows/build.yml@refs/heads/master",
-			OIDCIssuer:    "https://token.actions.githubusercontent.com",
-			SourceRepo:    "nearai/compose-manager",
-			SourceRepoURL: "https://github.com/nearai/compose-manager",
-			SourceCommit:  "0123456789abcdef",
-			RunnerEnv:     "github-hosted",
+			Digest:            sig[0].Digest,
+			HasCert:           true,
+			SubjectURI:        "https://github.com/nearai/compose-manager/.github/workflows/build.yml@refs/heads/master",
+			OIDCIssuer:        "https://token.actions.githubusercontent.com",
+			SourceRepo:        "nearai/compose-manager",
+			SourceRepoURL:     "https://github.com/nearai/compose-manager",
+			SourceCommit:      "0123456789abcdef",
+			RunnerEnv:         "github-hosted",
+			SETVerified:       true,
+			InclusionVerified: true,
 		}}
 		inv := testInventory(map[string]string{sig[0].Digest: "nearaidev/compose-manager"})
 		inv.Images = append(inv.Images, attestation.ComposeImage{Repository: "nearaidev/dstack-vpc-client", Digest: sig[0].Digest, Gateway: true})
@@ -134,12 +138,14 @@ func TestEvalBuildTransparencyLog(t *testing.T) {
 			OK:     true, Status: 200,
 		}}
 		rekor := []attestation.RekorProvenance{{
-			Digest:        sig[0].Digest,
-			HasCert:       true,
-			SubjectURI:    "https://github.com/nearai/compose-manager/.github/workflows/build.yml@refs/heads/master",
-			OIDCIssuer:    "https://token.actions.githubusercontent.com",
-			SourceRepo:    "attacker/router",
-			SourceRepoURL: "https://github.com/attacker/router",
+			Digest:            sig[0].Digest,
+			HasCert:           true,
+			SubjectURI:        "https://github.com/nearai/compose-manager/.github/workflows/build.yml@refs/heads/master",
+			OIDCIssuer:        "https://token.actions.githubusercontent.com",
+			SourceRepo:        "attacker/router",
+			SourceRepoURL:     "https://github.com/attacker/router",
+			SETVerified:       true,
+			InclusionVerified: true,
 		}}
 		f := attestation.AssertSingleFactorForTest(t, attestation.EvalComponentSignatureRecognitionForTest(&attestation.ReportInput{
 			Provider:          "neardirect",
@@ -161,14 +167,16 @@ func TestEvalBuildTransparencyLog(t *testing.T) {
 			OK:     true, Status: 200,
 		}}
 		rekor := []attestation.RekorProvenance{{
-			Digest:        sig[0].Digest,
-			HasCert:       true,
-			SubjectURI:    "https://github.com/attacker/evil-repo/.github/workflows/evil.yml@refs/heads/main",
-			OIDCIssuer:    "https://token.actions.githubusercontent.com",
-			SourceRepo:    "nearai/compose-manager",
-			SourceRepoURL: "https://github.com/nearai/compose-manager",
-			SourceCommit:  "0123456789abcdef",
-			RunnerEnv:     "github-hosted",
+			Digest:            sig[0].Digest,
+			HasCert:           true,
+			SubjectURI:        "https://github.com/attacker/evil-repo/.github/workflows/evil.yml@refs/heads/main",
+			OIDCIssuer:        "https://token.actions.githubusercontent.com",
+			SourceRepo:        "nearai/compose-manager",
+			SourceRepoURL:     "https://github.com/nearai/compose-manager",
+			SourceCommit:      "0123456789abcdef",
+			RunnerEnv:         "github-hosted",
+			SETVerified:       true,
+			InclusionVerified: true,
 		}}
 		f := attestation.AssertSingleFactorForTest(t, attestation.EvalComponentSignatureRecognitionForTest(&attestation.ReportInput{
 			Provider:          "neardirect",
@@ -193,19 +201,23 @@ func TestEvalBuildTransparencyLog(t *testing.T) {
 		}
 		rekor := []attestation.RekorProvenance{
 			{
-				Digest:        composeManagerDigest,
-				HasCert:       true,
-				SubjectURI:    "https://github.com/nearai/compose-manager/.github/workflows/build.yml@refs/heads/master",
-				OIDCIssuer:    "https://token.actions.githubusercontent.com",
-				SourceRepo:    "nearai/compose-manager",
-				SourceRepoURL: "https://github.com/nearai/compose-manager",
-				SourceCommit:  "0123456789abcdef",
-				RunnerEnv:     "github-hosted",
+				Digest:            composeManagerDigest,
+				HasCert:           true,
+				SubjectURI:        "https://github.com/nearai/compose-manager/.github/workflows/build.yml@refs/heads/master",
+				OIDCIssuer:        "https://token.actions.githubusercontent.com",
+				SourceRepo:        "nearai/compose-manager",
+				SourceRepoURL:     "https://github.com/nearai/compose-manager",
+				SourceCommit:      "0123456789abcdef",
+				RunnerEnv:         "github-hosted",
+				SETVerified:       true,
+				InclusionVerified: true,
 			},
 			{
-				Digest:         datadogDigest,
-				HasCert:        false,
-				KeyFingerprint: "0000000000000000000000000000000000000000000000000000000000000000",
+				Digest:            datadogDigest,
+				HasCert:           false,
+				KeyFingerprint:    "0000000000000000000000000000000000000000000000000000000000000000",
+				SETVerified:       true,
+				InclusionVerified: true,
 			},
 		}
 		f := attestation.AssertSingleFactorForTest(t, attestation.EvalComponentSignatureRecognitionForTest(&attestation.ReportInput{
@@ -234,14 +246,16 @@ func TestEvalBuildTransparencyLog(t *testing.T) {
 		}
 		rekor := []attestation.RekorProvenance{
 			{
-				Digest:        composeManagerDigest,
-				HasCert:       true,
-				SubjectURI:    "https://github.com/nearai/compose-manager/.github/workflows/build.yml@refs/heads/master",
-				OIDCIssuer:    "https://token.actions.githubusercontent.com",
-				SourceRepo:    "nearai/compose-manager",
-				SourceRepoURL: "https://github.com/nearai/compose-manager",
-				SourceCommit:  "0123456789abcdef",
-				RunnerEnv:     "github-hosted",
+				Digest:            composeManagerDigest,
+				HasCert:           true,
+				SubjectURI:        "https://github.com/nearai/compose-manager/.github/workflows/build.yml@refs/heads/master",
+				OIDCIssuer:        "https://token.actions.githubusercontent.com",
+				SourceRepo:        "nearai/compose-manager",
+				SourceRepoURL:     "https://github.com/nearai/compose-manager",
+				SourceCommit:      "0123456789abcdef",
+				RunnerEnv:         "github-hosted",
+				SETVerified:       true,
+				InclusionVerified: true,
 			},
 			{
 				Digest:            datadogDigest,
@@ -274,14 +288,16 @@ func TestEvalBuildTransparencyLog(t *testing.T) {
 		}
 		rekor := []attestation.RekorProvenance{
 			{
-				Digest:        composeManagerDigest,
-				HasCert:       true,
-				SubjectURI:    "https://github.com/nearai/compose-manager/.github/workflows/build.yml@refs/heads/master",
-				OIDCIssuer:    "https://token.actions.githubusercontent.com",
-				SourceRepo:    "nearai/compose-manager",
-				SourceRepoURL: "https://github.com/nearai/compose-manager",
-				SourceCommit:  "0123456789abcdef",
-				RunnerEnv:     "github-hosted",
+				Digest:            composeManagerDigest,
+				HasCert:           true,
+				SubjectURI:        "https://github.com/nearai/compose-manager/.github/workflows/build.yml@refs/heads/master",
+				OIDCIssuer:        "https://token.actions.githubusercontent.com",
+				SourceRepo:        "nearai/compose-manager",
+				SourceRepoURL:     "https://github.com/nearai/compose-manager",
+				SourceCommit:      "0123456789abcdef",
+				RunnerEnv:         "github-hosted",
+				SETVerified:       true,
+				InclusionVerified: true,
 			},
 			{
 				// Sigstore entry without SET/inclusion verification must fail.
@@ -323,14 +339,16 @@ func TestSupplyChainComponentRecognitionFactors(t *testing.T) {
 	digest := "abcd1234abcd1234abcd1234abcd1234abcd1234abcd1234abcd1234abcd1234"
 	renamedRepo := "nearaidev/renamed-compose-manager"
 	rekor := []attestation.RekorProvenance{{
-		Digest:        digest,
-		HasCert:       true,
-		SubjectURI:    "https://github.com/nearai/compose-manager/.github/workflows/build.yml@refs/heads/master",
-		OIDCIssuer:    "https://token.actions.githubusercontent.com",
-		SourceRepo:    "nearai/compose-manager",
-		SourceRepoURL: "https://github.com/nearai/compose-manager",
-		SourceCommit:  "0123456789abcdef",
-		RunnerEnv:     "github-hosted",
+		Digest:            digest,
+		HasCert:           true,
+		SubjectURI:        "https://github.com/nearai/compose-manager/.github/workflows/build.yml@refs/heads/master",
+		OIDCIssuer:        "https://token.actions.githubusercontent.com",
+		SourceRepo:        "nearai/compose-manager",
+		SourceRepoURL:     "https://github.com/nearai/compose-manager",
+		SourceCommit:      "0123456789abcdef",
+		RunnerEnv:         "github-hosted",
+		SETVerified:       true,
+		InclusionVerified: true,
 	}}
 	in := &attestation.ReportInput{
 		Provider:          "neardirect",
@@ -474,11 +492,106 @@ func TestSupplyChainNearcloudAlpineSignerRecognition(t *testing.T) {
 			OIDCIssuer:        neardirect.GithubOIDC,
 			SubjectURI:        "https://github.com/docker/github-builder-experimental/.github/workflows/bake.yml@refs/heads/build-distributed",
 			SourceRepo:        "docker/github-builder-experimental",
+			SETVerified:       true,
+			InclusionVerified: true,
 		}},
 	}
 
 	attestation.AssertSingleFactorForTest(t, attestation.EvalProviderSignerRecognitionForTest(in), attestation.Pass)
 	attestation.AssertSingleFactorForTest(t, attestation.EvalComponentSignatureRecognitionForTest(in), attestation.Pass)
+}
+
+func TestSupplyChainRejectsUnverifiedRekorProofWhenTransparencyAllowed(t *testing.T) {
+	nonce := attestation.NewNonce()
+	sigKey := attestation.ValidSigningKeyForTest(t)
+	raw := attestation.BuildMinimalRawForTest(nonce, sigKey)
+	digest := "abcd1234abcd1234abcd1234abcd1234abcd1234abcd1234abcd1234abcd1234"
+	const otelKeyFingerprint = "a8bd282038915eaf2ca9ac7d4cc2605ce6e7ae8aed5b19b06370e285f8a9d72e"
+
+	cases := []struct {
+		name  string
+		repo  string
+		rekor attestation.RekorProvenance
+	}{
+		{
+			name: "fulcio_unverified_set",
+			repo: "nearaidev/compose-manager",
+			rekor: attestation.RekorProvenance{
+				Digest:            digest,
+				HasCert:           true,
+				SubjectURI:        "https://github.com/nearai/compose-manager/.github/workflows/build.yml@refs/heads/master",
+				OIDCIssuer:        "https://token.actions.githubusercontent.com",
+				SourceRepo:        "nearai/compose-manager",
+				SourceRepoURL:     "https://github.com/nearai/compose-manager",
+				SourceCommit:      "0123456789abcdef",
+				RunnerEnv:         "github-hosted",
+				SETVerified:       false,
+				InclusionVerified: true,
+			},
+		},
+		{
+			name: "fulcio_failed_inclusion",
+			repo: "nearaidev/compose-manager",
+			rekor: attestation.RekorProvenance{
+				Digest:            digest,
+				HasCert:           true,
+				SubjectURI:        "https://github.com/nearai/compose-manager/.github/workflows/build.yml@refs/heads/master",
+				OIDCIssuer:        "https://token.actions.githubusercontent.com",
+				SourceRepo:        "nearai/compose-manager",
+				SourceRepoURL:     "https://github.com/nearai/compose-manager",
+				SourceCommit:      "0123456789abcdef",
+				RunnerEnv:         "github-hosted",
+				SETVerified:       true,
+				InclusionVerified: false,
+				InclusionErr:      errors.New("bad merkle proof"),
+			},
+		},
+		{
+			name: "raw_key_failed_set",
+			repo: "otel/opentelemetry-collector-contrib",
+			rekor: attestation.RekorProvenance{
+				Digest:            digest,
+				HasCert:           false,
+				KeyFingerprint:    otelKeyFingerprint,
+				SETVerified:       false,
+				SETErr:            errors.New("bad SET signature"),
+				InclusionVerified: true,
+			},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			in := &attestation.ReportInput{
+				Provider:          "neardirect",
+				Raw:               raw,
+				SupplyChainPolicy: neardirect.SupplyChainPolicy(),
+				Inventory:         testInventory(map[string]string{digest: tc.repo}),
+				Sigstore:          []attestation.SigstoreResult{{Digest: digest, OK: true, Status: 200}},
+				Rekor:             []attestation.RekorProvenance{tc.rekor},
+				AllowFail:         []string{attestation.FactorBuildTransparency},
+			}
+			attestation.AssertSingleFactorForTest(t, attestation.EvalBuildTransparencyLogForTest(in), attestation.Fail)
+			attestation.AssertSingleFactorForTest(t, attestation.EvalProviderSignerRecognitionForTest(in), attestation.Fail)
+			attestation.AssertSingleFactorForTest(t, attestation.EvalComponentSignatureRecognitionForTest(in), attestation.Fail)
+
+			report := attestation.BuildReport(in)
+			for _, factorName := range []string{attestation.FactorProviderSigner, attestation.FactorComponentSignature} {
+				found := false
+				for _, f := range report.Factors {
+					if f.Name == factorName {
+						found = true
+						if f.Status != attestation.Fail || !f.Enforced {
+							t.Errorf("%s = status:%v enforced:%v, want enforced Fail", factorName, f.Status, f.Enforced)
+						}
+					}
+				}
+				if !found {
+					t.Errorf("factor %s missing from report", factorName)
+				}
+			}
+		})
+	}
 }
 
 func TestSupplyChainComponentRecognitionNanoGPTComposeOnly(t *testing.T) {

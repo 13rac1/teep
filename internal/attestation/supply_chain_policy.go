@@ -409,16 +409,20 @@ func rekorProvenanceResult(in *ReportInput, scPolicy *SupplyChainPolicy) FactorR
 				return FactorResult{Tier: TierSupplyChain, Name: FactorBuildTransparency, Status: Fail,
 					Detail: fmt.Sprintf("component %q: Rekor SET verification failed: %v", imageRepo, r.SETErr)}
 			}
+			if !r.SETVerified {
+				return FactorResult{Tier: TierSupplyChain, Name: FactorBuildTransparency, Status: Fail,
+					Detail: fmt.Sprintf("component %q: Rekor SET verification did not succeed", imageRepo)}
+			}
 			if r.InclusionErr != nil {
 				return FactorResult{Tier: TierSupplyChain, Name: FactorBuildTransparency, Status: Fail,
 					Detail: fmt.Sprintf("component %q: Rekor inclusion proof verification failed: %v", imageRepo, r.InclusionErr)}
 			}
-			if r.SETVerified {
-				setVerified++
+			if !r.InclusionVerified {
+				return FactorResult{Tier: TierSupplyChain, Name: FactorBuildTransparency, Status: Fail,
+					Detail: fmt.Sprintf("component %q: Rekor inclusion proof verification did not succeed", imageRepo)}
 			}
-			if r.InclusionVerified {
-				inclusionVerified++
-			}
+			setVerified++
+			inclusionVerified++
 			fulcioMatches++
 			if detail == "" {
 				detail = formatRekorCommitDetail(r)
@@ -882,9 +886,28 @@ func componentRepoForDigest(in *ReportInput, r *RekorProvenance, factorName stri
 		Detail: fmt.Sprintf("component digest %q has no associated component repo name", r.Digest)}
 }
 
+func verifyRekorProof(r *RekorProvenance, repo string) (string, bool) {
+	if r.SETErr != nil {
+		return fmt.Sprintf("component %q: Rekor SET verification failed: %v", repo, r.SETErr), true
+	}
+	if !r.SETVerified {
+		return fmt.Sprintf("component %q: Rekor SET verification did not succeed", repo), true
+	}
+	if r.InclusionErr != nil {
+		return fmt.Sprintf("component %q: Rekor inclusion proof verification failed: %v", repo, r.InclusionErr), true
+	}
+	if !r.InclusionVerified {
+		return fmt.Sprintf("component %q: Rekor inclusion proof verification did not succeed", repo), true
+	}
+	return "", false
+}
+
 func verifyComponentSignature(r *RekorProvenance, img *ImageProvenance, repo string, requireProviderSigner bool) (string, bool) {
 	if r.Err != nil {
 		return fmt.Sprintf("component %q: Rekor provenance fetch failed: %v", repo, r.Err), true
+	}
+	if detail, failed := verifyRekorProof(r, repo); failed {
+		return detail, true
 	}
 	switch img.Provenance {
 	case FulcioSigned:

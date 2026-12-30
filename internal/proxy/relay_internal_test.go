@@ -807,12 +807,13 @@ func TestVerifySupplyChain_UsesPolicyAwareRekorSelection(t *testing.T) {
 		repo            = "example/secure-app"
 	)
 
+	rekor := newProxyRekorSigner(t)
 	nonMatchingKey := testPublicKeyMaterial(t)
 	matchingKey := testPublicKeyMaterial(t)
 
 	entries := map[string][]byte{
-		nonMatchingUUID: proxyRekorEntryResponse(nonMatchingUUID, proxyDSSEBody(nonMatchingKey.pem)),
-		matchingUUID:    proxyRekorEntryResponse(matchingUUID, proxyDSSEBody(matchingKey.pem)),
+		nonMatchingUUID: rekor.entryResponse(t, nonMatchingUUID, proxyDSSEBody(nonMatchingKey.pem)),
+		matchingUUID:    rekor.entryResponse(t, matchingUUID, proxyDSSEBody(matchingKey.pem)),
 	}
 	ts := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
@@ -850,7 +851,7 @@ func TestVerifySupplyChain_UsesPolicyAwareRekorSelection(t *testing.T) {
 
 	dockerCompose := fmt.Sprintf("services:\n  app:\n    image: %s@sha256:%s\n", repo, digest)
 	appCompose := mustAppComposeJSON(t, dockerCompose)
-	rc := attestation.NewRekorClientWithBase(ts.URL, ts.Client())
+	rc := attestation.NewRekorClientWithKey(ts.URL, rekor.pubPEM, ts.Client())
 	policy := &attestation.SupplyChainPolicy{Images: []attestation.ImageProvenance{{
 		Repo:           repo,
 		ModelTier:      true,
@@ -922,8 +923,66 @@ func proxyDSSEBody(verifierPEM string) string {
 	return base64.StdEncoding.EncodeToString(raw)
 }
 
-func proxyRekorEntryResponse(uuid, dsseBodyB64 string) []byte {
-	raw, _ := json.Marshal([]map[string]any{{uuid: map[string]any{"body": dsseBodyB64}}})
+type proxyRekorSigner struct {
+	key    *ecdsa.PrivateKey
+	pubPEM string
+}
+
+func newProxyRekorSigner(t *testing.T) *proxyRekorSigner {
+	t.Helper()
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatalf("generate Rekor ECDSA key: %v", err)
+	}
+	der, err := x509.MarshalPKIXPublicKey(&key.PublicKey)
+	if err != nil {
+		t.Fatalf("marshal Rekor public key: %v", err)
+	}
+	pubPEM := pem.EncodeToMemory(&pem.Block{Type: "PUBLIC KEY", Bytes: der})
+	if pubPEM == nil {
+		t.Fatal("encode Rekor public key PEM")
+	}
+	return &proxyRekorSigner{key: key, pubPEM: string(pubPEM)}
+}
+
+func (s *proxyRekorSigner) entryResponse(t *testing.T, uuid, dsseBodyB64 string) []byte {
+	t.Helper()
+	const (
+		integratedTime = int64(1700000000)
+		logID          = "c0d23d6ad406973f9559f3ba2d1ca5f0e0c7f5e8b0c5a2e6d3b1e4f7a8b9c0d1"
+	)
+	bodyBytes, err := base64.StdEncoding.DecodeString(dsseBodyB64)
+	if err != nil {
+		t.Fatalf("decode DSSE body: %v", err)
+	}
+	leafPreimage := append([]byte{0x00}, bodyBytes...)
+	rootHash := fmt.Sprintf("%x", sha256.Sum256(leafPreimage))
+	canonicalPayload := fmt.Sprintf(`{"body":%q,"integratedTime":%d,"logID":%q,"logIndex":0}`, dsseBodyB64, integratedTime, logID)
+	payloadHash := sha256.Sum256([]byte(canonicalPayload))
+	setSig, err := ecdsa.SignASN1(rand.Reader, s.key, payloadHash[:])
+	if err != nil {
+		t.Fatalf("sign Rekor SET: %v", err)
+	}
+	raw, err := json.Marshal([]map[string]any{{
+		uuid: map[string]any{
+			"body":           dsseBodyB64,
+			"integratedTime": integratedTime,
+			"logID":          logID,
+			"logIndex":       0,
+			"verification": map[string]any{
+				"signedEntryTimestamp": base64.StdEncoding.EncodeToString(setSig),
+				"inclusionProof": map[string]any{
+					"logIndex": 0,
+					"treeSize": 1,
+					"hashes":   []string{},
+					"rootHash": rootHash,
+				},
+			},
+		},
+	}})
+	if err != nil {
+		t.Fatalf("marshal Rekor entry: %v", err)
+	}
 	return raw
 }
 
@@ -1378,10 +1437,12 @@ func TestVerifySupplyChain_ResolvesSignedIndex(t *testing.T) {
 		repo     = "example/secure-app"
 		manifest = "1111111111111111111111111111111111111111111111111111111111111111"
 	)
+	rekor := newProxyRekorSigner(t)
 	key := testPublicKeyMaterial(t)
 	index := []byte(`{"schemaVersion":2,"mediaType":"application/vnd.oci.image.index.v1+json","manifests":[` +
 		`{"mediaType":"application/vnd.oci.image.manifest.v1+json","digest":"sha256:` + manifest + `","size":1,"platform":{"architecture":"amd64","os":"linux"}}]}`)
 	indexDigest := fmt.Sprintf("%x", sha256.Sum256(index))
+	indexEntry := rekor.entryResponse(t, indexDigest, proxyDSSEBody(key.pem))
 	ts := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/api/v1/index/retrieve":
@@ -1392,7 +1453,7 @@ func TestVerifySupplyChain_ResolvesSignedIndex(t *testing.T) {
 			}
 			_, _ = w.Write([]byte(`[]`))
 		case "/api/v1/log/entries/retrieve":
-			_, _ = w.Write(proxyRekorEntryResponse(indexDigest, proxyDSSEBody(key.pem)))
+			_, _ = w.Write(indexEntry)
 		case "/v2/repositories/" + repo + "/tags":
 			fmt.Fprintf(w, `{"next":null,"results":[{"digest":"sha256:%s","images":[{"digest":"sha256:%s"}]}]}`, indexDigest, manifest)
 		case "/token":
@@ -1406,7 +1467,7 @@ func TestVerifySupplyChain_ResolvesSignedIndex(t *testing.T) {
 	defer ts.Close()
 
 	appCompose := mustAppComposeJSON(t, fmt.Sprintf("services:\n  app:\n    image: %s@sha256:%s\n", repo, manifest))
-	rc := attestation.NewRekorClientWithBase(ts.URL, ts.Client())
+	rc := attestation.NewRekorClientWithKey(ts.URL, rekor.pubPEM, ts.Client())
 	reg := attestation.NewRegistryClientWithBase(ts.URL, ts.URL, ts.URL+"/token", ts.Client())
 	policy := &attestation.SupplyChainPolicy{Images: []attestation.ImageProvenance{{
 		Repo: repo, ModelTier: true, Provenance: attestation.SigstorePresent, KeyFingerprint: key.fingerprint,

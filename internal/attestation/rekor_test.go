@@ -105,6 +105,56 @@ func buildMockEntryResponse(uuid, dsseBodyB64 string) []byte {
 	return raw
 }
 
+// newTestRekorSigner generates a P-256 test Rekor keypair and returns its PEM
+// public key alongside a builder that signs each entry with a valid SET and
+// single-leaf Merkle inclusion proof.
+func newTestRekorSigner(t *testing.T) (pubPEM string, build func(uuid, dsseBodyB64 string) []byte) {
+	t.Helper()
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatalf("generate test Rekor key: %v", err)
+	}
+	der, err := x509.MarshalPKIXPublicKey(&key.PublicKey)
+	if err != nil {
+		t.Fatalf("marshal test Rekor public key: %v", err)
+	}
+	pubPEM = string(pem.EncodeToMemory(&pem.Block{Type: "PUBLIC KEY", Bytes: der}))
+	build = func(uuid, dsseBodyB64 string) []byte {
+		leafBytes, err := base64.StdEncoding.DecodeString(dsseBodyB64)
+		if err != nil {
+			t.Fatalf("decode mock DSSE body: %v", err)
+		}
+		rootHash := hex.EncodeToString(rfc6962.DefaultHasher.HashLeaf(leafBytes))
+		re := &rekorEntry{
+			Body:           dsseBodyB64,
+			IntegratedTime: 1700000000,
+			LogID:          "c0d23d6ad406973f9559f3ba2d1ca5f0e0c7f5e8b0c5a2e6d3b1e4f7a8b9c0d1",
+			LogIndex:       0,
+		}
+		setB64 := signSET(t, re, key)
+		entry := []map[string]any{
+			{uuid: map[string]any{
+				"body":           re.Body,
+				"integratedTime": re.IntegratedTime,
+				"logID":          re.LogID,
+				"logIndex":       re.LogIndex,
+				"verification": map[string]any{
+					"signedEntryTimestamp": setB64,
+					"inclusionProof": map[string]any{
+						"logIndex": 0,
+						"treeSize": 1,
+						"hashes":   []string{},
+						"rootHash": rootHash,
+					},
+				},
+			}},
+		}
+		raw, _ := json.Marshal(entry)
+		return raw
+	}
+	return pubPEM, build
+}
+
 const (
 	testEntryID  = "24296fb24b8ad77a" + testDigest
 	otherEntryID = "24296fb24b8ad77b" + testDigest
@@ -232,9 +282,10 @@ func TestFetchRekorProvenanceForImage_PrefersPolicyMatch(t *testing.T) {
 	h := sha256.Sum256(block.Bytes)
 	keyFingerprint := hex.EncodeToString(h[:])
 
+	pubPEM, buildVerified := newTestRekorSigner(t)
 	entries := map[string][]byte{
-		nonMatchingUUID: buildMockEntryResponse(nonMatchingUUID, buildMockDSSEBody(realFulcioCertPEM)),
-		matchingUUID:    buildMockEntryResponse(matchingUUID, buildMockDSSEBody(realPublicKeyPEM)),
+		nonMatchingUUID: buildVerified(nonMatchingUUID, buildMockDSSEBody(realFulcioCertPEM)),
+		matchingUUID:    buildVerified(matchingUUID, buildMockDSSEBody(realPublicKeyPEM)),
 	}
 
 	ts := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -266,7 +317,7 @@ func TestFetchRekorProvenanceForImage_PrefersPolicyMatch(t *testing.T) {
 	}))
 	defer ts.Close()
 
-	rc := NewRekorClientWithBase(ts.URL, ts.Client())
+	rc := NewRekorClientWithKey(ts.URL, pubPEM, ts.Client())
 	img := &ImageProvenance{
 		Repo:           "example/raw-key",
 		Provenance:     SigstorePresent,
@@ -296,9 +347,10 @@ func TestFetchRekorProvenanceForPolicy_UnknownRepoPrefersPolicyMatch(t *testing.
 	h := sha256.Sum256(block.Bytes)
 	keyFingerprint := hex.EncodeToString(h[:])
 
+	pubPEM, buildVerified := newTestRekorSigner(t)
 	entries := map[string][]byte{
-		nonMatchingUUID: buildMockEntryResponse(nonMatchingUUID, buildMockDSSEBody(realFulcioCertPEM)),
-		matchingUUID:    buildMockEntryResponse(matchingUUID, buildMockDSSEBody(realPublicKeyPEM)),
+		nonMatchingUUID: buildVerified(nonMatchingUUID, buildMockDSSEBody(realFulcioCertPEM)),
+		matchingUUID:    buildVerified(matchingUUID, buildMockDSSEBody(realPublicKeyPEM)),
 	}
 
 	ts := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -330,7 +382,7 @@ func TestFetchRekorProvenanceForPolicy_UnknownRepoPrefersPolicyMatch(t *testing.
 	}))
 	defer ts.Close()
 
-	rc := NewRekorClientWithBase(ts.URL, ts.Client())
+	rc := NewRekorClientWithKey(ts.URL, pubPEM, ts.Client())
 	policy := &SupplyChainPolicy{Images: []ImageProvenance{{
 		Repo:           "example/original-raw-key",
 		ModelTier:      true,
@@ -370,9 +422,10 @@ func TestFetchRekorProvenanceForPolicy_KnownRepoKeepsProviderSignerFallback(t *t
 	h := sha256.Sum256(block.Bytes)
 	keyFingerprint := hex.EncodeToString(h[:])
 
+	pubPEM, buildVerified := newTestRekorSigner(t)
 	entries := map[string][]byte{
-		nonMatchingUUID:   buildMockEntryResponse(nonMatchingUUID, buildMockDSSEBody(realFulcioCertPEM)),
-		providerMatchUUID: buildMockEntryResponse(providerMatchUUID, buildMockDSSEBody(realPublicKeyPEM)),
+		nonMatchingUUID:   buildVerified(nonMatchingUUID, buildMockDSSEBody(realFulcioCertPEM)),
+		providerMatchUUID: buildVerified(providerMatchUUID, buildMockDSSEBody(realPublicKeyPEM)),
 	}
 
 	ts := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -404,7 +457,7 @@ func TestFetchRekorProvenanceForPolicy_KnownRepoKeepsProviderSignerFallback(t *t
 	}))
 	defer ts.Close()
 
-	rc := NewRekorClientWithBase(ts.URL, ts.Client())
+	rc := NewRekorClientWithKey(ts.URL, pubPEM, ts.Client())
 	policy := &SupplyChainPolicy{Images: []ImageProvenance{
 		{
 			Repo:         "example/known-component",
@@ -1765,5 +1818,60 @@ func TestFetchRekorProvenance_PreservesRequestErrOnEarlyReturn(t *testing.T) {
 	in := &ReportInput{Rekor: []RekorProvenance{prov}}
 	if !errors.Is(in.VerificationErrors(), tlsct.ErrConnectionCapacity) {
 		t.Fatalf("VerificationErrors() = %v, want errors.Is(tlsct.ErrConnectionCapacity)", in.VerificationErrors())
+	}
+}
+
+func TestFetchRekorProvenanceForImage_SkipsUnverifiedSETForValidEntry(t *testing.T) {
+	const (
+		unverifiedUUID = testEntryID
+		verifiedUUID   = otherEntryID
+	)
+	block, _ := pem.Decode([]byte(realPublicKeyPEM))
+	if block == nil {
+		t.Fatal("decode test public key PEM")
+	}
+	h := sha256.Sum256(block.Bytes)
+	keyFingerprint := hex.EncodeToString(h[:])
+
+	pubPEM, buildVerified := newTestRekorSigner(t)
+	entries := map[string][]byte{
+		// Same matching key fingerprint, but missing SET and inclusion proof.
+		unverifiedUUID: buildMockEntryResponse(unverifiedUUID, buildMockDSSEBody(realPublicKeyPEM)),
+		verifiedUUID:   buildVerified(verifiedUUID, buildMockDSSEBody(realPublicKeyPEM)),
+	}
+	ts := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/v1/index/retrieve":
+			w.Header().Set("Content-Type", "application/json")
+			resp, _ := json.Marshal([]string{unverifiedUUID, verifiedUUID})
+			w.Write(resp)
+		case "/api/v1/log/entries/retrieve":
+			var req struct {
+				EntryUUIDs []string `json:"entryUUIDs"`
+			}
+			if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+				t.Fatalf("decode request: %v", err)
+			}
+			w.Header().Set("Content-Type", "application/json")
+			w.Write(entries[req.EntryUUIDs[0]])
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer ts.Close()
+
+	rc := NewRekorClientWithKey(ts.URL, pubPEM, ts.Client())
+	img := &ImageProvenance{
+		Repo:           "example/raw-key",
+		Provenance:     SigstorePresent,
+		KeyFingerprint: keyFingerprint,
+	}
+	prov := rc.FetchRekorProvenanceForImage(context.Background(), testDigest, img)
+	if prov.Err != nil {
+		t.Fatalf("unexpected error: %v", prov.Err)
+	}
+	if !prov.SETVerified || !prov.InclusionVerified {
+		t.Fatalf("returned unverified entry: SETVerified=%v SETErr=%v InclusionVerified=%v InclusionErr=%v",
+			prov.SETVerified, prov.SETErr, prov.InclusionVerified, prov.InclusionErr)
 	}
 }

@@ -759,8 +759,32 @@ func TestCheckSigstore_ResolvesSignedIndex(t *testing.T) {
 		t.Fatal(err)
 	}
 	fingerprint := fmt.Sprintf("%x", sha256.Sum256(der))
-	entry := base64.StdEncoding.EncodeToString(fmt.Appendf(nil, `{"apiVersion":"0.0.1","kind":"dsse","spec":{"signatures":[{"verifier":%q}]}}`,
-		base64.StdEncoding.EncodeToString(pem.EncodeToMemory(&pem.Block{Type: "PUBLIC KEY", Bytes: der}))))
+	rekorKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rekorDer, err := x509.MarshalPKIXPublicKey(&rekorKey.PublicKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rekorPubPEM := string(pem.EncodeToMemory(&pem.Block{Type: "PUBLIC KEY", Bytes: rekorDer}))
+	entryJSON := fmt.Appendf(nil, `{"apiVersion":"0.0.1","kind":"dsse","spec":{"signatures":[{"verifier":%q}]}}`,
+		base64.StdEncoding.EncodeToString(pem.EncodeToMemory(&pem.Block{Type: "PUBLIC KEY", Bytes: der})))
+	entry := base64.StdEncoding.EncodeToString(entryJSON)
+	// Single-leaf RFC 6962 Merkle root hash: SHA256(0x00 || leafBytes).
+	leafPreimage := append([]byte{0x00}, entryJSON...)
+	rootHash := fmt.Sprintf("%x", sha256.Sum256(leafPreimage))
+	const (
+		integratedTime = int64(1700000000)
+		logID          = "c0d23d6ad406973f9559f3ba2d1ca5f0e0c7f5e8b0c5a2e6d3b1e4f7a8b9c0d1"
+	)
+	canonicalPayload := fmt.Sprintf(`{"body":%q,"integratedTime":%d,"logID":%q,"logIndex":0}`, entry, integratedTime, logID)
+	payloadHash := sha256.Sum256([]byte(canonicalPayload))
+	setSig, err := ecdsa.SignASN1(rand.Reader, rekorKey, payloadHash[:])
+	if err != nil {
+		t.Fatal(err)
+	}
+	setB64 := base64.StdEncoding.EncodeToString(setSig)
 	index := []byte(`{"schemaVersion":2,"mediaType":"application/vnd.oci.image.index.v1+json","manifests":[` +
 		`{"mediaType":"application/vnd.oci.image.manifest.v1+json","digest":"sha256:` + manifest + `","size":1,"platform":{"architecture":"amd64","os":"linux"}}]}`)
 	indexDigest := fmt.Sprintf("%x", sha256.Sum256(index))
@@ -774,7 +798,8 @@ func TestCheckSigstore_ResolvesSignedIndex(t *testing.T) {
 			}
 			_, _ = w.Write([]byte(`[]`))
 		case "/api/v1/log/entries/retrieve":
-			fmt.Fprintf(w, `[{%q:{"body":%q}}]`, indexDigest, entry)
+			fmt.Fprintf(w, `[{%q:{"body":%q,"integratedTime":%d,"logID":%q,"logIndex":0,"verification":{"signedEntryTimestamp":%q,"inclusionProof":{"logIndex":0,"treeSize":1,"hashes":[],"rootHash":%q}}}}]`,
+				indexDigest, entry, integratedTime, logID, setB64, rootHash)
 		case "/v2/repositories/" + repo + "/tags":
 			fmt.Fprintf(w, `{"next":null,"results":[{"digest":"sha256:%s","images":[{"digest":"sha256:%s"}]}]}`, indexDigest, manifest)
 		case "/token":
@@ -793,7 +818,7 @@ func TestCheckSigstore_ResolvesSignedIndex(t *testing.T) {
 	policy := &attestation.SupplyChainPolicy{Images: []attestation.ImageProvenance{{
 		Repo: repo, ModelTier: true, Provenance: attestation.SigstorePresent, KeyFingerprint: fingerprint,
 	}}}
-	sig, rekor := attestpipeline.CheckSigstore(t.Context(), []string{manifest}, map[string]string{manifest: repo}, nil, policy, attestation.NewRekorClient(client), attestation.NewRegistryClient(client), false, attestation.NewSupplyChainMemo())
+	sig, rekor := attestpipeline.CheckSigstore(t.Context(), []string{manifest}, map[string]string{manifest: repo}, nil, policy, attestation.NewRekorClientWithKey("https://rekor.sigstore.dev", rekorPubPEM, client), attestation.NewRegistryClient(client), false, attestation.NewSupplyChainMemo())
 	if len(sig) != 1 || !sig[0].OK || sig[0].Index != indexDigest {
 		t.Fatalf("sigstore = %+v, want a pass through index %s", sig, indexDigest)
 	}

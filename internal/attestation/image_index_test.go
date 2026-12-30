@@ -50,6 +50,7 @@ type indexFixture struct {
 // registry and Rekor.
 func (f indexFixture) serve(t *testing.T) (*RekorClient, *RegistryClient) {
 	t.Helper()
+	pubPEM, buildVerified := newTestRekorSigner(t)
 	ts := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		switch r.URL.Path {
@@ -80,13 +81,17 @@ func (f indexFixture) serve(t *testing.T) (*RekorClient, *RegistryClient) {
 			}
 			_, _ = w.Write([]byte(`[]`))
 		case "/api/v1/log/entries/retrieve":
-			_, _ = w.Write(buildMockEntryResponse(testEntryID, buildMockDSSEBody(f.verifier)))
+			if f.verifier == "unsigned-rekor" {
+				_, _ = w.Write(buildMockEntryResponse(testEntryID, buildMockDSSEBody(realFulcioCertPEM)))
+				return
+			}
+			_, _ = w.Write(buildVerified(testEntryID, buildMockDSSEBody(f.verifier)))
 		default:
 			http.NotFound(w, r)
 		}
 	}))
 	t.Cleanup(ts.Close)
-	return NewRekorClientWithBase(ts.URL, ts.Client()), NewRegistryClientWithBase(ts.URL, ts.URL, ts.URL+"/token", ts.Client())
+	return NewRekorClientWithKey(ts.URL, pubPEM, ts.Client()), NewRegistryClientWithBase(ts.URL, ts.URL, ts.URL+"/token", ts.Client())
 }
 
 func digestOf(b []byte) string {
@@ -113,6 +118,7 @@ func TestResolveSignedIndexes(t *testing.T) {
 		{"index lists another linux/amd64 image with a variant", indexFixture{withVariant, digestOf(withVariant), realFulcioCertPEM}, "not only sha256:" + launcherManifest},
 		{"index bytes do not hash to the tag digest", indexFixture{good, strings.Repeat("ab", 32), realFulcioCertPEM}, "registry returned bytes with digest"},
 		{"index signed by another identity", indexFixture{good, digestOf(good), realPublicKeyPEM}, "expected Fulcio certificate but entry has raw key"},
+		{"index Rekor entry missing SET and inclusion proof", indexFixture{good, digestOf(good), "unsigned-rekor"}, "Rekor SET verification failed"},
 		{"index not in Rekor", indexFixture{good, digestOf(good), ""}, "no Rekor entries"},
 		{"tag names a digest shorter than 64 characters", indexFixture{good, "abc", realFulcioCertPEM}, "names the malformed digest"},
 		{"tag names a digest with upper-case characters", indexFixture{good, strings.ToUpper(digestOf(good)), realFulcioCertPEM}, "names the malformed digest"},
@@ -576,6 +582,7 @@ func TestResolveSignedIndexesRekorRefusesOneEntry(t *testing.T) {
 		{"second entry is malformed", "not PEM", "HTTP 429"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			pubPEM, buildVerified := newTestRekorSigner(t)
 			var refused atomic.Int32
 			ts := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				body, _ := io.ReadAll(r.Body)
@@ -586,14 +593,14 @@ func TestResolveSignedIndexesRekorRefusesOneEntry(t *testing.T) {
 					refused.Add(1)
 					w.WriteHeader(http.StatusTooManyRequests)
 				default:
-					_, _ = w.Write(buildMockEntryResponse(otherEntryID, buildMockDSSEBody(tc.second)))
+					_, _ = w.Write(buildVerified(otherEntryID, buildMockDSSEBody(tc.second)))
 				}
 			}))
 			defer ts.Close()
 			var hub candidateHub
 			reg := hub.serve(t, 3, http.StatusOK)
 			results := []SigstoreResult{{Digest: launcherManifest, Status: http.StatusNotFound}}
-			got := NewSupplyChainMemo().ResolveSignedIndexes(t.Context(), NewRekorClientWithBase(ts.URL, ts.Client()), reg,
+			got := NewSupplyChainMemo().ResolveSignedIndexes(t.Context(), NewRekorClientWithKey(ts.URL, pubPEM, ts.Client()), reg,
 				results, map[string]string{launcherManifest: launcherRepo}, nil, &launcherPolicy)[0]
 			if tc.wantErr == "" && !got.OK || tc.wantErr != "" && (got.OK || got.Err == nil || !strings.Contains(got.Err.Error(), tc.wantErr)) {
 				t.Errorf("result = %+v, want error %q", got, tc.wantErr)
