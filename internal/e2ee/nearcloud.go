@@ -913,7 +913,10 @@ func EncryptCompletionsNearCloud(body []byte, modelKey NearModelKey) (out []byte
 			continue
 		}
 		off, known := completionsOffFields[key]
-		if !known || !slices.Contains(off, string(bytes.TrimSpace(raw))) {
+		if !known {
+			return nil, nil, fmt.Errorf("%w: unsupported field", ErrCompletionsShape)
+		}
+		if !slices.Contains(off, string(bytes.TrimSpace(raw))) {
 			return nil, nil, fmt.Errorf("%w: %s", ErrCompletionsShape, key)
 		}
 	}
