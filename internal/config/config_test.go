@@ -2187,3 +2187,12 @@ func TestMergedAllowFail_ACIGatewayMeasurement(t *testing.T) {
 		}
 	}
 }
+
+func TestLoadRejectsPlaintextChutesBaseURL(t *testing.T) {
+	path := writeConfigFile(t, "[providers.chutes]\napi_key = \"test-key\"\nbase_url = \"http://api.chutes.ai\"\n", 0o600)
+	setenv(t, "TEEP_CONFIG", path)
+	clearProviderEnv(t)
+	if _, err := Load(); err == nil {
+		t.Fatal("Load accepted plaintext http:// Chutes base_url")
+	}
+}

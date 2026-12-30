@@ -138,14 +138,22 @@ func TestNew_Nearcloud(t *testing.T) {
 }
 
 func TestNew_Chutes(t *testing.T) {
-	cp := &config.Provider{Name: "chutes", APIKey: "test-key"}
+	cp := &config.Provider{Name: "chutes", BaseURL: "https://api.chutes.ai", APIKey: "test-key"}
 	p, err := New(cp, false, attestation.MeasurementPolicy{}, attestation.MeasurementPolicy{})
-	t.Logf("New(chutes): err=%v ChatPath=%s", err, p.ChatPath)
 	if err != nil {
 		t.Fatalf("unexpected error for chutes: %v", err)
 	}
+	t.Logf("New(chutes): ChatPath=%s", p.ChatPath)
 	if p.ChatPath != "/v1/chat/completions" {
 		t.Errorf("ChatPath = %q, want /v1/chat/completions", p.ChatPath)
+	}
+	if _, err := New(&config.Provider{Name: "chutes", APIKey: "test-key", BaseURL: "https://api.chutes.ai/"}, false, attestation.MeasurementPolicy{}, attestation.MeasurementPolicy{}); err != nil {
+		t.Fatalf("New(chutes) rejected trailing-slash https origin: %v", err)
+	}
+	for _, bad := range []string{"http://api.chutes.ai", "https://api.chutes.ai//"} {
+		if _, err := New(&config.Provider{Name: "chutes", APIKey: "test-key", BaseURL: bad}, false, attestation.MeasurementPolicy{}, attestation.MeasurementPolicy{}); err == nil {
+			t.Fatalf("New(chutes) accepted invalid platform base_url %q", bad)
+		}
 	}
 }
 

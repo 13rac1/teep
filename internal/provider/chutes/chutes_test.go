@@ -577,6 +577,28 @@ func TestPreparer_E2EE_RejectsEmptyPath(t *testing.T) {
 	}
 }
 
+func TestPreparer_E2EE_RejectsPlaintextHTTPBaseURL(t *testing.T) {
+	p := chutes.NewPreparer("key", "http://user-marker:secret-marker@api.chutes.ai/path-marker?token=query-marker#frag-marker")
+	req, _ := http.NewRequest(http.MethodPost, "https://llm.chutes.ai/v1/chat/completions", http.NoBody)
+	meta := &e2ee.ChutesE2EE{
+		ChuteID:    "chute-uuid",
+		InstanceID: "inst-1",
+		E2ENonce:   "nonce-1",
+	}
+	err := p.PrepareRequest(req, nil, meta, true, "/v1/chat/completions", provider.PreparationData{})
+	if err == nil {
+		t.Fatal("expected error for plaintext http:// Chutes platform base URL")
+	}
+	if !strings.Contains(err.Error(), "https") {
+		t.Errorf("error should require https, got: %v", err)
+	}
+	for _, secret := range []string{"user-marker", "secret-marker", "path-marker", "query-marker", "frag-marker"} {
+		if strings.Contains(err.Error(), secret) {
+			t.Errorf("error leaked URL component %q: %v", secret, err)
+		}
+	}
+}
+
 func TestPreparer_E2EE_MultiPath(t *testing.T) {
 	tests := []struct {
 		name string

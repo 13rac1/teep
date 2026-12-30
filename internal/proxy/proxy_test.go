@@ -3953,6 +3953,7 @@ func newChutesRetryTestServer(t *testing.T, upstreamURL string) (srv *proxy.Serv
 	if err != nil {
 		t.Fatalf("proxy.New: %v", err)
 	}
+	t.Cleanup(srv.Close)
 	prov := srv.ProviderByName("chutes")
 	// Override defaults set by the chutes provider case in proxy.New:
 	// BaseURL is hardcoded to llm.chutes.ai, and the encryptor/preparer
@@ -3975,178 +3976,187 @@ func newChutesRetryTestServer(t *testing.T, upstreamURL string) (srv *proxy.Serv
 // retry behavior via the mock fetcher's call counts and upstream request
 // counts.
 func TestChutesRetry_FailoverOnUpstream502(t *testing.T) {
-	const signingKey = "chutes-signing-key"
-	const wantContent = "retry succeeded"
+	testtls.RunWithFallbackRoot(t, func(t *testing.T, authority *testtls.Authority) {
+		t.Helper()
+		const signingKey = "chutes-signing-key"
+		const wantContent = "retry succeeded"
 
-	var upstreamRequests atomic.Int64
-	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		n := upstreamRequests.Add(1)
-		if n == 1 {
-			w.WriteHeader(http.StatusBadGateway)
-			_, _ = w.Write([]byte("instance down"))
-			return
+		var upstreamRequests atomic.Int64
+		upstream := authority.NewTLSServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			n := upstreamRequests.Add(1)
+			if n == 1 {
+				w.WriteHeader(http.StatusBadGateway)
+				_, _ = w.Write([]byte("instance down"))
+				return
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(nonStreamResponse(wantContent)))
+		}))
+		defer upstream.Close()
+
+		srv, proxySrv := newChutesRetryTestServer(t, upstream.URL)
+		defer proxySrv.Close()
+
+		fetcher := &mockMarkingFetcher{
+			materials: []*provider.E2EEMaterial{
+				{InstanceID: "inst-A", E2EPubKey: signingKey, E2ENonce: "nonce-1", ChuteID: "chute-1"},
+				{InstanceID: "inst-B", E2EPubKey: signingKey, E2ENonce: "nonce-2", ChuteID: "chute-1"},
+			},
 		}
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(nonStreamResponse(wantContent)))
-	}))
-	defer upstream.Close()
+		prov := srv.ProviderByName("chutes")
+		prov.E2EEMaterialFetcher = fetcher
 
-	srv, proxySrv := newChutesRetryTestServer(t, upstream.URL)
-	defer proxySrv.Close()
+		srv.PutAttestationCache("chutes", "test-model", passingReport("chutes", "test-model"))
+		srv.PutSigningKeyCache("chutes", "test-model", signingKey)
 
-	fetcher := &mockMarkingFetcher{
-		materials: []*provider.E2EEMaterial{
-			{InstanceID: "inst-A", E2EPubKey: signingKey, E2ENonce: "nonce-1", ChuteID: "chute-1"},
-			{InstanceID: "inst-B", E2EPubKey: signingKey, E2ENonce: "nonce-2", ChuteID: "chute-1"},
-		},
-	}
-	prov := srv.ProviderByName("chutes")
-	prov.E2EEMaterialFetcher = fetcher
+		resp, err := postChat(t, proxySrv.URL, "chutes:test-model", false)
+		if err != nil {
+			t.Fatalf("POST chat: %v", err)
+		}
+		defer resp.Body.Close()
 
-	srv.PutAttestationCache("chutes", "test-model", passingReport("chutes", "test-model"))
-	srv.PutSigningKeyCache("chutes", "test-model", signingKey)
+		if resp.StatusCode != http.StatusOK {
+			body, _ := io.ReadAll(resp.Body)
+			t.Fatalf("status = %d, want 200; body=%s", resp.StatusCode, body)
+		}
 
-	resp, err := postChat(t, proxySrv.URL, "chutes:test-model", false)
-	if err != nil {
-		t.Fatalf("POST chat: %v", err)
-	}
-	defer resp.Body.Close()
+		got := extractMessageContent(t, func() []byte { b, _ := io.ReadAll(resp.Body); return b }())
+		if got != wantContent {
+			t.Errorf("content = %q, want %q", got, wantContent)
+		}
 
-	if resp.StatusCode != http.StatusOK {
-		body, _ := io.ReadAll(resp.Body)
-		t.Fatalf("status = %d, want 200; body=%s", resp.StatusCode, body)
-	}
+		if n := upstreamRequests.Load(); n != 2 {
+			t.Errorf("upstream received %d requests, want 2 (first fails, second succeeds)", n)
+		}
 
-	got := extractMessageContent(t, func() []byte { b, _ := io.ReadAll(resp.Body); return b }())
-	if got != wantContent {
-		t.Errorf("content = %q, want %q", got, wantContent)
-	}
-
-	if n := upstreamRequests.Load(); n != 2 {
-		t.Errorf("upstream received %d requests, want 2 (first fails, second succeeds)", n)
-	}
-
-	fetcher.mu.Lock()
-	defer fetcher.mu.Unlock()
-	if fetcher.fetchCalls != 2 {
-		t.Errorf("fetchCalls = %d, want 2 (one per attempt)", fetcher.fetchCalls)
-	}
-	if fetcher.markFailedCalls != 1 {
-		t.Errorf("markFailedCalls = %d, want 1 (first attempt only)", fetcher.markFailedCalls)
-	}
-	if fetcher.lastMarkedInst != "inst-A" {
-		t.Errorf("lastMarkedInst = %q, want %q (first attempt instance)", fetcher.lastMarkedInst, "inst-A")
-	}
+		fetcher.mu.Lock()
+		defer fetcher.mu.Unlock()
+		if fetcher.fetchCalls != 2 {
+			t.Errorf("fetchCalls = %d, want 2 (one per attempt)", fetcher.fetchCalls)
+		}
+		if fetcher.markFailedCalls != 1 {
+			t.Errorf("markFailedCalls = %d, want 1 (first attempt only)", fetcher.markFailedCalls)
+		}
+		if fetcher.lastMarkedInst != "inst-A" {
+			t.Errorf("lastMarkedInst = %q, want %q (first attempt instance)", fetcher.lastMarkedInst, "inst-A")
+		}
+	})
 }
 
 // TestChutesRetry_NoRetryOnSuccess verifies that when the first Chutes E2EE
 // attempt succeeds, no retry is triggered.
 func TestChutesRetry_NoRetryOnSuccess(t *testing.T) {
-	const signingKey = "chutes-signing-key"
-	const wantContent = "first try ok"
+	testtls.RunWithFallbackRoot(t, func(t *testing.T, authority *testtls.Authority) {
+		t.Helper()
+		const signingKey = "chutes-signing-key"
+		const wantContent = "first try ok"
 
-	var upstreamRequests atomic.Int64
-	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		upstreamRequests.Add(1)
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(nonStreamResponse(wantContent)))
-	}))
-	defer upstream.Close()
+		var upstreamRequests atomic.Int64
+		upstream := authority.NewTLSServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			upstreamRequests.Add(1)
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(nonStreamResponse(wantContent)))
+		}))
+		defer upstream.Close()
 
-	srv, proxySrv := newChutesRetryTestServer(t, upstream.URL)
-	defer proxySrv.Close()
+		srv, proxySrv := newChutesRetryTestServer(t, upstream.URL)
+		defer proxySrv.Close()
 
-	fetcher := &mockMarkingFetcher{
-		materials: []*provider.E2EEMaterial{
-			{InstanceID: "inst-A", E2EPubKey: signingKey, E2ENonce: "nonce-1", ChuteID: "chute-1"},
-		},
-	}
-	prov := srv.ProviderByName("chutes")
-	prov.E2EEMaterialFetcher = fetcher
+		fetcher := &mockMarkingFetcher{
+			materials: []*provider.E2EEMaterial{
+				{InstanceID: "inst-A", E2EPubKey: signingKey, E2ENonce: "nonce-1", ChuteID: "chute-1"},
+			},
+		}
+		prov := srv.ProviderByName("chutes")
+		prov.E2EEMaterialFetcher = fetcher
 
-	srv.PutAttestationCache("chutes", "test-model", passingReport("chutes", "test-model"))
-	srv.PutSigningKeyCache("chutes", "test-model", signingKey)
+		srv.PutAttestationCache("chutes", "test-model", passingReport("chutes", "test-model"))
+		srv.PutSigningKeyCache("chutes", "test-model", signingKey)
 
-	resp, err := postChat(t, proxySrv.URL, "chutes:test-model", false)
-	if err != nil {
-		t.Fatalf("POST chat: %v", err)
-	}
-	defer resp.Body.Close()
+		resp, err := postChat(t, proxySrv.URL, "chutes:test-model", false)
+		if err != nil {
+			t.Fatalf("POST chat: %v", err)
+		}
+		defer resp.Body.Close()
 
-	if resp.StatusCode != http.StatusOK {
-		body, _ := io.ReadAll(resp.Body)
-		t.Fatalf("status = %d, want 200; body=%s", resp.StatusCode, body)
-	}
+		if resp.StatusCode != http.StatusOK {
+			body, _ := io.ReadAll(resp.Body)
+			t.Fatalf("status = %d, want 200; body=%s", resp.StatusCode, body)
+		}
 
-	if n := upstreamRequests.Load(); n != 1 {
-		t.Errorf("upstream received %d requests, want 1", n)
-	}
+		if n := upstreamRequests.Load(); n != 1 {
+			t.Errorf("upstream received %d requests, want 1", n)
+		}
 
-	fetcher.mu.Lock()
-	defer fetcher.mu.Unlock()
-	if fetcher.fetchCalls != 1 {
-		t.Errorf("fetchCalls = %d, want 1 (single attempt)", fetcher.fetchCalls)
-	}
-	if fetcher.markFailedCalls != 0 {
-		t.Errorf("markFailedCalls = %d, want 0", fetcher.markFailedCalls)
-	}
+		fetcher.mu.Lock()
+		defer fetcher.mu.Unlock()
+		if fetcher.fetchCalls != 1 {
+			t.Errorf("fetchCalls = %d, want 1 (single attempt)", fetcher.fetchCalls)
+		}
+		if fetcher.markFailedCalls != 0 {
+			t.Errorf("markFailedCalls = %d, want 0", fetcher.markFailedCalls)
+		}
+	})
 }
 
 // TestChutesRetry_AllAttemptsFail verifies that when all retry attempts fail,
 // the proxy returns the last error status to the client.
 func TestChutesRetry_AllAttemptsFail(t *testing.T) {
-	const signingKey = "chutes-signing-key"
+	testtls.RunWithFallbackRoot(t, func(t *testing.T, authority *testtls.Authority) {
+		t.Helper()
+		const signingKey = "chutes-signing-key"
 
-	var upstreamRequests atomic.Int64
-	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		upstreamRequests.Add(1)
-		w.WriteHeader(http.StatusServiceUnavailable)
-		_, _ = w.Write([]byte("all instances down"))
-	}))
-	defer upstream.Close()
+		var upstreamRequests atomic.Int64
+		upstream := authority.NewTLSServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			upstreamRequests.Add(1)
+			w.WriteHeader(http.StatusServiceUnavailable)
+			_, _ = w.Write([]byte("all instances down"))
+		}))
+		defer upstream.Close()
 
-	srv, proxySrv := newChutesRetryTestServer(t, upstream.URL)
-	defer proxySrv.Close()
+		srv, proxySrv := newChutesRetryTestServer(t, upstream.URL)
+		defer proxySrv.Close()
 
-	fetcher := &mockMarkingFetcher{
-		materials: []*provider.E2EEMaterial{
-			{InstanceID: "inst-A", E2EPubKey: signingKey, E2ENonce: "nonce-1", ChuteID: "chute-1"},
-			{InstanceID: "inst-B", E2EPubKey: signingKey, E2ENonce: "nonce-2", ChuteID: "chute-1"},
-			{InstanceID: "inst-C", E2EPubKey: signingKey, E2ENonce: "nonce-3", ChuteID: "chute-1"},
-		},
-	}
-	prov := srv.ProviderByName("chutes")
-	prov.E2EEMaterialFetcher = fetcher
+		fetcher := &mockMarkingFetcher{
+			materials: []*provider.E2EEMaterial{
+				{InstanceID: "inst-A", E2EPubKey: signingKey, E2ENonce: "nonce-1", ChuteID: "chute-1"},
+				{InstanceID: "inst-B", E2EPubKey: signingKey, E2ENonce: "nonce-2", ChuteID: "chute-1"},
+				{InstanceID: "inst-C", E2EPubKey: signingKey, E2ENonce: "nonce-3", ChuteID: "chute-1"},
+			},
+		}
+		prov := srv.ProviderByName("chutes")
+		prov.E2EEMaterialFetcher = fetcher
 
-	srv.PutAttestationCache("chutes", "test-model", passingReport("chutes", "test-model"))
-	srv.PutSigningKeyCache("chutes", "test-model", signingKey)
+		srv.PutAttestationCache("chutes", "test-model", passingReport("chutes", "test-model"))
+		srv.PutSigningKeyCache("chutes", "test-model", signingKey)
 
-	resp, err := postChat(t, proxySrv.URL, "chutes:test-model", false)
-	if err != nil {
-		t.Fatalf("POST chat: %v", err)
-	}
-	defer resp.Body.Close()
+		resp, err := postChat(t, proxySrv.URL, "chutes:test-model", false)
+		if err != nil {
+			t.Fatalf("POST chat: %v", err)
+		}
+		defer resp.Body.Close()
 
-	// After all 3 attempts fail with 503, the last status is forwarded.
-	if resp.StatusCode != http.StatusServiceUnavailable {
-		t.Fatalf("status = %d, want 503", resp.StatusCode)
-	}
+		// After all 3 attempts fail with 503, the last status is forwarded.
+		if resp.StatusCode != http.StatusServiceUnavailable {
+			t.Fatalf("status = %d, want 503", resp.StatusCode)
+		}
 
-	if n := upstreamRequests.Load(); n != 3 {
-		t.Errorf("upstream received %d requests, want 3", n)
-	}
+		if n := upstreamRequests.Load(); n != 3 {
+			t.Errorf("upstream received %d requests, want 3", n)
+		}
 
-	fetcher.mu.Lock()
-	defer fetcher.mu.Unlock()
-	// 3 attempts = 3 fetches (buildUpstreamBody uses the nonce pool on every
-	// attempt in this test because attestation and signing key are cached).
-	if fetcher.fetchCalls != 3 {
-		t.Errorf("fetchCalls = %d, want 3", fetcher.fetchCalls)
-	}
-	// All 3 instances are marked failed (including the final attempt).
-	if fetcher.markFailedCalls != 3 {
-		t.Errorf("markFailedCalls = %d, want 3", fetcher.markFailedCalls)
-	}
+		fetcher.mu.Lock()
+		defer fetcher.mu.Unlock()
+		// 3 attempts = 3 fetches (buildUpstreamBody uses the nonce pool on every
+		// attempt in this test because attestation and signing key are cached).
+		if fetcher.fetchCalls != 3 {
+			t.Errorf("fetchCalls = %d, want 3", fetcher.fetchCalls)
+		}
+		// All 3 instances are marked failed (including the final attempt).
+		if fetcher.markFailedCalls != 3 {
+			t.Errorf("markFailedCalls = %d, want 3", fetcher.markFailedCalls)
+		}
+	})
 }
 
 // TestFetchAndVerify_FakeTDXQuote verifies that verifyTDX is exercised when

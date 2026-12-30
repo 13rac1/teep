@@ -338,6 +338,11 @@ func Load() (*Config, error) {
 			return nil, fmt.Errorf("neardirect configured origin: %w", err)
 		}
 	}
+	if cp := cfg.Providers["chutes"]; cp != nil {
+		if _, err := tlsct.HTTPSOriginAuthority(strings.TrimSuffix(cp.BaseURL, "/")); err != nil {
+			return nil, fmt.Errorf("chutes base_url: %w", err)
+		}
+	}
 	if !cfg.maxConnsDefined {
 		logDefaultMaxConnsDiagnostics()
 	}
