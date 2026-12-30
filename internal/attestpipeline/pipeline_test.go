@@ -40,6 +40,9 @@ func TestVerifyTinfoilSupplyChainOfflineSkipsNetwork(t *testing.T) {
 	if sc == nil {
 		t.Fatal("expected non-nil TinfoilSupplyChainResult")
 	}
+	if !sc.OfflineSkipped {
+		t.Fatal("expected OfflineSkipped=true when offline=true")
+	}
 	if sc.SigstoreErr != nil {
 		t.Fatalf("offline Tinfoil supply chain returned error: %v", sc.SigstoreErr)
 	}

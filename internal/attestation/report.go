@@ -629,9 +629,12 @@ func factor(tier, name string, status Status, detail string) []FactorResult {
 // Pass DefaultAllowFail for production use.
 // Gateway factors are included only for nearcloud.
 func BuildReport(in *ReportInput) *VerificationReport {
-	allowFailSet := make(map[string]bool, len(in.AllowFail))
+	allowFailSet := make(map[string]bool, len(in.AllowFail)+1)
 	for _, name := range in.AllowFail {
 		allowFailSet[name] = true
+	}
+	if allowOfflineSEVGatewayMeasurement(in) {
+		allowFailSet[FactorGWMeasurement] = true
 	}
 
 	inapplicable := in.Inapplicable

@@ -76,6 +76,7 @@ func VerifyTinfoilSupplyChain(
 
 	if offline {
 		slog.DebugContext(ctx, "Tinfoil supply chain: skipping Sigstore fetch (offline mode)")
+		result.OfflineSkipped = true
 		return result
 	}
 

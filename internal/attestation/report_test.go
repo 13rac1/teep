@@ -467,6 +467,122 @@ func TestOfflineModeEnforcesTDXGatewayCertChainAndSignature(t *testing.T) {
 	}
 }
 
+func TestOfflineModeGatewayMeasurementPolicy(t *testing.T) {
+	for _, f := range OnlineFactors {
+		if f == FactorGWMeasurement {
+			t.Fatalf("OnlineFactors must not waive %q offline", f)
+		}
+	}
+
+	nonce := NewNonce()
+	goodMeas := []byte(strings.Repeat("\xab", 48))
+	goodHex := hex.EncodeToString(goodMeas)
+	wrongHex := strings.Repeat("cd", 48)
+
+	// 1. TDX gateway with local gateway_mrtd_allow mismatch must block offline.
+	tdxReport := BuildReport(&ReportInput{
+		Provider:     "nearcloud",
+		Model:        "test-model",
+		Raw:          &RawAttestation{GatewayIntelQuote: "fake"},
+		Nonce:        nonce,
+		GatewayNonce: nonce,
+		AllowFail:    WithOfflineAllowFail(nil),
+		GatewayPolicy: MeasurementPolicy{
+			MRTDAllow: map[string]struct{}{wrongHex: {}},
+		},
+		GatewayTDX: &TDXVerifyResult{
+			MRTD: goodMeas,
+		},
+		Inapplicable: DefaultInapplicableFactors(),
+	})
+	if f := findFactor(t, tdxReport, FactorGWMeasurement); f.Status != Fail || !f.Enforced {
+		t.Errorf("TDX offline mismatch %s = (%v, enforced=%v), want (Fail, true)", FactorGWMeasurement, f.Status, f.Enforced)
+	}
+
+	// 2. Unpinned tinfoil_v3_cloud --offline (OfflineSkipped=true, no local pin)
+	// reports FAIL (allowed) so offline mode stays usable without weakening online defaults.
+	sevUnpinned := BuildReport(&ReportInput{
+		Provider:     "tinfoil_v3_cloud",
+		Model:        "test-model",
+		Raw:          &RawAttestation{GatewaySEVReportBytes: make([]byte, 1184)},
+		Nonce:        nonce,
+		GatewayNonce: nonce,
+		AllowFail:    WithOfflineAllowFail(TinfoilCloudDefaultAllowFail),
+		GatewaySEV:   &SEVVerifyResult{Measurement: goodMeas},
+		TinfoilSC:    &TinfoilSupplyChainResult{OfflineSkipped: true},
+		Inapplicable: DefaultInapplicableFactors(),
+	})
+	if f := findFactor(t, sevUnpinned, FactorGWMeasurement); f.Status != Fail || f.Enforced {
+		t.Errorf("SEV-SNP offline unpinned %s = (%v, enforced=%v), want (Fail, false)", FactorGWMeasurement, f.Status, f.Enforced)
+	}
+
+	// 3. Pinned tinfoil_v3_cloud --offline with matching gateway_mrtd_allow passes.
+	sevPinnedMatch := BuildReport(&ReportInput{
+		Provider:      "tinfoil_v3_cloud",
+		Model:         "test-model",
+		Raw:           &RawAttestation{GatewaySEVReportBytes: make([]byte, 1184)},
+		Nonce:         nonce,
+		GatewayNonce:  nonce,
+		AllowFail:     WithOfflineAllowFail(TinfoilCloudDefaultAllowFail),
+		GatewayPolicy: MeasurementPolicy{MRTDAllow: map[string]struct{}{goodHex: {}}},
+		GatewaySEV:    &SEVVerifyResult{Measurement: goodMeas},
+		TinfoilSC:     &TinfoilSupplyChainResult{OfflineSkipped: true},
+		Inapplicable:  DefaultInapplicableFactors(),
+	})
+	if f := findFactor(t, sevPinnedMatch, FactorGWMeasurement); f.Status != Pass || !f.Enforced {
+		t.Errorf("SEV-SNP offline matching pin %s = (%v, enforced=%v), want (Pass, true)", FactorGWMeasurement, f.Status, f.Enforced)
+	}
+
+	// 4. Pinned tinfoil_v3_cloud --offline with mismatching gateway_mrtd_allow blocks.
+	sevPinnedMismatch := BuildReport(&ReportInput{
+		Provider:      "tinfoil_v3_cloud",
+		Model:         "test-model",
+		Raw:           &RawAttestation{GatewaySEVReportBytes: make([]byte, 1184)},
+		Nonce:         nonce,
+		GatewayNonce:  nonce,
+		AllowFail:     WithOfflineAllowFail(TinfoilCloudDefaultAllowFail),
+		GatewayPolicy: MeasurementPolicy{MRTDAllow: map[string]struct{}{wrongHex: {}}},
+		GatewaySEV:    &SEVVerifyResult{Measurement: goodMeas},
+		TinfoilSC:     &TinfoilSupplyChainResult{OfflineSkipped: true},
+		Inapplicable:  DefaultInapplicableFactors(),
+	})
+	if f := findFactor(t, sevPinnedMismatch, FactorGWMeasurement); f.Status != Fail || !f.Enforced {
+		t.Errorf("SEV-SNP offline mismatching pin %s = (%v, enforced=%v), want (Fail, true)", FactorGWMeasurement, f.Status, f.Enforced)
+	}
+
+	// 5. Corrupt SEV-SNP gateway report must never be waived even with OfflineSkipped.
+	sevCorrupt := BuildReport(&ReportInput{
+		Provider:     "tinfoil_v3_cloud",
+		Model:        "test-model",
+		Raw:          &RawAttestation{GatewaySEVReportBytes: make([]byte, 1184)},
+		Nonce:        nonce,
+		GatewayNonce: nonce,
+		AllowFail:    WithOfflineAllowFail(TinfoilCloudDefaultAllowFail),
+		GatewaySEV:   &SEVVerifyResult{ParseErr: errors.New("corrupt report")},
+		TinfoilSC:    &TinfoilSupplyChainResult{OfflineSkipped: true},
+		Inapplicable: DefaultInapplicableFactors(),
+	})
+	if f := findFactor(t, sevCorrupt, FactorGWMeasurement); f.Status != Fail || !f.Enforced {
+		t.Errorf("SEV-SNP offline corrupt report %s = (%v, enforced=%v), want (Fail, true)", FactorGWMeasurement, f.Status, f.Enforced)
+	}
+
+	// 6. Online Sigstore mismatch (OfflineSkipped=false) must never be waived.
+	sevSigstoreMismatch := BuildReport(&ReportInput{
+		Provider:     "tinfoil_v3_cloud",
+		Model:        "test-model",
+		Raw:          &RawAttestation{GatewaySEVReportBytes: make([]byte, 1184)},
+		Nonce:        nonce,
+		GatewayNonce: nonce,
+		AllowFail:    WithOfflineAllowFail(TinfoilCloudDefaultAllowFail),
+		GatewaySEV:   &SEVVerifyResult{Measurement: goodMeas},
+		TinfoilSC:    &TinfoilSupplyChainResult{CodeMatchErr: errors.New("measurement mismatch")},
+		Inapplicable: DefaultInapplicableFactors(),
+	})
+	if f := findFactor(t, sevSigstoreMismatch, FactorGWMeasurement); f.Status != Fail || !f.Enforced {
+		t.Errorf("SEV-SNP Sigstore mismatch %s = (%v, enforced=%v), want (Fail, true)", FactorGWMeasurement, f.Status, f.Enforced)
+	}
+}
+
 func TestWithAllowFailAddsNewFactor(t *testing.T) {
 	input := []string{"tee_hardware_config"}
 	result := WithAllowFail(input, "e2ee_usable")

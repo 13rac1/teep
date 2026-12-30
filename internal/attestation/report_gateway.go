@@ -435,6 +435,18 @@ func evalGatewaySEVParseDependent(in *ReportInput) []FactorResult {
 	return results
 }
 
+// allowOfflineSEVGatewayMeasurement reports whether gateway_tee_measurement
+// should be allowed offline for an unpinned, parseable SEV-SNP gateway whose
+// Sigstore reference lookup was skipped by --offline. Local allowlist pins,
+// unparseable reports, and Sigstore mismatches are never waived.
+func allowOfflineSEVGatewayMeasurement(in *ReportInput) bool {
+	return in.GatewaySEV != nil &&
+		in.GatewaySEV.ParseErr == nil &&
+		in.TinfoilSC != nil &&
+		in.TinfoilSC.OfflineSkipped &&
+		!in.GatewayPolicy.HasMRTDPolicy()
+}
+
 // evalGatewaySEVMeasurement reports the gateway launch measurement against the
 // signed reference values. For Tinfoil the comparison is the Sigstore code
 // predicate, which describes the router image and no backend image.
@@ -453,7 +465,7 @@ func evalGatewaySEVMeasurement(in *ReportInput) []FactorResult {
 				fmt.Sprintf("gateway SEV-SNP launch measurement not in policy allowlist: %s...", prefixHex(measHex)))
 		}
 	}
-	if in.TinfoilSC == nil {
+	if in.TinfoilSC == nil || in.TinfoilSC.OfflineSkipped {
 		if in.GatewayPolicy.HasMRTDPolicy() {
 			return factor(TierGateway, FactorGWMeasurement, Pass, "gateway SEV-SNP launch measurement policy matched")
 		}

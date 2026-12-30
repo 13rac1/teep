@@ -71,6 +71,11 @@ type TinfoilSupplyChainResult struct {
 	// Nil when platform is SEV-SNP or all checks pass.
 	TDXPolicyErr    error
 	TDXPolicyDetail string
+
+	// OfflineSkipped is true when --offline skipped the online Tinfoil Sigstore
+	// fetch while still computing local checks (GPU/NVSwitch binding and TDX
+	// policy).
+	OfflineSkipped bool
 }
 
 // ComposeBindingResult holds the outcome of verifying the app_compose → MRConfigID binding.

@@ -485,12 +485,12 @@ var OnlineFactors = []string{
 	FactorCMTCB,
 	FactorCMActions,
 
-	// The SEV-SNP gateway measurement is compared against Sigstore reference
-	// values, which are unavailable offline. FactorSigstoreCode above covers
-	// the same fetch for the core tier. Gateway certificate chain and quote
-	// signature stay out of OnlineFactors: Intel TDX verifies both locally,
-	// and AMD SEV-SNP gateway providers list them in their default allow_fail.
-	FactorGWMeasurement,
+	// Gateway certificate chain, quote signature, and measurement stay out of
+	// OnlineFactors: Intel TDX verifies all three locally, and operator
+	// gateway_mrtd_allow/gateway_mrseam_allow pins verify locally on both TDX
+	// and SEV-SNP gateways. BuildReport allows gateway_tee_measurement offline
+	// only for a parseable SEV-SNP gateway with no local pin when --offline
+	// skipped Tinfoil Sigstore reference retrieval.
 	FactorGWTCBCurrent,
 	FactorGWTCBNotRevoked,
 }
