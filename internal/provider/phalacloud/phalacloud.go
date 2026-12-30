@@ -50,10 +50,7 @@ type Attester struct {
 // attestation endpoint is slow.
 func NewAttester(baseURL, apiKey string, offline ...bool) *Attester {
 	ctMode := tlsct.CTModeForOffline(len(offline) > 0 && offline[0])
-	client := tlsct.NewHTTPClientWithTransport(attestationTimeout, &http.Transport{
-		MaxIdleConnsPerHost: 10,
-		IdleConnTimeout:     90 * time.Second,
-	}, ctMode)
+	client := tlsct.NewHTTPClientWithTransport(attestationTimeout, tlsct.NewPooledTransport(), ctMode)
 	client.Transport = tlsct.WrapLogging(client.Transport)
 	return &Attester{
 		baseURL: baseURL,

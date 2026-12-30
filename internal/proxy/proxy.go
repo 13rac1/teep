@@ -767,6 +767,13 @@ func New(cfg *config.Config) (*Server, error) {
 		case interface{ SetClient(*http.Client) }:
 			setter.SetClient(attestFactory.NewClient())
 		}
+		if setter, ok := p.Attester.(interface {
+			SetSessionClientFactory(func(tlsct.TransportIdentity) (*http.Client, error))
+		}); ok {
+			setter.SetSessionClientFactory(func(identity tlsct.TransportIdentity) (*http.Client, error) {
+				return attestFactory.NewSPKIPinnedFreshClient(s.authorizations.lifecycle, identity)
+			})
+		}
 		if setter, ok := p.Attester.(interface{ SetMetadataClient(*http.Client) }); ok {
 			metadataFactory := config.NewAttestationClientFactory(cfg.Offline,
 				tlsct.NewSocketBudget(tlsct.MaxConnectionsPerHost), func(base http.RoundTripper) http.RoundTripper {

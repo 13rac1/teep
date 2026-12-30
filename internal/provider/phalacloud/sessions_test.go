@@ -24,6 +24,7 @@ import (
 	"github.com/13rac1/teep/internal/tlsct"
 	"github.com/13rac1/teep/internal/tlsct/testtls"
 	"github.com/google/go-tdx-guest/pcs"
+	"golang.org/x/net/http2"
 )
 
 // The attester lists the sessions of the model, fetches the bundle of the
@@ -662,4 +663,26 @@ func TestAuditSessionsPreservesRefusalError(t *testing.T) {
 	if !errors.Is(in.VerificationErrors(), capErr) {
 		t.Fatalf("VerificationErrors() = %v, want %v", in.VerificationErrors(), capErr)
 	}
+}
+
+func TestNewAttesterUsesPooledTransport(t *testing.T) {
+	testtls.RunWithFallbackRoot(t, func(t *testing.T, authority *testtls.Authority) {
+		t.Helper()
+		var protoMajor atomic.Int32
+		ts := authority.NewTLSServerWithConfig(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			protoMajor.Store(int32(r.ProtoMajor))
+			w.WriteHeader(http.StatusInternalServerError)
+		}), func(s *httptest.Server) {
+			s.Config.TLSConfig = s.TLS
+			if err := http2.ConfigureServer(s.Config, &http2.Server{}); err != nil {
+				t.Fatal(err)
+			}
+		})
+		a := NewAttester(ts.URL, "key", true)
+		defer a.CloseIdleConnections()
+		_, _ = a.FetchAttestation(t.Context(), "model", attestation.NewNonce())
+		if got := protoMajor.Load(); got != 2 {
+			t.Fatalf("NewAttester negotiated HTTP/%d, want HTTP/2 via tlsct.NewPooledTransport", got)
+		}
+	})
 }
