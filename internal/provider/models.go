@@ -6,10 +6,11 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"log/slog"
 	"net/http"
+	"strings"
 
 	"github.com/13rac1/teep/internal/jsonstrict"
+	"github.com/13rac1/teep/internal/tlsct"
 )
 
 // modelsPath is the standard OpenAI-compatible models API path.
@@ -37,22 +38,27 @@ func NewModelLister(baseURL, apiKey string, client *http.Client) ModelLister {
 	}
 }
 
-// ListModels fetches models from the API and returns all entries as raw JSON,
-// preserving all upstream fields (pricing, context_length, etc.).
-func (l *genericModelLister) ListModels(ctx context.Context) ([]json.RawMessage, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, l.baseURL+modelsPath, http.NoBody)
+// FetchModelCatalog fetches a provider's OpenAI-compatible model catalog from
+// endpointURL, rejecting redirects without following them or leaking Location
+// headers, bounding response reads with max+1 detection, decoding strictly via
+// jsonstrict, and requiring a non-nil data array.
+func FetchModelCatalog(ctx context.Context, client *http.Client, endpointURL, apiKey string) ([]json.RawMessage, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpointURL, http.NoBody)
 	if err != nil {
 		return nil, fmt.Errorf("models: build request: %w", err)
 	}
-	req.Header.Set("Authorization", "Bearer "+l.apiKey)
+	req.Header.Set("Authorization", "Bearer "+apiKey)
 	SetUserAgent(req)
 
-	resp, err := l.client.Do(req)
+	resp, err := tlsct.DoWithoutRedirects(client, req)
 	if err != nil {
-		return nil, fmt.Errorf("models: GET %s: %w", l.baseURL+modelsPath, err)
+		return nil, fmt.Errorf("models: GET %s%s: %w", req.URL.Host, req.URL.Path, err)
 	}
 	defer resp.Body.Close()
 
+	if tlsct.IsRedirectStatus(resp.StatusCode) {
+		return nil, fmt.Errorf("models: endpoint returned HTTP %d redirect", resp.StatusCode)
+	}
 	if resp.StatusCode != http.StatusOK {
 		return nil, fmt.Errorf("models: endpoint returned HTTP %d", resp.StatusCode)
 	}
@@ -70,8 +76,40 @@ func (l *genericModelLister) ListModels(ctx context.Context) ([]json.RawMessage,
 	if _, _, err := jsonstrict.UnmarshalWarn(body, &mr, "models response"); err != nil {
 		return nil, fmt.Errorf("models: unmarshal response: %w", err)
 	}
-
+	if mr.Data == nil {
+		return nil, errors.New("models: response missing required data array")
+	}
 	return mr.Data, nil
+}
+
+// ListModels fetches models from the API and returns all entries as raw JSON,
+// preserving all upstream fields (pricing, context_length, etc.). Every entry
+// must be a valid JSON object with a non-empty, unpadded, unique id.
+func (l *genericModelLister) ListModels(ctx context.Context) ([]json.RawMessage, error) {
+	rawEntries, err := FetchModelCatalog(ctx, l.client, l.baseURL+modelsPath, l.apiKey)
+	if err != nil {
+		return nil, err
+	}
+	seen := make(map[string]bool, len(rawEntries))
+	for i, raw := range rawEntries {
+		var entry struct {
+			ID string `json:"id"`
+		}
+		if _, _, err := jsonstrict.Unmarshal(raw, &entry); err != nil {
+			return nil, fmt.Errorf("models: unmarshal entry %d: %w", i, err)
+		}
+		if entry.ID == "" {
+			return nil, errors.New("models: model entry missing required id")
+		}
+		if strings.TrimSpace(entry.ID) != entry.ID {
+			return nil, fmt.Errorf("models: model entry %d has padded id", i)
+		}
+		if seen[entry.ID] {
+			return nil, fmt.Errorf("models: duplicate model id at index %d", i)
+		}
+		seen[entry.ID] = true
+	}
+	return rawEntries, nil
 }
 
 // nearModelEntry matches the NEAR AI /v1/models entry schema. Used by
@@ -139,19 +177,21 @@ type phalaModelEntry struct {
 }
 
 // ValidateTinfoilEntry validates a single model entry against the Tinfoil schema.
-func ValidateTinfoilEntry(raw json.RawMessage) {
+func ValidateTinfoilEntry(raw json.RawMessage) error {
 	var e tinfoilModelEntry
 	if _, _, err := jsonstrict.UnmarshalWarn(raw, &e, "tinfoil model entry"); err != nil {
-		slog.Warn("tinfoil model entry parse failed", "err", err)
+		return fmt.Errorf("tinfoil model entry: %w", err)
 	}
+	return nil
 }
 
 // ValidatePhalaEntry validates a single model entry against the Phalacloud schema.
-func ValidatePhalaEntry(raw json.RawMessage) {
+func ValidatePhalaEntry(raw json.RawMessage) error {
 	var e phalaModelEntry
 	if _, _, err := jsonstrict.UnmarshalWarn(raw, &e, "phalacloud model entry"); err != nil {
-		slog.Warn("phalacloud model entry parse failed", "err", err)
+		return fmt.Errorf("phalacloud model entry: %w", err)
 	}
+	return nil
 }
 
 // validatingModelLister wraps a ModelLister and runs a validation function on
@@ -159,13 +199,12 @@ func ValidatePhalaEntry(raw json.RawMessage) {
 // that use genericModelLister (which returns raw JSON without parsing entries).
 type validatingModelLister struct {
 	inner    ModelLister
-	validate func(json.RawMessage)
+	validate func(json.RawMessage) error
 }
 
 // NewValidatingModelLister wraps inner and calls validate on each entry
-// returned by ListModels. The validate function should log warnings (e.g.
-// via jsonstrict.UnmarshalWarn) but not fail the listing.
-func NewValidatingModelLister(inner ModelLister, validate func(json.RawMessage)) ModelLister {
+// returned by ListModels, failing closed on any entry validation error.
+func NewValidatingModelLister(inner ModelLister, validate func(json.RawMessage) error) ModelLister {
 	return &validatingModelLister{inner: inner, validate: validate}
 }
 
@@ -175,8 +214,10 @@ func (l *validatingModelLister) ListModels(ctx context.Context) ([]json.RawMessa
 	if err != nil {
 		return nil, err
 	}
-	for _, raw := range models {
-		l.validate(raw)
+	for i, raw := range models {
+		if err := l.validate(raw); err != nil {
+			return nil, fmt.Errorf("models: validate entry %d: %w", i, err)
+		}
 	}
 	return models, nil
 }

@@ -248,4 +248,20 @@ func TestModelListerRejectsMalformedCatalog(t *testing.T) {
 			}
 		})
 	}
+
+	t.Run("redirect without location leak", func(t *testing.T) {
+		const secretKey = "venice-redirect-secret"
+		srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Location", "https://[::1]:bad/redirect?k="+secretKey)
+			w.WriteHeader(http.StatusFound)
+		}))
+		defer srv.Close()
+		_, err := venice.NewModelLister(srv.URL, secretKey, srv.Client()).ListModels(t.Context())
+		if err == nil || !strings.Contains(err.Error(), "HTTP 302 redirect") {
+			t.Fatalf("err = %v, want HTTP 302 redirect", err)
+		}
+		if strings.Contains(err.Error(), secretKey) || strings.Contains(err.Error(), "[::1]:bad") {
+			t.Fatalf("err leaked redirect Location: %v", err)
+		}
+	})
 }

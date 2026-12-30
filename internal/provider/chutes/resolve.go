@@ -2,9 +2,7 @@ package chutes
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
-	"io"
 	"log/slog"
 	"net/http"
 	"strings"
@@ -12,6 +10,7 @@ import (
 	"time"
 
 	"github.com/13rac1/teep/internal/provider"
+	"golang.org/x/sync/singleflight"
 )
 
 const (
@@ -21,23 +20,12 @@ const (
 	// modelMapTTL controls how long cached model→chute_id mappings are used.
 	modelMapTTL = 5 * time.Minute
 
-	// modelsMaxBody bounds the /v1/models response body (1 MiB).
-	modelsMaxBody = 1 << 20
+	// modelMapRefreshTimeout bounds one shared /v1/models refresh.
+	modelMapRefreshTimeout = 30 * time.Second
 
 	// DefaultModelsBaseURL is the Chutes MegaLLM gateway that serves /v1/models.
 	DefaultModelsBaseURL = "https://llm.chutes.ai"
 )
-
-// modelEntry is a single entry from the /v1/models response.
-type modelEntry struct {
-	ID      string `json:"id"`
-	ChuteID string `json:"chute_id"`
-}
-
-// modelsListResponse is the top-level /v1/models response.
-type modelsListResponse struct {
-	Data []modelEntry `json:"data"`
-}
 
 // ModelResolver maps human-readable model names (e.g. "deepseek-ai/DeepSeek-V3-0324-TEE")
 // to chute UUIDs required by the Chutes E2EE API. UUIDs pass through unchanged.
@@ -47,6 +35,7 @@ type ModelResolver struct {
 	client     *http.Client
 
 	mu       sync.Mutex
+	refresh  singleflight.Group
 	cache    map[string]string // model name → chute_id
 	loadedAt time.Time
 }
@@ -72,7 +61,7 @@ func (r *ModelResolver) Resolve(ctx context.Context, model string) (string, erro
 		return model, nil
 	}
 
-	if err := r.maybeRefresh(ctx); err != nil {
+	if err := r.maybeRefresh(ctx, false); err != nil {
 		return "", err
 	}
 
@@ -83,12 +72,7 @@ func (r *ModelResolver) Resolve(ctx context.Context, model string) (string, erro
 		return id, nil
 	}
 
-	// Force refresh in case the map was stale.
-	r.mu.Lock()
-	r.loadedAt = time.Time{}
-	r.mu.Unlock()
-
-	if err := r.maybeRefresh(ctx); err != nil {
+	if err := r.maybeRefresh(ctx, true); err != nil {
 		return "", err
 	}
 
@@ -118,20 +102,40 @@ func (r *ModelResolver) httpClient() *http.Client {
 	return r.client
 }
 
-// maybeRefresh fetches /v1/models if the cache has expired.
-func (r *ModelResolver) maybeRefresh(ctx context.Context) error {
-	r.mu.Lock()
-	if time.Since(r.loadedAt) < modelMapTTL {
+// maybeRefresh fetches /v1/models if the cache has expired or force is true.
+// Concurrent refreshes deduplicate via singleflight with a bounded server-owned
+// context so one caller's cancellation does not abort a peer's refresh.
+func (r *ModelResolver) maybeRefresh(ctx context.Context, force bool) error {
+	if !force {
+		r.mu.Lock()
+		fresh := time.Since(r.loadedAt) < modelMapTTL
 		r.mu.Unlock()
-		return nil
+		if fresh {
+			return nil
+		}
 	}
-	r.mu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 
+	ch := r.refresh.DoChan("models", func() (any, error) {
+		refreshCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), modelMapRefreshTimeout)
+		defer cancel()
+		return nil, r.refreshModels(refreshCtx)
+	})
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case res := <-ch:
+		return res.Err
+	}
+}
+
+func (r *ModelResolver) refreshModels(ctx context.Context) error {
 	newMap, err := r.fetchModels(ctx)
 	if err != nil {
 		return err
 	}
-
 	r.mu.Lock()
 	r.cache = newMap
 	r.loadedAt = time.Now()
@@ -141,39 +145,19 @@ func (r *ModelResolver) maybeRefresh(ctx context.Context) error {
 
 // fetchModels calls GET modelsBase/v1/models and returns a name→chute_id map.
 func (r *ModelResolver) fetchModels(ctx context.Context) (map[string]string, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, r.modelsBase+modelsPath, http.NoBody)
+	rawEntries, err := provider.FetchModelCatalog(ctx, r.httpClient(), r.modelsBase+modelsPath, r.apiKey)
 	if err != nil {
-		return nil, fmt.Errorf("chutes: build models request: %w", err)
-	}
-	req.Header.Set("Authorization", "Bearer "+r.apiKey)
-	provider.SetUserAgent(req)
-
-	resp, err := r.httpClient().Do(req)
-	if err != nil {
-		return nil, fmt.Errorf("chutes: GET %s: %w", r.modelsBase+modelsPath, err)
-	}
-	defer resp.Body.Close()
-
-	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("chutes: GET %s: HTTP %d", r.modelsBase+modelsPath, resp.StatusCode)
+		return nil, fmt.Errorf("chutes: %w", err)
 	}
 
-	body, err := io.ReadAll(io.LimitReader(resp.Body, modelsMaxBody+1))
-	if err != nil {
-		return nil, fmt.Errorf("chutes: read models response: %w", err)
-	}
-	if len(body) > modelsMaxBody {
-		return nil, fmt.Errorf("chutes: models response exceeds %d bytes", modelsMaxBody)
-	}
-
-	var list modelsListResponse
-	if err := json.Unmarshal(body, &list); err != nil {
-		return nil, fmt.Errorf("chutes: unmarshal models response: %w", err)
-	}
-
-	result := make(map[string]string, len(list.Data))
-	for _, entry := range list.Data {
-		if entry.ID != "" && entry.ChuteID != "" {
+	result := make(map[string]string, len(rawEntries))
+	seen := make(map[string]bool, len(rawEntries))
+	for i, raw := range rawEntries {
+		entry, err := parseChutesModelEntry(raw, i, seen, false)
+		if err != nil {
+			return nil, err
+		}
+		if entry.ChuteID != "" {
 			result[entry.ID] = entry.ChuteID
 		}
 	}
@@ -191,9 +175,16 @@ func looksLikeUUID(s string) bool {
 	if len(parts) != 5 {
 		return false
 	}
-	for _, c := range strings.ReplaceAll(s, "-", "") {
-		if (c < '0' || c > '9') && (c < 'a' || c > 'f') && (c < 'A' || c > 'F') {
+	wantLens := [5]int{8, 4, 4, 4, 12}
+	for i, part := range parts {
+		if len(part) != wantLens[i] {
 			return false
+		}
+		for j := range len(part) {
+			c := part[j]
+			if (c < '0' || c > '9') && (c < 'a' || c > 'f') && (c < 'A' || c > 'F') {
+				return false
+			}
 		}
 	}
 	return true
