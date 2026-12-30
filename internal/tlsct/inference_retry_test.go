@@ -48,6 +48,8 @@ func TestOriginTrustFailureClassification(t *testing.T) {
 		{"origin_certificate", certificate, true, true},
 		{"origin_ct", ct, true, true},
 		{"origin_spki", ErrSPKIMismatch, true, true},
+		{"pooled_proxy_certificate", &net.OpError{Op: "proxyconnect", Err: certificate}, true, false},
+		{"pooled_proxy_ct", &net.OpError{Op: "proxyconnect", Err: ct}, true, false},
 		{"proxy_certificate", &proxyHandshakeError{cause: certificate}, true, false},
 		{"proxy_ct", &proxyHandshakeError{cause: ct}, true, false},
 		{"proxy_io", &proxyHandshakeError{cause: io.EOF}, false, false},
@@ -136,6 +138,31 @@ func TestPrivateTransportError(t *testing.T) {
 		}
 		if n, ok := errors.AsType[net.Error](safe); !ok || n.Timeout() != original.Timeout() {
 			t.Errorf("timeout classification changed for %T", cause)
+		}
+	}
+}
+
+func TestCTProxyFailureScope(t *testing.T) {
+	for _, proxy := range []func(error) error{
+		func(err error) error { return &net.OpError{Op: "proxyconnect", Net: "tcp", Err: err} },
+		func(err error) error { return &proxyHandshakeError{cause: err} },
+	} {
+		failure := &tls.CertificateVerificationError{Err: errors.New("private marker")}
+		originCT := &ctVerificationError{err: fmt.Errorf("load CT log list: %w", &url.Error{Op: "Get", Err: proxy(failure)})}
+		for _, tc := range []struct {
+			cause  error
+			origin bool
+			reason string
+		}{
+			{originCT, true, "certificate transparency check failed"},
+			{proxy(originCT), false, "proxy connection failed"},
+		} {
+			wrapped := &url.Error{Op: "Post", Err: tc.cause}
+			for _, err := range []error{wrapped, PrivateTransportError(wrapped)} {
+				if !IsTrustFailure(err) || IsOriginTrustFailure(err) != tc.origin || TransportReason(err) != tc.reason || new(InferenceAttempt).RetryConnectionFailure(t.Context(), err) {
+					t.Errorf("expected origin=%v and reason %q, got origin=%v and reason %q", tc.origin, tc.reason, IsOriginTrustFailure(err), TransportReason(err))
+				}
+			}
 		}
 	}
 }
