@@ -1885,3 +1885,27 @@ func sendE2EEProbe(req *http.Request, verify func(*http.Response) *attestation.E
 
 	return verify(resp)
 }
+
+func TestCheckACIv2ResponseRejectsDuplicateContentType(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		headers []string
+		wantOK  bool
+	}{
+		{"single event-stream", []string{"text/event-stream; charset=utf-8"}, true},
+		{"missing content-type", nil, false},
+		{"duplicate matching", []string{"text/event-stream", "text/event-stream"}, false},
+		{"duplicate conflicting", []string{"text/event-stream", "application/json"}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			resp := &http.Response{
+				StatusCode: http.StatusOK,
+				Header:     http.Header{"Content-Type": tc.headers},
+			}
+			err := checkACIv2Response(resp, &attestation.RawAttestation{})
+			if (err == nil) != tc.wantOK {
+				t.Fatalf("checkACIv2Response(%v) err = %v, wantOK=%v", tc.headers, err, tc.wantOK)
+			}
+		})
+	}
+}

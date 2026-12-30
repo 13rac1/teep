@@ -72,8 +72,12 @@ func checkACIv2Response(resp *http.Response, raw *attestation.RawAttestation) er
 	}
 	// teep sends stream=true; any other response type is not the answer to
 	// the encrypted request.
-	if mediaType, _, err := mime.ParseMediaType(resp.Header.Get("Content-Type")); err != nil || mediaType != "text/event-stream" {
-		return fmt.Errorf("E2EE v2 response Content-Type %q is not text/event-stream", tlsct.MediaTypeForLog(resp.Header.Get("Content-Type")))
+	contentTypes := resp.Header.Values("Content-Type")
+	if len(contentTypes) != 1 {
+		return fmt.Errorf("E2EE v2 response must carry one Content-Type header, got %d", len(contentTypes))
+	}
+	if mediaType, _, err := mime.ParseMediaType(contentTypes[0]); err != nil || mediaType != "text/event-stream" {
+		return fmt.Errorf("E2EE v2 response Content-Type %q is not text/event-stream", tlsct.MediaTypeForLog(contentTypes[0]))
 	}
 	return nil
 }
