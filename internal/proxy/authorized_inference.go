@@ -204,8 +204,19 @@ func (s *Server) authorizedAttempt(ctx context.Context, input *authorizedRequest
 	ur.Cancel = cancel
 	result.upstream = ur
 	client, err := s.pinnedClientForIdentity(input.provider.Name, value.identity)
+	if err == nil && value.report.ACIKeysetExpired(s.authorizations.now()) {
+		removed := s.authorizations.deleteGeneration(input.key, value.generation)
+		s.logAuthorizationRejection(ctx, input, value, "keyset_expired", removed, false)
+		cleanupAuthorized(ur)
+		result.upstream = nil
+		result.retryReason = "keyset_expired"
+		return result, true, errors.New("ACI workload keyset expired before dispatch")
+	}
 	if err == nil {
 		ur.Resp, err = client.Do(ur.Request) //nolint:bodyclose // cleanupAuthorized closes rejected attempts; inferAuthorized owns successful responses.
+		if err != nil {
+			err = tlsct.SanitizeTransportError(err)
+		}
 	}
 	if err != nil {
 		retry := trace.RetryConnectionFailure(attemptCtx, err)
@@ -291,7 +302,7 @@ func isUncheckedSuccess(status int) bool {
 // checkAuthorizedKeyset checks the X-ACI-Keyset-Digest of a successful
 // response against the keyset that the authorization's canonical ACI/1
 // report binds; an error response is relayed as on the unpinned path. A
-// response without the header, or of another digest, fails before teep
+// response without exactly one matching digest, fails before teep
 // relays it, and the authorization generation ends. ACI/1 §5.2 lets the
 // gateway finish a response in flight under a new keyset, but its receipt
 // is signed under keys that teep has not verified. The next send verifies
@@ -304,7 +315,7 @@ func (s *Server) checkAuthorizedKeyset(ctx context.Context, input *authorizedReq
 	}
 	removed := s.authorizations.deleteGeneration(input.key, value.generation)
 	if err != nil {
-		s.logAuthorizationRejection(ctx, input, value, "keyset_digest_missing", removed, false)
+		s.logAuthorizationRejection(ctx, input, value, "keyset_digest_invalid", removed, false)
 		return err
 	}
 	s.logAuthorizationRejection(ctx, input, value, "keyset_digest_changed", removed, false)
@@ -432,14 +443,12 @@ func (s *Server) relayAuthorized(clientCtx, ctx context.Context, w http.Response
 	}
 	// EHBP permits plaintext non-success diagnostics. Attested TLS still
 	// authenticates the peer; these errors do not establish E2EE success.
-	success := resp.StatusCode >= http.StatusOK && resp.StatusCode < http.StatusMultipleChoices
-	if ur.EHBP != nil && (success || len(resp.Header.Values("Ehbp-Response-Nonce")) != 0) {
-		nonce := resp.Header.Get("Ehbp-Response-Nonce")
-		if len(resp.Header.Values("Ehbp-Response-Nonce")) != 1 {
+	if ur.EHBP != nil && e2ee.RequiresEHBPDecryption(resp) {
+		plain, err := ur.EHBP.DecryptResponse(resp.Body, resp.Header)
+		if errors.Is(err, e2ee.ErrEHBPNonceCount) {
 			invalidate("response_nonce_count")
-			return errors.New("EHBP response must contain one response nonce")
+			return err
 		}
-		plain, err := ur.EHBP.DecryptResponse(resp.Body, nonce)
 		if err != nil {
 			invalidate("response_authentication")
 			return errors.New("EHBP response authentication failed")
@@ -601,7 +610,7 @@ func (s *Server) rejectResponseAuthorization(key provider.AuthorizationKey, gene
 	if !ok || record.value.generation != generation {
 		return false
 	}
-	s.negCache.Record(key.ProviderName(), key.SingleflightKey())
+	s.recordAuthorizationCooldown(key)
 	delete(store.entries, key)
 	return true
 }

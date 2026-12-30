@@ -24,7 +24,7 @@ func TestInferenceTimingHeaderWaitAndReuse(t *testing.T) {
 			w.WriteHeader(http.StatusNoContent)
 		}))
 		for _, reuse := range []bool{false, true} {
-			client, err := NewSPKIPinnedHTTPClientWithTransport(0, NewPooledTransport(), pinnedTestIdentity(t, server.URL, certificateSPKI(t, server)), false)
+			client, err := NewSPKIPinnedHTTPClientWithTransport(0, NewPooledTransport(), pinnedTestIdentity(t, server.URL, certificateSPKI(t, server)), CTDisabled)
 			if err != nil {
 				t.Fatal(err)
 			}

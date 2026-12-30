@@ -3849,3 +3849,66 @@ func TestRelayReassembledNonStreamCancellationProgress(t *testing.T) {
 		})
 	}
 }
+
+func TestRelayErrorsRedactProviderKeyNames(t *testing.T) {
+	const sentinelKey = "provider_secret_prompt_echo_key"
+	session := testFullFieldVeniceSession(t)
+	defer session.Zero()
+
+	chatChunk := `{"choices":[{"delta":{"` + sentinelKey + `":"plaintext"}}]}`
+	if _, err := DecryptSSEChunk(chatChunk, session, EndpointChat); err == nil || !errors.Is(err, ErrDecryptionFailed) {
+		t.Fatalf("chat SSE err = %v, want ErrDecryptionFailed", err)
+	} else if strings.Contains(err.Error(), sentinelKey) {
+		t.Errorf("chat SSE error leaked provider key name: %v", err)
+	}
+
+	if _, _, err := decryptSSEChunkContent(chatChunk, session, EndpointChat); err == nil || !errors.Is(err, ErrDecryptionFailed) {
+		t.Fatalf("decryptSSEChunkContent err = %v, want ErrDecryptionFailed", err)
+	} else if strings.Contains(err.Error(), sentinelKey) {
+		t.Errorf("decryptSSEChunkContent error leaked provider key name: %v", err)
+	}
+
+	encText := encryptForClient(t, "ok", session.VeniceSession)
+	compChunk := fmt.Sprintf(`{"choices":[{"text":%q,%q:"plaintext"}]}`, encText, sentinelKey)
+	if _, err := DecryptSSEChunk(compChunk, session, EndpointCompletions); err == nil || !errors.Is(err, ErrDecryptionFailed) {
+		t.Fatalf("completions SSE err = %v, want ErrDecryptionFailed", err)
+	} else if strings.Contains(err.Error(), sentinelKey) {
+		t.Errorf("completions SSE error leaked provider key name: %v", err)
+	}
+
+	nonStreamChat := `{"choices":[{"message":{"` + sentinelKey + `":"plaintext"}}]}`
+	if _, err := DecryptNonStreamResponseForEndpoint([]byte(nonStreamChat), session, EndpointChat); err == nil || !errors.Is(err, ErrDecryptionFailed) {
+		t.Fatalf("non-stream chat err = %v, want ErrDecryptionFailed", err)
+	} else if strings.Contains(err.Error(), sentinelKey) {
+		t.Errorf("non-stream chat error leaked provider key name: %v", err)
+	}
+}
+
+func TestReassembleNonStream_RejectsUnsupportedStructuredDeltaFields(t *testing.T) {
+	session, enc := newNearTestSession(t)
+	defer session.Zero()
+
+	encText := enc("hello")
+	encName := enc("fn")
+	encArgs := enc(`{"x":1}`)
+	encAudio := enc("transcript")
+	for _, tc := range []struct {
+		name  string
+		delta string
+	}{
+		{"function_call", fmt.Sprintf(`{"function_call":{"name":%q,"arguments":%q}}`, encName, encArgs)},
+		{"audio", fmt.Sprintf(`{"audio":{"id":"a1","transcript":%q}}`, encAudio)},
+		{"content_array", fmt.Sprintf(`{"content":[{"type":"text","text":%q}]}`, encText)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			stream := fmt.Sprintf("data: {\"id\":\"1\",\"object\":\"chat.completion.chunk\",\"created\":1,\"model\":\"m\",\"choices\":[{\"index\":0,\"delta\":%s,\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n", tc.delta)
+			out, _, err := ReassembleNonStream(strings.NewReader(stream), session, EndpointChat)
+			if err == nil || out != nil {
+				t.Fatalf("ReassembleNonStream(%s) = (%s, %v), want error rejecting unsupported structured delta field", tc.name, out, err)
+			}
+			if errors.Is(err, ErrDecryptionFailed) {
+				t.Fatalf("ReassembleNonStream(%s) classified unsupported structured field as ErrDecryptionFailed: %v", tc.name, err)
+			}
+		})
+	}
+}

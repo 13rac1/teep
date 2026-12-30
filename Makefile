@@ -78,12 +78,15 @@ integration-chutes: ## Run Chutes integration tests (requires CHUTES_API_KEY)
 
 integration-neardirect-fixture: ## Run NEAR Direct fixture integration test (no API key needed)
 	go test -v -race -timeout 60s -run TestIntegration_NearDirect_Fixture ./internal/integration/
+	go test -v -race -timeout 60s -run TestLauncherIndexCoverage/neardirect_near ./internal/integration/
 
 integration-venice-fixture: ## Run Venice fixture integration test (no API key needed)
 	go test -v -race -timeout 60s -run TestIntegration_Venice_Fixture ./internal/integration/
+	go test -v -race -timeout 60s -run TestLauncherIndexCoverage/venice_dstack ./internal/integration/
 
 integration-nearcloud-fixture: ## Run NearCloud fixture integration test (no API key needed)
 	go test -v -race -timeout 60s -run TestIntegration_NearCloud_Fixture ./internal/integration/
+	go test -v -race -timeout 60s -run TestLauncherIndexCoverage/nearcloud_gateway ./internal/integration/
 
 integration-chutes-fixture: ## Run Chutes fixture integration test (no API key needed)
 	go test -v -race -timeout 60s -run TestIntegration_Chutes_Fixture ./internal/integration/

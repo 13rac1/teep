@@ -72,8 +72,40 @@ func RunInferenceAttempts[T any](ctx context.Context, attempt func(context.Conte
 	panic("unreachable inference attempt state")
 }
 
+// PrivateTransportError retains transport classifications without retaining
+// the request URL or the original error text.
+func PrivateTransportError(err error) error {
+	if err == nil {
+		return nil
+	}
+	failure := &privateTransportError{reason: TransportReason(err), trust: IsTrustFailure(err), origin: IsOriginTrustFailure(err)}
+	if n, ok := errors.AsType[net.Error](err); ok {
+		failure.timeout = n.Timeout()
+	}
+	for _, cause := range []error{ErrSPKIMismatch, ErrConnectionCapacity, context.Canceled, context.DeadlineExceeded, syscall.ECONNREFUSED} {
+		if errors.Is(err, cause) {
+			failure.causes = append(failure.causes, cause)
+		}
+	}
+	return failure
+}
+
+type privateTransportError struct {
+	reason                 string
+	trust, origin, timeout bool
+	causes                 []error
+}
+
+func (e *privateTransportError) Error() string   { return e.reason }
+func (e *privateTransportError) Timeout() bool   { return e.timeout }
+func (e *privateTransportError) Temporary() bool { return e.timeout }
+func (e *privateTransportError) Unwrap() []error { return e.causes }
+
 // IsTrustFailure identifies handshake authentication failures without matching error text.
 func IsTrustFailure(err error) bool {
+	if f, ok := errors.AsType[*privateTransportError](err); ok {
+		return f.trust
+	}
 	if errors.Is(err, ErrSPKIMismatch) {
 		return true
 	}
@@ -87,10 +119,10 @@ func IsTrustFailure(err error) bool {
 // IsOriginTrustFailure excludes forward-proxy failures: a failed outer TLS
 // handshake does not challenge the origin's attested identity or keys.
 func IsOriginTrustFailure(err error) bool {
-	if _, ok := errors.AsType[*proxyHandshakeError](err); ok {
-		return false
+	if f, ok := errors.AsType[*privateTransportError](err); ok {
+		return f.origin
 	}
-	return IsTrustFailure(err)
+	return !isProxyFailure(err) && IsTrustFailure(err)
 }
 
 // TransportReason names the class of a failed request for a client. Local
@@ -100,6 +132,9 @@ func IsOriginTrustFailure(err error) bool {
 // (the proxy, or the CT log list download), which must not be reported as a
 // failure of the origin.
 func TransportReason(err error) string {
+	if f, ok := errors.AsType[*privateTransportError](err); ok {
+		return f.reason
+	}
 	netErr, isNetErr := errors.AsType[net.Error](err)
 	_, isCT := errors.AsType[*ctVerificationError](err)
 	_, isDNS := errors.AsType[*net.DNSError](err)
@@ -125,11 +160,15 @@ func TransportReason(err error) string {
 }
 
 func isProxyFailure(err error) bool {
-	if _, ok := errors.AsType[*proxyHandshakeError](err); ok {
+	// An origin CT check can fetch the log list through another proxy.
+	// Attribute CT failure to the proxy only if its handshake wraps the
+	// check, so the download cannot change the identity of the TLS peer.
+	ct, hasCT := errors.AsType[*ctVerificationError](err)
+	if proxy, ok := errors.AsType[*proxyHandshakeError](err); ok && (!hasCT || errors.Is(proxy, ct)) {
 		return true
 	}
 	op, ok := errors.AsType[*net.OpError](err)
-	return ok && op.Op == "proxyconnect"
+	return ok && op.Op == "proxyconnect" && (!hasCT || errors.Is(op, ct))
 }
 
 type ctVerificationError struct{ err error }

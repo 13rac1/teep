@@ -343,7 +343,7 @@ const validACI1JSON = `{
 			"e2ee_public_keys": [{"key_id": "dstack-kms-e2ee-v1", "algo": "secp256k1-aes-256-gcm-hkdf-sha256", "public_key": "04943cea0baaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}],
 			"tls_public_keys": [{"spki_sha256": "aabbccdd", "domain": "test.example.com"}]
 		},
-		"report_data": "79a5061e00000000000000000000000000000000000000000000000000000000",
+		"report_data": "79a5061e00000000000000000000000000000000000000000000000000000000aabbccddeeff00112233445566778899aabbccddeeff00112233445566778899",
 		"source_provenance": {
 			"repo_url": "https://github.com/Dstack-TEE/private-ai-gateway.git",
 			"repo_commit": "ac7dd5fc0a95f21f86f75dacf812614656e9ae6a",
@@ -352,7 +352,7 @@ const validACI1JSON = `{
 		},
 		"evidence": {
 			"quote": "dGVzdHF1b3Rl",
-			"quote_report_data": "79a5061e00000000000000000000000000000000000000000000000000000000",
+			"quote_report_data": "79a5061e00000000000000000000000000000000000000000000000000000000aabbccddeeff00112233445566778899aabbccddeeff00112233445566778899",
 			"event_log": "[{\"imr\":0,\"event_type\":2147483659,\"digest\":\"d6d8d853b6454f838d98c5573d6a098c\",\"event\":\"\",\"event_payload\":\"095464785461626c65\"},{\"imr\":3,\"event_type\":134217729,\"digest\":\"a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4\",\"event\":\"app-id\",\"event_payload\":\"fdb7a14e5a6675f752e2cb69c9067a98ca402918\"}]",
 			"vm_config": "{\"os_image_hash\":\"bd369a8c\",\"cpu_count\":16,\"memory_size\":34359738368,\"qemu_version\":\"8.2.2\",\"num_gpus\":0,\"num_nvswitches\":0,\"image\":\"dstack-dev-0.5.11\",\"spec_version\":1}",
 			"app_compose": "{\"manifest_version\":2,\"name\":\"private-ai-gateway\",\"docker_compose_file\":\"services: {}\"}",

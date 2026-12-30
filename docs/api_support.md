@@ -62,6 +62,35 @@ Operational endpoints are intended for local monitoring and process supervision.
 
 Not all providers support all endpoints. If a provider has no path configured for an endpoint, the proxy returns HTTP 400 with an error indicating that the named provider does not support the requested endpoint (for example, `provider "venice" does not support embeddings`).
 
+The dashboard and `/events` use the token count and duration from the
+same stream to calculate tokens per second for each model, even when
+several requests finish at the same time.
+
+### JSON routing fields
+
+Teep reads `model`, `stream` and `prompt_cache_key` before selecting a
+provider. Use these exact spellings. Teep rejects duplicate JSON members,
+case variants of routing fields and null routing values with HTTP 400
+before attestation. Endpoint extensions can use other field names.
+
+### Multipart routing fields
+
+Audio transcription and image edits require exactly one `Content-Type`
+header and one `model` text field in a complete `multipart/form-data`
+request. Teep rejects
+duplicate model fields, case variants and model file parts before
+route selection. Use ordinary `name` parameters and send file bytes
+directly. Teep refuses `Content-Transfer-Encoding`.
+Route selection and model rewriting use the same parser. Both require
+one ordinary `boundary` parameter of at most 70 bytes and one `name`
+parameter per part. Repeated declarations fail even when their values
+match. Teep rejects
+extended `boundary*` and `name*` parameters even after Unicode whitespace.
+A `filename` or `filename*` parameter makes the model part a file even
+when its value is empty or cannot be decoded. Text inside a quoted
+value does not declare a parameter. Multiple files can use the same
+file field name.
+
 ### Chat Completions Reasoning Diagnostics and Repairs
 
 For `/v1/chat/completions`, teep inspects OpenAI-compatible `messages[]` metadata for reasoning-field preservation before forwarding the request upstream. This applies across providers. The inspection is limited to structured metadata: roles, message counts, reasoning field presence, reasoning string lengths, tool-call/tool-result shape, and known chat-template control flags. Teep does not log message text, tool arguments, or reasoning text.
@@ -448,7 +477,7 @@ Venice only exposes chat completions. No other endpoints are available.
 
 **Fail closed:** teep rejects a response chunk that carries a non-empty content field that is not encrypted or does not decrypt, or that carries content E2EE v2 does not encrypt: tool calls, function calls, refusals, audio, logprobs, a non-streaming `message` or `text`, more than one choice, or a response id that differs from the first chunk's. A request with `n` other than 1 is refused. A response that NanoGPT returns in plaintext, for example because it did not forward the E2EE headers, fails.
 
-**Refused request fields:** while E2EE is enabled, teep refuses a request that carries free text in a field E2EE v2 cannot encrypt, before anything is sent: `messages[].tool_calls`, `messages[].function_call`, `messages[].refusal`, `messages[].audio`, `prediction`, `tools`, `functions` and `response_format.json_schema`. The error names the field and states that E2EE v2 of the gateway defines no field path for it. Unlike NEAR's `X-Encrypt-All-Fields`, the specification has no mode that encrypts every field, so tool use is not available with E2EE v2.
+**Refused request fields:** while E2EE is enabled, teep refuses a request that carries free text in a field E2EE v2 cannot encrypt, before anything is sent: `messages[].reasoning`, `messages[].reasoning_content`, `messages[].tool_calls`, `messages[].function_call`, `messages[].refusal`, `messages[].audio`, `prediction`, `tools`, `functions` and `response_format.json_schema`. The error names the field and states that E2EE v2 of the gateway defines no field path for it. Unlike NEAR's `X-Encrypt-All-Fields`, the specification has no mode that encrypts every field, so tool use is not available with E2EE v2.
 
 **Not encrypted:** the top-level `model`, `messages[].name`, `stop`, `tool_choice` and the top-level `function_call` (which name a function), and the other request parameters, including provider-specific prompt fields, which pass in plaintext. NanoGPT and the gateway see them.
 
@@ -476,7 +505,7 @@ Venice only exposes chat completions. No other endpoints are available.
 
 **Wire format:**
 - Request: Chunked EHBP frames (`[4-byte length][AEAD ciphertext]`), sent as `Content-Type: application/json` with `Ehbp-Encapsulated-Key` header carrying the HPKE encapsulated key
-- Response: Same chunked EHBP frames; `Ehbp-Response-Nonce` header carries the 32-byte response nonce for key derivation
+- Response: Encrypted replies use the same chunked EHBP frames and exactly one `Ehbp-Response-Nonce` header with a 32-byte nonce. See the [transport rules](transport/README.md) for plaintext error diagnostics.
 
 **Model listing:** `/v1/models` is listed through the router base URL and returned by teep's proxy-aggregated model endpoint with `tinfoil_v3_cloud:` prefixes.
 

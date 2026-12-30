@@ -26,7 +26,7 @@ func outcomeFromE2EEResult(r *attestation.E2EETestResult) *capture.E2EEOutcome {
 	}
 	o.NoReceiptCheck = r.NoReceiptCheck
 	if r.Receipt != nil {
-		o.Receipt = &capture.ReceiptOutcome{Detail: r.Receipt.Detail, Unknown: r.Receipt.Unknown}
+		o.Receipt = &capture.ReceiptOutcome{Detail: r.Receipt.Detail, UnknownCount: r.Receipt.UnknownCount}
 		if r.Receipt.Err != nil {
 			o.Receipt.Failed = true
 			o.Receipt.ErrMsg = r.Receipt.Err.Error()
@@ -57,20 +57,18 @@ func e2eeResultFromOutcome(o *capture.E2EEOutcome) *attestation.E2EETestResult {
 		}
 		r.Err = errors.New(msg)
 	}
-	r.NoReceiptCheck = o.NoReceiptCheck
+	if o.NoReceiptCheck != "" {
+		r.NoReceiptCheck = "not checked"
+	}
 	switch {
 	case o.Receipt != nil && o.Receipt.Failed:
 		// A recorded failure stays a failure: the replay must not unblock
 		// what the live run blocked.
-		msg := o.Receipt.ErrMsg
-		if msg == "" {
-			msg = "(error message lost across capture boundary)"
-		}
-		r.Receipt = &attestation.ACIReceiptResult{Err: errors.New(msg), Unknown: o.Receipt.Unknown}
+		r.Receipt = &attestation.ACIReceiptResult{Err: errors.New("recorded receipt failure"), UnknownCount: o.Receipt.UnknownCount}
 	case o.Receipt != nil:
 		// A recorded pass is not a check: the replay does not check the
 		// receipt again, so the factor does not pass on it.
-		r.NoReceiptCheck = "recorded verdict: " + o.Receipt.Detail + "; the replay does not check the receipt again"
+		r.NoReceiptCheck = "recorded verdict: receipt verified; the replay does not check the receipt again"
 	}
 	return r
 }

@@ -79,6 +79,18 @@ func (a *Authority) NewTLSServerForHost(t *testing.T, handler http.Handler, host
 	return a.newTLSServer(t, handler, host, nil, nil)
 }
 
+// NewTLSServerWithIPs starts a TLS server whose leaf certificate includes host
+// and addresses in its SANs. Combining loopback with a documentation IP (such as
+// 198.51.100.1) lets unmodified production clients dial loopback while still
+// exercising non-private Certificate Transparency checks.
+func (a *Authority) NewTLSServerWithIPs(t *testing.T, handler http.Handler, host string, addresses []net.IP) *httptest.Server {
+	t.Helper()
+	if host == "" || len(addresses) == 0 {
+		t.Fatal("test TLS hostname and IP addresses are required")
+	}
+	return a.newTLSServer(t, handler, host, addresses, nil)
+}
+
 func (a *Authority) newTLSServer(t *testing.T, handler http.Handler, host string, addresses []net.IP, configure func(*httptest.Server)) *httptest.Server {
 	t.Helper()
 	if a == nil || a.cert == nil || a.key == nil {

@@ -140,6 +140,8 @@ func TestE2EERefusesUnencryptedFreeText(t *testing.T) {
 		field string
 		body  string
 	}{
+		{"messages.1.reasoning", `{"model":"m","messages":[` + user + `,{"role":"assistant","content":"x","reasoning":"private-reasoning"}]}`},
+		{"messages.1.reasoning_content", `{"model":"m","messages":[` + user + `,{"role":"assistant","content":"x","reasoning_content":"private-reasoning"}]}`},
 		{"messages.1.tool_calls", `{"model":"m","messages":[` + user + `,{"role":"assistant","content":null,"tool_calls":[{"id":"c","type":"function","function":{"name":"f","arguments":"{\"q\":\"secret\"}"}}]}]}`},
 		{"messages.1.function_call", `{"model":"m","messages":[` + user + `,{"role":"assistant","content":null,"function_call":{"name":"f","arguments":"{}"}}]}`},
 		{"messages.1.refusal", `{"model":"m","messages":[` + user + `,{"role":"assistant","content":"x","refusal":"no"}]}`},
@@ -155,13 +157,16 @@ func TestE2EERefusesUnencryptedFreeText(t *testing.T) {
 				result.Session.Zero()
 				t.Fatal("EncryptRequest succeeded")
 			}
+			if result.Body != nil || result.BodyReader != nil || result.Session != nil || strings.Contains(err.Error(), "private-reasoning") {
+				t.Fatal("refused request returned wire data, a session or private reasoning")
+			}
 			if !strings.Contains(err.Error(), tc.field+" holds free text") || !strings.Contains(err.Error(), "defines no field path") {
 				t.Fatalf("err = %v, want it to name %s", err, tc.field)
 			}
 		})
 	}
 	pass := `{"model":"m","stop":["END"],"tools":[],"functions":[],"prediction":null,"response_format":{"type":"json_object"},"tool_choice":"auto","function_call":{"name":"f"},` +
-		`"messages":[{"role":"user","name":"alice","content":"hi"},{"role":"assistant","content":"x","tool_calls":[],"refusal":null}]}`
+		`"messages":[{"role":"user","name":"alice","content":"hi"},{"role":"assistant","content":"x","reasoning":"","reasoning_content":null,"tool_calls":[],"refusal":null}]}`
 	result, err := aci.NewE2EE().EncryptRequest([]byte(pass), raw, e2ee.EndpointChat)
 	if err != nil {
 		t.Fatalf("identifiers and empty values: %v", err)

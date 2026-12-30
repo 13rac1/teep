@@ -20,6 +20,7 @@ import (
 	"github.com/13rac1/teep/internal/provider/phalacloud"
 	"github.com/13rac1/teep/internal/provider/tinfoil"
 	"github.com/13rac1/teep/internal/provider/venice"
+	"github.com/13rac1/teep/internal/tlsct"
 )
 
 // Disabled returns the error that refuses a disabled provider, and nil for
@@ -148,6 +149,7 @@ func New(
 		p.GatewayReportDataVerifier = nearcloud.GatewayReportDataVerifier{}
 		p.SupplyChainPolicy = nearcloud.SupplyChainPolicy()
 		p.UsesTLSBinding = true
+		p.RequiresGatewayAttestation = true
 		p.SkipSigningKeyCache = false
 		p.SEVCertsFromProvider = false
 		p.BaseURL = "https://" + nearcloud.GatewayHost()
@@ -252,20 +254,25 @@ func New(
 		p.SEVCertsFromProvider = false
 		p.UnprobedModels = provider.NoUnprobedModels
 		p.BaseURL = chutesProvider.DefaultLLMBaseURL
+		platformAuthority, err := tlsct.HTTPSOriginAuthority(strings.TrimSuffix(cp.BaseURL, "/"))
+		if err != nil {
+			return nil, fmt.Errorf("chutes platform base_url: %w", err)
+		}
+		platformBaseURL := "https://" + platformAuthority
 		p.ChatPath = "/v1/chat/completions"
 		p.EmbeddingsPath = "/v1/embeddings"
 		p.SkipSigningKeyCache = true
-		attester := chutesProvider.NewAttester(cp.BaseURL, cp.APIKey, offline)
+		attester := chutesProvider.NewAttester(platformBaseURL, cp.APIKey, offline)
 		p.Attester = attester
 		p.Encryptor = chutesProvider.NewE2EE()
-		p.Preparer = chutesProvider.NewPreparer(cp.APIKey, cp.BaseURL)
+		p.Preparer = chutesProvider.NewPreparer(cp.APIKey, platformBaseURL)
 		p.ReportDataVerifier = chutesProvider.ReportDataVerifier{}
 		// Chutes runs sek8s with cosign image admission + IMA; it has no
 		// compose/component supply chain surface.
 		p.SupplyChainPolicy = attestation.NoSupplyChainPolicy()
 		p.ModelLister = chutesProvider.NewModelLister(chutesProvider.DefaultModelsBaseURL, cp.APIKey, config.NewAttestationClient(offline))
 		p.E2EEMaterialFetcher = chutesProvider.NewNoncePool(
-			cp.BaseURL, cp.APIKey, attester.Resolver(), config.NewAttestationClient(offline),
+			platformBaseURL, cp.APIKey, attester.Resolver(), config.NewAttestationClient(offline),
 		)
 	case "tinfoil_v3_cloud":
 		p.Inapplicable = tinfoil.InapplicableFactors()
@@ -284,6 +291,7 @@ func New(
 		p.ResponsesPath = "/v1/responses"
 		p.SpeechPath = "/v1/audio/speech"
 		p.UsesTLSBinding = true
+		p.RequiresGatewayAttestation = true
 		p.SkipSigningKeyCache = false
 		p.Attester = tinfoil.NewAttester(cp.BaseURL, cp.APIKey, offline)
 		p.Preparer = tinfoil.NewPreparer(cp.APIKey)

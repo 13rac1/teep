@@ -190,6 +190,7 @@ func TestCallerCanceledOnly(t *testing.T) {
 		{"caller cancel", true, context.Canceled, true},
 		{"operation cancel", false, context.Canceled, false},
 		{"cancel and decryption failure", true, errors.Join(context.Canceled, e2ee.ErrDecryptionFailed), false},
+		{"cancel and deadline", true, errors.Join(context.Canceled, context.DeadlineExceeded), false},
 		{"deadline", true, context.DeadlineExceeded, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

@@ -155,6 +155,9 @@ type TDXVerifyResult struct {
 	// the PCK cert, encoded as 12 hex chars. Empty if extraction fails.
 	FMSPC string
 
+	// Only explicit offline verification may omit Intel PCS collateral.
+	offline bool
+
 	// CollateralErr is non-nil if Intel PCS collateral fetch or validation failed.
 	// When set, TcbStatus and AdvisoryIDs are empty.
 	CollateralErr error
@@ -215,7 +218,7 @@ func tdxTimeSet(t time.Time) *tdxverify.TimeSet {
 //
 // This function never panics. All errors are captured in the returned result.
 func VerifyTDXQuoteOffline(ctx context.Context, hexQuote string, verifyTime time.Time) *TDXVerifyResult {
-	result := &TDXVerifyResult{}
+	result := &TDXVerifyResult{offline: true}
 
 	raw, err := decodeQuoteBytes(hexQuote)
 	if err != nil {
@@ -379,6 +382,7 @@ func VerifyTDXQuoteOffline(ctx context.Context, hexQuote string, verifyTime time
 func VerifyTDXQuoteOnline(ctx context.Context, hexQuote string, getter trust.HTTPSGetter, verifyTime time.Time) *TDXVerifyResult {
 	requireTDXCollateralGetter(getter)
 	result := VerifyTDXQuoteOffline(ctx, hexQuote, verifyTime)
+	result.offline = false
 	if result.ParseErr != nil {
 		return result
 	}

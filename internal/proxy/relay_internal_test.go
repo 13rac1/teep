@@ -1021,7 +1021,7 @@ func TestVerifySupplyChain_EmptyAppCompose(t *testing.T) {
 	if sc.Compose != nil {
 		t.Error("expected empty supplyChainResult for empty AppCompose")
 	}
-	if sc.Sigstore != nil || sc.Rekor != nil || sc.DigestToRepo != nil {
+	if sc.Sigstore != nil || sc.Rekor != nil || sc.Inventory.Batches != nil {
 		t.Errorf("expected no supply chain work with no compose data: %+v", sc)
 	}
 }
@@ -1277,8 +1277,8 @@ func TestVerifySupplyChain_SuccessPath(t *testing.T) {
 func TestVerifySupplyChain_UsesPolicyAwareRekorSelection(t *testing.T) {
 	const (
 		digest          = "1111111111111111111111111111111111111111111111111111111111111111"
-		nonMatchingUUID = "uuid-nonmatching"
-		matchingUUID    = "uuid-matching"
+		nonMatchingUUID = "24296fb24b8ad77a" + digest
+		matchingUUID    = "24296fb24b8ad77b" + digest
 		repo            = "example/secure-app"
 	)
 
@@ -1289,7 +1289,7 @@ func TestVerifySupplyChain_UsesPolicyAwareRekorSelection(t *testing.T) {
 		nonMatchingUUID: proxyRekorEntryResponse(nonMatchingUUID, proxyDSSEBody(nonMatchingKey.pem)),
 		matchingUUID:    proxyRekorEntryResponse(matchingUUID, proxyDSSEBody(matchingKey.pem)),
 	}
-	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	ts := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/api/v1/index/retrieve":
 			var payload map[string]string
@@ -1942,10 +1942,7 @@ func (m *mockAttesterWithRaw) FetchAttestation(_ context.Context, _ string, _ at
 // verifySupplyChain — gateway compose digests
 // ---------------------------------------------------------------------------
 
-// TestVerifySupplyChain_GatewayDigestsMerged: a verified gateway compose
-// contributes its digests through attestation.MergeComposeDigests — model
-// digests first, first-writer-wins on a repo conflict, one deduplicated
-// digest set — matching the verify.Run path.
+// A shared digest requires independent repository policy checks.
 func TestVerifySupplyChain_GatewayDigestsMerged(t *testing.T) {
 	s := newMinimalServer()
 	s.cfg = &config.Config{Offline: true} // no Sigstore/Rekor network in this test
@@ -1978,15 +1975,9 @@ func TestVerifySupplyChain_GatewayDigestsMerged(t *testing.T) {
 	if len(sc.GatewayImageRepos) != 2 || !wantGW[sc.GatewayImageRepos[0]] || !wantGW[sc.GatewayImageRepos[1]] {
 		t.Errorf("GatewayImageRepos = %v, want the two gateway repos", sc.GatewayImageRepos)
 	}
-	// First-writer-wins: the model repo keeps the shared digest.
-	if got := sc.DigestToRepo[sharedDigest]; got != "modelrepo/app" {
-		t.Errorf("DigestToRepo[shared] = %q, want modelrepo/app (model digests first)", got)
-	}
-	if got := sc.DigestToRepo[gatewayDigest]; got != "gatewayrepo/ingress" {
-		t.Errorf("DigestToRepo[gateway] = %q, want gatewayrepo/ingress", got)
-	}
-	if len(sc.DigestToRepo) != 2 {
-		t.Errorf("len(DigestToRepo) = %d, want 2 (deduplicated)", len(sc.DigestToRepo))
+	groups := sc.Inventory.Batches
+	if len(groups) != 2 || groups[0].Repositories[sharedDigest] != "modelrepo/app" || groups[0].Repositories[gatewayDigest] != "gatewayrepo/ingress" || groups[1].Repositories[sharedDigest] != "gatewayrepo/other" {
+		t.Fatal("lost a repository for the shared digest")
 	}
 }
 
@@ -2010,7 +2001,7 @@ func TestVerifySupplyChain_GatewayDigestsRequireVerifiedBinding(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			sc, _ := s.verifySupplyChain(context.Background(), raw, nil, tt.compose, attestation.NoSupplyChainPolicy(), attestation.NewSupplyChainMemo())
-			if len(sc.GatewayImageRepos) != 0 || len(sc.DigestToRepo) != 0 {
+			if len(sc.GatewayImageRepos) != 0 || len(sc.Inventory.Batches) != 0 {
 				t.Errorf("unverified gateway compose contributed digests: %+v", sc)
 			}
 		})
@@ -2036,12 +2027,12 @@ func TestVerifySupplyChain_ResolvesSignedIndex(t *testing.T) {
 		case "/api/v1/index/retrieve":
 			body, _ := io.ReadAll(r.Body)
 			if strings.Contains(string(body), indexDigest) {
-				_, _ = w.Write([]byte(`["entry"]`))
+				_ = json.NewEncoder(w).Encode([]string{indexDigest})
 				return
 			}
 			_, _ = w.Write([]byte(`[]`))
 		case "/api/v1/log/entries/retrieve":
-			_, _ = w.Write(proxyRekorEntryResponse("entry", proxyDSSEBody(key.pem)))
+			_, _ = w.Write(proxyRekorEntryResponse(indexDigest, proxyDSSEBody(key.pem)))
 		case "/v2/repositories/" + repo + "/tags":
 			fmt.Fprintf(w, `{"next":null,"results":[{"digest":"sha256:%s","images":[{"digest":"sha256:%s"}]}]}`, indexDigest, manifest)
 		case "/token":

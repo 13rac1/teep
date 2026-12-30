@@ -169,26 +169,33 @@ func TestToCTChain(t *testing.T) {
 	})
 }
 
-// ---------- Group 3: ctEnabledFromOpt ----------
+// ---------- Group 3: ctModeFromOpt ----------
 
-func TestCtEnabledFromOpt(t *testing.T) {
+func TestCtModeFromOpt(t *testing.T) {
 	tests := []struct {
 		name string
-		args []bool
-		want bool
+		args []tlsct.CTMode
+		want tlsct.CTMode
 	}{
-		{"no args defaults to true", nil, true},
-		{"explicit true", []bool{true}, true},
-		{"explicit false", []bool{false}, false},
-		{"multiple args uses first", []bool{false, true}, false},
+		{"no args defaults to CTLive", nil, tlsct.CTLive},
+		{"explicit CTLive", []tlsct.CTMode{tlsct.CTLive}, tlsct.CTLive},
+		{"explicit CTOffline", []tlsct.CTMode{tlsct.CTOffline}, tlsct.CTOffline},
+		{"explicit CTDisabled", []tlsct.CTMode{tlsct.CTDisabled}, tlsct.CTDisabled},
+		{"multiple args uses first", []tlsct.CTMode{tlsct.CTOffline, tlsct.CTLive}, tlsct.CTOffline},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got := tlsct.CtEnabledFromOpt(tt.args...)
+			got := tlsct.CtModeFromOpt(tt.args...)
 			if got != tt.want {
-				t.Errorf("ctEnabledFromOpt(%v) = %v, want %v", tt.args, got, tt.want)
+				t.Errorf("ctModeFromOpt(%v) = %v, want %v", tt.args, got, tt.want)
 			}
 		})
+	}
+	if tlsct.CTModeForOffline(false) != tlsct.CTLive {
+		t.Error("CTModeForOffline(false) != CTLive")
+	}
+	if tlsct.CTModeForOffline(true) != tlsct.CTOffline {
+		t.Error("CTModeForOffline(true) != CTOffline")
 	}
 }
 
@@ -633,7 +640,7 @@ func TestCacheEviction(t *testing.T) {
 
 func TestNewHTTPClientWithTransport(t *testing.T) {
 	t.Run("nil base does not panic", func(t *testing.T) {
-		c := tlsct.NewHTTPClientWithTransport(5*time.Second, nil, false)
+		c := tlsct.NewHTTPClientWithTransport(5*time.Second, nil, tlsct.CTDisabled)
 		if c == nil {
 			t.Fatal("expected non-nil client")
 		}
@@ -641,7 +648,7 @@ func TestNewHTTPClientWithTransport(t *testing.T) {
 
 	t.Run("TLS 1.2 upgraded to 1.3", func(t *testing.T) {
 		base := &http.Transport{TLSClientConfig: &tls.Config{MinVersion: tls.VersionTLS12}}
-		c := tlsct.NewHTTPClientWithTransport(5*time.Second, base, false)
+		c := tlsct.NewHTTPClientWithTransport(5*time.Second, base, tlsct.CTDisabled)
 		tr := c.Transport.(*http.Transport)
 		if tr.TLSClientConfig.MinVersion != tls.VersionTLS13 {
 			t.Fatalf("expected TLS 1.3, got %d", tr.TLSClientConfig.MinVersion)
@@ -650,7 +657,7 @@ func TestNewHTTPClientWithTransport(t *testing.T) {
 
 	t.Run("TLS 1.3 not downgraded", func(t *testing.T) {
 		base := &http.Transport{TLSClientConfig: &tls.Config{MinVersion: tls.VersionTLS13}}
-		c := tlsct.NewHTTPClientWithTransport(5*time.Second, base, false)
+		c := tlsct.NewHTTPClientWithTransport(5*time.Second, base, tlsct.CTDisabled)
 		tr := c.Transport.(*http.Transport)
 		if tr.TLSClientConfig.MinVersion != tls.VersionTLS13 {
 			t.Fatalf("expected TLS 1.3, got %d", tr.TLSClientConfig.MinVersion)
@@ -659,7 +666,7 @@ func TestNewHTTPClientWithTransport(t *testing.T) {
 
 	t.Run("nil TLSClientConfig gets TLS 1.3", func(t *testing.T) {
 		base := &http.Transport{}
-		c := tlsct.NewHTTPClientWithTransport(5*time.Second, base, false)
+		c := tlsct.NewHTTPClientWithTransport(5*time.Second, base, tlsct.CTDisabled)
 		tr := c.Transport.(*http.Transport)
 		if tr.TLSClientConfig == nil || tr.TLSClientConfig.MinVersion != tls.VersionTLS13 {
 			t.Fatal("expected TLS 1.3 config")
@@ -667,14 +674,14 @@ func TestNewHTTPClientWithTransport(t *testing.T) {
 	})
 
 	t.Run("CT disabled returns plain transport", func(t *testing.T) {
-		c := tlsct.NewHTTPClientWithTransport(5*time.Second, nil, false)
+		c := tlsct.NewHTTPClientWithTransport(5*time.Second, nil, tlsct.CTDisabled)
 		if _, ok := c.Transport.(*http.Transport); !ok {
 			t.Fatalf("expected *http.Transport when CT disabled, got %T", c.Transport)
 		}
 	})
 
 	t.Run("CT enabled installs handshake verifier", func(t *testing.T) {
-		c := tlsct.NewHTTPClientWithTransport(5*time.Second, nil, true)
+		c := tlsct.NewHTTPClientWithTransport(5*time.Second, nil, tlsct.CTLive)
 		transport, ok := c.Transport.(*http.Transport)
 		if !ok {
 			t.Fatalf("Transport = %T, want *http.Transport", c.Transport)
@@ -695,7 +702,7 @@ func TestNewHTTPClientWithTransport(t *testing.T) {
 				t.Fatal("expected custom TLS dialer to panic")
 			}
 		}()
-		_ = tlsct.NewHTTPClientWithTransport(5*time.Second, base, true)
+		_ = tlsct.NewHTTPClientWithTransport(5*time.Second, base, tlsct.CTLive)
 	})
 
 	for name, config := range map[string]*tls.Config{
@@ -708,12 +715,12 @@ func TestNewHTTPClientWithTransport(t *testing.T) {
 					t.Fatalf("expected %s to panic", name)
 				}
 			}()
-			_ = tlsct.NewHTTPClientWithTransport(5*time.Second, &http.Transport{TLSClientConfig: config}, true)
+			_ = tlsct.NewHTTPClientWithTransport(5*time.Second, &http.Transport{TLSClientConfig: config}, tlsct.CTLive)
 		})
 	}
 
 	t.Run("timeout propagated", func(t *testing.T) {
-		c := tlsct.NewHTTPClient(42*time.Second, false)
+		c := tlsct.NewHTTPClient(42*time.Second, tlsct.CTDisabled)
 		if c.Timeout != 42*time.Second {
 			t.Fatalf("expected 42s timeout, got %v", c.Timeout)
 		}

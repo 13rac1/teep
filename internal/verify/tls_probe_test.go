@@ -63,7 +63,7 @@ func TestStandaloneTLSOnlyChatProbe(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				client, err := tlsct.NewSPKIPinnedHTTPClientWithTransport(0, tlsct.NewPooledTransport(), identity, true)
+				client, err := tlsct.NewSPKIPinnedHTTPClientWithTransport(0, tlsct.NewPooledTransport(), identity, tlsct.CTLive)
 				if err != nil {
 					t.Fatal(err)
 				}

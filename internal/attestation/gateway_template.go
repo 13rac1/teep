@@ -3,6 +3,7 @@ package attestation
 import (
 	"context"
 	"crypto/sha256"
+	"crypto/subtle"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -83,7 +84,7 @@ const (
 	// longer deadline of the verification that calls it.
 	gatewaySourceTimeout = 30 * time.Second
 	// gatewaySourceConfirmedTTL is how long a confirmed commit is not asked
-	// about again. A force-push can remove a commit from the default branch.
+	// about again. A force-push can remove a commit from the main branch.
 	gatewaySourceConfirmedTTL = time.Hour
 	// gatewaySourceFailureTTL is how long an answer of GitHub that refused a
 	// commit is kept, so that one response cannot use up the request quota.
@@ -100,6 +101,9 @@ type GatewaySourceResult struct {
 	Template GatewayComposeTemplate
 	Err      error
 }
+
+// Operator-approved templates must publish their source on this branch.
+const gatewayPublicationBranch = "refs/heads/main"
 
 // gatewaySourceKey names one question to GitHub.
 type gatewaySourceKey struct{ repo, minCommit, commit string }
@@ -128,12 +132,13 @@ func (e *githubAnswerError) Error() string { return e.err.Error() }
 // answered for gatewaySourceFailureTTL, and sends no request while a rate
 // limit answer is in effect. It is safe for concurrent use.
 type GatewaySources struct {
-	baseURL    string
-	client     *http.Client
-	offline    bool
-	timeout    time.Duration
-	now        func() time.Time
-	maxEntries int
+	baseURL         string
+	client          *http.Client
+	offline         bool
+	timeout         time.Duration
+	now             func() time.Time
+	maxEntries      int
+	maxCompareBytes int64
 	// stop closes when the owner of the GatewaySources shuts down; it ends
 	// shared requests that are still running.
 	stop <-chan struct{}
@@ -157,7 +162,7 @@ func NewGatewaySources(stop <-chan struct{}, client *http.Client, offline bool) 
 
 func newGatewaySources(stop <-chan struct{}, baseURL string, client *http.Client, offline bool, now func() time.Time) *GatewaySources {
 	return &GatewaySources{baseURL: baseURL, client: client, offline: offline, timeout: gatewaySourceTimeout, now: now,
-		maxEntries: maxGatewaySourceEntries, stop: stop, confirmed: map[string]time.Time{}, failed: map[string]gatewaySourceFailure{}}
+		maxEntries: maxGatewaySourceEntries, maxCompareBytes: maxGitHubCompareBytes, stop: stop, confirmed: map[string]time.Time{}, failed: map[string]gatewaySourceFailure{}}
 }
 
 // Check applies the gateway compose rule of p to the gateway's app_compose.
@@ -195,32 +200,35 @@ func checkGatewayRule(appCompose string, tdx *TDXVerifyResult, compose *ComposeB
 	return t, checkGatewayOS(tdx, p)
 }
 
-// checkGatewayOS requires the gateway MRTD, RTMR1 and RTMR2 policies and
-// their match: the host sets MRConfigID, so the compose runs as stated only
-// on a known guest OS. gateway_tee_measurement and gateway_tee_boot_config
-// report the same values and are allowed to fail by default; the rule does
-// not depend on them.
+// The compose rule requires both the Intel TDX module and the guest OS
+// measurements even when the separate measurement factors may fail.
 func checkGatewayOS(tdx *TDXVerifyResult, p MeasurementPolicy) error {
-	if !p.HasMRTDPolicy() || !p.HasRTMRPolicy(1) || !p.HasRTMRPolicy(2) {
-		return errors.New("gateway_compose_template_allow needs gateway_mrtd_allow, gateway_rtmr1_allow and gateway_rtmr2_allow")
+	if !p.HasMRTDPolicy() || !p.HasMRSeamPolicy() || !p.HasRTMRPolicy(1) || !p.HasRTMRPolicy(2) {
+		return errors.New("gateway_compose_template_allow needs gateway_mrtd_allow, gateway_mrseam_allow, gateway_rtmr1_allow and gateway_rtmr2_allow")
 	}
 	for _, m := range []struct {
 		name  string
 		allow map[string]struct{}
 		value []byte
 	}{
+		{"MRSEAM", p.MRSeamAllow, tdx.MRSeam},
 		{"MRTD", p.MRTDAllow, tdx.MRTD},
 		{"RTMR1", p.RTMRAllow[1], tdx.RTMRs[1][:]},
 		{"RTMR2", p.RTMRAllow[2], tdx.RTMRs[2][:]},
 	} {
-		if v := hex.EncodeToString(m.value); !containsAllowlist(m.allow, v) {
+		v := hex.EncodeToString(m.value)
+		matched := 0
+		for allowed := range m.allow {
+			matched |= subtle.ConstantTimeCompare([]byte(allowed), []byte(v))
+		}
+		if len(m.value) != 48 || matched != 1 {
 			return fmt.Errorf("gateway compose rule: gateway %s %s... not in its allowlist", m.name, prefixHex(v))
 		}
 	}
 	return nil
 }
 
-// checkPublished asks GitHub whether the commit is on the default branch of
+// checkPublished asks GitHub whether the commit is on the main branch of
 // the repository and descends from the minimum commit, unless a cached
 // answer or a rate limit decides. This proves that the commit is published,
 // not that anyone reviewed it and not that it is recent. Offline,
@@ -301,9 +309,9 @@ func (g *GatewaySources) askGitHub(ctx context.Context, key gatewaySourceKey) er
 	if err := ctx.Err(); err != nil {
 		return compareError(key.repo, err)
 	}
-	err := g.compare(ctx, key.repo, "HEAD", key.commit, "behind")
+	err := g.compare(ctx, key.repo, gatewayPublicationBranch, key.commit)
 	if err == nil {
-		err = g.compare(ctx, key.repo, key.minCommit, key.commit, "ahead")
+		err = g.compare(ctx, key.repo, key.commit, key.minCommit)
 	}
 	g.record(key, err)
 	return err
@@ -360,10 +368,9 @@ func compareError(repo string, err error) error {
 	return fmt.Errorf("GitHub compare for github.com/%s: %w", repo, err)
 }
 
-// compare asks GitHub's compare API for base...head and requires the status
-// want or identical. "behind" means head is an ancestor of base, "ahead" that
-// base is an ancestor of head.
-func (g *GatewaySources) compare(ctx context.Context, repo, base, head, want string) error {
+// Put the expected ancestor last. A successful comparison then has no
+// forward commits or changed files, even across a long release history.
+func (g *GatewaySources) compare(ctx context.Context, repo, base, head string) error {
 	url := fmt.Sprintf("%s/repos/%s/compare/%s...%s?per_page=1", g.baseURL, repo, base, head)
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, http.NoBody)
 	if err != nil {
@@ -375,7 +382,11 @@ func (g *GatewaySources) compare(ctx context.Context, repo, base, head, want str
 		return compareError(repo, err)
 	}
 	defer resp.Body.Close()
-	body, err := io.ReadAll(io.LimitReader(resp.Body, maxGitHubCompareBytes+1))
+	limit := g.maxCompareBytes
+	if limit <= 0 {
+		limit = maxGitHubCompareBytes
+	}
+	body, err := io.ReadAll(io.LimitReader(resp.Body, limit+1))
 	if err != nil {
 		return compareError(repo, err)
 	}
@@ -383,23 +394,50 @@ func (g *GatewaySources) compare(ctx context.Context, repo, base, head, want str
 		return &githubAnswerError{err: fmt.Errorf("GitHub compare %s...%s in github.com/%s: HTTP %d", base, head, repo, resp.StatusCode),
 			retryAt: rateLimitRetryAt(resp, body, g.now())}
 	}
-	if len(body) > maxGitHubCompareBytes {
-		return &githubAnswerError{err: fmt.Errorf("GitHub compare for github.com/%s: more than %d bytes", repo, maxGitHubCompareBytes)}
+	if int64(len(body)) > limit {
+		return &githubAnswerError{err: fmt.Errorf("GitHub compare for github.com/%s: more than %d bytes", repo, limit)}
 	}
-	// The answer has many members that teep does not read; only status
-	// must be present.
+	if err := verifyAncestry(body, base, head); err != nil {
+		return &githubAnswerError{err: fmt.Errorf("GitHub compare for github.com/%s: %w", repo, err)}
+	}
+	return nil
+}
+
+type comparedCommit struct {
+	SHA string `json:"sha"`
+}
+
+func verifyAncestry(body []byte, base, head string) error {
 	var cmp struct {
-		Status string `json:"status"`
+		Status  string         `json:"status"`
+		Base    comparedCommit `json:"base_commit"`
+		Merge   comparedCommit `json:"merge_base_commit"`
+		Ahead   *int           `json:"ahead_by"`
+		Behind  *int           `json:"behind_by"`
+		Total   *int           `json:"total_commits"`
+		Commits []struct{}     `json:"commits"`
+		Files   []struct{}     `json:"files"`
 	}
 	_, missing, err := jsonstrict.Unmarshal(body, &cmp)
-	if err != nil {
-		return &githubAnswerError{err: fmt.Errorf("GitHub compare for github.com/%s: no status: %w", repo, err)}
+	if err != nil || cmp.Status == "" {
+		return errors.New("invalid comparison or no status")
 	}
-	if len(missing) > 0 {
-		return &githubAnswerError{err: fmt.Errorf("GitHub compare for github.com/%s: no status (missing %v)", repo, missing)}
+	if cmp.Status != "behind" && cmp.Status != "identical" {
+		return fmt.Errorf("compare %s...%s is %q, want %q or identical", base, head, cmp.Status, "behind")
 	}
-	if cmp.Status != want && cmp.Status != "identical" {
-		return &githubAnswerError{err: fmt.Errorf("compare %s...%s in github.com/%s is %q, want %q or identical", base, head, repo, cmp.Status, want)}
+	if len(missing) > 0 || cmp.Ahead == nil || cmp.Behind == nil || cmp.Total == nil || cmp.Commits == nil || cmp.Files == nil {
+		return errors.New("incomplete GitHub comparison")
+	}
+	if *cmp.Ahead != 0 || *cmp.Total != 0 || len(cmp.Commits) > 0 || len(cmp.Files) > 0 || *cmp.Behind < 0 {
+		return errors.New("inconsistent comparison counts")
+	}
+	baseBytes, err := hex.DecodeString(cmp.Base.SHA)
+	if err != nil || len(baseBytes) != 20 || subtle.ConstantTimeCompare([]byte(hex.EncodeToString(baseBytes)), []byte(cmp.Base.SHA)) != 1 || (base != gatewayPublicationBranch && subtle.ConstantTimeCompare([]byte(cmp.Base.SHA), []byte(base)) != 1) || subtle.ConstantTimeCompare([]byte(cmp.Merge.SHA), []byte(head)) != 1 {
+		return errors.New("inconsistent comparison base or ancestor")
+	}
+	same := subtle.ConstantTimeCompare([]byte(cmp.Base.SHA), []byte(head)) == 1
+	if same != (cmp.Status == "identical") || same != (*cmp.Behind == 0) {
+		return errors.New("inconsistent ancestry status")
 	}
 	return nil
 }

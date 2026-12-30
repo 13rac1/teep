@@ -35,7 +35,12 @@ func TestSupplyChainPolicyGatewayImages(t *testing.T) {
 	if !p.HasGatewayImages() {
 		t.Fatal("NanoGPT policy has no gateway images")
 	}
-	for _, repo := range []string{"ghcr.io/dstack-tee/dstack-ingress", "ghcr.io/edgelesssys/privatemode/privatemode-proxy"} {
+	for _, repo := range []string{
+		"ghcr.io/dstack-tee/dstack-ingress",
+		"ghcr.io/edgelesssys/privatemode/privatemode-proxy",
+		"grafana/alloy",
+		"ghcr.io/phala-network/cvm-log-collector",
+	} {
 		if !p.AllowedInGateway(repo) || p.AllowedInModel(repo) {
 			t.Errorf("%s: gateway=%v model=%v, want gateway tier only", repo, p.AllowedInGateway(repo), p.AllowedInModel(repo))
 		}

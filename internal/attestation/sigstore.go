@@ -11,15 +11,33 @@ import (
 // SigstoreResult records the outcome of checking one supply-chain component digest
 // against the Sigstore transparency log.
 type SigstoreResult struct {
+	batch  int // index of the repository lookup group in the report
 	Digest string
 	OK     bool
-	Status int
+	Status int // Logical search result. An empty HTTP 200 response maps to 404.
 	Err    error
 	// Index is set when Rekor has no entry for Digest and OK rests on a
-	// signed image index that lists Digest for linux/amd64. IndexProvenance
+	// matching image index that lists Digest for linux/amd64. IndexProvenance
 	// is the Rekor provenance of that index.
 	Index           string
 	IndexProvenance *RekorProvenance
+}
+
+const noDirectEntry = "Rekor returned no entries for the component digest"
+
+// FailureDetail distinguishes an empty search from a failed request.
+// Status describes the search result, not the HTTP response.
+func (r *SigstoreResult) FailureDetail() string {
+	switch {
+	case r.OK:
+		return ""
+	case r.Err != nil:
+		return r.Err.Error()
+	case r.Status == http.StatusNotFound:
+		return noDirectEntry
+	default:
+		return "no Sigstore lookup result"
+	}
 }
 
 // CheckSigstoreDigests verifies that each sha256 digest is present in the
@@ -64,7 +82,7 @@ func (rc *RekorClient) checkDigestViaRekor(ctx context.Context, digest string) S
 // repo names an image index that lists the digest as its only linux/amd64
 // image and whose Rekor entry satisfies that policy. Otherwise it fails with
 // the cause.
-func (rc *RekorClient) resolveSignedIndex(ctx context.Context, reg *RegistryClient, r SigstoreResult, repo string, img *ImageProvenance) SigstoreResult {
+func (rc *RekorClient) resolveSignedIndex(ctx context.Context, reg *RegistryClient, r *SigstoreResult, repo string, img *ImageProvenance) SigstoreResult {
 	var prov RekorProvenance
 	index, err := reg.FindIndex(ctx, repo, r.Digest, func(index string) error {
 		prov = rc.FetchRekorProvenanceForImage(ctx, index, img)
@@ -80,7 +98,8 @@ func (rc *RekorClient) resolveSignedIndex(ctx context.Context, reg *RegistryClie
 		if cause := context.Cause(ctx); cause != nil && !errors.Is(err, cause) {
 			err = fmt.Errorf("%w: %w", cause, err)
 		}
-		return SigstoreResult{Digest: r.Digest, Status: r.Status, Err: &lookupError{fmt.Errorf("no Rekor entry, and no signed image index lists it: %w", err)}}
+		err = fmt.Errorf("%s. Teep could not verify image index coverage: %w", noDirectEntry, err)
+		return SigstoreResult{Digest: r.Digest, Status: r.Status, Err: &lookupError{err}}
 	}
 	return SigstoreResult{Digest: r.Digest, OK: true, Status: http.StatusOK, Index: index, IndexProvenance: &prov}
 }

@@ -130,3 +130,14 @@ func TestCloudUnknownNestedFields(t *testing.T) {
 		}
 	}
 }
+
+func TestCloudRejectsEmptyGatewayIntelQuote(t *testing.T) {
+	for _, quote := range []string{"", "   "} {
+		body := cloudFixture(t)
+		gateway := body["gateway_attestation"].(map[string]any)
+		gateway["intel_quote"] = quote
+		if _, _, err := nearcloud.ParseGatewayResponse(t.Context(), encodeCloudFixture(t, body), "m"); err == nil {
+			t.Fatalf("ParseGatewayResponse accepted empty/blank gateway intel_quote %q", quote)
+		}
+	}
+}

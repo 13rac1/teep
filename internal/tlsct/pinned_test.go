@@ -29,7 +29,7 @@ func TestSPKIPinnedClientRejectsBeforeSendingRequest(t *testing.T) {
 		}))
 
 		wrong := sha256.Sum256([]byte("wrong SPKI"))
-		client, err := NewSPKIPinnedHTTPClientWithTransport(0, &http.Transport{Proxy: nil}, pinnedTestIdentity(t, ts.URL, hexFingerprint(wrong)), false)
+		client, err := NewSPKIPinnedHTTPClientWithTransport(0, &http.Transport{Proxy: nil}, pinnedTestIdentity(t, ts.URL, hexFingerprint(wrong)), CTDisabled)
 		if err != nil {
 			t.Fatalf("NewSPKIPinnedHTTPClientWithTransport: %v", err)
 		}
@@ -76,7 +76,7 @@ func TestSPKIPinnedClientInstallsHandshakeCTAndReusesConnection(t *testing.T) {
 		}))
 
 		fingerprint := certificateSPKI(t, ts)
-		client, err := NewSPKIPinnedHTTPClientWithTransport(0, &http.Transport{Proxy: nil, ForceAttemptHTTP2: true}, pinnedTestIdentity(t, ts.URL, fingerprint), true)
+		client, err := NewSPKIPinnedHTTPClientWithTransport(0, &http.Transport{Proxy: nil, ForceAttemptHTTP2: true}, pinnedTestIdentity(t, ts.URL, fingerprint), CTLive)
 		if err != nil {
 			t.Fatalf("NewSPKIPinnedHTTPClientWithTransport: %v", err)
 		}
@@ -129,7 +129,7 @@ func TestCTRejectsBeforeSendingRequest(t *testing.T) {
 				return dialer.DialContext(ctx, network, ts.Listener.Addr().String())
 			},
 		}
-		client := NewHTTPClientWithTransport(0, base, true)
+		client := NewHTTPClientWithTransport(0, base, CTLive)
 		body := &countingReader{}
 		req, err := http.NewRequest(http.MethodPost, "https://"+hostname+"/inference", io.NopCloser(body))
 		if err != nil {
@@ -177,7 +177,7 @@ func TestSPKIPinnedClientRejectsModifiedTrust(t *testing.T) {
 	fingerprint := hexFingerprint(sha256.Sum256([]byte("fingerprint")))
 	for name, transport := range tests {
 		t.Run(name, func(t *testing.T) {
-			client, err := NewSPKIPinnedHTTPClientWithTransport(0, transport, pinnedTestIdentity(t, "https://example.com", fingerprint), false)
+			client, err := NewSPKIPinnedHTTPClientWithTransport(0, transport, pinnedTestIdentity(t, "https://example.com", fingerprint), CTDisabled)
 			if err == nil || client != nil {
 				t.Fatalf("client, error = %v, %v; want nil, non-nil", client, err)
 			}

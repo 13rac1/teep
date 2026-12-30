@@ -233,11 +233,14 @@ func CheckServedKeysetDigest(header http.Header, report *VerificationReport) (di
 	if report == nil || report.ACIKeysetDigest == "" {
 		return false, nil
 	}
-	served := header.Get("X-Aci-Keyset-Digest")
-	if served == "" {
+	served := header.Values("X-Aci-Keyset-Digest")
+	if len(served) > 1 {
+		return false, errors.New("inference response carries multiple X-ACI-Keyset-Digest values")
+	}
+	if len(served) == 0 || served[0] == "" {
 		return false, errors.New("inference response carries no X-ACI-Keyset-Digest")
 	}
-	return subtle.ConstantTimeCompare([]byte(served), []byte(report.ACIKeysetDigest)) != 1, nil
+	return subtle.ConstantTimeCompare([]byte(served[0]), []byte(report.ACIKeysetDigest)) != 1, nil
 }
 
 // Blocked returns true if any enforced factor has failed. When Blocked is true,
@@ -904,13 +907,12 @@ var OnlineFactors = []string{
 	FactorCMTCB,
 	FactorCMActions,
 
-	// The gateway measurement is compared against Sigstore reference values,
-	// and the gateway certificate chain and signature need the AMD KDS, so all
-	// three are unavailable offline. FactorSigstoreCode above covers the same
-	// fetch for the core tier.
+	// The SEV-SNP gateway measurement is compared against Sigstore reference
+	// values, which are unavailable offline. FactorSigstoreCode above covers
+	// the same fetch for the core tier. Gateway certificate chain and quote
+	// signature stay out of OnlineFactors: Intel TDX verifies both locally,
+	// and AMD SEV-SNP gateway providers list them in their default allow_fail.
 	FactorGWMeasurement,
-	FactorGWCertChain,
-	FactorGWQuoteSignature,
 	FactorGWTCBCurrent,
 	FactorGWTCBNotRevoked,
 }
@@ -977,8 +979,8 @@ type ACIReceiptResult struct {
 	Err error
 	// Detail describes a verified receipt.
 	Detail string
-	// Unknown holds the receipt members that teep does not define.
-	Unknown []string
+	// UnknownCount excludes untrusted member names from diagnostics.
+	UnknownCount int
 }
 
 // knownSigningAlgos is the allowlist of canonical algorithm names that may
@@ -1067,6 +1069,7 @@ type ACISessionRefusal struct {
 	ID         string
 	VerifierID string
 	Reason     string
+	Err        error
 }
 
 // TinfoilComponentResult holds per-component Tinfoil Sigstore verification.
@@ -1149,7 +1152,7 @@ type ReportInput struct {
 	Policy            MeasurementPolicy
 	ImageRepos        []string
 	GatewayImageRepos []string
-	DigestToRepo      map[string]string // digest hex → normalized image repo, for policy checks
+	Inventory         ComposeInventory
 	SupplyChainPolicy *SupplyChainPolicy
 
 	TDX        *TDXVerifyResult
@@ -1210,6 +1213,10 @@ type ReportInput struct {
 	// TLSFingerprint is empty (instead of skipping for E2EE providers).
 	ProviderUsesTLSBinding bool
 
+	// RequireGatewayAttestation declares that this route requires a verified
+	// gateway TDX or SEV-SNP result regardless of BackendFormat.
+	RequireGatewayAttestation bool
+
 	// E2EEKeyBoundByGateway declares that the gateway REPORTDATA covers the
 	// key clients encrypt to, so ReportDataBindingPassed reads the gateway
 	// factor. Set it only for a provider whose E2EE key comes from the
@@ -1228,6 +1235,42 @@ type evaluatorFunc func(in *ReportInput) []FactorResult
 // factor is a convenience constructor for a single-element []FactorResult.
 func factor(tier, name string, status Status, detail string) []FactorResult {
 	return []FactorResult{{Tier: tier, Name: name, Status: status, Detail: detail}}
+}
+
+// A policy can also contain signed model images for a different format.
+// Only the pinned gateway images in this report determine its lookups.
+func (in *ReportInput) composeOnlyGateway() bool {
+	if len(in.Inventory.Images) == 0 || len(in.Inventory.Batches) != 0 || len(in.Rekor) != 0 || len(in.Sigstore) != 0 || in.Inventory.Err != nil {
+		return false
+	}
+	for _, img := range in.Inventory.Images {
+		rule := in.SupplyChainPolicy.LookupForTier(img.Repository, true)
+		if !img.Gateway || img.Digest == "" || rule == nil || rule.Provenance != ComposeBindingOnly {
+			return false
+		}
+	}
+	return true
+}
+
+// requireHostImages keeps the first gateway failure. A successful or
+// inapplicable gateway check cannot cover the missing ACI inference host.
+func requireHostImages(eval evaluatorFunc) evaluatorFunc {
+	return func(in *ReportInput) []FactorResult {
+		results := eval(in)
+		if in.Raw == nil || in.Raw.BackendFormat != FormatACI1 {
+			return results
+		}
+		for i := range results {
+			if results[i].Status == Fail && in.composeOnlyGateway() {
+				results[i].Detail = "ACI/1 publishes no image digests for the inference host. Gateway images require only compose binding."
+			}
+			if results[i].Status != Fail {
+				results[i].Detail = "ACI/1 publishes no image digests for the inference host. Gateway assessment: " + results[i].Detail
+				results[i].Status = Fail
+			}
+		}
+		return results
+	}
 }
 
 // BuildReport runs verification factors against the input and returns a
@@ -1392,6 +1435,9 @@ func unverifiedEvidence(in *ReportInput) []string {
 		return nil
 	}
 	var missing []string
+	if in.Inventory.Err != nil {
+		missing = append(missing, "compose service images")
+	}
 	if in.Raw.GatewayIntelQuote != "" && in.GatewayTDX == nil {
 		missing = append(missing, "gateway_intel_quote")
 	}
@@ -1405,6 +1451,9 @@ func unverifiedEvidence(in *ReportInput) []string {
 	// ACI/1 — independent of the parser's own empty-quote rejection.
 	if in.Raw.BackendFormat == FormatACI1 && in.GatewayTDX == nil {
 		missing = append(missing, "aci_gateway_quote")
+	}
+	if in.RequireGatewayAttestation && in.GatewayTDX == nil && in.GatewaySEV == nil {
+		missing = append(missing, "gateway_attestation_quote")
 	}
 	return missing
 }
@@ -1457,13 +1506,13 @@ func buildEvaluators(includeGateway bool) []evaluatorFunc {
 		evalCPUGPUChain,
 		evalNVSwitchBinding,
 		evalMeasuredModelWeights,
-		evalBuildTransparencyLog,
+		requireHostImages(evalBuildTransparencyLog),
 		evalComponentRecognition,
-		evalProviderSignerRecognition,
-		evalComponentSignatureRecognition,
+		requireHostImages(evalProviderSignerRecognition),
+		requireHostImages(evalComponentSignatureRecognition),
 		evalCPUIDRegistry,
 		evalComposeBinding,
-		evalSigstoreVerification,
+		requireHostImages(evalSigstoreVerification),
 		evalSigstoreCodeVerified,
 		evalEventLogIntegrity,
 		evalComposeManagerQuote,
@@ -1920,7 +1969,7 @@ func evalIntelPCSCollateral(in *ReportInput) []FactorResult {
 func evalTEETCBCurrent(in *ReportInput) []FactorResult {
 	switch {
 	case in.TDX != nil && in.TDX.ParseErr == nil:
-		return evalTDXTCBCurrent(in)
+		return evalTDXTCB(in.TDX, TierBinding, FactorTEETCBCurrent, true, "")
 	case in.SEV != nil && in.SEV.ParseErr == nil:
 		return evalSEVTCBCurrent(in)
 	default:
@@ -1928,36 +1977,57 @@ func evalTEETCBCurrent(in *ReportInput) []FactorResult {
 	}
 }
 
-func evalTDXTCBCurrent(in *ReportInput) []FactorResult {
-	if in.TDX.TcbStatus == pcs.TcbComponentStatusUpToDate {
-		detail := "TCB is UpToDate per Intel PCS"
-		if len(in.TDX.AdvisoryIDs) > 0 {
-			detail += fmt.Sprintf(" (advisories: %s)", strings.Join(in.TDX.AdvisoryIDs, ", "))
+// evalTDXTCB evaluates Intel PCS TCB currency (checkCurrent == true) or
+// revocation (checkCurrent == false) for a parsed TDX quote. Online TDX
+// verification checks the PCK revocation list before publishing a TcbStatus,
+// so any collateral error or missing/unknown online status fails closed.
+func evalTDXTCB(q *TDXVerifyResult, tier, name string, checkCurrent bool, scope string) []FactorResult {
+	prefix := ""
+	if scope != "" {
+		prefix = scope + " "
+	}
+	if q.CollateralErr != nil {
+		return factor(tier, name, Fail,
+			fmt.Sprintf("%sIntel PCS collateral verification failed: %v", prefix, q.CollateralErr))
+	}
+	if q.offline {
+		if checkCurrent && len(q.TeeTCBSVN) > 0 {
+			return factor(tier, name, Skip,
+				fmt.Sprintf("%sTEE_TCB_SVN: %s (offline; Intel PCS collateral not fetched)", prefix, hex.EncodeToString(q.TeeTCBSVN)))
 		}
-		return factor(TierBinding, FactorTEETCBCurrent, Pass, detail)
+		return factor(tier, name, Skip, prefix+"offline; Intel PCS collateral not fetched")
 	}
-	if in.TDX.TcbStatus == pcs.TcbComponentStatusSwHardeningNeeded || in.TDX.TcbStatus == pcs.TcbComponentStatusConfigurationAndSWHardeningNeeded {
-		detail := fmt.Sprintf("TCB status: %s — software/config mitigations required for known advisories", in.TDX.TcbStatus)
-		if len(in.TDX.AdvisoryIDs) > 0 {
-			detail += fmt.Sprintf(" (%s)", strings.Join(in.TDX.AdvisoryIDs, ", "))
+	advisories := ""
+	if len(q.AdvisoryIDs) > 0 {
+		advisories = fmt.Sprintf(" (advisories: %s)", strings.Join(q.AdvisoryIDs, ", "))
+	}
+	switch q.TcbStatus {
+	case pcs.TcbComponentStatusUpToDate:
+		if checkCurrent {
+			return factor(tier, name, Pass, fmt.Sprintf("%sTCB is UpToDate per Intel PCS%s", prefix, advisories))
 		}
-		return factor(TierBinding, FactorTEETCBCurrent, Fail, detail)
-	}
-	if in.TDX.TcbStatus == pcs.TcbComponentStatusOutOfDate || in.TDX.TcbStatus == pcs.TcbComponentStatusRevoked || in.TDX.TcbStatus == pcs.TcbComponentStatusOutOfDateConfigurationNeeded {
-		detail := fmt.Sprintf("TCB status: %s — firmware has known vulnerabilities", in.TDX.TcbStatus)
-		if len(in.TDX.AdvisoryIDs) > 0 {
-			detail += fmt.Sprintf(" (%s)", strings.Join(in.TDX.AdvisoryIDs, ", "))
+		return factor(tier, name, Pass, fmt.Sprintf("%sTCB status %s is not Revoked; PCK passed Intel revocation checks", prefix, q.TcbStatus))
+	case pcs.TcbComponentStatusRevoked:
+		return factor(tier, name, Fail, fmt.Sprintf("%sTCB status: Revoked — Intel revoked this TCB%s", prefix, advisories))
+	case pcs.TcbComponentStatusSwHardeningNeeded,
+		pcs.TcbComponentStatusConfigurationNeeded,
+		pcs.TcbComponentStatusConfigurationAndSWHardeningNeeded,
+		pcs.TcbComponentStatusRelaunchAdvisedConfigurationNeeded:
+		if checkCurrent {
+			return factor(tier, name, Fail,
+				fmt.Sprintf("%sTCB status: %s — software or configuration mitigations required%s", prefix, q.TcbStatus, advisories))
 		}
-		return factor(TierBinding, FactorTEETCBCurrent, Fail, detail)
+		return factor(tier, name, Pass, fmt.Sprintf("%sTCB status %s is not Revoked; PCK passed Intel revocation checks", prefix, q.TcbStatus))
+	case pcs.TcbComponentStatusOutOfDate,
+		pcs.TcbComponentStatusOutOfDateConfigurationNeeded:
+		if checkCurrent {
+			return factor(tier, name, Fail,
+				fmt.Sprintf("%sTCB status: %s — firmware has known vulnerabilities%s", prefix, q.TcbStatus, advisories))
+		}
+		return factor(tier, name, Pass, fmt.Sprintf("%sTCB status %s is not Revoked; PCK passed Intel revocation checks", prefix, q.TcbStatus))
+	default:
+		return factor(tier, name, Fail, fmt.Sprintf("%smissing or unknown Intel PCS TCB status %q", prefix, q.TcbStatus))
 	}
-	if in.TDX.CollateralErr != nil {
-		svnHex := hex.EncodeToString(in.TDX.TeeTCBSVN)
-		return factor(TierBinding, FactorTEETCBCurrent, Skip,
-			fmt.Sprintf("TEE_TCB_SVN: %s (Intel PCS collateral fetch failed: %v)", svnHex, in.TDX.CollateralErr))
-	}
-	svnHex := hex.EncodeToString(in.TDX.TeeTCBSVN)
-	return factor(TierBinding, FactorTEETCBCurrent, Skip,
-		fmt.Sprintf("TEE_TCB_SVN: %s (offline; full check requires Intel PCS)", svnHex))
 }
 
 func evalSEVTCBCurrent(in *ReportInput) []FactorResult {
@@ -1974,28 +2044,12 @@ func evalSEVTCBCurrent(in *ReportInput) []FactorResult {
 func evalTEETCBNotRevoked(in *ReportInput) []FactorResult {
 	switch {
 	case in.TDX != nil && in.TDX.ParseErr == nil:
-		return evalTDXTCBNotRevoked(in)
+		return evalTDXTCB(in.TDX, TierBinding, FactorTEETCBNotRevoked, false, "")
 	case in.SEV != nil && in.SEV.ParseErr == nil:
 		return evalSEVTCBNotRevoked(in)
 	default:
 		return factor(TierBinding, FactorTEETCBNotRevoked, Skip, "no parseable TEE quote/report")
 	}
-}
-
-func evalTDXTCBNotRevoked(in *ReportInput) []FactorResult {
-	if in.TDX.TcbStatus == "" {
-		if in.TDX.CollateralErr != nil {
-			return factor(TierBinding, FactorTEETCBNotRevoked, Skip,
-				fmt.Sprintf("Intel PCS collateral fetch failed: %v", in.TDX.CollateralErr))
-		}
-		return factor(TierBinding, FactorTEETCBNotRevoked, Skip, "offline; Intel PCS collateral not fetched")
-	}
-	if in.TDX.TcbStatus == pcs.TcbComponentStatusRevoked {
-		return factor(TierBinding, FactorTEETCBNotRevoked, Fail,
-			"TCB status: Revoked — Intel has determined this firmware is fundamentally compromised")
-	}
-	return factor(TierBinding, FactorTEETCBNotRevoked, Pass,
-		fmt.Sprintf("TCB status %s is not Revoked", in.TDX.TcbStatus))
 }
 
 func evalSEVTCBNotRevoked(in *ReportInput) []FactorResult {
@@ -2370,8 +2424,8 @@ func aciReceiptFactor(t *E2EETestResult, noProbe string) FactorResult {
 		return FactorResult{Tier: TierBinding, Name: FactorACIReceiptVerified, Status: Fail, Detail: fmt.Sprintf("receipt: %v", t.Receipt.Err)}
 	}
 	detail := t.Receipt.Detail
-	if len(t.Receipt.Unknown) > 0 {
-		detail += fmt.Sprintf("; members not checked: %q", t.Receipt.Unknown)
+	if t.Receipt.UnknownCount > 0 {
+		detail += fmt.Sprintf(". Unchecked members: %d", t.Receipt.UnknownCount)
 	}
 	return FactorResult{Tier: TierBinding, Name: FactorACIReceiptVerified, Status: Pass, Detail: detail}
 }
@@ -2531,6 +2585,9 @@ func evalBuildTransparencyLog(in *ReportInput) []FactorResult {
 		return []FactorResult{buildTransparencyNoRekor(in, scPolicy)}
 	}
 
+	if detail := missingSigner(in); detail != "" {
+		return factor(TierSupplyChain, FactorBuildTransparency, Fail, detail)
+	}
 	return []FactorResult{rekorProvenanceResult(in, scPolicy)}
 }
 
@@ -2581,46 +2638,40 @@ func tinfoilBuildTransparencyResult(sc *TinfoilSupplyChainResult) FactorResult {
 	return f
 }
 
-// checkComponentRepoPolicy validates compose model and gateway component repos
-// against the supply chain policy. Returns (result, true) on policy violation.
-func checkComponentRepoPolicy(in *ReportInput, scPolicy *SupplyChainPolicy) (FactorResult, bool) {
-	fail := FactorResult{Tier: TierSupplyChain, Name: FactorComponentRecognition, Status: Fail}
-
-	if len(in.ImageRepos) == 0 {
-		fail.Detail = "no attested model component repositories extracted from compose"
-		return fail, true
-	}
-	for _, repo := range in.ImageRepos {
-		if !scPolicy.AllowedInModel(repo) {
-			fail.Detail = fmt.Sprintf("model component %q not recognized for provider/tier (%s)",
-				repo, strings.Join(scPolicy.ModelRepoNames(), ", "))
-			return fail, true
-		}
-	}
-	// Gateway repos are required only when this report carries gateway
-	// evidence: a provider can serve gateway and non-gateway formats under
-	// one name (venice dstack vs ACI/1), and a policy that lists gateway
-	// images must not fail the formats that have no gateway. A gateway
-	// quote supplied without verification is blocked by unverifiedEvidence
-	// before this factor matters.
-	if scPolicy.HasGatewayImages() && (in.GatewayTDX != nil || in.GatewaySEV != nil) {
-		if len(in.GatewayImageRepos) == 0 {
-			fail.Detail = "no attested gateway component repositories extracted from compose"
-			return fail, true
-		}
-		for _, repo := range in.GatewayImageRepos {
-			if !scPolicy.AllowedInGateway(repo) {
-				fail.Detail = fmt.Sprintf("gateway component %q not recognized for provider/tier (%s)",
-					repo, strings.Join(scPolicy.GatewayRepoNames(), ", "))
-				return fail, true
-			}
-		}
+// Check both tiers before applying the shared component_recognition policy.
+// A missing inference host must not hide unrecognized gateway services.
+func checkComponentRepoPolicy(in *ReportInput, policy *SupplyChainPolicy) (FactorResult, bool) {
+	model, modelOK := recognizeRepositories("model", in.ImageRepos, policy.AllowedInModel)
+	result := FactorResult{Tier: TierSupplyChain, Name: FactorComponentRecognition, Status: Pass, Detail: model}
+	gatewayOK := true
+	if policy.HasGatewayImages() && (in.GatewayTDX != nil || in.GatewaySEV != nil) {
+		var gateway string
+		gateway, gatewayOK = recognizeRepositories("gateway", in.GatewayImageRepos, policy.AllowedInGateway)
+		result.Detail += ". " + gateway
 	} else if len(in.GatewayImageRepos) > 0 {
-		fail.Detail = fmt.Sprintf("provider %q has no gateway components in policy but %d gateway component repos were extracted",
-			in.Provider, len(in.GatewayImageRepos))
-		return fail, true
+		gatewayOK = false
+		result.Detail += ". unexpected gateway components without applicable gateway evidence and policy"
 	}
-	return FactorResult{}, false
+	if !modelOK || !gatewayOK {
+		result.Status = Fail
+	}
+	return result, result.Status == Fail
+}
+
+func recognizeRepositories(tier string, repos []string, allowed func(string) bool) (string, bool) {
+	if len(repos) == 0 {
+		return "no attested " + tier + " component repositories extracted from compose", false
+	}
+	var unknown []string
+	for _, repo := range repos {
+		if !allowed(repo) {
+			unknown = append(unknown, repo)
+		}
+	}
+	if len(unknown) > 0 {
+		return fmt.Sprintf("%s component repositories not recognized %q", tier, unknown), false
+	}
+	return fmt.Sprintf("%d %s component(s) recognized", len(repos), tier), true
 }
 
 // buildTransparencyNoRekor handles the build_transparency_log factor when
@@ -2708,7 +2759,7 @@ func classifyRekorEntry(r *RekorProvenance, img *ImageProvenance, imageRepo stri
 // rekorProvenanceResult verifies Rekor provenance entries against the supply
 // chain policy.
 func rekorProvenanceResult(in *ReportInput, scPolicy *SupplyChainPolicy) FactorResult {
-	var fulcioVerified int
+	var fulcioMatches int
 	var sigstorePresent int
 	var setVerified int
 	var inclusionVerified int
@@ -2717,10 +2768,10 @@ func rekorProvenanceResult(in *ReportInput, scPolicy *SupplyChainPolicy) FactorR
 
 	for i := range in.Rekor {
 		r := &in.Rekor[i]
-		imageRepo := in.DigestToRepo[r.Digest]
+		imageRepo, isGateway := in.Inventory.repositoryWithTier(r.batch, r.Digest)
 		var img *ImageProvenance
 		if scPolicy != nil {
-			img = scPolicy.Lookup(imageRepo)
+			img = scPolicy.LookupForTier(imageRepo, isGateway)
 		}
 
 		kind, failDetail := classifyRekorEntry(r, img, imageRepo, scPolicy)
@@ -2744,7 +2795,7 @@ func rekorProvenanceResult(in *ReportInput, scPolicy *SupplyChainPolicy) FactorR
 			if r.InclusionVerified {
 				inclusionVerified++
 			}
-			fulcioVerified++
+			fulcioMatches++
 			if detail == "" {
 				detail = formatRekorCommitDetail(r)
 			}
@@ -2770,12 +2821,12 @@ func rekorProvenanceResult(in *ReportInput, scPolicy *SupplyChainPolicy) FactorR
 			sigstorePresent++
 		}
 	}
-	if fulcioVerified+sigstorePresent == 0 && composeOnly > 0 {
+	if fulcioMatches+sigstorePresent == 0 && composeOnly > 0 {
 		return FactorResult{Tier: TierSupplyChain, Name: FactorBuildTransparency, Status: NotApplicable,
 			Detail: fmt.Sprintf("%d compose-binding-only component(s); no transparency log required", composeOnly)}
 	}
 
-	return formatBuildTransparencyResult(scPolicy, fulcioVerified, sigstorePresent, setVerified, inclusionVerified, len(in.Rekor), detail)
+	return formatBuildTransparencyResult(scPolicy, fulcioMatches, sigstorePresent, setVerified, inclusionVerified, len(in.Rekor), detail)
 }
 
 // verifyKeyFingerprint compares a Rekor entry's raw signing key fingerprint
@@ -2870,29 +2921,29 @@ func formatRekorCommitDetail(r *RekorProvenance) string {
 
 // formatBuildTransparencyResult produces the final factor result for
 // build_transparency_log after processing all Rekor entries.
-func formatBuildTransparencyResult(scPolicy *SupplyChainPolicy, fulcioVerified, sigstorePresent, setVerified, inclusionVerified, rekorCount int, detail string) FactorResult {
+func formatBuildTransparencyResult(scPolicy *SupplyChainPolicy, fulcioMatches, sigstorePresent, setVerified, inclusionVerified, rekorCount int, detail string) FactorResult {
 	f := FactorResult{Tier: TierSupplyChain, Name: FactorBuildTransparency}
 	logVerify := ""
 	if setVerified > 0 || inclusionVerified > 0 {
-		verifiedCount := fulcioVerified + sigstorePresent
-		logVerify = fmt.Sprintf("; log integrity: SET %d/%d, inclusion %d/%d",
+		verifiedCount := fulcioMatches + sigstorePresent
+		logVerify = fmt.Sprintf("; Rekor checks: SET %d/%d, inclusion %d/%d",
 			setVerified, verifiedCount,
 			inclusionVerified, verifiedCount)
 	}
 	switch {
-	case scPolicy != nil && fulcioVerified > 0 && sigstorePresent > 0:
+	case scPolicy != nil && fulcioMatches > 0 && sigstorePresent > 0:
 		f.Status = Pass
-		f.Detail = fmt.Sprintf("%d component(s) verified by Fulcio provenance; %d present in Sigstore (%s%s)",
-			fulcioVerified, sigstorePresent, detail, logVerify)
-	case scPolicy != nil && fulcioVerified > 0:
+		f.Detail = fmt.Sprintf("%d component(s) with matching Fulcio certificate claims; %d present in Sigstore (%s%s)",
+			fulcioMatches, sigstorePresent, detail, logVerify)
+	case scPolicy != nil && fulcioMatches > 0:
 		f.Status = Pass
-		f.Detail = fmt.Sprintf("%d component(s) verified by Fulcio provenance (%s%s)", fulcioVerified, detail, logVerify)
+		f.Detail = fmt.Sprintf("%d component(s) with matching Fulcio certificate claims (%s%s)", fulcioMatches, detail, logVerify)
 	case scPolicy != nil && sigstorePresent > 0:
 		f.Status = Pass
 		f.Detail = fmt.Sprintf("%d component(s) present in Sigstore (no Fulcio provenance%s)", sigstorePresent, logVerify)
-	case fulcioVerified > 0:
+	case fulcioMatches > 0:
 		f.Status = Pass
-		f.Detail = fmt.Sprintf("%d/%d component(s) have Sigstore build provenance (%s%s)", fulcioVerified, rekorCount, detail, logVerify)
+		f.Detail = fmt.Sprintf("%d/%d component(s) have matching Fulcio certificate claims (%s%s)", fulcioMatches, rekorCount, detail, logVerify)
 	default:
 		f.Status = Skip
 		f.Detail = "all components signed with raw keys (no Fulcio build provenance)"
@@ -2919,15 +2970,8 @@ func evalComponentRecognition(in *ReportInput) []FactorResult {
 }
 
 func evalComposeComponentRecognition(in *ReportInput) FactorResult {
-	if f, done := checkComponentRepoPolicy(in, in.SupplyChainPolicy); done {
-		return f
-	}
-	f := FactorResult{Tier: TierSupplyChain, Name: FactorComponentRecognition, Status: Pass}
-	f.Detail = fmt.Sprintf("%d model component(s) recognized", len(in.ImageRepos))
-	if len(in.GatewayImageRepos) > 0 {
-		f.Detail += fmt.Sprintf("; %d gateway component(s) recognized", len(in.GatewayImageRepos))
-	}
-	return f
+	result, _ := checkComponentRepoPolicy(in, in.SupplyChainPolicy)
+	return result
 }
 
 // evalTinfoilComponentRecognition checks that every Tinfoil supply chain
@@ -3019,6 +3063,41 @@ func evalTinfoilProviderSignerRecognition(sc *TinfoilSupplyChainResult, policy *
 		Detail: "Tinfoil signer recognized for " + strings.Join(repos, ", ")}
 }
 
+// missingSigner returns the first component without a provenance result.
+// The Sigstore lookup can fail independently of either signer requirement.
+func missingSigner(in *ReportInput) string {
+	return missingComponent(in, "signer", func(batch int, digest string) bool {
+		for i := range in.Rekor {
+			r := &in.Rekor[i]
+			if r.batch == batch && subtle.ConstantTimeCompare([]byte(digest), []byte(r.Digest)) == 1 {
+				return true
+			}
+		}
+		return false
+	})
+}
+
+func missingComponent(in *ReportInput, evidence string, found func(int, string) bool) string {
+	for _, img := range in.Inventory.Images {
+		if img.Digest == "" {
+			return fmt.Sprintf("service %q has no image digest", img.Service)
+		}
+	}
+	for batch, group := range in.Inventory.Batches {
+		for _, digest := range slices.Sorted(maps.Keys(group.Repositories)) {
+			repo := group.Repositories[digest]
+			rule := in.SupplyChainPolicy.LookupForTier(repo, group.Gateways[digest])
+			if rule != nil && rule.Provenance == ComposeBindingOnly {
+				continue
+			}
+			if !found(batch, digest) {
+				return fmt.Sprintf("missing %s evidence for component %q", evidence, repo)
+			}
+		}
+	}
+	return ""
+}
+
 func evalComposeProviderSignerRecognition(in *ReportInput) FactorResult {
 	scPolicy := in.SupplyChainPolicy
 	if !scPolicy.HasSignedComponents() {
@@ -3029,19 +3108,24 @@ func evalComposeProviderSignerRecognition(in *ReportInput) FactorResult {
 		return FactorResult{Tier: TierSupplyChain, Name: FactorProviderSigner, Status: Fail,
 			Detail: "no Rekor provenance available for provider signer recognition"}
 	}
+	if detail := missingSigner(in); detail != "" {
+		return FactorResult{Tier: TierSupplyChain, Name: FactorProviderSigner, Status: Fail, Detail: detail}
+	}
 	checked := 0
 	for i := range in.Rekor {
 		r := &in.Rekor[i]
-		repo, failure := componentRepoForDigest(in, r, FactorProviderSigner)
+		repo, isGateway, failure := componentRepoWithTierForDigest(in, r, FactorProviderSigner)
 		if failure != nil {
 			return *failure
 		}
-		img := scPolicy.Lookup(repo)
+		img := scPolicy.LookupForTier(repo, isGateway)
 		if img != nil && img.Provenance == ComposeBindingOnly {
 			continue
 		}
-		if img == nil {
-			img = scPolicy.LookupBySignature(r)
+		img, prohibited := resolveComposeSignerPolicy(scPolicy, repo, img, r, isGateway)
+		if prohibited {
+			return FactorResult{Tier: TierSupplyChain, Name: FactorProviderSigner, Status: Fail,
+				Detail: fmt.Sprintf("component %q is not permitted in this tier", repo)}
 		}
 		checked++
 		if img == nil {
@@ -3129,19 +3213,24 @@ func evalComposeComponentSignatureRecognition(in *ReportInput) FactorResult {
 		return FactorResult{Tier: TierSupplyChain, Name: FactorComponentSignature, Status: Fail,
 			Detail: "no Rekor provenance available for component signature recognition"}
 	}
+	if detail := missingSigner(in); detail != "" {
+		return FactorResult{Tier: TierSupplyChain, Name: FactorComponentSignature, Status: Fail, Detail: detail}
+	}
 	checked := 0
 	for i := range in.Rekor {
 		r := &in.Rekor[i]
-		repo, failure := componentRepoForDigest(in, r, FactorComponentSignature)
+		repo, isGateway, failure := componentRepoWithTierForDigest(in, r, FactorComponentSignature)
 		if failure != nil {
 			return *failure
 		}
-		img := scPolicy.Lookup(repo)
+		img := scPolicy.LookupForTier(repo, isGateway)
 		if img != nil && img.Provenance == ComposeBindingOnly {
 			continue
 		}
-		if img == nil {
-			img = scPolicy.LookupBySignature(r)
+		img, prohibited := resolveComposeSignerPolicy(scPolicy, repo, img, r, isGateway)
+		if prohibited {
+			return FactorResult{Tier: TierSupplyChain, Name: FactorComponentSignature, Status: Fail,
+				Detail: fmt.Sprintf("component %q is not permitted in this tier", repo)}
 		}
 		checked++
 		if img == nil {
@@ -3160,12 +3249,13 @@ func evalComposeComponentSignatureRecognition(in *ReportInput) FactorResult {
 		Detail: fmt.Sprintf("%d component signature policy match(es)", checked)}
 }
 
-func componentRepoForDigest(in *ReportInput, r *RekorProvenance, factorName string) (string, *FactorResult) {
-	repo := strings.TrimSpace(in.DigestToRepo[r.Digest])
+func componentRepoWithTierForDigest(in *ReportInput, r *RekorProvenance, factorName string) (repo string, isGateway bool, failure *FactorResult) {
+	rawRepo, gateway := in.Inventory.repositoryWithTier(r.batch, r.Digest)
+	repo = strings.TrimSpace(rawRepo)
 	if repo != "" {
-		return repo, nil
+		return repo, gateway, nil
 	}
-	return "", &FactorResult{Tier: TierSupplyChain, Name: factorName, Status: Fail,
+	return "", false, &FactorResult{Tier: TierSupplyChain, Name: factorName, Status: Fail,
 		Detail: fmt.Sprintf("component digest %q has no associated component repo name", r.Digest)}
 }
 
@@ -3296,7 +3386,7 @@ func evalCPUIDRegistry(in *ReportInput) []FactorResult {
 		switch {
 		case in.PoC.Registered:
 			return factor(TierSupplyChain, FactorCPUIDRegistry, Pass,
-				fmt.Sprintf("Proof of Cloud: registered (%q)", truncate(in.PoC.Label, maxPoCDiagBytes)))
+				fmt.Sprintf("Proof of Cloud: registered (%q)", truncatePoCDiag(in.PoC.Label)))
 		case in.PoC.Err != nil:
 			return factor(TierSupplyChain, FactorCPUIDRegistry, Skip, pocErrorDetail("", in.PoC))
 		default:
@@ -3338,54 +3428,65 @@ func evalComposeBinding(in *ReportInput) []FactorResult {
 	}
 }
 func evalSigstoreVerification(in *ReportInput) []FactorResult {
-	if in.Raw != nil && in.Raw.BackendFormat == FormatACI1 && len(in.Sigstore) == 0 {
-		// ACI/1 publishes no image digests for the inference host — a
-		// permanent structural absence. Fail rather than Skip so the gap
-		// stays visible when the factor is waived. When the gateway compose
-		// binding verified, its digest-pinned images populate in.Sigstore
-		// and evaluate below.
-		return factor(TierSupplyChain, FactorSigstoreVerify, Fail,
-			"ACI/1 publishes no image digests for the inference host; Sigstore verification is not possible")
+	results := sigstoreCoverage(in)
+	for _, image := range in.Inventory.Images {
+		if rule := in.SupplyChainPolicy.LookupForTier(image.Repository, image.Gateway); rule != nil && rule.Provenance == ComposeBindingOnly {
+			results[0].Detail += ". Teep did not request optional lookups for compose-only images. Diagnostics were not refreshed."
+			break
+		}
+	}
+	return results
+}
+
+func sigstoreCoverage(in *ReportInput) []FactorResult {
+	missing := missingComponent(in, "Sigstore", func(batch int, digest string) bool {
+		for i := range in.Sigstore {
+			r := &in.Sigstore[i]
+			if r.batch == batch && subtle.ConstantTimeCompare([]byte(digest), []byte(r.Digest)) == 1 {
+				return true
+			}
+		}
+		return false
+	})
+	if missing != "" {
+		return factor(TierSupplyChain, FactorSigstoreVerify, Fail, missing)
+	}
+	if len(in.Inventory.Images) > 0 && len(in.Inventory.Batches) == 0 {
+		return factor(TierSupplyChain, FactorSigstoreVerify, NotApplicable, "image policy requires compose binding alone")
 	}
 	if len(in.Sigstore) == 0 {
 		return factor(TierSupplyChain, FactorSigstoreVerify, Skip, "no component digests to verify")
 	}
 
-	scPolicy := in.SupplyChainPolicy
-	var composeOnly int
+	// Each result covers one repository and digest pair. An index match
+	// gives no direct Rekor entry for the platform manifest.
+	var direct, composeOnly int
+	var indexes []string
 	for _, r := range in.Sigstore {
-		if r.OK {
-			continue
-		}
-		if scPolicy != nil && len(in.DigestToRepo) > 0 {
-			repo := in.DigestToRepo[r.Digest]
-			img := scPolicy.Lookup(repo)
-			if img != nil && img.Provenance == ComposeBindingOnly {
+		switch {
+		case r.OK && r.Index != "":
+			indexes = append(indexes, fmt.Sprintf("sha256:%.16s through image index sha256:%.16s, which lists it for linux/amd64", r.Digest, r.Index))
+		case r.OK:
+			direct++
+		default:
+			repo, isGateway := in.Inventory.repositoryWithTier(r.batch, r.Digest)
+			if rule := in.SupplyChainPolicy.LookupForTier(repo, isGateway); repo != "" && rule != nil && rule.Provenance == ComposeBindingOnly {
 				composeOnly++
 				continue
 			}
+			return factor(TierSupplyChain, FactorSigstoreVerify, Fail,
+				fmt.Sprintf("Sigstore check failed for sha256:%.16s (%s)", r.Digest, r.FailureDetail()))
 		}
-		var failDetail string
-		if r.Err != nil {
-			failDetail = r.Err.Error()
-		} else {
-			failDetail = fmt.Sprintf("HTTP %d", r.Status)
-		}
-		return factor(TierSupplyChain, FactorSigstoreVerify, Fail,
-			fmt.Sprintf("Sigstore check failed for sha256:%s (%s)", r.Digest[:min(16, len(r.Digest))], failDetail))
 	}
 
-	inSigstore := len(in.Sigstore) - composeOnly
-	parts := []string{fmt.Sprintf("%d component digest(s) found in Sigstore transparency log", inSigstore)}
+	detail := fmt.Sprintf("Direct Rekor matches: %d. Image index matches: %d", direct, len(indexes))
 	if composeOnly > 0 {
-		parts = append(parts, fmt.Sprintf("%d not Sigstore-signed (compose-pinned)", composeOnly))
+		detail += fmt.Sprintf(". %d covered by compose policy only", composeOnly)
 	}
-	for _, r := range in.Sigstore {
-		if r.OK && r.Index != "" {
-			parts = append(parts, fmt.Sprintf("sha256:%s through signed image index sha256:%s, which lists it for linux/amd64", r.Digest[:16], r.Index[:16]))
-		}
+	if len(indexes) > 0 {
+		detail += ". " + strings.Join(indexes, "; ")
 	}
-	return factor(TierSupplyChain, FactorSigstoreVerify, Pass, strings.Join(parts, "; "))
+	return factor(TierSupplyChain, FactorSigstoreVerify, Pass, detail)
 }
 
 func evalSigstoreCodeVerified(in *ReportInput) []FactorResult {
@@ -3704,8 +3805,8 @@ func gatewayComposeRuleDetail(r *GatewaySourceResult) (string, error) {
 		return "", r.Err
 	}
 	t := r.Template
-	return fmt.Sprintf("template %s in gateway_compose_template_allow; launcher sha256:%s in gateway_launcher_digest_allow; gateway OS listed; commit %s on the default branch of github.com/%s and not older than gateway_min_commit",
-		t.Hash, t.LauncherDigest, t.Commit, t.Repo), nil
+	return fmt.Sprintf("template %s in gateway_compose_template_allow; launcher sha256:%s in gateway_launcher_digest_allow; gateway OS listed; commit %s on %s of github.com/%s at or after gateway_min_commit",
+		t.Hash, t.LauncherDigest, t.Commit, gatewayPublicationBranch, t.Repo), nil
 }
 
 func evalGatewayCPUIDRegistry(in *ReportInput) []FactorResult {
@@ -3717,7 +3818,7 @@ func evalGatewayCPUIDRegistry(in *ReportInput) []FactorResult {
 		switch {
 		case in.GatewayPoC.Registered:
 			return factor(TierGateway, FactorGWCPUIDRegistry, Pass,
-				fmt.Sprintf("gateway Proof of Cloud: registered (%q)", truncate(in.GatewayPoC.Label, maxPoCDiagBytes)))
+				fmt.Sprintf("gateway Proof of Cloud: registered (%q)", truncatePoCDiag(in.GatewayPoC.Label)))
 		case in.GatewayPoC.Err != nil:
 			return factor(TierGateway, FactorGWCPUIDRegistry, Skip, pocErrorDetail("gateway ", in.GatewayPoC))
 		default:
@@ -3898,20 +3999,40 @@ func (p *SupplyChainPolicy) IsNoSupplyChainSurface() bool {
 	return p != nil && p.Mode == NoSupplyChainSurface
 }
 
-// Validate rejects a nil policy, a non-sentinel policy with no images, and
-// a pattern that does not compile. Run at provider config/startup so a
+func normalizedPolicyRepo(repo string) string {
+	return strings.ToLower(strings.TrimSpace(repo))
+}
+
+// Validate rejects missing or ambiguous image policies and invalid
+// workflow patterns. Run at provider config/startup so a
 // malformed policy fails before any request is served.
 func (p *SupplyChainPolicy) Validate() error {
 	if p == nil {
 		return errors.New("supply chain policy is nil; use NoSupplyChainPolicy() for a provider with no supply chain surface")
 	}
-	if p.Mode == NoSupplyChainSurface {
+	switch p.Mode {
+	case NoSupplyChainSurface:
+		if len(p.Images) != 0 || p.OrgSigner != nil {
+			return errors.New("no supply chain surface conflicts with image or signer policy")
+		}
 		return nil
+	case ComposeSupplyChain:
+	default:
+		return errors.New("unknown supply chain policy mode")
 	}
 	if len(p.Images) == 0 {
 		return errors.New("supply chain policy has no images configured")
 	}
+	seen := make(map[string]int, len(p.Images))
 	for i := range p.Images {
+		repo := normalizedPolicyRepo(p.Images[i].Repo)
+		if repo == "" {
+			return fmt.Errorf("image[%d] has no repository", i)
+		}
+		if prev, ok := seen[repo]; ok {
+			return fmt.Errorf("image[%d] repeats repository of image[%d]", i, prev)
+		}
+		seen[repo] = i
 		if p.Images[i].WorkflowPattern != "" {
 			if _, err := regexp.Compile(p.Images[i].WorkflowPattern); err != nil {
 				return fmt.Errorf("image[%d] %q: invalid workflow pattern: %w", i, p.Images[i].Repo, err)
@@ -3979,21 +4100,43 @@ func (p *SupplyChainPolicy) Lookup(repo string) *ImageProvenance {
 	if p == nil {
 		return nil
 	}
-	v := strings.ToLower(strings.TrimSpace(repo))
+	v := normalizedPolicyRepo(repo)
 	for i := range p.Images {
-		if strings.ToLower(strings.TrimSpace(p.Images[i].Repo)) == v {
+		if normalizedPolicyRepo(p.Images[i].Repo) == v {
 			return &p.Images[i]
 		}
 	}
 	return nil
 }
 
-// LookupBySignature returns the first policy entry whose component-specific
-// signature policy matches r. It is used for repo renames where the component
-// name is not yet recognized but the signer/source policy is known.
-func (p *SupplyChainPolicy) LookupBySignature(r *RekorProvenance) *ImageProvenance {
+// resolveComposeSignerPolicy returns the tier-scoped signer policy for a
+// compose component. When repo is listed in scPolicy but prohibited in the
+// requested tier, it returns prohibited=true so callers fail closed instead
+// of matching an unrelated signer policy.
+func resolveComposeSignerPolicy(scPolicy *SupplyChainPolicy, repo string, img *ImageProvenance, r *RekorProvenance, gateway bool) (rule *ImageProvenance, prohibited bool) {
+	if img != nil {
+		return img, false
+	}
+	if scPolicy.Lookup(repo) != nil {
+		return nil, true
+	}
+	return scPolicy.LookupBySignatureForTier(r, gateway), false
+}
+
+// LookupBySignatureForTier returns the first policy entry permitted in the
+// requested tier whose component-specific signature policy matches r.
+func (p *SupplyChainPolicy) LookupBySignatureForTier(r *RekorProvenance, gateway bool) *ImageProvenance {
+	if p == nil {
+		return nil
+	}
 	for i := range p.Images {
 		img := &p.Images[i]
+		if gateway && !img.GatewayTier {
+			continue
+		}
+		if !gateway && !img.ModelTier {
+			continue
+		}
 		if img.Provenance == ComposeBindingOnly {
 			continue
 		}
@@ -4007,16 +4150,34 @@ func (p *SupplyChainPolicy) LookupBySignature(r *RekorProvenance) *ImageProvenan
 	return nil
 }
 
+// LookupForTier returns the ImageProvenance entry for repo only when it
+// permits the requested tier (gateway or model). Nil-safe: a nil receiver
+// returns nil, failing closed downstream.
+func (p *SupplyChainPolicy) LookupForTier(repo string, gateway bool) *ImageProvenance {
+	img := p.Lookup(repo)
+	if img == nil {
+		return nil
+	}
+	if gateway {
+		if !img.GatewayTier {
+			return nil
+		}
+		return img
+	}
+	if !img.ModelTier {
+		return nil
+	}
+	return img
+}
+
 // AllowedInModel reports whether repo has a policy entry permitting model tier.
 func (p *SupplyChainPolicy) AllowedInModel(repo string) bool {
-	img := p.Lookup(repo)
-	return img != nil && img.ModelTier
+	return p.LookupForTier(repo, false) != nil
 }
 
 // AllowedInGateway reports whether repo has a policy entry permitting gateway tier.
 func (p *SupplyChainPolicy) AllowedInGateway(repo string) bool {
-	img := p.Lookup(repo)
-	return img != nil && img.GatewayTier
+	return p.LookupForTier(repo, true) != nil
 }
 
 // HasGatewayImages reports whether any image in the policy allows gateway tier.
@@ -4266,19 +4427,19 @@ func buildMetadata(in *ReportInput) map[string]string {
 	return m
 }
 
-// evalGatewayTCBCurrent and evalGatewayTCBNotRevoked check the gateway's
-// firmware and microcode patch levels.
-//
-// DANGER: without these, moving a report from the core fields to the gateway
-// fields drops TCB enforcement entirely — SEVVerifyResult.TCBErr would be
-// computed and never read, and a gateway running below the minimum patch level
-// would produce an all-pass tier. The gateway holds request plaintext.
+func gatewayTDXStatus(in *ReportInput, name string) []FactorResult {
+	q := in.GatewayTDX
+	if in.GatewaySEV != nil || q.ParseErr != nil {
+		return factor(TierGateway, name, Fail, "invalid or ambiguous gateway quote")
+	}
+	return evalTDXTCB(q, TierGateway, name, name == FactorGWTCBCurrent, "gateway")
+}
+
 func evalGatewayTCBCurrent(in *ReportInput) []FactorResult {
+	if in.GatewayTDX != nil {
+		return gatewayTDXStatus(in, FactorGWTCBCurrent)
+	}
 	if in.GatewaySEV == nil || in.GatewaySEV.ParseErr != nil {
-		if in.GatewayTDX != nil {
-			return factor(TierGateway, FactorGWTCBCurrent, NotApplicable,
-				"TCB minimums for a TDX gateway are checked by the Intel PCS collateral")
-		}
 		return factor(TierGateway, FactorGWTCBCurrent, Fail, "no parseable gateway report; TCB not extracted")
 	}
 	if in.GatewaySEV.TCBErr != nil {
@@ -4292,11 +4453,10 @@ func evalGatewayTCBCurrent(in *ReportInput) []FactorResult {
 }
 
 func evalGatewayTCBNotRevoked(in *ReportInput) []FactorResult {
+	if in.GatewayTDX != nil {
+		return gatewayTDXStatus(in, FactorGWTCBNotRevoked)
+	}
 	if in.GatewaySEV == nil || in.GatewaySEV.ParseErr != nil {
-		if in.GatewayTDX != nil {
-			return factor(TierGateway, FactorGWTCBNotRevoked, NotApplicable,
-				"TDX revocation is checked by the Intel PCS collateral")
-		}
 		return factor(TierGateway, FactorGWTCBNotRevoked, Fail, "no parseable gateway report")
 	}
 	if in.GatewaySEV.TCBErr != nil {
@@ -4491,16 +4651,7 @@ func evalComposeManagerTCB(in *ReportInput) []FactorResult {
 	if f := composeManagerPending(in, FactorCMTCB); f != nil {
 		return f
 	}
-	q := in.ComposeManager.Quote
-	switch {
-	case q.CollateralErr != nil:
-		return factor(TierSupplyChain, FactorCMTCB, Fail, fmt.Sprintf("Intel PCS collateral: %v", q.CollateralErr))
-	case q.TcbStatus == "":
-		return factor(TierSupplyChain, FactorCMTCB, Skip, "offline; Intel PCS collateral not fetched")
-	case q.TcbStatus != pcs.TcbComponentStatusUpToDate:
-		return factor(TierSupplyChain, FactorCMTCB, Fail, fmt.Sprintf("compose-manager quote TCB status: %s", q.TcbStatus))
-	}
-	return factor(TierSupplyChain, FactorCMTCB, Pass, "compose-manager quote TCB is UpToDate per Intel PCS")
+	return evalTDXTCB(in.ComposeManager.Quote, TierSupplyChain, FactorCMTCB, true, "compose-manager quote")
 }
 
 // evalComposeManagerActions checks what the bound action log runs: every

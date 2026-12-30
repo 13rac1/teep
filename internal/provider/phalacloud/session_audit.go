@@ -66,6 +66,9 @@ const (
 // Audit returns the checks it made when every check passes for s, a full
 // session record.
 func (a SessionAuditor) Audit(ctx context.Context, s *aci.Session) ([]string, error) {
+	if bt, ok := s.UnsupportedChannelBinding(); ok {
+		return nil, fmt.Errorf("teep does not verify channel_binding type %q", bt)
+	}
 	ev, err := sessionEvidenceOf(ctx, s)
 	if err != nil {
 		return nil, err

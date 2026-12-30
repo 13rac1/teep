@@ -95,7 +95,11 @@ func TestIntegration_NearDirect_Fixture(t *testing.T) {
 
 	// Sigstore + Rekor
 	modelCD := attestation.ExtractComposeDigests(raw.AppCompose)
-	allDigests, digestToRepo := attestation.MergeComposeDigests(modelCD, attestation.ComposeDigests{})
+	inventory := attestation.ComposeComponents(&modelCD, &attestation.ComposeDigests{}, neardirect.SupplyChainPolicy())
+	if inventory.Err != nil || len(inventory.Batches) != 1 {
+		t.Fatalf("expected one lookup group: %v", inventory.Err)
+	}
+	allDigests := inventory.Batches[0].Digests
 	rc := attestation.NewRekorClient(env.client)
 	sigstoreResults := rc.CheckSigstoreDigests(ctx, allDigests)
 	t.Logf("sigstore: %d digests checked", len(sigstoreResults))
@@ -130,7 +134,7 @@ func TestIntegration_NearDirect_Fixture(t *testing.T) {
 		Compose:           composeResult,
 		ComposeManager:    composeManager,
 		ImageRepos:        modelCD.Repos,
-		DigestToRepo:      digestToRepo,
+		Inventory:         inventory,
 		Sigstore:          sigstoreResults,
 		Rekor:             rekorResults,
 		Policy:            modelPolicy,
@@ -164,7 +168,6 @@ func assertNeardirectReport(t *testing.T, report *attestation.VerificationReport
 		"nvidia_nonce_client_bound",
 		"tls_key_binding",
 		"compose_binding",
-		"build_transparency_log",
 		"event_log_integrity",
 	})
 	assertAllowedFail(t, report, []string{"sigstore_verification"}, "one image digest of the 2026-11-13 deployment is not in the Rekor log; the factor is allowed to fail by default for this provider")
@@ -174,5 +177,5 @@ func assertNeardirectReport(t *testing.T, report *attestation.VerificationReport
 	if report.Passed < 10 {
 		t.Errorf("expected at least 10 passing factors, got %d", report.Passed)
 	}
-	logReportResult(t, report)
+	assertMissingLauncher(t, report)
 }

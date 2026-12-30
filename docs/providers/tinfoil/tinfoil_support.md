@@ -234,20 +234,24 @@ so it gets the chat probe.)
 On 2026-11-14, the six of these ten models that received the chat probe
 (`nomic-embed-text`, `pii-filter`, `qwen3-tts`, `voxtral-mini-4b-realtime`,
 `voxtral-tts`, and `whisper-large-v3-turbo`) answered with HTTP 404. `teep
-verify` sends these ten models no probe and logs a warning. `e2ee_usable` stays
+verify` sends these ten models no probe. A blocked report keeps its
+failure. If the operator disables proxy encryption and allows
+`e2ee_usable` to fail, the verifier still skips the encrypted diagnostic
+for these models. With encryption enabled and an otherwise eligible
+report, teep logs a warning. `e2ee_usable` stays
 enforced with status `Skip` and detail `"not probed: the model serves <endpoint>;
 the verify probe sends a chat completion"`, and does not block. A model that is
 not in the table gets the probe, so a new model without chat completions fails
 `e2ee_usable` and is reported. The table is `unprobedKinds` in
 [`internal/provider/tinfoil/kinds.go`](../../../internal/provider/tinfoil/kinds.go),
-copied from the `endpoints` field of Tinfoil's model list of 2026-11-14. In
-`teep serve`, EHBP still encrypts the request body to the attested key for
+copied from the `endpoints` field of Tinfoil's model list of 2026-11-14. With
+E2EE enabled in `teep serve`, EHBP encrypts the request body to the attested key for
 supported endpoints (`nomic-embed-text`, `qwen3-tts`, `voxtral-tts`), where
 the first real request checks the encryption and a decryption failure blocks
 the request; `teep serve` refuses audio transcription while E2EE is enabled
 and has no route for `/redact`, `/v1/convert/file`, `/v1/realtime`, or
-`/v1/decisions`. No request to these models is sent unencrypted, but nothing
-confirms their encryption before use. To close this verifier limitation
+`/v1/decisions`. The proxy never falls back to plaintext on error. It cannot
+confirm encryption for these models before use. To close this verifier limitation
 ([#269](https://github.com/13rac1/teep/issues/269)), `teep verify` should
 read `endpoints` from Tinfoil's model list and probe each model on an endpoint
 it serves.
@@ -705,9 +709,9 @@ Link 1: Key Generation Inside Enclave
 │           │       the holder of the HPKE private key (the enclave).
 │           │       Corrupted or forged chunks → decryption failure → fail closed.
 │           │
-│           └── Link 6b: Missing Nonce = Fail Closed
-│                   If Ehbp-Response-Nonce header is absent, the response
-│                   cannot be authenticated. Treat as unverified. Reject.
+│           └── Link 6b: Response nonce
+│                   Reject 2xx responses without a nonce. A plaintext
+│                   error diagnostic cannot confirm encryption.
 ```
 
 **What teep must verify (enforcement checklist):**
@@ -726,8 +730,8 @@ Link 1: Key Generation Inside Enclave
    X25519_HKDF_SHA256 / HKDF_SHA256 / AES_256_GCM. → `e2ee_capable`
 5. Encrypt every request body via EHBP before sending. No plaintext POST
    requests. → `e2ee_usable`
-6. Require `Ehbp-Response-Nonce` header on every response. If absent, fail
-   closed. → `e2ee_usable`
+6. Require exactly one `Ehbp-Response-Nonce` header for each encrypted
+   reply. Reject any 2xx response without it. → `e2ee_usable`
 7. Decrypt and AEAD-verify every response chunk. On any auth failure, abort
    the response. → `e2ee_usable`
 
@@ -1686,6 +1690,13 @@ GitHub attestations through `github-proxy.tinfoil.sh` instead of GitHub's
 public endpoints, avoiding direct GitHub 403/rate-limit failures while keeping
 the trust decision in local Sigstore verification.
 
+The [shared response reader](../../../internal/attestation/http_response.go)
+requires HTTP 200. Teep accepts up to 1 MiB of release metadata, 64 KiB
+for `tinfoil.hash` and 4 MiB for the attestation response. If a request
+returns another status, verification stops. Logs and factor reports name
+the failed step and give the numeric status. They omit the reason phrase
+and response body.
+
 #### Step 1: Fetch Component Digest
 
 For a given configuration repo (e.g. `tinfoilsh/confidential-model-router`):
@@ -1980,12 +1991,12 @@ to [docs/plans/tinfoil_endpoints.md](../../plans/tinfoil_endpoints.md).
 4. On any decryption failure: fail closed, abort the response.
 
 Response mode detection:
-- If request body was encrypted, `Ehbp-Response-Nonce` is REQUIRED and the
-   response body is encrypted.
+- For an encrypted request, require an encrypted reply with one
+   `Ehbp-Response-Nonce` header. Only a non-2xx response without this
+   header can carry a plaintext diagnostic.
 - If request was bodyless by method/endpoint contract,
    `Ehbp-Response-Nonce` MUST be absent and the response body is plaintext.
-- Any mismatch (encrypted request with missing/invalid nonce, or bodyless
-   request with unexpected nonce) is a protocol failure; fail closed.
+- The EHBP decoder rejects any other mismatch before it reads the body.
 
 #### EHBP Header Validation
 
@@ -2358,8 +2369,8 @@ encryption and response decryption.
    - Set `Ehbp-Encapsulated-Key` header on the outgoing request.
    - Ensure encrypted requests have unknown content length (chunked transfer);
       never send encrypted body with fixed `Content-Length`.
-   - On response: read `Ehbp-Response-Nonce` header, pass to Decryptor.
-   - If `Ehbp-Response-Nonce` is missing: fail closed.
+   - Apply the [EHBP header rules](#ehbp-header-validation) before
+     decrypting a response.
    - If `Ehbp-Response-Nonce` appears on a bodyless request path, fail closed
       (header presence mismatch).
    - For bodyless requests, do not attach EHBP headers and do not attempt
@@ -2373,7 +2384,7 @@ encryption and response decryption.
    before allocation.
 - Test response key derivation: verify against known test vectors (derive key
   from a known HPKE context and nonce, compare expected output).
-- Test fail-closed: missing Ehbp-Response-Nonce, duplicate EHBP headers,
+- Test 2xx responses without Ehbp-Response-Nonce, duplicate EHBP headers,
   unexpected Ehbp-Response-Nonce on bodyless requests, corrupted ciphertext.
 
 ---

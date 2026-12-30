@@ -1,0 +1,11 @@
+{
+  "method": "GET",
+  "url": "https://auth.docker.io/token?scope=repository%3Anearaidev%2Fcompose-manager-launcher%3Apull\u0026service=registry.docker.io",
+  "status": 200,
+  "proto": "HTTP/2.0",
+  "tls_version": "TLS 1.3",
+  "tls_cipher": "TLS_AES_128_GCM_SHA256",
+  "peer_spki_der_base64": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEt58Yhtf+4qdsKo5ws7YTGWqylBv0xSqzjMf2PLN8f9nMsE3EQZj4u8Jv9OAAeerehvXdxPtX2Zni/gnOFZoWTw==",
+  "headers": null,
+  "duration_ms": 177
+}

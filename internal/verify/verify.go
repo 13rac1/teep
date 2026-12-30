@@ -45,18 +45,38 @@ type Options struct {
 	// during replay. Zero means use the verifier's live wall clock. It must
 	// not affect context deadlines, HTTP timeouts, cache TTLs, or timing logs.
 	VerificationTime time.Time
+	// Logger receives verification diagnostics when non-nil; nil uses slog.Default().
+	Logger *slog.Logger
 
 	capture     *verificationCapture
 	nearConfig  *capture.NearConfig
 	nearRoute   *capture.NearRoute
 	replayRoute provider.ResolvedRoute
 	replay      bool
+	now         func() time.Time
 	// prov is the provider as teep serve constructs it. Run sets it; the
 	// verification reads its fields in place of the provider name. Its
 	// Attester never attests and starts no route resolution:
 	// initializeClients only asks which clients it accepts, and each
 	// evidence attempt constructs and stops its own attester (runEvidence).
 	prov *provider.Provider
+}
+
+func (o *Options) currentTime() time.Time {
+	if o != nil && o.now != nil {
+		return o.now()
+	}
+	if o != nil && !o.VerificationTime.IsZero() {
+		return o.VerificationTime
+	}
+	return time.Now()
+}
+
+func (o *Options) log() *slog.Logger {
+	if o != nil && o.Logger != nil {
+		return o.Logger
+	}
+	return slog.Default()
 }
 
 // newProvider constructs the provider with registry.New, as teep serve does,
@@ -179,7 +199,7 @@ func runEvidence(ctx context.Context, opts *Options, route *provider.ResolvedRou
 	}
 	sevVerifier := attestation.NewSEVVerifier(opts.Offline, sevGetter)
 
-	if err := configureAttestationClient(attester, opts, client); err != nil {
+	if err := configureAttestationClient(ctx, attester, opts, client); err != nil {
 		return verificationOutcome{}, err
 	}
 	if setter, ok := attester.(interface{ SetMetadataClient(*http.Client) }); ok {
@@ -317,10 +337,12 @@ func (ev *evidenceVerifier) report(ctx context.Context, raw *attestation.RawAtte
 		gatewayCD = attestation.ExtractComposeDigests(raw.GatewayAppCompose)
 	}
 
-	allDigests, digestToRepo := attestation.MergeComposeDigests(modelCD, gatewayCD)
+	inventory := attestation.ComposeComponents(&modelCD, &gatewayCD, prov.SupplyChainPolicy)
 	// registry.New validated the policy.
 	scPolicy := prov.SupplyChainPolicy
-	sigstoreResults, rekorResults := checkSigstore(ctx, allDigests, digestToRepo, scPolicy, ev.client, ev.opts.Offline, ev.supplyChain)
+	sigstoreResults, rekorResults := inventory.LookUp(func(batch attestation.ImageBatch) ([]attestation.SigstoreResult, []attestation.RekorProvenance) {
+		return checkSigstore(ctx, batch.Digests, batch.Repositories, batch.Gateways, scPolicy, ev.client, ev.opts.Offline, ev.supplyChain)
+	})
 
 	e2eeResult := e2eeProbe()
 
@@ -332,42 +354,43 @@ func (ev *evidenceVerifier) report(ctx context.Context, raw *attestation.RawAtte
 	aciSessions := auditACISessions(ctx, prov, raw, phalacloud.SessionAuditor{TDX: ev.tdx, Offline: ev.opts.Offline})
 
 	report := attestation.BuildReport(&attestation.ReportInput{
-		Provider:               ev.opts.ProviderName,
-		Model:                  ev.opts.ModelName,
-		Raw:                    raw,
-		Nonce:                  ev.nonce,
-		AllowFail:              config.MergedAllowFail(ev.opts.ProviderName, raw.BackendFormat, ev.opts.Config, ev.opts.Offline),
-		Policy:                 mergedPolicy,
-		GatewayPolicy:          mergedGWPolicy,
-		SupplyChainPolicy:      scPolicy,
-		TDX:                    tdxResult,
-		SEV:                    sevResult,
-		Nvidia:                 nvidiaResult,
-		NvidiaNRAS:             nrasResult,
-		PoC:                    pocResult,
-		Compose:                composeResult,
-		ComposeManager:         attestation.VerifyComposeManager(ctx, raw, tdxResult, ev.nonce, ev.tdx, ev.composeSources),
-		ImageRepos:             modelCD.Repos,
-		GatewayImageRepos:      gatewayCD.Repos,
-		DigestToRepo:           digestToRepo,
-		Sigstore:               sigstoreResults,
-		Rekor:                  rekorResults,
-		GatewayTDX:             gatewayTDX,
-		GatewaySEV:             gatewaySEVResult,
-		GatewayPoC:             gatewayPoCResult,
-		GatewayNonceHex:        raw.GatewayNonceHex,
-		GatewayNonce:           ev.nonce,
-		GatewayCompose:         gatewayCompose,
-		GatewaySource:          gatewaySource,
-		GatewayEventLog:        raw.GatewayEventLog,
-		TinfoilSC:              tinfoilSC,
-		ACIKeyset:              aci.VerifyKeyset(raw, ev.opts.VerificationTime, aci.GatewayPins()),
-		ACISessions:            aciSessions,
-		E2EETest:               e2eeResult,
-		E2EEConfigured:         prov.UsesTLSBinding && ev.opts.Provider.E2EE,
-		Inapplicable:           prov.Inapplicable,
-		ProviderUsesTLSBinding: prov.UsesTLSBinding,
-		E2EEKeyBoundByGateway:  prov.GatewayBindsE2EEKey(raw.BackendFormat),
+		Provider:                  ev.opts.ProviderName,
+		Model:                     ev.opts.ModelName,
+		Raw:                       raw,
+		Nonce:                     ev.nonce,
+		AllowFail:                 config.MergedAllowFail(ev.opts.ProviderName, raw.BackendFormat, ev.opts.Config, ev.opts.Offline),
+		Policy:                    mergedPolicy,
+		GatewayPolicy:             mergedGWPolicy,
+		SupplyChainPolicy:         scPolicy,
+		TDX:                       tdxResult,
+		SEV:                       sevResult,
+		Nvidia:                    nvidiaResult,
+		NvidiaNRAS:                nrasResult,
+		PoC:                       pocResult,
+		Compose:                   composeResult,
+		ComposeManager:            attestation.VerifyComposeManager(ctx, raw, tdxResult, ev.nonce, ev.tdx, ev.composeSources),
+		ImageRepos:                modelCD.Repos,
+		GatewayImageRepos:         gatewayCD.Repos,
+		Inventory:                 inventory,
+		Sigstore:                  sigstoreResults,
+		Rekor:                     rekorResults,
+		GatewayTDX:                gatewayTDX,
+		GatewaySEV:                gatewaySEVResult,
+		GatewayPoC:                gatewayPoCResult,
+		GatewayNonceHex:           raw.GatewayNonceHex,
+		GatewayNonce:              ev.nonce,
+		GatewayCompose:            gatewayCompose,
+		GatewaySource:             gatewaySource,
+		GatewayEventLog:           raw.GatewayEventLog,
+		TinfoilSC:                 tinfoilSC,
+		ACIKeyset:                 aci.VerifyKeyset(raw, ev.opts.VerificationTime, aci.GatewayPins()),
+		ACISessions:               aciSessions,
+		E2EETest:                  e2eeResult,
+		E2EEConfigured:            prov.UsesTLSBinding && ev.opts.Provider.E2EE,
+		Inapplicable:              prov.Inapplicable,
+		ProviderUsesTLSBinding:    prov.UsesTLSBinding,
+		RequireGatewayAttestation: prov.RequiresGatewayAttestation,
+		E2EEKeyBoundByGateway:     prov.GatewayBindsE2EEKey(raw.BackendFormat),
 	})
 
 	return report, nrasResult
@@ -742,12 +765,12 @@ func nonceIsZero(nonce attestation.Nonce) bool {
 // (as runTLSVerification decides: replay, or a captured E2EE outcome)
 // answers from the capture through client, and the attester checks the
 // recorded TLS key of each response.
-func sessionClientFactory(opts *Options, client *http.Client) func(tlsct.TransportIdentity) (*http.Client, error) {
+func sessionClientFactory(ctx context.Context, opts *Options, client *http.Client) func(tlsct.TransportIdentity) (*http.Client, error) {
 	return func(identity tlsct.TransportIdentity) (*http.Client, error) {
 		if opts.replay || opts.CapturedE2EE != nil {
 			return client, nil
 		}
-		pinned, err := tlsct.NewSPKIPinnedHTTPClientWithTransport(config.AttestationTimeout, tlsct.NewPooledTransport(), identity, !opts.Offline)
+		pinned, err := tlsct.NewSPKIPinnedProbeClient(ctx, config.AttestationTimeout, identity, tlsct.CTModeForOffline(opts.Offline))
 		if err != nil {
 			return nil, err
 		}
@@ -758,7 +781,7 @@ func sessionClientFactory(opts *Options, client *http.Client) func(tlsct.Transpo
 	}
 }
 
-func configureAttestationClient(attester provider.Attester, opts *Options, client *http.Client) error {
+func configureAttestationClient(ctx context.Context, attester provider.Attester, opts *Options, client *http.Client) error {
 	// Inject shared client into attester for capture/replay.
 	type clientSetter interface{ SetClient(*http.Client) }
 	if cs, ok := attester.(clientSetter); ok {
@@ -768,7 +791,7 @@ func configureAttestationClient(attester provider.Attester, opts *Options, clien
 	if setter, ok := attester.(interface {
 		SetSessionClientFactory(func(tlsct.TransportIdentity) (*http.Client, error))
 	}); ok {
-		setter.SetSessionClientFactory(sessionClientFactory(opts, client))
+		setter.SetSessionClientFactory(sessionClientFactory(ctx, opts, client))
 	}
 
 	if setter, ok := attester.(interface{ SetClientFactory(func() *http.Client) }); ok {

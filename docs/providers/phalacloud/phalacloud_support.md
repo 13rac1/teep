@@ -52,6 +52,7 @@ depth; any other format, also the variants of the compatibility route
   digest from the keyset, so the quote binds every keyset field: the E2EE,
   receipt and TLS keys and `not_after`.
 - The E2EE key is the single keyset entry of the E2EE v2 secp256k1 suite.
+  teep rejects duplicate entries even if the first entry has an empty key.
 - The report echoes no nonce: `nonce_match` and `gateway_nonce_match` fail
   and are allowed. Freshness rests on `gateway_tee_reportdata_binding`.
 - `aci_key_custody` verifies the dstack-KMS custody chain of the E2EE key to
@@ -67,7 +68,8 @@ depth; any other format, also the variants of the compatibility route
 - `aci_backend_named` fails: the report binds no backend for the requested
   model.
 - `tls_key_binding` (enforced): the keyset must list exactly one TLS key
-  for the base URL host, `downstream_tls_binding` must name the same host
+  for the base URL host. An empty fingerprint still counts as an entry.
+  `downstream_tls_binding` must name the same host
   and key, and the certificate key of the connection that carried the
   report must equal it (`aci.TLSKeyForDomain`). A report fetched over a
   connection of another key, or over plain HTTP, fails.
@@ -108,8 +110,9 @@ records (`GET /v1/aci/sessions/{id}`):
 - Such a GET starts only while the rest of the limit holds the largest
   of these records fetched so far, because the gateway sends a whole record
   even when teep stops reading.
-- Sessions of another verifier are not fetched: teep does not verify their
-  evidence.
+- Sessions of another verifier or with an unsupported extension channel
+  binding (such as `proxy_image_sha256`) are refused per entry and not
+  fetched: teep does not verify their evidence or bindings.
 - Every session request carries the API key, so it goes over a client
   pinned to the TLS key that the report binds, before any request bytes,
   and each response must have come over that key. `teep verify --capture`
@@ -277,13 +280,18 @@ apart. Then `aci.VerifyReceipt` checks:
    teep received.
 5. `request.received.body_hash` is the sha256 of the request that the
    gateway restored (E2EE v2 §8), when teep can reproduce it (see below).
-6. An `upstream.verified` event with `result: "verified"` and
-   `required: true` cites a pinned session whose period, `established_at`
-   to `expires_at`, holds `served_at`.
+6. Exactly one `upstream.verified` event states `result: "verified"`
+   and `required: true`. Its `model_id` matches the receipt model exactly
+   and its pinned session covers `served_at`. Teep has no trusted alias
+   mapping for this route. Multiple events cannot identify which attempt
+   served the response.
+7. The signed `request.forwarded` hash is present, excludes an empty body
+   and differs from
+   `request.received`. Every request pins sessions. The gateway must remove
+   the pin before forwarding. A difference alone cannot prove removal.
 
-`aci.VerifyReceipt` does not require a `request.forwarded` event and does
-not compare `chat_id` or the `model_id` of `upstream.verified` with the
-request or the pinned session.
+Teep does not compare `chat_id`. See [changes to the forwarded request](../../attestation_gaps/aci_gateway.md#changes-to-the-forwarded-request)
+for the limits of the signed hashes.
 
 A non-stream response reaches the client only after its receipt verifies.
 A stream is relayed to the client before its receipt is checked: teep
@@ -325,6 +333,10 @@ client only from positive evidence:
   cannot force a new verification for every client. An abandoned stream is
   read to its end within the bound, which uses upstream tokens, bandwidth
   and a connection.
+- In v2, teep compares response IDs on chunks with choices. Teep refuses a
+  changed ID and omits both values from the error because either can
+  contain private data. Teep also omits unrecognized delta member names
+  from v2 errors.
 - Every other relay error is the gateway's: a reset, also after `[DONE]`,
   a cut, a stream that does not parse (an error event, an error object,
   data that is not JSON, a line over 1 MiB, data after `[DONE]`), and
@@ -385,10 +397,12 @@ anything, and the generation ends: teep checks the keyset digest, decrypts
 and checks the receipt only for 200, and a client takes any 2xx for
 success. The gateway passes the status of the model backend through.
 For a stream, a receipt that the gateway does not serve (HTTP 404 on 3
-attempts, another HTTP status, or a connection failure) ends the
+attempts, another HTTP status, or an ordinary connection failure) ends the
 generation too, because the content already went out. For a non-stream
 response, which teep holds until its receipt verifies and which the client
 does not get otherwise, it fails the request and keeps the generation.
+If TLS authentication of the origin fails on the receipt GET, teep removes
+the generation used in either mode. A replacement remains valid.
 
 teep checks the service's own statements (signature, keyset,
 `served_at`, response hash, cited session) before the statements about the
@@ -546,8 +560,10 @@ stream failed.
   evidence.
   `aci_session_host_attested` fails for it and is allowed to fail. See
   [ACI Gateway: Inference Host and Upstream Gaps](../../attestation_gaps/aci_gateway.md#inference-host-and-upstream-gaps).
-- E2EE v2 defines field paths only for message content. teep refuses a
-  request that carries `messages[].tool_calls`, `messages[].function_call`, `messages[].refusal`, `messages[].audio`, `prediction`, `tools`, `functions` and `response_format.json_schema`, and a response with tool calls.
+- E2EE v2 encrypts only message content in requests. Teep refuses
+  [unsupported free text](../../api_support.md#phala-cloud-and-nanogpt-e2ee-v2-of-the-private-ai-gateway),
+  including nonempty `messages[].reasoning` and `messages[].reasoning_content`.
+  Teep also refuses responses with tool calls.
   Not encrypted: the top-level `model`, `messages[].name`, `stop`, `tool_choice` and the top-level `function_call` (which name a function), and the other request parameters, including provider-specific prompt fields, which pass in plaintext.
 - A stream is relayed before teep checks its receipt. A failed or missing
   check is reported after delivery: it is logged and ends the authorization

@@ -9,6 +9,7 @@ import (
 	"net"
 	"net/http/httptrace"
 	"net/url"
+	"strings"
 	"sync"
 	"syscall"
 	"testing"
@@ -47,6 +48,8 @@ func TestOriginTrustFailureClassification(t *testing.T) {
 		{"origin_certificate", certificate, true, true},
 		{"origin_ct", ct, true, true},
 		{"origin_spki", ErrSPKIMismatch, true, true},
+		{"pooled_proxy_certificate", &net.OpError{Op: "proxyconnect", Err: certificate}, true, false},
+		{"pooled_proxy_ct", &net.OpError{Op: "proxyconnect", Err: ct}, true, false},
 		{"proxy_certificate", &proxyHandshakeError{cause: certificate}, true, false},
 		{"proxy_ct", &proxyHandshakeError{cause: ct}, true, false},
 		{"proxy_io", &proxyHandshakeError{cause: io.EOF}, false, false},
@@ -109,5 +112,57 @@ func TestTransportReason(t *testing.T) {
 				t.Fatalf("TransportReason = %q, want %q", got, tc.want)
 			}
 		})
+	}
+}
+
+func TestPrivateTransportError(t *testing.T) {
+	marker := errors.New("private-url-marker")
+	for _, cause := range []error{
+		&tls.CertificateVerificationError{Err: marker}, &ctVerificationError{err: marker},
+		&proxyHandshakeError{cause: &ctVerificationError{err: marker}},
+		ErrSPKIMismatch, ErrConnectionCapacity, context.Canceled, context.DeadlineExceeded,
+		&net.DNSError{Err: marker.Error(), IsTimeout: true}, syscall.ECONNREFUSED,
+	} {
+		original := &url.Error{Op: "Get", URL: "https://example.com/" + marker.Error(), Err: cause}
+		safe := PrivateTransportError(original)
+		if safe.Error() != TransportReason(original) || TransportReason(safe) != TransportReason(original) || IsTrustFailure(safe) != IsTrustFailure(original) || IsOriginTrustFailure(safe) != IsOriginTrustFailure(original) {
+			t.Errorf("changed classification for %T", cause)
+		}
+		if errors.Is(safe, marker) || errors.Is(safe, original) || strings.Contains(safe.Error(), marker.Error()) {
+			t.Errorf("retained private error for %T", cause)
+		}
+		for _, sentinel := range []error{ErrSPKIMismatch, ErrConnectionCapacity, context.Canceled, context.DeadlineExceeded, syscall.ECONNREFUSED} {
+			if errors.Is(original, sentinel) != errors.Is(safe, sentinel) {
+				t.Errorf("lost sentinel for %T", cause)
+			}
+		}
+		if n, ok := errors.AsType[net.Error](safe); !ok || n.Timeout() != original.Timeout() {
+			t.Errorf("timeout classification changed for %T", cause)
+		}
+	}
+}
+
+func TestCTProxyFailureScope(t *testing.T) {
+	for _, proxy := range []func(error) error{
+		func(err error) error { return &net.OpError{Op: "proxyconnect", Net: "tcp", Err: err} },
+		func(err error) error { return &proxyHandshakeError{cause: err} },
+	} {
+		failure := &tls.CertificateVerificationError{Err: errors.New("private marker")}
+		originCT := &ctVerificationError{err: fmt.Errorf("load CT log list: %w", &url.Error{Op: "Get", Err: proxy(failure)})}
+		for _, tc := range []struct {
+			cause  error
+			origin bool
+			reason string
+		}{
+			{originCT, true, "certificate transparency check failed"},
+			{proxy(originCT), false, "proxy connection failed"},
+		} {
+			wrapped := &url.Error{Op: "Post", Err: tc.cause}
+			for _, err := range []error{wrapped, PrivateTransportError(wrapped)} {
+				if !IsTrustFailure(err) || IsOriginTrustFailure(err) != tc.origin || TransportReason(err) != tc.reason || new(InferenceAttempt).RetryConnectionFailure(t.Context(), err) {
+					t.Errorf("expected origin=%v and reason %q, got origin=%v and reason %q", tc.origin, tc.reason, IsOriginTrustFailure(err), TransportReason(err))
+				}
+			}
+		}
 	}
 }

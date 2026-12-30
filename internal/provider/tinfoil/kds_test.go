@@ -73,7 +73,7 @@ func TestTinfoilKDS(t *testing.T) {
 						server.TLS.MaxVersion = tls.VersionTLS12
 					}
 				})
-				client := tlsct.NewHTTPClient(30*time.Second, true)
+				client := tlsct.NewHTTPClient(30*time.Second, tlsct.CTLive)
 				defer client.CloseIdleConnections()
 				local, err := url.Parse(server.URL)
 				if err != nil {

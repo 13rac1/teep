@@ -186,6 +186,7 @@ func TestVerifyRun_ConcurrentACIProviders(t *testing.T) {
 	envs = append(envs, venice)
 	baseURLs := make([]string, 0, 1+len(gatewayACIFixtures))
 	baseURLs = append(baseURLs, extractBaseURL(t, venice.entries))
+	veniceConfig, veniceProvider := veniceReplayConfig(t, baseURLs[0], false)
 	for _, fx := range gatewayACIFixtures {
 		env := loadFixture(t, fx.prefix)
 		envs = append(envs, env)
@@ -200,8 +201,12 @@ func TestVerifyRun_ConcurrentACIProviders(t *testing.T) {
 	start := make(chan struct{})
 	var wg sync.WaitGroup
 	for range 2 {
-		for i, env := range envs {
-			cfg, cp := buildVerifyRunConfig(env.manifest.Provider, baseURLs[i])
+		for i := range envs {
+			env := &envs[i]
+			cfg, cp := veniceConfig, veniceProvider
+			if i != 0 {
+				cfg, cp = buildVerifyRunConfig(env.manifest.Provider, baseURLs[i])
+			}
 			wg.Go(func() {
 				<-start
 				report, err := verify.Run(context.Background(), &verify.Options{
@@ -212,7 +217,7 @@ func TestVerifyRun_ConcurrentACIProviders(t *testing.T) {
 					Client:           &http.Client{Transport: capture.NewReplayTransport(env.entries)},
 					Nonce:            env.nonce,
 					CapturedE2EE:     fixtureE2EEResult(env.manifest.E2EE),
-					VerificationTime: fixtureVerificationTime(&env),
+					VerificationTime: fixtureVerificationTime(env),
 				})
 				results <- result{env.manifest.Provider, report, err}
 			})

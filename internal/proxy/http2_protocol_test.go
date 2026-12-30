@@ -19,6 +19,7 @@ import (
 	"github.com/13rac1/teep/internal/provider"
 	"github.com/13rac1/teep/internal/provider/neardirect"
 	"github.com/13rac1/teep/internal/provider/tinfoil"
+	"github.com/13rac1/teep/internal/provider/venice"
 	"github.com/13rac1/teep/internal/tlsct/testtls"
 	"golang.org/x/net/http2"
 )
@@ -43,7 +44,7 @@ func testConsumedProtocolError(t *testing.T, authority *testtls.Authority, name 
 	}), func(ts *httptest.Server) {
 		ts.TLS.NextProtos = []string{"h2"}
 		ts.Config.TLSNextProto = map[string]func(*http.Server, *tls.Conn, http.Handler){"h2": func(_ *http.Server, conn *tls.Conn, _ http.Handler) {
-			resetConsumedHTTP2Posts(t, conn, &consumed)
+			testtls.ResetConsumedPosts(t, conn, &consumed, http2.ErrCodeProtocol)
 		}}
 	})
 	defer upstream.Close()
@@ -104,56 +105,56 @@ func testConsumedProtocolError(t *testing.T, authority *testtls.Authority, name 
 	}
 }
 
-func resetConsumedHTTP2Posts(t *testing.T, conn *tls.Conn, consumed *atomic.Int32) {
-	t.Helper()
-	defer conn.Close()
-	if err := conn.SetDeadline(time.Now().Add(5 * time.Second)); err != nil {
-		t.Error(err)
-		return
+type observeRelayRequest struct {
+	http.RoundTripper
+	t *testing.T
+}
+
+func (o observeRelayRequest) RoundTrip(req *http.Request) (*http.Response, error) {
+	if req.Method == http.MethodPost && req.GetBody != nil {
+		o.t.Error("relay POST permits replay")
 	}
-	preface := make([]byte, len(http2.ClientPreface))
-	if _, err := io.ReadFull(conn, preface); err != nil {
-		t.Error(err)
-		return
-	}
-	if string(preface) != http2.ClientPreface {
-		t.Error("invalid HTTP/2 preface")
-		return
-	}
-	framer := http2.NewFramer(conn, conn)
-	framer.SetMaxReadFrameSize(1 << 20)
-	if err := framer.WriteSettings(http2.Setting{ID: http2.SettingMaxConcurrentStreams, Val: 32}); err != nil {
-		t.Error(err)
-		return
-	}
-	total := 0
-	for {
-		frame, err := framer.ReadFrame()
+	return o.RoundTripper.RoundTrip(req)
+}
+
+func TestVeniceRelayStreamRefusal(t *testing.T) {
+	testtls.RunWithFallbackRoot(t, func(t *testing.T, a *testtls.Authority) {
+		t.Helper()
+		var consumed atomic.Int32
+		ts := a.NewTLSServerWithConfig(t, http.NotFoundHandler(), func(ts *httptest.Server) {
+			ts.TLS.NextProtos = []string{"h2"}
+			ts.Config.TLSNextProto = map[string]func(*http.Server, *tls.Conn, http.Handler){"h2": func(_ *http.Server, c *tls.Conn, _ http.Handler) {
+				testtls.ResetConsumedPosts(t, c, &consumed, http2.ErrCodeRefusedStream)
+			}}
+		})
+		defer ts.Close()
+		s, prov := newReportTestServer(t, keyAttester{newVeniceSigningKey(t)})
+
+		prov.E2EE = true
+		prov.Encryptor = venice.NewE2EE()
+		prov.BaseURL = ts.URL
+		bindTestEvidence(s, prov)
+		base := s.upstreamClient.Transport
+		s.upstreamClient.Transport = observeRelayRequest{base, t}
+		defer func() { s.upstreamClient.Transport = base }()
+		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+		defer cancel()
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, ts.URL, http.NoBody)
 		if err != nil {
-			return
+			t.Fatal(err)
 		}
-		switch f := frame.(type) {
-		case *http2.SettingsFrame:
-			if !f.IsAck() {
-				if err := framer.WriteSettingsAck(); err != nil {
-					return
-				}
-			}
-		case *http2.DataFrame:
-			total += len(f.Data())
-			if total > 2<<20 {
-				t.Error("request exceeds test bound")
-				return
-			}
-			if f.StreamEnded() {
-				if total == 0 {
-					t.Error("empty encrypted POST")
-				}
-				consumed.Add(1)
-				if err := framer.WriteRSTStream(f.StreamID, http2.ErrCodeProtocol); err != nil {
-					return
-				}
-			}
+		resp, err := s.upstreamClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
 		}
-	}
+		defer resp.Body.Close()
+		_, rr := relayPublicationRequest(t, s, prov)
+		if rr.status == "" || consumed.Load() != 1 {
+			t.Errorf("status=%q consumed=%d", rr.status, consumed.Load())
+		}
+		body, err := io.ReadAll(io.LimitReader(resp.Body, 3))
+		if err != nil || string(body) != "ok" {
+			t.Fatalf("unrelated stream did not finish: %v", err)
+		}
+	})
 }

@@ -419,7 +419,8 @@ func TestParseAudioModelRequest_Success(t *testing.T) {
 	r := httptest.NewRequest(http.MethodPost, "/v1/audio/transcriptions", bytes.NewReader(body))
 	r.Header.Set("Content-Type", ct)
 
-	model, stream, err := parseAudioModelRequest(r, body)
+	selectors, err := parseAudioModelRequest(r, body)
+	model, stream := selectors.Model, selectors.Stream
 	if err != nil {
 		t.Fatalf("parseAudioModelRequest: %v", err)
 	}
@@ -436,9 +437,25 @@ func TestParseAudioModelRequest_EmptyModel(t *testing.T) {
 	r := httptest.NewRequest(http.MethodPost, "/v1/audio/transcriptions", bytes.NewReader(body))
 	r.Header.Set("Content-Type", ct)
 
-	_, _, err := parseAudioModelRequest(r, body)
+	_, err := parseAudioModelRequest(r, body)
 	if err == nil {
 		t.Fatal("expected error for empty model")
+	}
+}
+
+func TestParseFormHeaderQuotedScanner(t *testing.T) {
+	mt, val, file, err := parseFormHeader(`form-data; name="file"; filename="a;\"name=model\".wav"`, "name")
+	if err != nil || mt != "form-data" || val != "file" || !file {
+		t.Fatalf("quoted semicolon/escape: mt=%q val=%q file=%v err=%v", mt, val, file, err)
+	}
+	if _, _, _, err := parseFormHeader(`form-data; name="unterminated`, "name"); err == nil {
+		t.Fatal("expected error for unterminated quoted parameter")
+	}
+	if _, _, _, err := parseFormHeader(`form-data; name="model"; name="model"`, "name"); err == nil {
+		t.Fatal("expected error for duplicate parameter")
+	}
+	if _, _, _, err := parseFormHeader(`form-data; name*=utf-8''model`, "name"); err == nil {
+		t.Fatal("expected error for extended parameter")
 	}
 }
 
@@ -468,8 +485,8 @@ func TestRecordTokPerSec_Positive(t *testing.T) {
 	ms := &modelStats{}
 	ss := e2ee.StreamStats{Duration: 2 * time.Second, Chunks: 10}
 	recordTokPerSec(ms, ss)
-	if ms.lastTokDurMs.Load() != 2000 {
-		t.Errorf("lastTokDurMs = %d, want 2000", ms.lastTokDurMs.Load())
+	if got := ms.lastThroughput.Load(); got == nil || got.tokens != 10 || got.durationMs != 2000 {
+		t.Errorf("throughput = %+v, want 10 tokens in 2000 ms", got)
 	}
 }
 
@@ -477,8 +494,8 @@ func TestRecordTokPerSec_ZeroDuration(t *testing.T) {
 	ms := &modelStats{}
 	ss := e2ee.StreamStats{Duration: 0, Chunks: 10}
 	recordTokPerSec(ms, ss)
-	if ms.lastTokDurMs.Load() != 0 {
-		t.Errorf("lastTokDurMs should be 0 for zero duration, got %d", ms.lastTokDurMs.Load())
+	if got := ms.lastThroughput.Load(); got != nil {
+		t.Errorf("zero duration produced a throughput measurement: %+v", got)
 	}
 }
 

@@ -243,8 +243,8 @@ func (s *Server) buildDashboardData() dashboardData {
 			verifyStr = "—"
 		}
 		var tokStr string
-		if dur := m.lastTokDurMs.Load(); dur > 0 {
-			tps := float64(m.lastTokCount.Load()) / (float64(dur) / 1000)
+		if sample := m.lastThroughput.Load(); sample != nil && sample.durationMs > 0 {
+			tps := float64(sample.tokens) / (float64(sample.durationMs) / 1000)
 			tokStr = fmt.Sprintf("%.1f", tps)
 		} else {
 			tokStr = "—"

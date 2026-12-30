@@ -108,7 +108,7 @@ func runTLSVerification(ctx context.Context, opts *Options, route *provider.Reso
 			if client != nil {
 				client.CloseIdleConnections()
 			}
-			client, err = tlsct.NewSPKIPinnedHTTPClientWithTransport(0, tlsct.NewPooledTransport(), selected, !opts.Offline)
+			client, err = tlsct.NewSPKIPinnedProbeClient(logical, 0, selected, tlsct.CTModeForOffline(opts.Offline))
 			if err != nil {
 				return current, false, err
 			}
@@ -167,7 +167,7 @@ func unprobedDetail(kind string) string {
 // E2EE off, and in a replay with a captured probe outcome, the path does not
 // change.
 func markUnprobedModel(opts *Options, report *attestation.VerificationReport) bool {
-	if report == nil || report.Blocked() || !opts.Provider.E2EE || opts.CapturedE2EE != nil {
+	if report == nil || report.Blocked() || nearTLSOnly(opts) || opts.CapturedE2EE != nil {
 		return false
 	}
 	kind, ok := opts.prov.UnprobedModels(opts.ModelName)
@@ -249,6 +249,12 @@ func testStandaloneInference(ctx context.Context, opts *Options, route provider.
 		recorded.Transport = opts.capture.recordE2EE(client.Transport)
 		client = &recorded
 	}
+	if raw != nil && raw.BackendFormat == attestation.FormatACI1 {
+		probeReport := &attestation.VerificationReport{BackendFormat: raw.BackendFormat, ACIKeysetNotAfter: raw.ACIKeysetNotAfter}
+		if probeReport.ACIKeysetExpired(opts.currentTime()) {
+			return nil, false, errors.New("ACI workload keyset expired before probe dispatch")
+		}
+	}
 	resp, err := client.Do(req)
 	if err != nil {
 		return nil, phase.RetryConnectionFailure(ctx, err), err
@@ -277,13 +283,13 @@ func testStandaloneInference(ctx context.Context, opts *Options, route provider.
 		pr := &probeReceipt{client: client, route: route, pinned: pinned, requestHash: provider.ReceiptRequestHash(encrypted)}
 		return &standaloneProbe{e2ee: verifyPhalaProbe(ctx, opts, raw, resp, v2, pr)}, false, nil
 	}
-	return &standaloneProbe{e2ee: verifyE2EEStreamResponse(resp, encrypted.Session, opts.ProviderName, slog.Default())}, false, nil
+	return &standaloneProbe{e2ee: verifyE2EEStreamResponse(resp, encrypted.Session, opts.ProviderName, opts.log())}, false, nil
 }
 
 func standaloneInferenceError(resp *http.Response, session *e2ee.EHBPSession, apiKey string) error {
 	var body io.Reader = resp.Body
-	if nonce := resp.Header.Get("Ehbp-Response-Nonce"); session != nil && len(resp.Header.Values("Ehbp-Response-Nonce")) != 0 {
-		plain, err := session.DecryptResponse(body, nonce)
+	if session != nil && e2ee.RequiresEHBPDecryption(resp) {
+		plain, err := session.DecryptResponse(body, resp.Header)
 		if err != nil {
 			return err
 		}

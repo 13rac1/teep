@@ -48,7 +48,7 @@ func TestReservedBudgetAcrossHTTPSProxyOrigins(t *testing.T) {
 		clientFor := func(view *SocketBudget) *http.Client {
 			pool := newBudgetedPool(view)
 			pool.Proxy = http.ProxyURL(proxyTestURL(t, proxy.URL))
-			client := NewHTTPClientWithTransport(5*time.Second, pool.Transport, true)
+			client := NewHTTPClientWithTransport(5*time.Second, pool.Transport, CTLive)
 			client.Transport = pool
 			t.Cleanup(client.CloseIdleConnections)
 			return client

@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/decred/dcrd/dcrec/secp256k1/v4"
+	"github.com/google/go-tdx-guest/pcs"
 	pb "github.com/google/go-tdx-guest/proto/tdx"
 )
 
@@ -407,6 +408,62 @@ func TestWithOfflineAllowFailDoesNotMutateInput(t *testing.T) {
 	_ = WithOfflineAllowFail(input)
 	if len(input) != len(inputCopy) || input[0] != inputCopy[0] {
 		t.Error("WithOfflineAllowFail mutated the input slice")
+	}
+}
+
+func TestOfflineModeEnforcesTDXGatewayCertChainAndSignature(t *testing.T) {
+	for _, f := range OnlineFactors {
+		if f == FactorGWCertChain || f == FactorGWQuoteSignature {
+			t.Fatalf("OnlineFactors must not waive %q offline", f)
+		}
+	}
+
+	nonce := NewNonce()
+	allowFail := WithOfflineAllowFail(nil)
+
+	// A TDX gateway verifies cert chain and quote signature locally, so
+	// invalid values must still block in --offline mode.
+	tdxReport := BuildReport(&ReportInput{
+		Provider:     "nearcloud",
+		Model:        "test-model",
+		Raw:          &RawAttestation{GatewayIntelQuote: "deadbeef"},
+		Nonce:        nonce,
+		GatewayNonce: nonce,
+		AllowFail:    allowFail,
+		GatewayTDX: &TDXVerifyResult{
+			CertChainErr: errors.New("untrusted root"),
+			SignatureErr: errors.New("bad quote signature"),
+		},
+		Inapplicable: DefaultInapplicableFactors(),
+	})
+	for _, name := range []string{FactorGWCertChain, FactorGWQuoteSignature} {
+		f := findFactor(t, tdxReport, name)
+		if f.Status != Fail || !f.Enforced {
+			t.Errorf("TDX offline %s = (status=%v, enforced=%t), want (Fail, true)", name, f.Status, f.Enforced)
+		}
+	}
+
+	// An offline AMD SEV-SNP gateway with default TinfoilCloud policy emits
+	// Skip (not promoted to Fail) because TinfoilCloudDefaultAllowFail
+	// explicitly allows AMD KDS failures.
+	sevReport := BuildReport(&ReportInput{
+		Provider:     "tinfoil_v3_cloud",
+		Model:        "test-model",
+		Raw:          &RawAttestation{GatewaySEVReportBytes: make([]byte, 1184)},
+		Nonce:        nonce,
+		GatewayNonce: nonce,
+		AllowFail:    WithOfflineAllowFail(TinfoilCloudDefaultAllowFail),
+		GatewaySEV: &SEVVerifyResult{
+			Measurement:    make([]byte, 48),
+			OnlineVerified: false,
+		},
+		Inapplicable: DefaultInapplicableFactors(),
+	})
+	for _, name := range []string{FactorGWCertChain, FactorGWQuoteSignature} {
+		f := findFactor(t, sevReport, name)
+		if f.Status != Skip || f.Enforced {
+			t.Errorf("SEV-SNP offline %s = (status=%v, enforced=%t), want (Skip, false)", name, f.Status, f.Enforced)
+		}
 	}
 }
 
@@ -1325,27 +1382,62 @@ func TestEvalTDXTCBCurrent(t *testing.T) {
 	}{
 		{
 			"up_to_date",
-			&TDXVerifyResult{TeeTCBSVN: make([]byte, 16), TcbStatus: "UpToDate", AdvisoryIDs: []string{"INTEL-SA-00837"}},
+			&TDXVerifyResult{TeeTCBSVN: make([]byte, 16), TcbStatus: pcs.TcbComponentStatusUpToDate, AdvisoryIDs: []string{"INTEL-SA-00837"}},
 			Pass, "UpToDate",
 		},
 		{
 			"sw_hardening_needed",
-			&TDXVerifyResult{TeeTCBSVN: make([]byte, 16), TcbStatus: "SWHardeningNeeded", AdvisoryIDs: []string{"INTEL-SA-00960"}},
-			Fail, "",
+			&TDXVerifyResult{TeeTCBSVN: make([]byte, 16), TcbStatus: pcs.TcbComponentStatusSwHardeningNeeded, AdvisoryIDs: []string{"INTEL-SA-00960"}},
+			Fail, "INTEL-SA-00960",
+		},
+		{
+			"configuration_needed",
+			&TDXVerifyResult{TeeTCBSVN: make([]byte, 16), TcbStatus: pcs.TcbComponentStatusConfigurationNeeded},
+			Fail, "ConfigurationNeeded",
+		},
+		{
+			"configuration_and_sw_hardening_needed",
+			&TDXVerifyResult{TeeTCBSVN: make([]byte, 16), TcbStatus: pcs.TcbComponentStatusConfigurationAndSWHardeningNeeded},
+			Fail, "ConfigurationAndSWHardeningNeeded",
+		},
+		{
+			"relaunch_advised_configuration_needed",
+			&TDXVerifyResult{TeeTCBSVN: make([]byte, 16), TcbStatus: pcs.TcbComponentStatusRelaunchAdvisedConfigurationNeeded},
+			Fail, "RelaunchAdvisedConfigurationNeeded",
 		},
 		{
 			"out_of_date",
-			&TDXVerifyResult{TeeTCBSVN: make([]byte, 16), TcbStatus: "OutOfDate"},
-			Fail, "",
+			&TDXVerifyResult{TeeTCBSVN: make([]byte, 16), TcbStatus: pcs.TcbComponentStatusOutOfDate},
+			Fail, "OutOfDate",
+		},
+		{
+			"out_of_date_configuration_needed",
+			&TDXVerifyResult{TeeTCBSVN: make([]byte, 16), TcbStatus: pcs.TcbComponentStatusOutOfDateConfigurationNeeded},
+			Fail, "OutOfDateConfigurationNeeded",
 		},
 		{
 			"revoked",
-			&TDXVerifyResult{TeeTCBSVN: make([]byte, 16), TcbStatus: "Revoked"},
-			Fail, "",
+			&TDXVerifyResult{TeeTCBSVN: make([]byte, 16), TcbStatus: pcs.TcbComponentStatusRevoked},
+			Fail, "Revoked",
+		},
+		{
+			"online_missing_status_fails_closed",
+			&TDXVerifyResult{TeeTCBSVN: make([]byte, 16)},
+			Fail, "missing or unknown",
+		},
+		{
+			"unknown_status_fails_closed",
+			&TDXVerifyResult{TeeTCBSVN: make([]byte, 16), TcbStatus: "UnknownFutureStatus"},
+			Fail, "missing or unknown",
+		},
+		{
+			"collateral_err_overrides_status",
+			&TDXVerifyResult{TeeTCBSVN: make([]byte, 16), TcbStatus: pcs.TcbComponentStatusUpToDate, CollateralErr: errors.New("pcs invalid")},
+			Fail, "pcs invalid",
 		},
 		{
 			"offline_shows_svn",
-			&TDXVerifyResult{TeeTCBSVN: []byte{0x07, 0x01, 0x03, 0x00, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}},
+			&TDXVerifyResult{TeeTCBSVN: []byte{0x07, 0x01, 0x03, 0x00, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, offline: true},
 			Skip, "TEE_TCB_SVN",
 		},
 	}
@@ -1374,23 +1466,43 @@ func TestEvalTDXTCBNotRevoked(t *testing.T) {
 	}{
 		{
 			"pass_up_to_date",
-			&TDXVerifyResult{TeeTCBSVN: make([]byte, 16), TcbStatus: "UpToDate"},
+			&TDXVerifyResult{TeeTCBSVN: make([]byte, 16), TcbStatus: pcs.TcbComponentStatusUpToDate},
 			Pass, "not Revoked",
 		},
 		{
 			"pass_sw_hardening_needed",
-			&TDXVerifyResult{TeeTCBSVN: make([]byte, 16), TcbStatus: "SWHardeningNeeded"},
+			&TDXVerifyResult{TeeTCBSVN: make([]byte, 16), TcbStatus: pcs.TcbComponentStatusSwHardeningNeeded},
+			Pass, "not Revoked",
+		},
+		{
+			"pass_configuration_needed",
+			&TDXVerifyResult{TeeTCBSVN: make([]byte, 16), TcbStatus: pcs.TcbComponentStatusConfigurationNeeded},
+			Pass, "not Revoked",
+		},
+		{
+			"pass_relaunch_advised_configuration_needed",
+			&TDXVerifyResult{TeeTCBSVN: make([]byte, 16), TcbStatus: pcs.TcbComponentStatusRelaunchAdvisedConfigurationNeeded},
 			Pass, "not Revoked",
 		},
 		{
 			"pass_out_of_date",
-			&TDXVerifyResult{TeeTCBSVN: make([]byte, 16), TcbStatus: "OutOfDate"},
+			&TDXVerifyResult{TeeTCBSVN: make([]byte, 16), TcbStatus: pcs.TcbComponentStatusOutOfDate},
 			Pass, "not Revoked",
 		},
 		{
 			"fail_revoked",
-			&TDXVerifyResult{TeeTCBSVN: make([]byte, 16), TcbStatus: "Revoked"},
+			&TDXVerifyResult{TeeTCBSVN: make([]byte, 16), TcbStatus: pcs.TcbComponentStatusRevoked},
 			Fail, "Revoked",
+		},
+		{
+			"fail_unknown_status",
+			&TDXVerifyResult{TeeTCBSVN: make([]byte, 16), TcbStatus: "UnknownFutureStatus"},
+			Fail, "missing or unknown",
+		},
+		{
+			"fail_online_missing_status",
+			&TDXVerifyResult{TeeTCBSVN: make([]byte, 16)},
+			Fail, "missing or unknown",
 		},
 		{
 			"skip_nil_tdx",
@@ -1399,13 +1511,18 @@ func TestEvalTDXTCBNotRevoked(t *testing.T) {
 		},
 		{
 			"skip_offline",
-			&TDXVerifyResult{TeeTCBSVN: make([]byte, 16)},
+			&TDXVerifyResult{TeeTCBSVN: make([]byte, 16), offline: true},
 			Skip, "offline",
 		},
 		{
-			"skip_collateral_err",
+			"fail_collateral_err",
 			&TDXVerifyResult{TeeTCBSVN: make([]byte, 16), CollateralErr: errors.New("timeout")},
-			Skip, "collateral fetch failed",
+			Fail, "collateral verification failed",
+		},
+		{
+			"fail_collateral_err_overrides_status",
+			&TDXVerifyResult{TeeTCBSVN: make([]byte, 16), TcbStatus: pcs.TcbComponentStatusUpToDate, CollateralErr: errors.New("timeout")},
+			Fail, "collateral verification failed",
 		},
 	}
 	for _, tc := range tests {
@@ -1795,11 +1912,11 @@ func TestEvalSigstoreVerification(t *testing.T) {
 		unknownDigest := "0000111122223333444455556666777788889999aaaabbbbccccddddeeeeffff"
 		sig := []SigstoreResult{{Digest: unknownDigest, OK: false, Status: 404}}
 		assertSingleFactor(t, evalSigstoreVerification(&ReportInput{
-			Provider:     "neardirect",
-			Raw:          raw,
-			Sigstore:     sig,
-			DigestToRepo: map[string]string{unknownDigest: "attacker/evil-image"},
-			ImageRepos:   []string{"attacker/evil-image"},
+			Provider:   "neardirect",
+			Raw:        raw,
+			Sigstore:   sig,
+			Inventory:  testInventory(map[string]string{unknownDigest: "attacker/evil-image"}),
+			ImageRepos: []string{"attacker/evil-image"},
 		}), Fail)
 	})
 
@@ -4248,9 +4365,9 @@ func TestEvalTDXTCBCurrent_OutOfDateWithAdvisories(t *testing.T) {
 	}
 }
 
-// TestEvalTDXTCBCurrent_CollateralErrFallthrough covers L795-799: TcbStatus
-// is empty but CollateralErr is set → Skip with error detail.
-func TestEvalTDXTCBCurrent_CollateralErrFallthrough(t *testing.T) {
+// TestEvalTDXTCBCurrent_CollateralErrFailsClosed verifies that a non-nil
+// CollateralErr fails closed with error detail instead of skipping.
+func TestEvalTDXTCBCurrent_CollateralErrFailsClosed(t *testing.T) {
 	nonce := NewNonce()
 	sigKey := validSigningKey(t)
 	raw := buildMinimalRaw(nonce, sigKey)
@@ -4258,7 +4375,7 @@ func TestEvalTDXTCBCurrent_CollateralErrFallthrough(t *testing.T) {
 		TeeTCBSVN:     []byte{0x07, 0x01},
 		CollateralErr: errors.New("pcs timeout"),
 	}
-	f := assertSingleFactor(t, evalTEETCBCurrent(&ReportInput{Raw: raw, Nonce: nonce, TDX: tdx}), Skip)
+	f := assertSingleFactor(t, evalTEETCBCurrent(&ReportInput{Raw: raw, Nonce: nonce, TDX: tdx}), Fail)
 	t.Logf("detail: %s", f.Detail)
 	if !strings.Contains(f.Detail, "pcs timeout") {
 		t.Errorf("detail should contain error: %s", f.Detail)
@@ -4435,7 +4552,7 @@ func TestRekorProvenanceResult_FulcioSETErr(t *testing.T) {
 			SourceRepo: "example/app",
 			SETErr:     errors.New("SET parse failed"),
 		}},
-		DigestToRepo: map[string]string{"": "example/app"},
+		Inventory: testInventory(map[string]string{"": "example/app"}),
 	}
 	result := rekorProvenanceResult(in, nil)
 	t.Logf("result: %+v", result)
@@ -4460,7 +4577,7 @@ func TestRekorProvenanceResult_FulcioInclusionErr(t *testing.T) {
 			SETVerified:  true,
 			InclusionErr: errors.New("inclusion proof failed"),
 		}},
-		DigestToRepo: map[string]string{"": "example/app"},
+		Inventory: testInventory(map[string]string{"": "example/app"}),
 	}
 	result := rekorProvenanceResult(in, nil)
 	t.Logf("result: %+v", result)
@@ -4482,7 +4599,7 @@ func TestRekorProvenanceResult_SigstoreSETErr(t *testing.T) {
 			HasCert: false,
 			SETErr:  errors.New("sigstore SET failed"),
 		}},
-		DigestToRepo: map[string]string{"": "example/app"},
+		Inventory: testInventory(map[string]string{"": "example/app"}),
 	}
 	result := rekorProvenanceResult(in, nil)
 	t.Logf("result: %+v", result)
@@ -4502,7 +4619,7 @@ func TestRekorProvenanceResult_SigstoreInclusionErr(t *testing.T) {
 			SETVerified:  true,
 			InclusionErr: errors.New("merkle proof failed"),
 		}},
-		DigestToRepo: map[string]string{"": "example/app"},
+		Inventory: testInventory(map[string]string{"": "example/app"}),
 	}
 	result := rekorProvenanceResult(in, nil)
 	t.Logf("result: %+v", result)
@@ -4522,7 +4639,7 @@ func TestRekorProvenanceResult_SigstoreNotInclusionVerified(t *testing.T) {
 			SETVerified:       true,
 			InclusionVerified: false,
 		}},
-		DigestToRepo: map[string]string{"": "example/app"},
+		Inventory: testInventory(map[string]string{"": "example/app"}),
 	}
 	result := rekorProvenanceResult(in, nil)
 	t.Logf("result: %+v", result)
@@ -5580,4 +5697,26 @@ func TestVeniceSigstoreVerificationAllowed(t *testing.T) {
 	if !blocksOn(build(DefaultAllowFail), FactorSigstoreVerify) {
 		t.Error("global default: a sigstore_verification failure does not block the report")
 	}
+}
+
+func TestBuildReport_RequireGatewayAttestationBlocksMissingGateway(t *testing.T) {
+	report := BuildReport(&ReportInput{
+		Provider:                  "nearcloud",
+		Model:                     "test-model",
+		Raw:                       &RawAttestation{BackendFormat: FormatNear},
+		Nonce:                     NewNonce(),
+		AllowFail:                 KnownFactors,
+		RequireGatewayAttestation: true,
+	})
+	if !report.Blocked() {
+		t.Fatal("report with RequireGatewayAttestation and no gateway result was not blocked")
+	}
+	f := findFactor(t, report, FactorEvidenceVerified)
+	if f.Status != Fail || !f.Enforced || !strings.Contains(f.Detail, "gateway_attestation_quote") {
+		t.Fatalf("evidence_verified = %+v, want enforced Fail mentioning gateway_attestation_quote", f)
+	}
+}
+
+func testInventory(repos map[string]string) ComposeInventory {
+	return ComposeInventory{Batches: []ImageBatch{{Repositories: repos}}}
 }

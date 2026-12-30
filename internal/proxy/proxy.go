@@ -46,6 +46,7 @@ import (
 	"github.com/13rac1/teep/internal/config"
 	"github.com/13rac1/teep/internal/defaults"
 	"github.com/13rac1/teep/internal/e2ee"
+	"github.com/13rac1/teep/internal/jsonstrict"
 	"github.com/13rac1/teep/internal/multi"
 	"github.com/13rac1/teep/internal/provider"
 	"github.com/13rac1/teep/internal/provider/aci"
@@ -156,12 +157,16 @@ func (n *notCoveredStats) get(name string) int64 {
 
 // modelStats holds per-model counters.
 type modelStats struct {
-	requests      atomic.Int64
-	errors        atomic.Int64
-	lastVerifyMs  atomic.Int64 // last verification duration in ms
-	lastRequestAt atomic.Int64 // unix timestamp
-	lastTokCount  atomic.Int64 // effective tokens from last request
-	lastTokDurMs  atomic.Int64 // stream duration in milliseconds
+	requests       atomic.Int64
+	errors         atomic.Int64
+	lastVerifyMs   atomic.Int64 // last verification duration in ms
+	lastRequestAt  atomic.Int64 // unix timestamp
+	lastThroughput atomic.Pointer[throughputSample]
+}
+
+type throughputSample struct {
+	tokens     int
+	durationMs int64
 }
 
 // getModelStats returns (or creates) the modelStats for a provider/model key.
@@ -190,8 +195,10 @@ func recordTokPerSec(ms *modelStats, ss e2ee.StreamStats) {
 	if ss.Duration <= 0 {
 		return
 	}
-	ms.lastTokCount.Store(int64(ss.EffectiveTokens()))
-	ms.lastTokDurMs.Store(ss.Duration.Milliseconds())
+	ms.lastThroughput.Store(&throughputSample{
+		tokens:     ss.EffectiveTokens(),
+		durationMs: ss.Duration.Milliseconds(),
+	})
 }
 
 // fmtDur formats a duration as seconds with 3 decimal places (e.g. "4.200s").
@@ -199,48 +206,321 @@ func fmtDur(d time.Duration) string {
 	return fmt.Sprintf("%.3fs", d.Seconds())
 }
 
-// extractMultipartField reads a single text field from multipart/form-data
-// body bytes without consuming an http.Request body. Returns the field value
-// or an error if the content-type is not multipart or the field is absent.
 func extractMultipartField(contentType string, body []byte, fieldName string) (string, error) {
-	mediaType, params, err := mime.ParseMediaType(contentType)
-	if err != nil || !strings.HasPrefix(mediaType, "multipart/") {
+	return scanMultipartField(contentType, body, fieldName, nil, "")
+}
+
+// scanMultipartField uses the same field interpretation for route selection
+// and rewriting. When out is nil, it validates the complete form and extracts
+// fieldName without re-serializing parts; when out is non-nil, it rewrites
+// fieldName to replacement in a single pass.
+func scanMultipartField(contentType string, body []byte, fieldName string, out io.Writer, replacement string) (string, error) {
+	mediaType, boundary, _, err := parseFormHeader(contentType, "boundary")
+	if err != nil || mediaType != "multipart/form-data" {
 		return "", errors.New("not multipart content-type")
 	}
-	boundary := params["boundary"]
 	if boundary == "" {
 		return "", errors.New("missing boundary in content-type")
 	}
-	mr := multipart.NewReader(bytes.NewReader(body), boundary)
+	var writer *multipart.Writer
+	if out != nil {
+		writer = multipart.NewWriter(out)
+		if err := writer.SetBoundary(boundary); err != nil {
+			return "", errors.New("invalid multipart boundary")
+		}
+	} else if err := multipart.NewWriter(io.Discard).SetBoundary(boundary); err != nil {
+		return "", errors.New("invalid multipart boundary")
+	}
+	nl, err := checkMultipartFormPartHeaders(body, boundary)
+	if err != nil {
+		return "", errors.New("invalid multipart body")
+	}
+	mr := multipartFormReader(body, boundary, nl)
+	var value string
+	var seen bool
 	for {
-		p, err := mr.NextPart()
+		part, err := mr.NextRawPart()
+		if errors.Is(err, io.EOF) {
+			break
+		}
 		if err != nil {
-			if errors.Is(err, io.EOF) {
-				return "", fmt.Errorf("field %q not found in multipart body", fieldName)
-			}
-			// Do not return raw mime/multipart or net/textproto errors, which
-			// can quote client-sent header or body lines.
 			return "", errors.New("invalid multipart body")
 		}
-		if p.FormName() == fieldName {
-			const maxFieldSize = 1024
-			val, err := io.ReadAll(io.LimitReader(p, maxFieldSize+1))
-			if err != nil {
-				_ = p.Close()
-				return "", errors.New("invalid multipart body")
+		match, err := multipartTextField(part, fieldName)
+		if err != nil {
+			return "", err
+		}
+		var src io.Reader = part
+		if match {
+			if seen {
+				return "", errors.New("duplicate multipart field")
 			}
-			if err := p.Close(); err != nil {
+			seen = true
+			const maxFieldSize = 1024
+			val, err := io.ReadAll(io.LimitReader(part, maxFieldSize+1))
+			if err != nil {
 				return "", errors.New("invalid multipart body")
 			}
 			if len(val) > maxFieldSize {
 				return "", fmt.Errorf("field %q exceeds %d bytes", fieldName, maxFieldSize)
 			}
-			return string(val), nil
+			value = string(val)
+			src = strings.NewReader(replacement)
 		}
-		if err := p.Close(); err != nil {
+		if writer == nil {
+			if !match {
+				if _, err := io.Copy(io.Discard, part); err != nil {
+					return "", errors.New("invalid multipart body")
+				}
+			}
+			continue
+		}
+		dst, err := writer.CreatePart(part.Header)
+		if err != nil {
+			return "", errors.New("failed to create multipart part")
+		}
+		if _, err := io.Copy(dst, src); err != nil {
 			return "", errors.New("invalid multipart body")
 		}
 	}
+	if !seen {
+		return "", fmt.Errorf("field %q not found in multipart body", fieldName)
+	}
+	if writer != nil {
+		if err := writer.Close(); err != nil {
+			return "", errors.New("failed to close multipart writer")
+		}
+	}
+	return value, nil
+}
+
+// A physical EOF inside a part header must not look like the EOF that
+// multipart.Reader returns after the closing delimiter.
+type truncatedForm struct{}
+
+func (truncatedForm) Read([]byte) (int, error) { return 0, io.ErrUnexpectedEOF }
+
+func multipartFormReader(body []byte, boundary string, nl []byte) *multipart.Reader {
+	// The last delimiter can omit its line ending. Complete that line with the
+	// active CRLF/LF ending before reporting unexpected EOF if the parser needs
+	// more data.
+	return multipart.NewReader(io.MultiReader(bytes.NewReader(body), bytes.NewReader(nl), truncatedForm{}), boundary)
+}
+
+// checkMultipartFormPartHeaders rejects multipart part header names containing
+// whitespace or control characters before the colon (which textproto strips)
+// and verifies the closing --<boundary>-- delimiter using the same CRLF/LF
+// rules as mime/multipart.Reader. It returns the active line ending.
+func checkMultipartFormPartHeaders(body []byte, boundary string) ([]byte, error) {
+	dash := []byte("--" + boundary)
+	nl := []byte("\r\n")
+	pos := 0
+	partsSeen := 0
+	for {
+		idx, lineNL, closing, err := findFormBoundaryLine(body, pos, dash, nl, partsSeen == 0)
+		if err != nil {
+			return nil, err
+		}
+		if idx < 0 {
+			return nil, errors.New("missing closing multipart boundary")
+		}
+		if closing {
+			return nl, nil
+		}
+		if partsSeen == 0 {
+			nl = lineNL
+		}
+		partsSeen++
+		after := idx + len(dash)
+		for after < len(body) && (body[after] == ' ' || body[after] == '\t') {
+			after++
+		}
+		after += len(nl)
+		nextPos, err := validateFormHeaderBlock(body, after)
+		if err != nil {
+			return nil, err
+		}
+		pos = nextPos
+	}
+}
+
+func validateFormHeaderBlock(body []byte, start int) (int, error) {
+	after := start
+	for {
+		nl := bytes.IndexByte(body[after:], '\n')
+		if nl < 0 {
+			return 0, errors.New("truncated multipart part headers")
+		}
+		line := body[after : after+nl]
+		if len(line) > 0 && line[len(line)-1] == '\r' {
+			line = line[:len(line)-1]
+		}
+		after += nl + 1
+		if len(line) == 0 {
+			return after, nil
+		}
+		colon := bytes.IndexByte(line, ':')
+		if colon <= 0 {
+			return 0, errors.New("invalid multipart part header")
+		}
+		for _, b := range line[:colon] {
+			if b == ' ' || b == '\t' || b < 0x21 || b > 0x7e {
+				return 0, errors.New("invalid multipart part header name")
+			}
+		}
+	}
+}
+
+func findFormBoundaryLine(body []byte, start int, dash, nl []byte, first bool) (idx int, lineNL []byte, closing bool, err error) {
+	for pos := start; pos < len(body); {
+		rel := bytes.Index(body[pos:], dash)
+		if rel < 0 {
+			return -1, nil, false, nil
+		}
+		idx = pos + rel
+		anchored := idx == 0 || body[idx-1] == '\n'
+		if !first {
+			anchored = idx == start || (idx >= start+len(nl) && bytes.HasPrefix(body[idx-len(nl):], nl))
+		}
+		if anchored {
+			matched, lnl, isClose, cerr := classifyFormBoundary(body, idx+len(dash), nl, first)
+			if cerr != nil {
+				return -1, nil, false, cerr
+			}
+			if matched {
+				return idx, lnl, isClose, nil
+			}
+		}
+		pos = idx + 1
+	}
+	return -1, nil, false, nil
+}
+
+func classifyFormBoundary(body []byte, after int, nl []byte, first bool) (matched bool, lineNL []byte, closing bool, err error) {
+	if bytes.HasPrefix(body[after:], []byte("--")) {
+		end := after + 2
+		for end < len(body) && (body[end] == ' ' || body[end] == '\t') {
+			end++
+		}
+		if end == len(body) || bytes.HasPrefix(body[end:], nl) {
+			return true, nl, true, nil
+		}
+		if !first {
+			return false, nil, false, errors.New("malformed closing multipart boundary")
+		}
+		return false, nil, false, nil
+	}
+	end := after
+	for end < len(body) && (body[end] == ' ' || body[end] == '\t') {
+		end++
+	}
+	if first {
+		if bytes.HasPrefix(body[end:], []byte("\r\n")) {
+			return true, []byte("\r\n"), false, nil
+		}
+		if bytes.HasPrefix(body[end:], []byte("\n")) {
+			return true, []byte("\n"), false, nil
+		}
+		return false, nil, false, nil
+	}
+	if bytes.HasPrefix(body[end:], nl) {
+		return true, nl, false, nil
+	}
+	if after == len(body) || body[after] == ' ' || body[after] == '\t' || body[after] == '\r' || body[after] == '\n' {
+		return false, nil, false, errors.New("malformed multipart boundary")
+	}
+	return false, nil, false, nil
+}
+
+// scanFormHeaderParams invokes fn with each lowercase parameter name in a MIME
+// header, ignoring semicolons and equals signs inside quoted-string values.
+func scanFormHeaderParams(header string, fn func(key string) error) error {
+	start := 0
+	inQuote := false
+	escaped := false
+	emit := func(segment string) error {
+		key, _, ok := strings.Cut(segment, "=")
+		if !ok {
+			return nil
+		}
+		return fn(strings.ToLower(strings.TrimSpace(key)))
+	}
+	for i := range len(header) {
+		c := header[i]
+		if inQuote {
+			switch {
+			case escaped:
+				escaped = false
+			case c == '\\':
+				escaped = true
+			case c == '"':
+				inQuote = false
+			}
+			continue
+		}
+		switch c {
+		case '"':
+			inQuote = true
+		case ';':
+			if err := emit(header[start:i]); err != nil {
+				return err
+			}
+			start = i + 1
+		}
+	}
+	if inQuote {
+		return errors.New("invalid multipart header")
+	}
+	return emit(header[start:])
+}
+
+// ParseMediaType merges extended parameters and can discard a filename
+// it cannot decode. Classify the original parameter names before decoding.
+// A quoted value can contain semicolons and text that looks like a key.
+func parseFormHeader(header, parameter string) (mediaType, value string, file bool, err error) {
+	var seen bool
+	if err := scanFormHeaderParams(header, func(key string) error {
+		// ParseMediaType accepts repeated keys when the values match.
+		if key == parameter {
+			if seen {
+				return errors.New("duplicate multipart parameter")
+			}
+			seen = true
+		}
+		if strings.HasPrefix(key, parameter+"*") {
+			return errors.New("extended multipart parameter")
+		}
+		if key == "filename" || strings.HasPrefix(key, "filename*") {
+			file = true
+		}
+		return nil
+	}); err != nil {
+		return "", "", false, err
+	}
+	mediaType, params, err := mime.ParseMediaType(header)
+	if err != nil {
+		return "", "", false, errors.New("invalid multipart header")
+	}
+	return mediaType, params[parameter], file, nil
+}
+
+func multipartTextField(p *multipart.Part, fieldName string) (bool, error) {
+	headers := p.Header.Values("Content-Disposition")
+	if len(headers) != 1 || len(p.Header.Values("Content-Transfer-Encoding")) != 0 {
+		return false, errors.New("invalid multipart body")
+	}
+	disposition, name, file, err := parseFormHeader(headers[0], "name")
+	if err != nil || disposition != "form-data" || name == "" {
+		return false, errors.New("invalid multipart body")
+	}
+	canonical := strings.ToLower(name)
+	if canonical != fieldName {
+		return false, nil
+	}
+	if file || name != canonical {
+		return false, errors.New("invalid multipart text field")
+	}
+	return true, nil
 }
 
 // rewriteModelInBody replaces the model field in the request body with
@@ -293,48 +573,10 @@ func normalizationStatusCode(err error) int {
 // value of the "model" form field with upstreamModel. All other parts and the
 // original boundary are preserved.
 func rewriteMultipartModel(contentType string, body []byte, upstreamModel string) ([]byte, error) {
-	_, params, err := mime.ParseMediaType(contentType)
-	if err != nil {
-		return nil, newRequestNormalizationError(fmt.Errorf("parse content-type: %w", err))
-	}
-	boundary := params["boundary"]
-	if boundary == "" {
-		return nil, newRequestNormalizationError(errors.New("missing boundary in content-type"))
-	}
-
-	mr := multipart.NewReader(bytes.NewReader(body), boundary)
 	var out bytes.Buffer
-	mw := multipart.NewWriter(&out)
-	if err := mw.SetBoundary(boundary); err != nil {
-		return nil, newRequestNormalizationError(fmt.Errorf("set boundary: %w", err))
-	}
-	for {
-		p, err := mr.NextPart()
-		if errors.Is(err, io.EOF) {
-			break
-		}
-		if err != nil {
-			// Do not wrap raw mime/multipart or net/textproto errors, which can
-			// quote client-sent header or body lines.
-			return nil, newRequestNormalizationError(errors.New("invalid multipart body"))
-		}
-		pw, err := mw.CreatePart(p.Header)
-		if err != nil {
-			_ = p.Close()
-			return nil, newRequestNormalizationError(errors.New("failed to create multipart part"))
-		}
-		if p.FormName() == "model" {
-			_, err = pw.Write([]byte(upstreamModel))
-		} else {
-			_, err = io.Copy(pw, p)
-		}
-		_ = p.Close()
-		if err != nil {
-			return nil, newRequestNormalizationError(errors.New("invalid multipart body"))
-		}
-	}
-	if err := mw.Close(); err != nil {
-		return nil, fmt.Errorf("close multipart writer: %w", err)
+	out.Grow(len(body))
+	if _, err := scanMultipartField(contentType, body, "model", &out, upstreamModel); err != nil {
+		return nil, newRequestNormalizationError(err)
 	}
 	return out.Bytes(), nil
 }
@@ -391,23 +633,11 @@ type upstreamBody struct {
 	Publication uint64
 }
 
-// chatRequest is a minimal parse of an OpenAI chat completions request.
-// Only fields the proxy needs to inspect or rewrite are decoded here.
-type chatRequest struct {
-	Model          string        `json:"model"`
-	Messages       []chatMessage `json:"messages"`
-	Stream         bool          `json:"stream"`
-	PromptCacheKey string        `json:"prompt_cache_key,omitempty"`
-}
-
-// extractPromptCacheKey extracts the prompt_cache_key field from a JSON body.
-// Returns empty string if the field is absent or the body is not valid JSON.
-func extractPromptCacheKey(body []byte) string {
-	var v struct {
-		PromptCacheKey string `json:"prompt_cache_key"`
-	}
-	_ = json.Unmarshal(body, &v) // best-effort; ignore errors
-	return v.PromptCacheKey
+// requestSelectors holds the routing fields from one validated request.
+type requestSelectors struct {
+	Model          string `json:"model"`
+	Stream         bool   `json:"stream,omitempty"`
+	PromptCacheKey string `json:"prompt_cache_key,omitempty"`
 }
 
 // cacheModelCtxKey is the context key for the per-backend cache model name.
@@ -436,7 +666,7 @@ func cacheModelFor(ctx context.Context, model string) string {
 // (multimodal / vision-language). The proxy never inspects message content.
 type chatMessage struct {
 	Role    string          `json:"role"`
-	Content json.RawMessage `json:"content"`
+	Content json.RawMessage `json:"content,omitempty"`
 }
 
 // providerModelKey is used as the key in the e2eeFailed sync.Map.
@@ -535,7 +765,7 @@ func New(cfg *config.Config) (*Server, error) {
 	s.gatewaySources = attestation.NewGatewaySources(s.authorizations.lifecycle.Done(), attestClient, cfg.Offline)
 
 	upstreamTransport := newUpstreamTransport()
-	upstreamClient := tlsct.NewHTTPClientWithTransport(0, upstreamTransport, !cfg.Offline)
+	upstreamClient := tlsct.NewHTTPClientWithTransport(0, upstreamTransport, tlsct.CTModeForOffline(cfg.Offline))
 	upstreamClient.Transport = tlsct.WrapCounting(
 		tlsct.WrapLogging(upstreamClient.Transport),
 		onReq, onErr)
@@ -881,8 +1111,7 @@ func (s *Server) resolveModel(clientModel string) (*provider.Provider, string, b
 }
 
 // fetchAndVerify fetches attestation from the provider and runs all
-// verification factors. On failure it records the provider/model in the
-// negative cache. Returns (nil, nil) on fetch error.
+// verification factors. Only eligible failures start a cooldown. Returns (nil, nil) on fetch error.
 //
 // The raw attestation is returned alongside the report so callers can reuse
 // it for E2EE key exchange without a second round-trip. The REPORTDATA
@@ -927,16 +1156,15 @@ func (s *Server) fetchVerified(ctx context.Context, prov *provider.Provider, ups
 	}
 	totalDur := time.Since(totalStart)
 	slog.InfoContext(ctx, "attestation complete", "provider", prov.Name, "model", upstreamModel,
-		"total", fmtDur(totalDur), "fetch", fmtDur(fetchDur), "instances", 1+len(raw.Replicas))
+		"total", fmtDur(totalDur), "fetch", fmtDur(fetchDur), "model_reports", 1+len(raw.Replicas))
 	ms := s.stats.getModelStats(prov.Name, cacheModelFor(ctx, upstreamModel))
 	ms.lastVerifyMs.Store(totalDur.Milliseconds())
 	return report, raw, admission, nil
 }
 
-// verifyReplicas verifies every other instance of the model in raw and
-// merges each report into report, so that a factor passes only if it
-// passes for every instance. The gateway selects the instance for each
-// request, and every instance holds the attested signing key.
+// verifyReplicas verifies every additional model report, including
+// reports from the same VM. A factor must pass for all reports because
+// the gateway selects the serving proxy.
 func (s *Server) verifyReplicas(ctx context.Context, prov *provider.Provider, upstreamModel string,
 	raw *attestation.RawAttestation, nonce attestation.Nonce, shared *instanceShared, report *attestation.VerificationReport,
 	admission attestation.AdmissionTime, failure func(string, error),
@@ -1014,41 +1242,42 @@ func (s *Server) verifyAttestation(ctx context.Context, prov *provider.Provider,
 	)
 
 	input := &attestation.ReportInput{
-		Provider:               prov.Name,
-		Model:                  upstreamModel,
-		Raw:                    raw,
-		Nonce:                  nonce,
-		AllowFail:              config.MergedAllowFail(prov.Name, raw.BackendFormat, s.cfg, s.cfg.Offline),
-		Policy:                 prov.MeasurementPolicy,
-		GatewayPolicy:          prov.GatewayMeasurementPolicy,
-		SupplyChainPolicy:      prov.SupplyChainPolicy,
-		ImageRepos:             sc.ImageRepos,
-		GatewayImageRepos:      sc.GatewayImageRepos,
-		DigestToRepo:           sc.DigestToRepo,
-		TDX:                    tdxResult,
-		SEV:                    sevResult,
-		GatewaySEV:             gatewaySEVResult,
-		GatewayTDX:             gatewayTDXResult,
-		GatewayCompose:         gatewayComposeResult,
-		GatewaySource:          gatewaySource,
-		GatewayPoC:             gatewayPoCResult,
-		GatewayNonceHex:        raw.GatewayNonceHex,
-		GatewayNonce:           nonce,
-		GatewayEventLog:        raw.GatewayEventLog,
-		Nvidia:                 nvidiaResult,
-		NvidiaNRAS:             nrasResult,
-		PoC:                    pocResult,
-		Compose:                sc.Compose,
-		ComposeManager:         attestation.VerifyComposeManager(ctx, raw, tdxResult, nonce, s.verifyQuote, s.composeSources),
-		Sigstore:               sc.Sigstore,
-		Rekor:                  sc.Rekor,
-		TinfoilSC:              tinfoilSC,
-		ACIKeyset:              aci.VerifyKeyset(raw, time.Time{}, aci.GatewayPins()),
-		ACISessions:            s.auditACISessions(ctx, prov, raw),
-		E2EEConfigured:         prov.E2EE,
-		Inapplicable:           prov.Inapplicable,
-		ProviderUsesTLSBinding: prov.UsesTLSBinding,
-		E2EEKeyBoundByGateway:  prov.GatewayBindsE2EEKey(raw.BackendFormat),
+		Provider:                  prov.Name,
+		Model:                     upstreamModel,
+		Raw:                       raw,
+		Nonce:                     nonce,
+		AllowFail:                 config.MergedAllowFail(prov.Name, raw.BackendFormat, s.cfg, s.cfg.Offline),
+		Policy:                    prov.MeasurementPolicy,
+		GatewayPolicy:             prov.GatewayMeasurementPolicy,
+		SupplyChainPolicy:         prov.SupplyChainPolicy,
+		ImageRepos:                sc.ImageRepos,
+		GatewayImageRepos:         sc.GatewayImageRepos,
+		Inventory:                 sc.Inventory,
+		TDX:                       tdxResult,
+		SEV:                       sevResult,
+		GatewaySEV:                gatewaySEVResult,
+		GatewayTDX:                gatewayTDXResult,
+		GatewayCompose:            gatewayComposeResult,
+		GatewaySource:             gatewaySource,
+		GatewayPoC:                gatewayPoCResult,
+		GatewayNonceHex:           raw.GatewayNonceHex,
+		GatewayNonce:              nonce,
+		GatewayEventLog:           raw.GatewayEventLog,
+		Nvidia:                    nvidiaResult,
+		NvidiaNRAS:                nrasResult,
+		PoC:                       pocResult,
+		Compose:                   sc.Compose,
+		ComposeManager:            attestation.VerifyComposeManager(ctx, raw, tdxResult, nonce, s.verifyQuote, s.composeSources),
+		Sigstore:                  sc.Sigstore,
+		Rekor:                     sc.Rekor,
+		TinfoilSC:                 tinfoilSC,
+		ACIKeyset:                 aci.VerifyKeyset(raw, time.Time{}, aci.GatewayPins()),
+		ACISessions:               s.auditACISessions(ctx, prov, raw),
+		E2EEConfigured:            prov.E2EE,
+		Inapplicable:              prov.Inapplicable,
+		ProviderUsesTLSBinding:    prov.UsesTLSBinding,
+		RequireGatewayAttestation: prov.RequiresGatewayAttestation,
+		E2EEKeyBoundByGateway:     prov.GatewayBindsE2EEKey(raw.BackendFormat),
 	}
 	report := attestation.BuildReport(input)
 	if report.Blocked() && !s.cfg.Force && errors.Is(input.VerificationErrors(), tlsct.ErrConnectionCapacity) {
@@ -1282,7 +1511,7 @@ type supplyChainResult struct {
 	Sigstore          []attestation.SigstoreResult
 	ImageRepos        []string
 	GatewayImageRepos []string
-	DigestToRepo      map[string]string
+	Inventory         attestation.ComposeInventory
 	Rekor             []attestation.RekorProvenance
 }
 
@@ -1333,24 +1562,14 @@ func (s *Server) verifySupplyChain(
 		sc.GatewayImageRepos = gatewayCD.Repos
 	}
 
-	if len(modelCD.Digests) == 0 && len(gatewayCD.Digests) == 0 {
-		return sc, time.Since(start)
-	}
-
-	// One deduplicated Sigstore/Rekor pass over the merged digest set.
-	// SYNC: verify.Run merges the same way (attestation.MergeComposeDigests:
-	// model digests first, first-writer-wins with conflict logging).
-	allDigests, digestToRepo := attestation.MergeComposeDigests(modelCD, gatewayCD)
-	sc.DigestToRepo = digestToRepo
+	sc.Inventory = attestation.ComposeComponents(&modelCD, &gatewayCD, scPolicy)
 	if !s.cfg.Offline {
-		sc.Sigstore = memo.CheckSigstoreDigests(ctx, s.rekorClient, allDigests)
+		sc.Sigstore, sc.Rekor = sc.Inventory.LookUp(func(batch attestation.ImageBatch) ([]attestation.SigstoreResult, []attestation.RekorProvenance) {
+			results := memo.CheckSigstoreDigests(ctx, s.rekorClient, batch.Digests)
+			results = memo.ResolveSignedIndexes(ctx, s.rekorClient, s.registryClient, results, batch.Repositories, batch.Gateways, scPolicy)
+			return results, memo.FetchRekorForResults(ctx, s.rekorClient, results, batch.Repositories, batch.Gateways, scPolicy)
+		})
 	}
-
-	if len(sc.Sigstore) > 0 && !s.cfg.Offline {
-		sc.Sigstore = memo.ResolveSignedIndexes(ctx, s.rekorClient, s.registryClient, sc.Sigstore, sc.DigestToRepo, scPolicy)
-		sc.Rekor = memo.FetchRekorForResults(ctx, s.rekorClient, sc.Sigstore, sc.DigestToRepo, scPolicy)
-	}
-
 	return sc, time.Since(start)
 }
 
@@ -1513,7 +1732,7 @@ type endpointConfig struct {
 	// parseRequest extracts the model name and streaming flag from the request
 	// body. For JSON endpoints, this unmarshals and reads the model field.
 	// For multipart (audio), this extracts the model from form data.
-	parseRequest func(r *http.Request, body []byte) (model string, stream bool, err error)
+	parseRequest func(r *http.Request, body []byte) (requestSelectors, error)
 
 	// contentType is the default Content-Type for upstream requests.
 	// If empty, the original request's Content-Type is preserved.
@@ -1606,37 +1825,43 @@ type notCoveredDetail struct {
 	Endpoint string `json:"endpoint"`
 }
 
-// parseChatRequest extracts model and stream flag from a chat completions JSON body.
-func parseChatRequest(_ *http.Request, body []byte) (model string, stream bool, err error) {
-	var req chatRequest
-	if err := json.Unmarshal(body, &req); err != nil {
-		return "", false, errors.New("invalid JSON body")
+// Parse the original JSON before selecting a provider or rewriting the model.
+// Other request fields belong to the endpoint and pass through unchanged.
+func parseChatRequest(_ *http.Request, body []byte) (requestSelectors, error) {
+	var req struct {
+		requestSelectors
+		Messages []chatMessage `json:"messages,omitempty"`
 	}
-	return req.Model, req.Stream, nil
+	if _, err := jsonstrict.UnmarshalObject(body, &req, "request"); err != nil {
+		return requestSelectors{}, errors.New("invalid JSON body")
+	}
+	return req.requestSelectors, nil
 }
 
-// parseJSONModelRequest extracts only the model field from a JSON body.
-// Used for embeddings, images, rerank, and score endpoints that don't support streaming.
-func parseJSONModelRequest(_ *http.Request, body []byte) (model string, stream bool, err error) {
-	var req struct {
-		Model string `json:"model"`
+// parseJSONModelRequest serves endpoints without streaming support.
+func parseJSONModelRequest(_ *http.Request, body []byte) (requestSelectors, error) {
+	var req requestSelectors
+	if _, err := jsonstrict.UnmarshalObject(body, &req, "request"); err != nil {
+		return requestSelectors{}, errors.New("invalid JSON body")
 	}
-	if err := json.Unmarshal(body, &req); err != nil {
-		return "", false, errors.New("invalid JSON body")
-	}
-	return req.Model, false, nil
+	req.Stream = false
+	return req, nil
 }
 
 // parseAudioModelRequest extracts the model field from a multipart/form-data body.
-func parseAudioModelRequest(r *http.Request, body []byte) (model string, stream bool, err error) {
-	model, err = extractMultipartField(r.Header.Get("Content-Type"), body, "model")
+func parseAudioModelRequest(r *http.Request, body []byte) (requestSelectors, error) {
+	types := r.Header.Values("Content-Type")
+	if len(types) != 1 {
+		return requestSelectors{}, errors.New("expected exactly one multipart Content-Type header")
+	}
+	model, err := extractMultipartField(types[0], body, "model")
 	if err != nil {
-		return "", false, fmt.Errorf("extracting model from multipart body: %w", err)
+		return requestSelectors{}, fmt.Errorf("extracting model from multipart body: %w", err)
 	}
 	if model == "" {
-		return "", false, errors.New(`"model" form field is empty`)
+		return requestSelectors{}, errors.New(`"model" form field is empty`)
 	}
-	return model, false, nil
+	return requestSelectors{Model: model}, nil
 }
 
 // Endpoint configurations for each proxy route.
@@ -1715,7 +1940,7 @@ var (
 		endpointType: e2ee.EndpointCompletions,
 		endpointPath: func(p *provider.Provider) string { return p.CompletionsPath },
 		unsupported:  "completions",
-		parseRequest: parseChatRequest, // reads only model and stream
+		parseRequest: parseChatRequest,
 		contentType:  "application/json",
 	}
 	responsesEndpoint = endpointConfig{
@@ -1743,6 +1968,27 @@ func (s *Server) handleEndpoint(ep *endpointConfig) http.HandlerFunc {
 	return s.requireAPIKey(s.endpointHandler(ep, nil))
 }
 
+func (s *Server) writeUnknownModel(ctx context.Context, w http.ResponseWriter, endpointName, model string) {
+	if tok, valid := logMetadataToken(model); valid {
+		s.logInferenceBlock(ctx, "resolve_model", endpointName, "", tok, http.StatusBadRequest, fmt.Errorf("unknown model %q", tok))
+	} else {
+		s.logInferenceBlock(ctx, "resolve_model", endpointName, "", "", http.StatusBadRequest, fmt.Errorf("unknown model (%d bytes)", len(model)))
+	}
+	http.Error(w, fmt.Sprintf("unknown model %q: use provider:model format (e.g. venice:qwen3-5b)", model), http.StatusBadRequest)
+}
+
+func (s *Server) writeMissingEndpointPath(ctx context.Context, w http.ResponseWriter, ep *endpointConfig, providerName, upstreamModel string) {
+	if ep.unsupported != "" {
+		s.logInferenceBlock(ctx, "unsupported_endpoint", ep.name, providerName, upstreamModel, http.StatusBadRequest,
+			fmt.Errorf("provider %q does not support %s", providerName, ep.unsupported))
+		http.Error(w, fmt.Sprintf("provider %q does not support %s", providerName, ep.unsupported), http.StatusBadRequest)
+		return
+	}
+	s.logInferenceBlock(ctx, "missing_endpoint_path", ep.name, providerName, upstreamModel, http.StatusInternalServerError,
+		fmt.Errorf("provider %q has no path configured for %s", providerName, ep.name))
+	http.Error(w, fmt.Sprintf("provider %q has no path configured for %s", providerName, ep.name), http.StatusInternalServerError)
+}
+
 // endpointHandler shares request normalization, routing, accounting, and
 // inference with Explore. The optional observer belongs to that one request
 // and receives its E2EE outcome. TLS-binding providers also return the
@@ -1762,7 +2008,8 @@ func (s *Server) endpointHandler(ep *endpointConfig, observe func(*attestation.V
 			return
 		}
 
-		model, stream, err := ep.parseRequest(r, body)
+		selectors, err := ep.parseRequest(r, body)
+		model, stream := selectors.Model, selectors.Stream
 		if err != nil {
 			s.logInferenceBlock(ctx, "parse_request", ep.name, "", "", http.StatusBadRequest, err)
 			http.Error(w, err.Error(), http.StatusBadRequest)
@@ -1783,25 +2030,19 @@ func (s *Server) endpointHandler(ep *endpointConfig, observe func(*attestation.V
 			}
 		}
 		if !ok {
-			// Log an unrouted model token when it is bounded printable
-			// non-space ASCII; log only its byte length for prose, control
-			// characters, or oversized values.
-			if tok, valid := logMetadataToken(model); valid {
-				s.logInferenceBlock(ctx, "resolve_model", ep.name, "", tok, http.StatusBadRequest, fmt.Errorf("unknown model %q", tok))
-			} else {
-				s.logInferenceBlock(ctx, "resolve_model", ep.name, "", "", http.StatusBadRequest, fmt.Errorf("unknown model (%d bytes)", len(model)))
-			}
-			http.Error(w, fmt.Sprintf("unknown model %q: use provider:model format (e.g. venice:qwen3-5b)", model), http.StatusBadRequest)
+			s.writeUnknownModel(ctx, w, ep.name, model)
 			return
 		}
 
 		// Extract prompt_cache_key for cache-aware backend selection.
 		// When present, the resolver uses hash-based sticky routing to
 		// select a backend enclave domain, maximizing vLLM APC hit rates.
-		promptCacheKey := extractPromptCacheKey(body)
+		promptCacheKey := selectors.PromptCacheKey
 		ctx = tinfoil.WithPromptCacheKey(ctx, promptCacheKey)
 
-		body, err = rewriteModelInBody(r.Header.Get("Content-Type"), body, ep.contentType, upstreamModel)
+		if ep.contentType == "application/json" || upstreamModel != model {
+			body, err = rewriteModelInBody(r.Header.Get("Content-Type"), body, ep.contentType, upstreamModel)
+		}
 		if err != nil {
 			// This error log is the WARN+ block record for request normalization failures.
 			s.log().ErrorContext(ctx, "rewrite model in body", "provider", prov.Name, "model", upstreamModel, "err", err)
@@ -1821,15 +2062,7 @@ func (s *Server) endpointHandler(ep *endpointConfig, observe func(*attestation.V
 
 		endpointPath := ep.endpointPath(prov)
 		if endpointPath == "" {
-			if ep.unsupported != "" {
-				s.logInferenceBlock(ctx, "unsupported_endpoint", ep.name, prov.Name, upstreamModel, http.StatusBadRequest,
-					fmt.Errorf("provider %q does not support %s", prov.Name, ep.unsupported))
-				http.Error(w, fmt.Sprintf("provider %q does not support %s", prov.Name, ep.unsupported), http.StatusBadRequest)
-			} else {
-				s.logInferenceBlock(ctx, "missing_endpoint_path", ep.name, prov.Name, upstreamModel, http.StatusInternalServerError,
-					fmt.Errorf("provider %q has no path configured for %s", prov.Name, ep.name))
-				http.Error(w, fmt.Sprintf("provider %q has no path configured for %s", prov.Name, ep.name), http.StatusInternalServerError)
-			}
+			s.writeMissingEndpointPath(ctx, w, ep, prov.Name, upstreamModel)
 			return
 		}
 		if ep.endpointType == e2ee.EndpointChat {
@@ -2429,6 +2662,12 @@ func (s *Server) enforceReport(ctx context.Context, w http.ResponseWriter,
 	return false
 }
 
+// A local admission failure or stopped verification does not establish
+// a provider failure. A provider timeout can occur while ctx is still live.
+func shouldRecordCooldown(ctx context.Context, err error) bool {
+	return ctx.Err() == nil && !errors.Is(err, tlsct.ErrConnectionCapacity)
+}
+
 func (s *Server) recordNegativeCache(
 	ctx context.Context,
 	prov *provider.Provider,
@@ -2439,6 +2678,10 @@ func (s *Server) recordNegativeCache(
 ) {
 	if prov == nil {
 		panic("recordNegativeCache called with nil provider")
+	}
+	if !shouldRecordCooldown(ctx, err) {
+		slog.WarnContext(ctx, "attestation stopped without cooldown", "provider", prov.Name, "model", model, "action", action, "err", err)
+		return
 	}
 	cacheModel := cacheModelFor(ctx, model)
 	record := s.negCache.Record(prov.Name, cacheModel)
@@ -2911,6 +3154,7 @@ func (s *Server) doUpstreamRoundtrip(
 			return &upstreamResult{E2EEDur: e2eeDur, UpstreamDur: upstreamDur},
 				&httpError{http.StatusInternalServerError, "e2ee_failed", fmt.Errorf("build upstream request: %w", reqErr)}
 		}
+		upstreamReq.GetBody = nil
 		upstreamReq.Header.Set("Content-Type", contentType)
 		provider.SetUserAgent(upstreamReq)
 

@@ -195,6 +195,7 @@ func (p *probeGateway) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 func TestStandalonePhalaCloudProbe(t *testing.T) {
 	testtls.RunWithFallbackRoot(t, func(t *testing.T, authority *testtls.Authority) {
 		t.Helper()
+		receiptLog := aciv2test.CheckReceiptLogs(t)
 		gw := &probeGateway{t: t, gw: aciv2test.New(t), digest: "sha256:" + strings.Repeat("aa", 32)}
 		upstream := authority.NewTLSServer(t, gw)
 		defer upstream.Close()
@@ -215,13 +216,13 @@ func TestStandalonePhalaCloudProbe(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			client, err := tlsct.NewSPKIPinnedHTTPClientWithTransport(0, tlsct.NewPooledTransport(), identity, false)
+			client, err := tlsct.NewSPKIPinnedHTTPClientWithTransport(0, tlsct.NewPooledTransport(), identity, tlsct.CTDisabled)
 			if err != nil {
 				t.Fatal(err)
 			}
 			t.Cleanup(client.CloseIdleConnections)
 			capture := &verificationCapture{}
-			opts := withProvider(t, &Options{ProviderName: "phalacloud", Provider: &config.Provider{BaseURL: upstream.URL, APIKey: "secret-api-key", E2EE: true}, ModelName: "qwen/model", capture: capture})
+			opts := withProvider(t, &Options{ProviderName: "phalacloud", Provider: &config.Provider{BaseURL: upstream.URL, APIKey: "secret-api-key", E2EE: true}, ModelName: "qwen/model", Logger: receiptLog, capture: capture})
 			ctx, cancel := context.WithTimeout(t.Context(), probeTimeout)
 			defer cancel()
 			got, retry, err := testStandaloneInference(ctx, opts, route, raw, e2ee.NearModelKey{}, pinned, client)
@@ -271,12 +272,16 @@ func TestStandalonePhalaCloudProbe(t *testing.T) {
 			want      string
 			inReceipt bool
 		}{
+			{"no forwarding", func(p *probeGateway) { p.receipt = func(r *aciv2test.Receipt) { r.OmitForwarded = true } }, "request.forwarded", true},
+			{"wrong upstream model", func(p *probeGateway) { p.receipt = func(r *aciv2test.Receipt) { r.UpstreamModel = "other" } }, "upstream model", true},
+			{"two attempts", func(p *probeGateway) { p.receipt = func(r *aciv2test.Receipt) { r.ExtraAttempt = "before" } }, "ambiguous", true},
 			{"receipt of other response", func(p *probeGateway) { p.receipt = otherResponse }, "response.returned", true},
 			{"receipt of other request", func(p *probeGateway) { p.receipt = func(r *aciv2test.Receipt) { r.Request = []byte("{}") } }, "request.received", true},
 			{"served after the session", func(p *probeGateway) {
 				p.receipt = func(r *aciv2test.Receipt) { r.ServedAt = probeSessionExpires + 1 }
 			}, "outside the period", true},
 			{"no receipt id", func(p *probeGateway) { p.noReceiptID = true }, "X-Receipt-Id", true},
+			{"receipt ID mismatch", func(p *probeGateway) { p.receipt = func(r *aciv2test.Receipt) { r.ID = "rcpt-wrong-body" } }, "served receipt", true},
 			{"receipt not served", func(p *probeGateway) { p.receiptMissing = true }, "HTTP 404 after 3 attempts", true},
 			{"receipt route error", func(p *probeGateway) { p.receiptStatus = http.StatusInternalServerError }, "HTTP 500", true},
 			{"receipt route forbidden", func(p *probeGateway) { p.receiptStatus = http.StatusForbidden }, "HTTP 403", true},
@@ -409,6 +414,11 @@ func completedReceiptFactor(t *testing.T, got *standaloneProbe, err error) attes
 	completeTLSInference(&outcome, err)
 	for _, f := range outcome.report.Factors {
 		if f.Name == attestation.FactorACIReceiptVerified {
+			for _, marker := range []string{"rcpt-1", "rcpt-wrong-body", "private_receipt_member"} {
+				if strings.Contains(f.Detail, marker) {
+					t.Error("receipt marker in report")
+				}
+			}
 			return f
 		}
 	}
@@ -462,4 +472,52 @@ func checkSessionsRefused(t *testing.T, got *standaloneProbe, retry bool, err er
 	if _, ok := errors.AsType[*standaloneKeyRejectionError](err); !ok {
 		t.Errorf("err %T does not make the probe verify again", err)
 	}
+}
+
+func TestStandaloneProbeRefusesKeysetExpiredBeforeDispatch(t *testing.T) {
+	testtls.RunWithFallbackRoot(t, func(t *testing.T, authority *testtls.Authority) {
+		t.Helper()
+		var hits atomic.Int32
+		upstream := authority.NewTLSServer(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			hits.Add(1)
+			w.WriteHeader(http.StatusOK)
+		}))
+		defer upstream.Close()
+		route, err := provider.NewResolvedRoute(upstream.URL, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		fp := sha256.Sum256(upstream.Certificate().RawSubjectPublicKeyInfo)
+		identity, err := tlsct.NewTransportIdentity(route.Authority(), hex.EncodeToString(fp[:]))
+		if err != nil {
+			t.Fatal(err)
+		}
+		client, err := tlsct.NewSPKIPinnedHTTPClientWithTransport(0, tlsct.NewPooledTransport(), identity, tlsct.CTDisabled)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(client.CloseIdleConnections)
+
+		gw := aciv2test.New(t)
+		notAfter := time.Unix(1_800_000_000, 0).Unix()
+		raw := &attestation.RawAttestation{
+			BackendFormat:     attestation.FormatACI1,
+			SigningKey:        gw.PubKeyHex(),
+			ACIKeysetNotAfter: notAfter,
+		}
+		pinned := []attestation.ACIPinnedSession{{ID: pinnedSessionID, EstablishedAt: notAfter - 3600, ExpiresAt: notAfter}}
+		opts := withProvider(t, &Options{
+			ProviderName: "phalacloud",
+			Provider:     &config.Provider{BaseURL: upstream.URL, APIKey: "test-key", E2EE: true},
+			ModelName:    "qwen/model",
+			now:          func() time.Time { return time.Unix(notAfter, 0) },
+		})
+		_, _, err = testStandaloneInference(t.Context(), opts, route, raw, e2ee.NearModelKey{}, pinned, client)
+		if err == nil || !strings.Contains(err.Error(), "expired before probe dispatch") {
+			t.Fatalf("testStandaloneInference err = %v, want expired before probe dispatch", err)
+		}
+		if got := hits.Load(); got != 0 {
+			t.Fatalf("upstream received %d requests after keyset expired, want 0", got)
+		}
+	})
 }

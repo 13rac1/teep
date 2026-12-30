@@ -13,6 +13,7 @@ import (
 
 	"github.com/13rac1/teep/internal/e2ee"
 	"github.com/13rac1/teep/internal/provider/aci"
+	"github.com/13rac1/teep/internal/tlsct"
 )
 
 // receiptCheckTimeout bounds the receipt fetch and check of one response.
@@ -142,9 +143,8 @@ func serverContext(ctx context.Context) (context.Context, context.CancelFunc) {
 // served_at does not verify ends that authorization generation. For a
 // stream, which reached the client before its check, every failure ends the
 // generation. For a non-stream response, which teep holds until the check
-// passes, a receipt that cannot be fetched or whose statements about the
-// request differ from it fails the request and keeps the generation:
-// neither is evidence against the attestation that other clients share.
+// passes, an ordinary fetch error or a request mismatch retains the
+// generation. An origin TLS trust failure always ends the generation used.
 func (s *Server) checkReceipt(ctx context.Context, input *authorizedRequest, result *authorizedResponse, rr *receiptRelay) error {
 	ctx, cancel := serverContext(ctx)
 	defer cancel()
@@ -177,7 +177,7 @@ func (s *Server) checkReceipt(ctx context.Context, input *authorizedRequest, res
 //
 // The relayed content cannot be recalled.
 func (s *Server) checkReceiptAfterRelayFailure(clientCtx context.Context, input *authorizedRequest, result *authorizedResponse, rr *receiptRelay, ending relayEnding) {
-	attrs := []slog.Attr{slog.String("provider", input.provider.Name), slog.String("model", input.key.Model()), slog.String("receipt_id", rr.id)}
+	attrs := []slog.Attr{slog.String("provider", input.provider.Name), slog.String("model", input.key.Model())}
 	logCtx := context.WithoutCancel(clientCtx)
 	if ending.draining != nil && ending.draining() {
 		s.drainAndCheckReceipt(clientCtx, input, result, rr, attrs)
@@ -248,7 +248,7 @@ func (s *Server) verifyResponseReceipt(ctx context.Context, input *authorizedReq
 		if errors.Is(err, aci.ErrMalformedReceipt) {
 			return s.receiptFailed(ctx, input, result, "receipt_malformed", err, true)
 		}
-		return s.receiptFailed(ctx, input, result, "receipt_fetch_failed", err, delivered)
+		return s.receiptFailed(ctx, input, result, "receipt_fetch_failed", err, delivered || tlsct.IsOriginTrustFailure(err))
 	}
 	check := &aci.ReceiptCheck{
 		Keys: value.report.ACIReceiptKeys, KeysetDigest: value.report.ACIKeysetDigest, NotAfter: value.report.ACIKeysetNotAfter,
@@ -269,15 +269,15 @@ func (s *Server) verifyResponseReceipt(ctx context.Context, input *authorizedReq
 		}
 		return s.receiptFailed(ctx, input, result, "receipt_rejected", err, true)
 	}
-	// The signature covers these members; log them only for a receipt
+	// Log only the number of unknown members in a receipt
 	// that verified.
 	if len(receipt.Unknown) > 0 {
-		slog.WarnContext(ctx, "ACI receipt has members that teep does not define; they are not checked",
-			"provider", input.provider.Name, "receipt_id", receipt.ID, "members", receipt.Unknown)
+		s.authorizations.log().WarnContext(ctx, "ACI receipt has members that teep does not define; they are not checked",
+			"provider", input.provider.Name, "unknown_count", len(receipt.Unknown))
 	}
 	s.authorizations.log().LogAttrs(ctx, slog.LevelDebug, "receipt verified",
 		slog.String("provider", input.provider.Name), slog.String("model", input.key.Model()),
-		slog.String("receipt_id", receipt.ID), slog.Bool("request_hash_checked", check.RequestHash != nil))
+		slog.Bool("request_hash_checked", check.RequestHash != nil))
 	return nil
 }
 

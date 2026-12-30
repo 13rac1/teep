@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/ecdsa"
 	"crypto/sha256"
+	"crypto/subtle"
 	"crypto/x509"
 	"encoding/asn1"
 	"encoding/base64"
@@ -13,12 +14,13 @@ import (
 	"encoding/pem"
 	"errors"
 	"fmt"
-	"io"
 	"log/slog"
 	"net/http"
+	"strings"
 	"sync"
 	"unicode/utf8"
 
+	"github.com/13rac1/teep/internal/jsonstrict"
 	"github.com/13rac1/teep/internal/tlsct"
 	"github.com/cyberphone/json-canonicalization/go/src/webpki.org/jsoncanonicalizer"
 	"github.com/transparency-dev/merkle/proof"
@@ -107,6 +109,7 @@ var (
 // RekorProvenance holds the build provenance metadata extracted from a Rekor
 // transparency log entry's Fulcio certificate.
 type RekorProvenance struct {
+	batch            int // index of the repository lookup group in the report
 	Digest           string
 	HasCert          bool   // false = raw public key or non-Fulcio cert
 	HasNonFulcioCert bool   // true = X.509 cert present but missing Fulcio OIDC extensions
@@ -172,18 +175,30 @@ func (rc *RekorClient) FetchRekorProvenanceForImage(ctx context.Context, digest 
 }
 
 // FetchRekorProvenanceForPolicy queries Rekor for a digest and prefers entries
-// matching either the recognized component policy for repo or, when repo is not
-// yet recognized, any provider-wide component signature policy.
+// matching either the recognized component policy for repo (on the model tier)
+// or, when repo is not yet recognized, any provider-wide component signature policy.
 func (rc *RekorClient) FetchRekorProvenanceForPolicy(
 	ctx context.Context,
 	digest string,
 	repo string,
 	policy *SupplyChainPolicy,
 ) RekorProvenance {
+	return rc.FetchRekorProvenanceForTier(ctx, digest, repo, false, policy)
+}
+
+// FetchRekorProvenanceForTier queries Rekor for a digest using the tier-scoped
+// supply-chain policy for repo.
+func (rc *RekorClient) FetchRekorProvenanceForTier(
+	ctx context.Context,
+	digest string,
+	repo string,
+	gateway bool,
+	policy *SupplyChainPolicy,
+) RekorProvenance {
 	if policy == nil {
 		return rc.FetchRekorProvenance(ctx, digest)
 	}
-	return rc.fetchRekorProvenance(ctx, digest, rekorPolicyMatcherForRepo(policy, repo))
+	return rc.fetchRekorProvenance(ctx, digest, rekorPolicyMatcherForRepo(policy, repo, gateway))
 }
 
 // FetchRekorProvenancesForPolicy fetches provenance for each digest
@@ -195,13 +210,25 @@ func (rc *RekorClient) FetchRekorProvenancesForPolicy(
 	digestToRepo map[string]string,
 	policy *SupplyChainPolicy,
 ) []RekorProvenance {
+	return rc.FetchRekorProvenancesForTier(ctx, digests, digestToRepo, nil, policy)
+}
+
+// FetchRekorProvenancesForTier fetches provenance for each digest concurrently
+// using tier-scoped repository rules from gateways (nil means model tier).
+func (rc *RekorClient) FetchRekorProvenancesForTier(
+	ctx context.Context,
+	digests []string,
+	digestToRepo map[string]string,
+	gateways map[string]bool,
+	policy *SupplyChainPolicy,
+) []RekorProvenance {
 	results := make([]RekorProvenance, len(digests))
 	var wg sync.WaitGroup
 	for i, d := range digests {
 		wg.Add(1)
 		go func(i int, d string) {
 			defer wg.Done()
-			results[i] = rc.FetchRekorProvenanceForPolicy(ctx, d, digestToRepo[d], policy)
+			results[i] = rc.FetchRekorProvenanceForTier(ctx, d, digestToRepo[d], gateways[d], policy)
 		}(i, d)
 	}
 	wg.Wait()
@@ -217,6 +244,33 @@ const (
 )
 
 type rekorMatcher func(*RekorProvenance) rekorMatch
+
+type rekorRequestErrors struct {
+	first       error
+	capacityErr error
+	cancelErr   error
+}
+
+func (e *rekorRequestErrors) add(err error) {
+	if err == nil {
+		return
+	}
+	isCapacity := errors.Is(err, tlsct.ErrConnectionCapacity)
+	isCancel := !isCapacity && (errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded))
+	if e.first == nil && !isCapacity && !isCancel {
+		e.first = err
+	}
+	if e.capacityErr == nil && isCapacity {
+		e.capacityErr = err
+	}
+	if e.cancelErr == nil && isCancel {
+		e.cancelErr = err
+	}
+}
+
+func (e *rekorRequestErrors) err() error {
+	return errors.Join(e.first, e.capacityErr, e.cancelErr)
+}
 
 func (rc *RekorClient) fetchRekorProvenance(ctx context.Context, digest string, matcher rekorMatcher) RekorProvenance {
 	uuids, err := rc.fetchRekorUUIDs(ctx, digest)
@@ -235,13 +289,20 @@ func (rc *RekorClient) fetchRekorProvenance(ctx context.Context, digest string, 
 	var rawKeyFallback *RekorProvenance
 	var fulcioFallback *RekorProvenance
 	var policyFallback *RekorProvenance
-	var lastErr, requestErr error
+	var lastErr error
+	var reqErrs rekorRequestErrors
 	for _, uuid := range uuids {
+		if err := ctx.Err(); err != nil {
+			lastErr = err
+			reqErrs.add(err)
+			break
+		}
 		entry, err := rc.fetchRekorEntry(ctx, uuid)
 		if err != nil {
 			lastErr = fmt.Errorf("fetch Rekor entry %s: %w", uuid, err)
-			if requestErr == nil {
-				requestErr = lastErr
+			reqErrs.add(lastErr)
+			if ctx.Err() != nil {
+				break
 			}
 			continue
 		}
@@ -275,6 +336,7 @@ func (rc *RekorClient) fetchRekorProvenance(ctx context.Context, digest string, 
 			}
 			rc.verifyRekorEntry(entry, &p)
 			if preferPolicyMatch && rekorPolicyMatched(matcher, &p, &policyFallback) {
+				p.requestErr = reqErrs.err()
 				return p
 			}
 			if rawKeyFallback == nil {
@@ -309,6 +371,7 @@ func (rc *RekorClient) fetchRekorProvenance(ctx context.Context, digest string, 
 			}
 			rc.verifyRekorEntry(entry, &p)
 			if preferPolicyMatch && rekorPolicyMatched(matcher, &p, &policyFallback) {
+				p.requestErr = reqErrs.err()
 				return p
 			}
 			if rawKeyFallback == nil {
@@ -328,6 +391,7 @@ func (rc *RekorClient) fetchRekorProvenance(ctx context.Context, digest string, 
 
 		if preferPolicyMatch {
 			if rekorPolicyMatched(matcher, prov, &policyFallback) {
+				prov.requestErr = reqErrs.err()
 				return *prov
 			}
 			if fulcioFallback == nil {
@@ -337,19 +401,20 @@ func (rc *RekorClient) fetchRekorProvenance(ctx context.Context, digest string, 
 			continue
 		}
 
+		prov.requestErr = reqErrs.err()
 		return *prov
 	}
 
 	// No Fulcio-backed entry found; return raw-key fallback if available.
 	for _, fallback := range []*RekorProvenance{policyFallback, fulcioFallback, rawKeyFallback} {
 		if fallback != nil {
-			fallback.requestErr = requestErr
+			fallback.requestErr = reqErrs.err()
 			return *fallback
 		}
 	}
 
 	if lastErr != nil {
-		return RekorProvenance{Digest: digest, Err: lastErr, requestErr: requestErr}
+		return RekorProvenance{Digest: digest, Err: lastErr, requestErr: reqErrs.err()}
 	}
 	return RekorProvenance{Digest: digest, Err: fmt.Errorf("no usable Rekor entry for sha256:%s", digest)}
 }
@@ -394,22 +459,27 @@ func rekorImageMatcher(img *ImageProvenance) rekorMatcher {
 	}
 }
 
-func rekorPolicyMatcher(policy *SupplyChainPolicy) rekorMatcher {
+func rekorPolicyMatcherForTier(policy *SupplyChainPolicy, gateway bool) rekorMatcher {
 	if policy == nil || !policy.HasSignedComponents() {
 		return nil
 	}
 	return func(prov *RekorProvenance) rekorMatch {
-		if policy.LookupBySignature(prov) != nil {
+		if policy.LookupBySignatureForTier(prov, gateway) != nil {
 			return rekorPreferredMatch
 		}
 		return rekorNoMatch
 	}
 }
 
-func rekorPolicyMatcherForRepo(policy *SupplyChainPolicy, repo string) rekorMatcher {
-	img := policy.Lookup(repo)
+func rekorPolicyMatcherForRepo(policy *SupplyChainPolicy, repo string, gateway bool) rekorMatcher {
+	img := policy.LookupForTier(repo, gateway)
+	if img == nil && policy != nil && policy.Lookup(repo) != nil {
+		// Known repository prohibited in this tier: refuse to fall back to
+		// unrelated component signer policies during Rekor entry selection.
+		return nil
+	}
 	componentMatcher := rekorImageMatcher(img)
-	providerMatcher := rekorPolicyMatcher(policy)
+	providerMatcher := rekorPolicyMatcherForTier(policy, gateway)
 	if componentMatcher == nil {
 		return providerMatcher
 	}
@@ -432,15 +502,9 @@ func rekorMatchesImagePolicy(prov *RekorProvenance, img *ImageProvenance) bool {
 	return !failed
 }
 
-// fetchRekorUUIDs calls POST /api/v1/index/retrieve to search for log entries
-// matching a digest.
-func (rc *RekorClient) fetchRekorUUIDs(ctx context.Context, digest string) ([]string, error) {
-	payload, err := json.Marshal(map[string]string{"hash": "sha256:" + digest})
-	if err != nil {
-		return nil, err
-	}
-
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, rc.baseURL+"/api/v1/index/retrieve", bytes.NewReader(payload))
+// post uses the same response policy for Rekor searches and entry retrieval.
+func (rc *RekorClient) post(ctx context.Context, path string, payload []byte) ([]byte, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, rc.baseURL+path, bytes.NewReader(payload))
 	if err != nil {
 		return nil, err
 	}
@@ -453,22 +517,46 @@ func (rc *RekorClient) fetchRekorUUIDs(ctx context.Context, digest string) ([]st
 	}
 	defer resp.Body.Close()
 
-	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("HTTP %d", resp.StatusCode)
-	}
-	body, err := io.ReadAll(io.LimitReader(resp.Body, maxRekorResponseBytes+1))
+	return ReadResponse(resp, maxRekorResponseBytes)
+}
+
+// fetchRekorUUIDs calls POST /api/v1/index/retrieve to search for log entries
+// matching a digest.
+func (rc *RekorClient) fetchRekorUUIDs(ctx context.Context, digest string) ([]string, error) {
+	payload, err := json.Marshal(map[string]string{"hash": "sha256:" + digest})
 	if err != nil {
-		return nil, fmt.Errorf("read response: %w", err)
-	}
-	if len(body) > maxRekorResponseBytes {
-		return nil, fmt.Errorf("response exceeds %d bytes", maxRekorResponseBytes)
+		return nil, err
 	}
 
-	var uuids []string
-	if err := json.Unmarshal(body, &uuids); err != nil {
-		return nil, fmt.Errorf("decode UUIDs: %w", err)
+	body, err := rc.post(ctx, "/api/v1/index/retrieve", payload)
+	if err != nil {
+		return nil, err
 	}
-	return uuids, nil
+
+	// jsonstrict decodes structs. Require one complete value before
+	// wrapping the search array so extra input cannot add members.
+	if !json.Valid(body) {
+		return nil, errors.New("invalid Rekor search response")
+	}
+	var result struct {
+		IDs []string `json:"ids"`
+	}
+	doc := append([]byte(`{"ids":`), body...)
+	doc = append(doc, '}')
+	if _, _, err := jsonstrict.Unmarshal(doc, &result); err != nil || result.IDs == nil {
+		return nil, errors.New("expected a Rekor identifier array")
+	}
+	// Rekor v1 searchIndex permits UUIDs and entry IDs with a tree ID.
+	// Validate the entire list before any entry can supply coverage.
+	for _, id := range result.IDs {
+		if len(id) != 64 && len(id) != 80 {
+			return nil, errors.New("invalid Rekor identifier length")
+		}
+		if _, err := hex.DecodeString(id); err != nil {
+			return nil, errors.New("invalid hexadecimal Rekor identifier")
+		}
+	}
+	return result.IDs, nil
 }
 
 // fetchRekorEntry calls POST /api/v1/log/entries/retrieve to fetch a log entry
@@ -479,44 +567,35 @@ func (rc *RekorClient) fetchRekorEntry(ctx context.Context, uuid string) (*rekor
 		return nil, err
 	}
 
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, rc.baseURL+"/api/v1/log/entries/retrieve", bytes.NewReader(payload))
+	respBody, err := rc.post(ctx, "/api/v1/log/entries/retrieve", payload)
 	if err != nil {
 		return nil, err
-	}
-	req.Header.Set("Content-Type", "application/json")
-	tlsct.SetUserAgent(req)
-
-	resp, err := rc.httpClient.Do(req)
-	if err != nil {
-		return nil, err
-	}
-	defer resp.Body.Close()
-
-	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("HTTP %d", resp.StatusCode)
-	}
-	respBody, err := io.ReadAll(io.LimitReader(resp.Body, maxRekorResponseBytes+1))
-	if err != nil {
-		return nil, fmt.Errorf("read response: %w", err)
-	}
-	if len(respBody) > maxRekorResponseBytes {
-		return nil, fmt.Errorf("response exceeds %d bytes", maxRekorResponseBytes)
 	}
 
 	// Response is an array of maps: [{"<uuid>": {"body": "<base64>", ...}}]
+	// ValidateUniqueFields checks syntax, rejects trailing tokens, and rejects
+	// duplicate keys inside the array's objects before decoding into a map.
+	if err := jsonstrict.ValidateUniqueFields(respBody); err != nil {
+		return nil, fmt.Errorf("validate entries array: %w", err)
+	}
 	var entries []map[string]json.RawMessage
 	if err := json.Unmarshal(respBody, &entries); err != nil {
 		return nil, fmt.Errorf("decode entries array: %w", err)
 	}
-	if len(entries) == 0 {
-		return nil, errors.New("empty entries response")
+	if len(entries) != 1 {
+		return nil, fmt.Errorf("expected 1 Rekor entry, got %d", len(entries))
+	}
+	if len(entries[0]) != 1 {
+		return nil, fmt.Errorf("expected 1 Rekor entry key, got %d", len(entries[0]))
 	}
 
-	// Get the first entry's value (the map has one key: the UUID).
 	var entryValue json.RawMessage
-	for _, v := range entries[0] {
+	wantUUID := strings.ToLower(uuid)
+	for k, v := range entries[0] {
+		if subtle.ConstantTimeCompare([]byte(strings.ToLower(k)), []byte(wantUUID)) != 1 {
+			return nil, errors.New("rekor entry UUID mismatch")
+		}
 		entryValue = v
-		break
 	}
 
 	var entryObj struct {
@@ -535,7 +614,10 @@ func (rc *RekorClient) fetchRekorEntry(ctx context.Context, uuid string) (*rekor
 			} `json:"inclusionProof"`
 		} `json:"verification"`
 	}
-	if err := json.Unmarshal(entryValue, &entryObj); err != nil {
+	// Production Rekor entries may include an optional "attestation" member
+	// outside entryObj; ignore unknown/missing slices while failing closed on
+	// duplicate keys, case-folded field collisions, and invalid UTF-8.
+	if _, _, err := jsonstrict.Unmarshal(entryValue, &entryObj); err != nil {
 		return nil, fmt.Errorf("decode entry object: %w", err)
 	}
 

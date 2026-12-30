@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 
@@ -133,5 +134,49 @@ func TestGatewayPinsAccepted(t *testing.T) {
 				t.Errorf("identityAccepted = %v, want %v", got, tc.want)
 			}
 		})
+	}
+}
+
+func TestACIQuoteEcho(t *testing.T) {
+	body := fixtureBody(t)
+	for _, tc := range []struct {
+		name string
+		echo string
+		ok   bool
+	}{
+		{"matching", "", true}, {"canonical", "", true}, {"conflicting", `"00"`, false}, {"empty", `""`, false}, {"null", "null", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			changed := body
+			if tc.name != "matching" {
+				replacement := ""
+				if tc.name != "canonical" {
+					replacement = `"intel_quote":` + tc.echo + ","
+				}
+				changed = regexp.MustCompile(`"intel_quote"\s*:\s*"[^"]*"\s*,`).ReplaceAll(body, []byte(replacement))
+				if len(changed) >= len(body) {
+					t.Fatal("fixture has no quote echo")
+				}
+			}
+			raw, err := Parse(t.Context(), changed, "venice")
+			if (err == nil) != tc.ok || (raw != nil) != tc.ok {
+				t.Fatalf("accepted=%t, want %t", err == nil, tc.ok)
+			}
+		})
+	}
+}
+
+func TestGatewayMismatchedQuoteEcho(t *testing.T) {
+	body := readImageProvenanceVector(t, variantImageProvenanceFile)
+	echoes := regexp.MustCompile(`"intel_quote"\s*:\s*"[^"]*"`)
+	if len(echoes.FindAll(body, -1)) != 2 {
+		t.Fatal("expected both copies of the top-level quote")
+	}
+	altered := echoes.ReplaceAll(body, []byte(`"intel_quote":"00"`))
+	if _, err := Parse(t.Context(), altered, "nanogpt"); err == nil || !strings.Contains(err.Error(), "intel_quote must match") {
+		t.Fatalf("gateway quote mismatch: %v", err)
+	}
+	if _, err := ParseCanonical(t.Context(), readImageProvenanceVector(t, canonicalImageProvenanceFile), "phalacloud"); err != nil {
+		t.Fatal(err)
 	}
 }

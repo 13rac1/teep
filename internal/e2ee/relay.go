@@ -366,13 +366,26 @@ func decryptLogprobsTokenEntry(entry map[string]json.RawMessage, session Decrypt
 	return changed, nil
 }
 
+// safeChatFieldCtx returns a static diagnostic path for known OpenAI response
+// fields and replaces arbitrary provider-supplied JSON key names with a fixed
+// label so upstream keys never appear in errors or logs.
+func safeChatFieldCtx(ctx, key string) string {
+	switch key {
+	case "content", "reasoning_content", "reasoning", "refusal", "text",
+		"name", "arguments", "token", "data", "b64_json", "revised_prompt":
+		return ctx + "." + key
+	default:
+		return "chat extension"
+	}
+}
+
 func decryptMaybeEncryptedStringField(obj map[string]json.RawMessage, key string, session Decryptor, ctx, policyPath string, endpoint EndpointType) (bool, error) {
 	raw, ok := obj[key]
 	if !ok || IsJSONNull(raw) {
 		return false, nil
 	}
 	requiresEncrypted := session.IsResponseFieldEncrypted(policyPath, endpoint)
-	plaintext, err := DecryptFieldOrSkip(raw, session, requiresEncrypted, ctx+"."+key)
+	plaintext, err := DecryptFieldOrSkip(raw, session, requiresEncrypted, safeChatFieldCtx(ctx, key))
 	if err != nil {
 		return false, err
 	}
@@ -635,7 +648,7 @@ func decryptCompletionChoice(choice map[string]json.RawMessage, session Decrypto
 		case key == "text" || completionChoiceKeys[key]:
 		case completionChoiceNullKeys[key] && IsJSONNull(raw):
 		default:
-			return false, fmt.Errorf("%w: choice[%d].%s is not covered by E2EE", ErrDecryptionFailed, i, key)
+			return false, fmt.Errorf("%w: choice[%d]: unsupported completion choice member", ErrDecryptionFailed, i)
 		}
 	}
 	return decryptMaybeEncryptedStringField(choice, "text", session, fmt.Sprintf("choice[%d]", i), EncFieldCompletionText, EndpointCompletions)
@@ -759,11 +772,14 @@ func plaintextChunkContent(full map[string]json.RawMessage) (map[string]string, 
 		return nil, meta, fmt.Errorf("parse delta object: %w", err)
 	}
 	for key, raw := range delta {
-		if IsNonEncryptedField(key) {
+		if IsNonEncryptedField(key) || key == "tool_calls" || IsJSONNull(raw) {
 			continue
 		}
 		var v string
-		if json.Unmarshal(raw, &v) == nil && v != "" {
+		if err := json.Unmarshal(raw, &v); err != nil {
+			return nil, meta, fmt.Errorf("reassemble: unsupported non-string delta field %s", safeChatFieldCtx("delta", key))
+		}
+		if v != "" {
 			result[key] = v
 		}
 	}
@@ -856,6 +872,16 @@ func decryptSSEChunkContent(data string, session Decryptor, endpoint EndpointTyp
 		}
 	}
 
+	for key, raw := range delta {
+		if IsNonEncryptedField(key) || key == "tool_calls" || IsJSONNull(raw) {
+			continue
+		}
+		var s string
+		if err := json.Unmarshal(raw, &s); err != nil {
+			return nil, chunkMeta{}, fmt.Errorf("reassemble: unsupported non-string delta field %s", safeChatFieldCtx("delta", key))
+		}
+	}
+
 	result := make(map[string]string)
 	for key, original := range originalStringFields {
 		if IsNonEncryptedField(key) {
@@ -868,13 +894,13 @@ func decryptSSEChunkContent(data string, session Decryptor, endpoint EndpointTyp
 		}
 		if !session.IsEncryptedChunk(original) {
 			if !IsNonEncryptedField(key) && session.IsResponseFieldEncrypted(key, endpoint) {
-				return nil, chunkMeta{}, fmt.Errorf("%w: delta.%s: expected encrypted string before decryption", ErrDecryptionFailed, key)
+				return nil, chunkMeta{}, fmt.Errorf("%w: %s: expected encrypted string before decryption", ErrDecryptionFailed, safeChatFieldCtx("delta", key))
 			}
 			result[key] = s
 			continue
 		}
 		if subtle.ConstantTimeCompare([]byte(original), []byte(s)) == 1 {
-			return nil, chunkMeta{}, fmt.Errorf("%w: delta.%s: expected decrypted plaintext, got unchanged ciphertext", ErrDecryptionFailed, key)
+			return nil, chunkMeta{}, fmt.Errorf("%w: %s: expected decrypted plaintext, got unchanged ciphertext", ErrDecryptionFailed, safeChatFieldCtx("delta", key))
 		}
 		result[key] = s
 	}

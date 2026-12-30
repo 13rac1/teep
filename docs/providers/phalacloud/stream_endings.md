@@ -51,7 +51,8 @@ preventive ([stream receipt timing](../../attestation_gaps/aci_gateway.md#relay-
 |---|---|---|---|
 | Clean, receipt verifies | yes, full | no | the response |
 | Receipt fails a service statement, malformed, or no X-Receipt-Id | yes | yes | an error |
-| Receipt names another endpoint, method or model; request hash differs; receipt not served | yes | no | an error |
+| Receipt GET fails origin TLS authentication | yes | yes | an error |
+| Receipt names another endpoint, method or model; request hash differs; receipt unavailable without an origin trust failure | yes | no | an error |
 | Relay error of any kind | no | no (only response_decryption ends it) | an error, nothing of the body |
 
 ## teep verify probe (aci_receipt_verified)

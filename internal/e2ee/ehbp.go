@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"io"
 	"math"
+	"net/http"
 
 	"golang.org/x/crypto/hkdf"
 )
@@ -127,16 +128,27 @@ func (s *EHBPSession) EncapKeyHex() string {
 	return hex.EncodeToString(s.encapKey)
 }
 
-// DecryptResponse decrypts an EHBP-encrypted response body using the
-// response nonce from the Ehbp-Response-Nonce header.
-// responseNonceHex is the hex-encoded 32-byte nonce (64 hex chars).
-func (s *EHBPSession) DecryptResponse(body io.Reader, responseNonceHex string) (io.ReadCloser, error) {
-	responseNonce, err := hex.DecodeString(responseNonceHex)
-	if err != nil {
-		return nil, fmt.Errorf("ehbp: decode response nonce hex: %w", err)
+// RequiresEHBPDecryption permits plaintext diagnostics only for non-2xx
+// responses without a nonce header.
+func RequiresEHBPDecryption(resp *http.Response) bool {
+	return resp.StatusCode >= http.StatusOK && resp.StatusCode < http.StatusMultipleChoices || len(resp.Header.Values("Ehbp-Response-Nonce")) != 0
+}
+
+// ErrEHBPNonceCount indicates a missing or repeated response nonce.
+var ErrEHBPNonceCount = errors.New("EHBP response must contain one response nonce")
+
+// DecryptResponse checks the nonce headers before it derives the response key.
+func (s *EHBPSession) DecryptResponse(body io.Reader, header http.Header) (io.ReadCloser, error) {
+	values := header.Values("Ehbp-Response-Nonce")
+	if len(values) != 1 {
+		return nil, ErrEHBPNonceCount
 	}
-	if len(responseNonce) != 32 {
-		return nil, fmt.Errorf("ehbp: response nonce wrong size: %d bytes, want 32", len(responseNonce))
+	if len(values[0]) != 64 {
+		return nil, errors.New("ehbp: response nonce wrong size")
+	}
+	responseNonce, err := hex.DecodeString(values[0])
+	if err != nil {
+		return nil, errors.New("ehbp: invalid response nonce hex")
 	}
 
 	// Export secret from HPKE sender context.

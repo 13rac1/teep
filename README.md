@@ -174,8 +174,8 @@ Is the encryption bound to the hardware? These checks verify the encryption key 
 |---|--------|-------------|
 | 12 | `tee_reportdata_binding` | REPORTDATA cryptographically binds enclave public key to TDX quote (vendor-specific scheme) |
 | 13 | `intel_pcs_collateral` | Intel PCS collateral fetched for TCB status |
-| 14 | `tee_tcb_current` | TCB SVN meets minimum threshold |
-| 15 | `tee_tcb_not_revoked` | TCB SVN is not revoked per Intel PCS |
+| 14 | `tee_tcb_current` | For TDX, only `UpToDate` passes; `SWHardeningNeeded`, online collateral errors, and missing or unrecognized statuses fail closed (`--offline` skips). SEV-SNP requires minimum firmware and microcode versions. |
+| 15 | `tee_tcb_not_revoked` | For TDX, requires verified Intel PCS collateral (including PCK CRL) and a recognized non-`Revoked` status; online collateral errors and missing or unrecognized statuses fail closed (`--offline` skips). SEV-SNP repeats the minimum version check without checking the AMD revocation list. |
 | 16 | `nvidia_payload_present` | NVIDIA payload or GPU evidence present; nothing is verified here |
 | 17 | `nvidia_signature` | Each GPU's certificate chain verifies to the pinned NVIDIA root and its SPDM ECDSA P-384 signature covers the expected requester nonce |
 | 18 | `nvidia_claims` | NVIDIA EAT: the top-level nonce matches the client nonce and the evidence verified; fails otherwise; not applicable to direct SPDM evidence, which carries no claims. Architecture, GPU count, driver version and confidential computing mode are not checked |
@@ -204,13 +204,13 @@ Is the software what it claims to be? These checks verify container provenance, 
 | 29 | `cpu_gpu_chain` | CPU attestation cryptographically binds GPU attestation |
 | 30 | `nvswitch_binding` | NVSwitch fabric evidence hash verified in REPORTDATA (multi-GPU NVLink nodes) |
 | 31 | `measured_model_weights` | Attestation proves specific model weights by hash |
-| 32 | `build_transparency_log` | Runtime measurements match an immutable transparency log |
+| 32 | `build_transparency_log` | Checks build evidence against provider policy. See the [publisher verification limits](docs/providers/near/near_attestation.md#teep-publisher-verification-defect). |
 | 33 | `component_recognition` | Attested supply-chain components are known for this provider and role |
-| 34 | `provider_signer_recognition` | Signed supply-chain components are signed by a signer trusted provider-wide |
-| 35 | `component_signature_recognition` | Signed supply-chain components match their component-specific signature policy |
+| 34 | `provider_signer_recognition` | The signer identity matches provider policy. For compose images, the certificate chain can remain unverified. |
+| 35 | `component_signature_recognition` | Signer evidence matches component policy. Some policies permit missing signatures. |
 | 36 | `cpu_id_registry` | CPU ID verified against a known-good hardware registry |
 | 37 | `compose_binding` | `sha256(app_compose)` matches TDX MRConfigID, binding docker-compose manifest to hardware attestation |
-| 38 | `sigstore_verification` | Container image digests found in Sigstore transparency log, proving verifiable CI/CD provenance |
+| 38 | `sigstore_verification` | Checks log coverage of image digests under provider policy. Presence alone cannot authenticate the publisher. |
 | 39 | `sigstore_code_verified` | Sigstore DSSE bundle code measurements match live enclave (Tinfoil-specific) |
 | 40 | `event_log_integrity` | Event log replayed against TDX RTMRs — proves log is authentic and complete |
 | 41 | `compose_manager_quote` | NEAR: the compose-manager quote is genuine, has the measurements of the verified instance quote, and its REPORTDATA binds sha256(action log) and the client nonce |
@@ -247,8 +247,8 @@ serving inference exposes none, and the core tee_* factors state that. See
 | 54 | `gateway_compose_binding` | Gateway TDX MRConfigID binds sha256(app_compose) (version 1 holds it, version 3 holds the dstack launch document that contains it), and the hash is in `gateway_compose_hash_allow` when that list is set; with `gateway_compose_template_allow`, `gateway_launcher_digest_allow` and `gateway_min_commit` set, the compose also passes the [template rule](docs/measurement_allowlists.md#gateway-policy); not applicable to an SEV-SNP gateway, unless a compose policy is set, which fails |
 | 55 | `gateway_cpu_id_registry` | Gateway CPU PPID verified in Proof of Cloud registry; not applicable to an SEV-SNP gateway |
 | 56 | `gateway_event_log_integrity` | Gateway event log replayed; all 4 RTMRs match quote; not applicable to an SEV-SNP gateway, which exposes no event log |
-| 57 | `gateway_tee_tcb_current` | Gateway TCB SVNs (bootloader, TEE, SNP, microcode) meet the minimum thresholds (SEV-SNP) |
-| 58 | `gateway_tee_tcb_not_revoked` | Same check as `gateway_tee_tcb_current` (SEV-SNP); teep does not read the AMD CRL, so this factor does not test revocation |
+| 57 | `gateway_tee_tcb_current` | TDX requires `UpToDate` from Intel PCS. SEV-SNP requires minimum bootloader, TEE, SNP firmware and microcode versions. |
+| 58 | `gateway_tee_tcb_not_revoked` | TDX requires verified Intel PCS collateral, including the PCK revocation list, and a known status other than `Revoked`. Offline mode skips both TDX checks. SEV-SNP repeats the minimum version check without checking the AMD revocation list. |
 
 </details>
 

@@ -49,7 +49,15 @@ uses both TLS-SPKI and E2EE mechanisms, apply both requirements.
 
 CT verification obtains log public keys from Google's
 [all-logs list](https://www.gstatic.com/ct/log_list/v3/all_logs_list.json),
-cached in memory for 24 hours. SCT log IDs can identify either RFC 6962 logs
+cached in memory for 24 hours. If the list request returns an HTTP status
+other than 200, teep rejects the response. The error includes the numeric
+status and omits the reason phrase and response body. In `--offline` mode,
+CT stays enforced across all providers using the embedded
+`all_logs_list.json` snapshot in `internal/tlsct/` without making external
+network requests for the log list (offline mode does not reflect CT logs
+added or retired after the compiled snapshot until `teep` is updated).
+
+SCT log IDs can identify either RFC 6962 logs
 or Static CT API logs (`tiled_logs`). Both use SCT signature verification;
 an unknown log ID or invalid signature does not authenticate an SCT. The list
 holds every known log, so an SCT counts only when its log is a production log
@@ -128,11 +136,21 @@ verify again for the next request. Each
 request also uses a fresh E2EE v2 session to the authorized gateway key and
 pins the attested sessions that the authorization verified; a refusal of
 the pinned sessions (`session_not_accepted`) ends the generation.
-A successful response without `X-ACI-Keyset-Digest`, or of another digest,
+A successful response with a missing, repeated or different `X-ACI-Keyset-Digest`
 fails before it is relayed and ends the authorization generation: a
 response of another keyset has a receipt that teep cannot verify. Every
 successful response must have a receipt that verifies. See the
 [Phala Cloud provider document](../providers/phalacloud/phalacloud_support.md).
+
+The ACI receipt GET uses the response identifier for lookup and comparison.
+Transport and replay logs omit the private path and any error that can
+repeat it. Receipt diagnostics retain HTTP status and failure category.
+The caller can distinguish origin trust failures, capacity errors,
+cancellation and deadlines. Replay reports give the recorded receipt
+outcome without repeating captured diagnostic text. Reports and logs
+give the count of unknown members without their names. Treat local synthetic
+captures as private because replay requires the original URL and response.
+See [sensitive data](../sensitive_data.md).
 
 Venice, Chutes, and NanoGPT do not use the authorization store.
 They keep a separate report cache and signing-key cache, each with an
@@ -435,7 +453,11 @@ caller deadlines, and session cleanup. Use
 [`InferenceAttempt.Context`](../../internal/tlsct/inference_retry.go), and
 [`ZeroSessions`](../../internal/e2ee/session.go) for each provider. Each retry
 creates a fresh encryption session. Encrypted inference requests have
-`GetBody == nil` to prevent transparent transport replay.
+`GetBody == nil` to prevent transparent transport replay. This includes
+report-cache POSTs and standalone probes. Each probe that creates a client
+retires its private pool after response cleanup or a send error. This closes
+sockets even when a canceled HTTP/2 stream still holds one. The probe does
+not request connection closure on the HTTP stream.
 
 The attempt owner closes the original HTTP response body exactly once and
 clears ephemeral session material on every exit path. A decryption reader has
@@ -445,6 +467,12 @@ returning, including on errors. Authenticate encrypted error responses before
 interpreting their content. Never log inference content or encryption keys;
 [sensitive data and loggable metadata](../sensitive_data.md) defines inference
 content and lists the only protocol metadata that may be logged.
+
+The proxy and standalone verifier require exactly one `Ehbp-Response-Nonce`
+header on encrypted EHBP responses. The EHBP decoder checks the 32-byte hex nonce
+before it reads the body. Capture can buffer the wire body first.
+Only a non-2xx response without the header can carry
+a plaintext diagnostic. It cannot establish E2EE success.
 
 EHBP response EOF is valid only at a frame boundary after at least one
 authenticated frame. Empty encrypted responses and partial frame headers fail

@@ -13,42 +13,44 @@ select a valid subset of a malformed response.
 
 ### NearCloud model instances
 
-The gateway can list one model on several instances, one entry for each.
-On 2026-11-13 it listed `z-ai/glm-5.3-flash` on three instances and each
-`DeepSeek-V4.1-Flash-1017` model on two. The instances of one model hold
-the same signing key, so the request that teep encrypts to that key can be
-decrypted by every instance. The gateway, not teep, selects the instance.
+The gateway can list a model on several VMs. A VM can serve several
+models or register [multiple proxies for one model](../../attestation_gaps/near_gateway_integrity.md#multiple-inference-proxies-on-one-cvm).
+The same instance ID can therefore occur more than once within a model
+or across models. Each report of a selected model must pass the enforced
+checks, including reports that share an ID.
 
-Teep therefore verifies every instance of the requested model and allows
-the request only if every instance passes:
+Teep checks each group of entries with the same model name before
+selection.
 
-- Each entry of the name must have its own `info.instance_id`: hex of at
-  most 32 bytes, equal to the payload of the entry's one RTMR3 dstack
-  runtime `instance-id` event. The event log replay of
-  `event_log_integrity` recomputes that event's digest from its payload, so
-  the id of an instance that passes the factor is bound to its quote. When
-  `event_log_integrity` is in `allow_fail`, a failure of that factor does not
-  block, and the id is not bound to the quote. Two
-  entries with the same instance id, an entry without one, or an id that
-  differs from the event fail.
+- If a name has multiple entries, each must have an `info.instance_id`.
+  It must decode from hex to 1–32 bytes and match the payload of the
+  entry's one RTMR3 dstack runtime `instance-id` event. The event log
+  replay of `event_log_integrity` recomputes the digest from the payload.
+  When that factor passes, the quote binds the ID. If policy allows
+  the factor to fail, a failure leaves this binding unverified.
 - All entries of the name must hold the same signing key, signing
   algorithm and `ohttp_key_config`. Different keys fail, because teep
   cannot tell which instance holds the key it encrypts to.
 - A name with more than 8 entries fails. Each entry costs one quote, NVIDIA
-  NRAS and Proof of Cloud check; the gateway evidence and each image digest
-  are checked once for all entries.
-- Teep runs the full model verification on each instance against the same
-  gateway evidence. It checks that gateway evidence once, and looks up each
-  image digest in Sigstore and Rekor once, for all instances of the model.
-  A factor passes only if it passes for every instance.
-  Each failed or skipped factor names an instance that did not pass it.
-  The report lists the instance ids under `instances`; the other metadata,
-  such as the compose hash, is the metadata of the first instance.
+  NRAS and Proof of Cloud check.
+- Teep runs the full model verification on each report against the same
+  gateway evidence. It checks that evidence once. Instances share Sigstore
+  searches for required digests. Index and provenance lookups also depend
+  on the repository.
+  A factor passes only if it passes for every report.
+  When teep merges multiple reports, it labels each failed or skipped
+  factor with an ID from a report that did not pass it. A subsequent
+  E2EE probe checks the route as a whole.
+  For multiple reports, `instances` gives the
+  report count and one ID per report in order, including repetitions.
+  The proxy logs the same count as `model_reports`. This count does
+  not establish the number of VMs or endpoints.
+  Other metadata such as the compose hash comes from the first report.
 - The NRAS time window of the authorization is the intersection of the
   windows of all instances.
 
-Teep verifies every entry that the gateway lists. It cannot see a holder
-of the shared signing key that the gateway does not list.
+Teep cannot see a holder of the shared signing key that the gateway
+does not list.
 
 NearDirect reports one instance for each endpoint and does not change.
 
@@ -63,7 +65,10 @@ verification:
 - In both cases the report names the attested model under its header, and
   states whether one name contains the other.
 
-The shared fetch and parser response limit is 1 MiB. Model arrays are limited to 256 entries; each event
+The fetcher and parser accept up to 2 MiB for a NEAR Cloud response.
+This accommodates eight model reports of about 230 KiB each plus the
+gateway report. Each individual report and the entire NEAR Direct response
+remain limited to 1 MiB. Model arrays can contain up to 256 entries. Each event
 log and compose-manager action array is limited to 10,000 entries. Missing
 required fields, null supported fields, duplicate object members (including
 equivalent escaped names), and invalid field types are errors. These structural
@@ -236,8 +241,22 @@ dates, not the current state of every backend.
 NEAR's [supply-chain policy](../../../internal/provider/neardirect/policy.go)
 names the `build.yml` or `promote.yml` workflow of `nearai/compose-manager`
 on `refs/heads/master` for `nearaidev/compose-manager-launcher`.
-`sigstore_verification` looks up each image digest of the measured compose
-in Rekor. Separate factors check the provenance records that were retrieved.
+
+Teep checks the hash of the original compose bytes. The
+[image parser](../../../internal/attestation/compose_images.go) then reads
+one YAML document from `docker_compose_file`. It selects only
+`services.*.image`. It rejects duplicate keys, external includes, builds,
+inherited services, ambiguous references and more than 64 distinct
+repository and digest pairs per document. A service can reference the
+`x-cvm-logging` mapping for logging. Aliases cannot select images.
+A tag alone cannot satisfy a digest requirement.
+
+Teep keeps the repository and tier of every service. For each image
+that requires provenance, `sigstore_verification` checks the digest in
+Rekor. Services can share lookup bytes, but the policy for one repository
+cannot satisfy the policy for another. Teep does not request diagnostic
+records for images that require compose binding alone. Separate factors
+check the provenance records that teep retrieved.
 The [NEAR image provenance gap report](../../attestation_gaps/near_image_provenance.md)
 describes the DeepSeek lookup failure. The separate teep publisher-verification
 defect is tracked in [issue #164](https://github.com/13rac1/teep/issues/164).
@@ -392,13 +411,13 @@ DeepSeek image-reference change.
 To accommodate the two reported DeepSeek deployments, whose image digest has
 no Rekor entry of its own and passes only through the index lookup above,
 `sigstore_verification` is in `NeardirectDefaultAllowFail` and
-`NearcloudDefaultAllowFail`: teep reports the failure, and it does not block
+`NearcloudDefaultAllowFail`. A failure of this factor alone does not block
 requests. The exception applies to every model image for both providers
 and to gateway images for NearCloud, including models such as the captured
 GLM deployment that already pass the lookup. Its scope is broader than the
 reported DeepSeek launcher mismatch.
-Missing log entries and search errors can therefore leave other components
-without provenance verification too.
+A missing record still fails the signer checks for a component that
+requires provenance.
 
 `tee_measurement` is in `NeardirectDefaultAllowFail` and
 `NearcloudDefaultAllowFail`, and `gateway_tee_measurement` is in
@@ -409,12 +428,12 @@ and does not block requests until teep verifies allowlist updates without a
 release (see [dstack boot-measurement gap](../../attestation_gaps/dstack_integrity.md)).
 
 Both `serve` and `verify` fetch Rekor provenance only for digests whose
-search succeeded. `build_transparency_log` and signer-recognition factors
-evaluate that retrieved subset; a passing result does not establish
-coverage of a missing component. A deployment must still pass the other
-enforced factors. Compose binding and event-log integrity authenticate the
-supplied configuration, not the publisher of an image whose provenance
-was not verified. The
+search succeeded. `build_transparency_log` and both signer checks
+compare those records with the required images. A missing record
+fails all three checks unless the image policy explicitly requires
+compose binding alone. Teep reports when it omits diagnostic lookups. Allowing Sigstore failures
+does not waive either signer check. A compose hash does not identify
+the image publisher. The
 [NEAR image provenance report](../../attestation_gaps/near_image_provenance.md#teep-status)
 records this policy exposure separately from the existing signature limitation
 and the [dstack boot-measurement gap](../../attestation_gaps/dstack_integrity.md).

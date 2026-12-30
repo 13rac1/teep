@@ -18,7 +18,7 @@ func minimalGatewayJSON(model, nonceHex, spkiHash string) string {
 		"gateway_attestation": {
 "signing_address":"ab", "signing_algo":"ecdsa", "report_data":"ab", "vpc":{"vpc_server_app_id":"ab","vpc_hostname":"test.internal"},
 			"request_nonce": %q,
-			"intel_quote": "",
+			"intel_quote": "deadbeef",
 			"event_log": "[]",
 			"tls_cert_fingerprint": %q,
 			"info": {"app_name":"app","compose_hash":"ab","os_image_hash":"ab","device_id":"ab",

@@ -10,8 +10,12 @@ import (
 	"github.com/13rac1/teep/internal/jsonstrict"
 )
 
-// MaxEvidenceBytes bounds a complete NEAR attestation document.
+// MaxEvidenceBytes bounds a direct response and each individual report.
 const MaxEvidenceBytes = 1 << 20
+
+// MaxGatewayBytes allows eight model reports of about 230 KiB each
+// plus the gateway report. Direct responses retain MaxEvidenceBytes.
+const MaxGatewayBytes = 2 << 20
 
 // MaxEvents bounds each supported event-log array.
 const MaxEvents = 10000

@@ -47,7 +47,8 @@ inference requests. SEE: [ACI/1 Gateway](../../attestation_gaps/aci_gateway.md).
 these formats:
 
 - dstack: the TDX quote of the inference host, with REPORTDATA
-  `keccak256(signing key)` + nonce, the event log and the compose manifest.
+  that binds the [signing key address and client nonce](../../../README_ADVANCED.md#provider-comparison),
+  the event log and the compose manifest.
   NanoGPT uses `signing_public_key` and accepts an event log as a JSON array
   or a JSON-encoded string.
 - ACI/1, gateway variant: no echoed nonce or model, and an
@@ -174,8 +175,10 @@ Venice (`ACIDefaultAllowFail`) and the two nonce factors. Other formats keep `Na
   has no hardware-bound digest to compare with.
 - NanoGPT can forge, drop, reorder or repeat response content: E2EE v2
   responses are not authenticated against it.
-- E2EE v2 defines field paths only for message content. teep refuses a
-  request that carries `messages[].tool_calls`, `messages[].function_call`, `messages[].refusal`, `messages[].audio`, `prediction`, `tools`, `functions` and `response_format.json_schema`, and a response with tool calls.
+- E2EE v2 encrypts only message content in requests. Teep refuses
+  [unsupported free text](../../api_support.md#phala-cloud-and-nanogpt-e2ee-v2-of-the-private-ai-gateway),
+  including nonempty `messages[].reasoning` and `messages[].reasoning_content`.
+  Teep also refuses responses with tool calls.
 - E2EE is off by default for NanoGPT, so NanoGPT's servers read the
   prompt. With `e2ee = true` it provides confidentiality only: NanoGPT
   relays the content as ciphertext but can forge responses, and teep cannot

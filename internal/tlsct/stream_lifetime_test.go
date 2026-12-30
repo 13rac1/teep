@@ -30,7 +30,7 @@ func TestPinnedHTTP1SequentialReuse(t *testing.T) {
 			ts.Config.ConnContext = func(ctx context.Context, _ net.Conn) context.Context { connections.Add(1); return ctx }
 		})
 		defer upstream.Close()
-		client, err := NewSPKIPinnedHTTPClientWithTransport(5*time.Second, NewPooledTransport(), pinnedTestIdentity(t, upstream.URL, certificateSPKI(t, upstream)), true)
+		client, err := NewSPKIPinnedHTTPClientWithTransport(5*time.Second, NewPooledTransport(), pinnedTestIdentity(t, upstream.URL, certificateSPKI(t, upstream)), CTLive)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -82,7 +82,7 @@ func TestHTTP2ClosingStreamPreservesOtherStream(t *testing.T) {
 			ts.Config.ConnContext = func(ctx context.Context, _ net.Conn) context.Context { connections.Add(1); return ctx }
 		})
 		defer upstream.Close()
-		client, err := NewSPKIPinnedHTTPClientWithTransport(5*time.Second, NewPooledTransport(), pinnedTestIdentity(t, upstream.URL, certificateSPKI(t, upstream)), true)
+		client, err := NewSPKIPinnedHTTPClientWithTransport(5*time.Second, NewPooledTransport(), pinnedTestIdentity(t, upstream.URL, certificateSPKI(t, upstream)), CTLive)
 		if err != nil {
 			t.Fatal(err)
 		}

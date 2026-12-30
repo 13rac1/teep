@@ -12,6 +12,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"io"
+	"net/http"
 	"strings"
 	"testing"
 
@@ -174,7 +175,7 @@ func TestEHBPRoundTrip(t *testing.T) {
 	t.Logf("response nonce: %s", nonceHex)
 
 	// Client side: decrypt response.
-	rc, err := session.DecryptResponse(bytes.NewReader(encResponse), nonceHex)
+	rc, err := session.DecryptResponse(bytes.NewReader(encResponse), http.Header{"Ehbp-Response-Nonce": {nonceHex}})
 	if err != nil {
 		t.Fatalf("DecryptResponse: %v", err)
 	}
@@ -211,7 +212,7 @@ func TestEHBPSingleChunk(t *testing.T) {
 	chunk := []byte(`{"result":"ok"}`)
 	encResponse, nonceHex := serverEncryptResponse(t, priv, session.encapKey, [][]byte{chunk})
 
-	rc, err := session.DecryptResponse(bytes.NewReader(encResponse), nonceHex)
+	rc, err := session.DecryptResponse(bytes.NewReader(encResponse), http.Header{"Ehbp-Response-Nonce": {nonceHex}})
 	if err != nil {
 		t.Fatalf("DecryptResponse: %v", err)
 	}
@@ -246,7 +247,7 @@ func TestEHBPMultipleChunks(t *testing.T) {
 	}
 
 	encResponse, nonceHex := serverEncryptResponse(t, priv, session.encapKey, chunks)
-	rc, err := session.DecryptResponse(bytes.NewReader(encResponse), nonceHex)
+	rc, err := session.DecryptResponse(bytes.NewReader(encResponse), http.Header{"Ehbp-Response-Nonce": {nonceHex}})
 	if err != nil {
 		t.Fatalf("DecryptResponse: %v", err)
 	}
@@ -328,7 +329,7 @@ func TestEHBPOversizedChunkRejected(t *testing.T) {
 	}
 	buf.Write(make([]byte, 100)) // dummy data, won't be read
 
-	rc, err := session.DecryptResponse(&buf, hex.EncodeToString(responseNonce))
+	rc, err := session.DecryptResponse(&buf, http.Header{"Ehbp-Response-Nonce": {hex.EncodeToString(responseNonce)}})
 	if err != nil {
 		t.Fatalf("DecryptResponse setup: %v", err)
 	}
@@ -358,7 +359,7 @@ func TestEHBPMissingResponseNonce(t *testing.T) {
 		t.Fatalf("EncryptRequest drain: %v", err)
 	}
 
-	_, err = session.DecryptResponse(bytes.NewReader(nil), "")
+	_, err = session.DecryptResponse(bytes.NewReader(nil), http.Header{"Ehbp-Response-Nonce": {""}})
 	if err == nil {
 		t.Fatal("expected error for empty response nonce")
 	}
@@ -379,9 +380,9 @@ func TestEHBPInvalidResponseNonceHex(t *testing.T) {
 		t.Fatalf("EncryptRequest drain: %v", err)
 	}
 
-	_, err = session.DecryptResponse(bytes.NewReader(nil), "not-hex-at-all!!")
-	if err == nil {
-		t.Fatal("expected error for invalid hex nonce")
+	_, err = session.DecryptResponse(bytes.NewReader(nil), http.Header{"Ehbp-Response-Nonce": {strings.Repeat("!", 64)}})
+	if err == nil || strings.Contains(err.Error(), "!") {
+		t.Fatal("expected a sanitized error for invalid hex nonce")
 	}
 	t.Logf("invalid hex nonce correctly rejected: %v", err)
 }
@@ -402,7 +403,7 @@ func TestEHBPWrongSizeResponseNonce(t *testing.T) {
 
 	// 16 bytes instead of 32.
 	shortNonce := hex.EncodeToString(make([]byte, 16))
-	_, err = session.DecryptResponse(bytes.NewReader(nil), shortNonce)
+	_, err = session.DecryptResponse(bytes.NewReader(nil), http.Header{"Ehbp-Response-Nonce": {shortNonce}})
 	if err == nil {
 		t.Fatal("expected error for wrong-size nonce")
 	}
@@ -435,7 +436,7 @@ func TestEHBPCorruptedCiphertext(t *testing.T) {
 		encResponse[5] ^= 0xff
 	}
 
-	rc, err := session.DecryptResponse(bytes.NewReader(encResponse), nonceHex)
+	rc, err := session.DecryptResponse(bytes.NewReader(encResponse), http.Header{"Ehbp-Response-Nonce": {nonceHex}})
 	if err != nil {
 		t.Fatalf("DecryptResponse setup: %v", err)
 	}
@@ -477,7 +478,7 @@ func TestEHBPTruncatedChunk(t *testing.T) {
 	}
 	buf.Write(make([]byte, 10))
 
-	rc, err := session.DecryptResponse(&buf, hex.EncodeToString(responseNonce))
+	rc, err := session.DecryptResponse(&buf, http.Header{"Ehbp-Response-Nonce": {hex.EncodeToString(responseNonce)}})
 	if err != nil {
 		t.Fatalf("DecryptResponse setup: %v", err)
 	}
@@ -561,7 +562,7 @@ func TestEHBPZeroLengthChunk(t *testing.T) {
 		t.Fatalf("binary.Write: %v", err)
 	}
 
-	rc, err := session.DecryptResponse(&buf, hex.EncodeToString(responseNonce))
+	rc, err := session.DecryptResponse(&buf, http.Header{"Ehbp-Response-Nonce": {hex.EncodeToString(responseNonce)}})
 	if err != nil {
 		t.Fatalf("DecryptResponse setup: %v", err)
 	}
@@ -653,7 +654,7 @@ func TestEHBPEmptyResponse(t *testing.T) {
 		t.Fatalf("generate nonce: %v", err)
 	}
 
-	rc, err := session.DecryptResponse(bytes.NewReader(nil), hex.EncodeToString(responseNonce))
+	rc, err := session.DecryptResponse(bytes.NewReader(nil), http.Header{"Ehbp-Response-Nonce": {hex.EncodeToString(responseNonce)}})
 	if err != nil {
 		t.Fatalf("DecryptResponse: %v", err)
 	}

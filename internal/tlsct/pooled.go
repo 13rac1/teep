@@ -49,11 +49,39 @@ func newConnectionBudgets(timeout time.Duration) *connectionBudgets {
 // holds no socket permit when it returns. Call it only after the last request
 // through the pool, or at process shutdown: it also closes the sockets of
 // active requests. The pool is not usable after cleanup; each later dial fails.
-func NewHTTPClientWithBudget(timeout time.Duration, budget *SocketBudget, ctEnabled bool) *http.Client {
+func NewHTTPClientWithBudget(timeout time.Duration, budget *SocketBudget, mode CTMode) *http.Client {
 	pool := newBudgetedPool(budget)
-	client := NewHTTPClientWithTransport(timeout, pool.Transport, ctEnabled)
+	client := NewHTTPClientWithTransport(timeout, pool.Transport, mode)
 	client.Transport = pool
 	return client
+}
+
+// NewProbeClient owns one probe. Cancellation stops new dials. The caller
+// must close the pool after the response, even if the request failed.
+func NewProbeClient(ctx context.Context, timeout time.Duration) *http.Client {
+	pool := newPoolForContext(ctx, NewSocketBudget(MaxConnectionsPerHost))
+	client := NewHTTPClientWithTransport(timeout, pool.Transport, CTLive)
+	client.Transport = WrapLogging(pool)
+	return client
+}
+
+// NewSPKIPinnedProbeClient owns one SPKI-pinned standalone probe or session
+// audit client. Cancellation stops new dials, and CloseIdleConnections closes
+// every open socket immediately (including canceled HTTP/2 streams).
+func NewSPKIPinnedProbeClient(
+	ctx context.Context,
+	timeout time.Duration,
+	identity TransportIdentity,
+	mode ...CTMode,
+) (*http.Client, error) {
+	pool := newPoolForContext(ctx, NewSocketBudget(MaxConnectionsPerHost))
+	client, err := NewSPKIPinnedHTTPClientWithTransport(timeout, pool.Transport, identity, mode...)
+	if err != nil {
+		pool.CloseIdleConnections()
+		return nil, err
+	}
+	client.Transport = WrapLogging(pool)
+	return client, nil
 }
 
 // budgetedPool records the sockets of a transport that consumes a shared
@@ -73,6 +101,10 @@ type budgetedPool struct {
 // newBudgetedPool returns a pool whose Transport the caller configures before
 // the first request.
 func newBudgetedPool(budget *SocketBudget) *budgetedPool {
+	return newPoolForContext(context.Background(), budget)
+}
+
+func newPoolForContext(parent context.Context, budget *SocketBudget) *budgetedPool {
 	if budget == nil {
 		panic("socket budget is required")
 	}
@@ -84,7 +116,7 @@ func newBudgetedPool(budget *SocketBudget) *budgetedPool {
 		// fails immediately in shared physical-socket admission.
 		transport.MaxConnsPerHost = min(budget.limit, budget.pooledLimit)
 	}
-	stopped, stop := context.WithCancel(context.Background())
+	stopped, stop := context.WithCancel(parent)
 	pool := &budgetedPool{Transport: transport, stop: stop}
 	transport.DialContext = func(ctx context.Context, network, address string) (net.Conn, error) {
 		pool.dialing.RLock()

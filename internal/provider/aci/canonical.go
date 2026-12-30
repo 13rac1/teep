@@ -104,7 +104,7 @@ func ParseCanonical(ctx context.Context, body []byte, provider string) (*attesta
 		Attestation:          report.Attestation,
 		ServiceCapabilities:  report.ServiceCapabilities,
 		SigningKey:           key,
-	}, unknown, nil, body, provider)
+	}, unknown, nil, body, provider, true)
 	if err != nil {
 		return nil, err
 	}
@@ -125,13 +125,15 @@ func ParseCanonical(ctx context.Context, body []byte, provider string) (*attesta
 // the E2EE v2 secp256k1 suite, a 130-hex-character uncompressed key.
 func canonicalE2EEKey(keyset *aciWorkloadKeyset) (string, error) {
 	var key string
+	var seen bool
 	for i := range keyset.E2EEPublicKeys {
 		if keyset.E2EEPublicKeys[i].Algo != e2ee.ACIv2Algo {
 			continue
 		}
-		if key != "" {
+		if seen {
 			return "", fmt.Errorf("workload keyset lists more than one %s key", e2ee.ACIv2Algo)
 		}
+		seen = true
 		key = keyset.E2EEPublicKeys[i].PublicKey
 	}
 	if len(key) != 130 || key[:2] != "04" {
@@ -174,6 +176,9 @@ func (StatementReportDataVerifier) VerifyReportData(reportData [64]byte, raw *at
 	if subtle.ConstantTimeCompare(reportData[:], want[:]) != 1 {
 		return "", errors.New("REPORTDATA is not sha256 of the ACI/1 statement over the keyset digest and the client nonce")
 	}
+	if len(raw.ACIQuoteReportData) > 0 && subtle.ConstantTimeCompare(raw.ACIQuoteReportData, reportData[:]) != 1 {
+		return "", errors.New("attestation.evidence.quote_report_data does not match quote REPORTDATA")
+	}
 	return fmt.Sprintf("REPORTDATA binds the keyset digest %s... and the client nonce (ACI/1 §3.2)", digest[:min(len(digest), 23)]), nil
 }
 
@@ -192,13 +197,15 @@ func TLSKeyForDomain(raw *attestation.RawAttestation, domain string) (string, er
 		return "", errors.New("ACI/1 workload keyset not available")
 	}
 	var spki string
+	var seen bool
 	for i := range keyset.TLSPublicKeys {
 		if keyset.TLSPublicKeys[i].Domain != domain {
 			continue
 		}
-		if spki != "" {
+		if seen {
 			return "", fmt.Errorf("workload keyset lists more than one TLS key for %s", domain)
 		}
+		seen = true
 		spki = strings.ToLower(keyset.TLSPublicKeys[i].SPKISHA256)
 	}
 	if len(spki) != 64 {

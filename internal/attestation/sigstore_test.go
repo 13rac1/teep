@@ -13,7 +13,7 @@ import (
 // when found=false, it returns an empty list.
 func makeRekorMock(t *testing.T, found bool) *httptest.Server {
 	t.Helper()
-	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	return httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		t.Logf("Rekor mock: %s %s", r.Method, r.URL.Path)
 		if r.URL.Path != "/api/v1/index/retrieve" {
 			http.NotFound(w, r)
@@ -21,7 +21,7 @@ func makeRekorMock(t *testing.T, found bool) *httptest.Server {
 		}
 		w.Header().Set("Content-Type", "application/json")
 		if found {
-			json.NewEncoder(w).Encode([]string{"test-uuid-1234"})
+			json.NewEncoder(w).Encode([]string{testEntryID})
 		} else {
 			json.NewEncoder(w).Encode([]string{})
 		}
@@ -75,7 +75,7 @@ func TestCheckSigstoreDigests_NotFound(t *testing.T) {
 }
 
 func TestCheckSigstoreDigests_RekorError(t *testing.T) {
-	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	ts := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusInternalServerError)
 	}))
 	defer ts.Close()

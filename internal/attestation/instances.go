@@ -3,6 +3,7 @@ package attestation
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"slices"
 	"time"
@@ -88,7 +89,7 @@ func memoJSON(v any) string {
 // A failed lookup (a transient Rekor error or a cancelled context) is reused
 // for the other instances too: the verdict stays the same for every
 // instance, and no request repeats.
-// A Rekor search result depends only on the digest. A signed image index
+// A Rekor search result depends only on the digest. An image index
 // result and a provenance result also depend on the digest's repository and
 // the supply chain policy, which one verification does not change, so they
 // are kept by digest and repository. It is not safe for concurrent use: one
@@ -97,12 +98,21 @@ type SupplyChainMemo struct {
 	sigstore map[string]SigstoreResult
 	index    map[string]SigstoreResult
 	rekor    map[string]RekorProvenance
-	// indexTime is the time that signed image index lookups have used.
+	// indexTime is the time that image index lookups have used.
 	indexTime time.Duration
 }
 
 // repoKey returns the memo key of digest d in repository repo.
 func repoKey(d, repo string) string { return d + "\x00" + repo }
+
+// tierRepoKey returns the memo key of digest d in repository repo on a specific
+// tier so gateway and model lookups with different policy rules never collide.
+func tierRepoKey(d, repo string, gateway bool) string {
+	if gateway {
+		return d + "\x00gw\x00" + repo
+	}
+	return d + "\x00m\x00" + repo
+}
 
 // NewSupplyChainMemo returns an empty memo.
 func NewSupplyChainMemo() *SupplyChainMemo {
@@ -133,34 +143,40 @@ func (m *SupplyChainMemo) CheckSigstoreDigests(ctx context.Context, rc *RekorCli
 	}
 	out := make([]SigstoreResult, 0, len(digests))
 	for _, d := range digests {
-		out = append(out, m.sigstore[d])
+		result, ok := m.sigstore[d]
+		if !ok {
+			result = SigstoreResult{Digest: d, Err: errors.New("missing Sigstore lookup result")}
+		}
+		out = append(out, result)
 	}
 	return out
 }
 
 // ResolveSignedIndexes replaces each result that found no Rekor entry, for a
-// repository whose policy names a signer, with the outcome of looking for a
-// signed image index that lists the digest (SEE: RekorClient.resolveSignedIndex).
+// repository whose tier-scoped policy names a signer, with the outcome of
+// looking for an image index that meets the policy (SEE:
+// RekorClient.resolveSignedIndex). gateways may be nil for model-tier lookups.
 // All lookups with one memo share one time limit (SEE: indexLookupLimit). A
 // lookup that the limit ends fails. A nil memo gives each lookup the limit.
 func (m *SupplyChainMemo) ResolveSignedIndexes(ctx context.Context, rc *RekorClient, reg *RegistryClient,
-	results []SigstoreResult, digestToRepo map[string]string, policy *SupplyChainPolicy,
+	results []SigstoreResult, digestToRepo map[string]string, gateways map[string]bool, policy *SupplyChainPolicy,
 ) []SigstoreResult {
 	out := slices.Clone(results)
 	for i, r := range out {
 		repo := digestToRepo[r.Digest]
-		img := policy.Lookup(repo)
+		isGateway := gateways[r.Digest]
+		img := policy.LookupForTier(repo, isGateway)
 		if r.OK || r.Err != nil || !hasComponentSignaturePolicy(img) {
 			continue
 		}
 		if m == nil {
-			out[i] = rc.resolveWithin(ctx, reg.lookupLimit, reg, r, repo, img)
+			out[i] = rc.resolveWithin(ctx, reg.lookupLimit, reg, &r, repo, img)
 			continue
 		}
-		key := repoKey(r.Digest, repo)
+		key := tierRepoKey(r.Digest, repo, isGateway)
 		if _, ok := m.index[key]; !ok {
 			start := time.Now()
-			m.index[key] = rc.resolveWithin(ctx, reg.lookupLimit-m.indexTime, reg, r, repo, img)
+			m.index[key] = rc.resolveWithin(ctx, reg.lookupLimit-m.indexTime, reg, &r, repo, img)
 			m.indexTime += time.Since(start)
 		}
 		out[i] = m.index[key]
@@ -169,21 +185,22 @@ func (m *SupplyChainMemo) ResolveSignedIndexes(ctx context.Context, rc *RekorCli
 }
 
 // resolveWithin returns resolveSignedIndex with the time that is left for
-// signed image index lookups.
+// image index lookups.
 func (rc *RekorClient) resolveWithin(ctx context.Context, left time.Duration, reg *RegistryClient,
-	r SigstoreResult, repo string, img *ImageProvenance,
+	r *SigstoreResult, repo string, img *ImageProvenance,
 ) SigstoreResult {
-	limit := fmt.Errorf("the signed image index lookups of one verification reached their limit of %s", reg.lookupLimit)
+	limit := fmt.Errorf("the image index lookups of one verification reached their limit of %s", reg.lookupLimit)
 	ctx, cancel := context.WithTimeoutCause(ctx, left, limit)
 	defer cancel()
 	return rc.resolveSignedIndex(ctx, reg, r, repo, img)
 }
 
 // FetchRekorForResults returns the Rekor provenance of each passing result in
-// order. A result that passed through a signed image index takes the index's
-// provenance, recorded under the pinned digest.
+// order. A result that passed through an image index takes the index's
+// provenance, recorded under the pinned digest. gateways may be nil for
+// model-tier lookups.
 func (m *SupplyChainMemo) FetchRekorForResults(ctx context.Context, rc *RekorClient,
-	results []SigstoreResult, digestToRepo map[string]string, policy *SupplyChainPolicy,
+	results []SigstoreResult, digestToRepo map[string]string, gateways map[string]bool, policy *SupplyChainPolicy,
 ) []RekorProvenance {
 	var direct []string
 	for _, r := range results {
@@ -191,7 +208,7 @@ func (m *SupplyChainMemo) FetchRekorForResults(ctx context.Context, rc *RekorCli
 			direct = append(direct, r.Digest)
 		}
 	}
-	fetched := m.FetchRekorProvenancesForPolicy(ctx, rc, direct, digestToRepo, policy)
+	fetched := m.FetchRekorProvenancesForTier(ctx, rc, direct, digestToRepo, gateways, policy)
 	var out []RekorProvenance
 	for _, r := range results {
 		switch {
@@ -215,10 +232,19 @@ func (m *SupplyChainMemo) FetchRekorForResults(ctx context.Context, rc *RekorCli
 func (m *SupplyChainMemo) FetchRekorProvenancesForPolicy(ctx context.Context, rc *RekorClient,
 	digests []string, digestToRepo map[string]string, policy *SupplyChainPolicy,
 ) []RekorProvenance {
+	return m.FetchRekorProvenancesForTier(ctx, rc, digests, digestToRepo, nil, policy)
+}
+
+// FetchRekorProvenancesForTier returns
+// rc.FetchRekorProvenancesForTier(digests, digestToRepo, gateways, policy),
+// memoized per (digest, tier, repository).
+func (m *SupplyChainMemo) FetchRekorProvenancesForTier(ctx context.Context, rc *RekorClient,
+	digests []string, digestToRepo map[string]string, gateways map[string]bool, policy *SupplyChainPolicy,
+) []RekorProvenance {
 	if m == nil {
-		return rc.FetchRekorProvenancesForPolicy(ctx, digests, digestToRepo, policy)
+		return rc.FetchRekorProvenancesForTier(ctx, digests, digestToRepo, gateways, policy)
 	}
-	key := func(d string) string { return repoKey(d, digestToRepo[d]) }
+	key := func(d string) string { return tierRepoKey(d, digestToRepo[d], gateways[d]) }
 	var missing []string
 	for _, d := range digests {
 		if _, ok := m.rekor[key(d)]; !ok && !slices.Contains(missing, d) {
@@ -226,7 +252,7 @@ func (m *SupplyChainMemo) FetchRekorProvenancesForPolicy(ctx context.Context, rc
 		}
 	}
 	if len(missing) > 0 {
-		results := rc.FetchRekorProvenancesForPolicy(ctx, missing, digestToRepo, policy)
+		results := rc.FetchRekorProvenancesForTier(ctx, missing, digestToRepo, gateways, policy)
 		for i := range results {
 			m.rekor[key(missing[i])] = results[i]
 		}

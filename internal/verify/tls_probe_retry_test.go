@@ -67,7 +67,7 @@ func testTLSOnlyConnectionRetry(t *testing.T, authority *testtls.Authority, name
 		}
 		return dial(ctx, network, address)
 	}
-	client, err := tlsct.NewSPKIPinnedHTTPClientWithTransport(0, base, identity, true)
+	client, err := tlsct.NewSPKIPinnedHTTPClientWithTransport(0, base, identity, tlsct.CTLive)
 	if err != nil {
 		t.Fatal(err)
 	}

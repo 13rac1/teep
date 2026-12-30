@@ -47,12 +47,12 @@ func (r *VerificationReport) LabelInstance(instanceID string) {
 	}
 }
 
-// SetInstances records the instance ids that the report covers.
+// SetInstances lists one ID per report. A VM can supply several reports.
 func (r *VerificationReport) SetInstances(ids []string) {
 	if r.Metadata == nil {
 		r.Metadata = make(map[string]string)
 	}
-	r.Metadata["instances"] = fmt.Sprintf("%d (%s)", len(ids), strings.Join(ids, ", "))
+	r.Metadata["instances"] = fmt.Sprintf("%d reports (%s)", len(ids), strings.Join(ids, ", "))
 }
 
 // labelDetail names the instance in the detail of a factor.

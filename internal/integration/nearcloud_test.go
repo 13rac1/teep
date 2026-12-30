@@ -105,7 +105,12 @@ func TestIntegration_NearCloud_Fixture(t *testing.T) {
 	}
 
 	// --- Sigstore + Rekor ---
-	allDigests, digestToRepo := attestation.MergeComposeDigests(modelCD, gatewayCD)
+	inventory := attestation.ComposeComponents(&modelCD, &gatewayCD, nearcloud.SupplyChainPolicy())
+	if inventory.Err != nil || len(inventory.Batches) != 1 {
+		t.Fatalf("expected one lookup group: %v", inventory.Err)
+	}
+	allDigests := inventory.Batches[0].Digests
+	digestToRepo := inventory.Batches[0].Repositories
 	rc := attestation.NewRekorClient(env.client)
 	sigstoreResults := rc.CheckSigstoreDigests(ctx, allDigests)
 	t.Logf("sigstore: %d digests checked", len(sigstoreResults))
@@ -147,7 +152,7 @@ func TestIntegration_NearCloud_Fixture(t *testing.T) {
 		ComposeManager:    composeManager,
 		ImageRepos:        modelCD.Repos,
 		GatewayImageRepos: gatewayCD.Repos,
-		DigestToRepo:      digestToRepo,
+		Inventory:         inventory,
 		Sigstore:          sigstoreResults,
 		Rekor:             rekorResults,
 		GatewayTDX:        gatewayTDX,
@@ -186,7 +191,6 @@ func assertNearcloudReport(t *testing.T, report *attestation.VerificationReport)
 		"nvidia_nonce_client_bound",
 		"e2ee_capable",
 		"compose_binding",
-		"build_transparency_log",
 		"event_log_integrity",
 		"tls_key_binding",
 	})
@@ -225,5 +229,5 @@ func assertNearcloudReport(t *testing.T, report *attestation.VerificationReport)
 	if report.Passed < 20 {
 		t.Errorf("expected at least 20 passing factors (model + gateway), got %d", report.Passed)
 	}
-	logReportResult(t, report)
+	assertMissingLauncher(t, report)
 }

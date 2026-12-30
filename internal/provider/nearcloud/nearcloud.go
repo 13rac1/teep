@@ -76,7 +76,7 @@ func (a *Attester) FetchAttestation(ctx context.Context, model string, nonce att
 	q.Set("signing_algo", "ed25519")
 	endpoint.RawQuery = q.Encode()
 
-	body, peerSPKI, err := provider.FetchAttestationWithTLS(ctx, a.client, endpoint.String(), a.apiKey, nearparse.MaxEvidenceBytes)
+	body, peerSPKI, err := provider.FetchAttestationWithTLS(ctx, a.client, endpoint.String(), a.apiKey, nearparse.MaxGatewayBytes)
 	if err != nil {
 		return nil, fmt.Errorf("nearcloud: %w", err)
 	}

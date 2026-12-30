@@ -37,20 +37,20 @@ An HTTP error alone does not prove that the provider did not process inference.
 | Typed DNS error marked temporary or timed out, or a dial error, before any `GotConn` | At most once, if the context remains valid | Retain; acquire valid authorization again |
 | Exact supported key rejection before inference, E2EE attempt | At most once | Conditionally remove the generation used; acquire authorization again |
 | Phala Cloud ACI/1 `session_not_accepted` (HTTP 412): the gateway refused the pinned attested sessions and did not forward the request | At most once, E2EE attempt; TLS-only returns HTTP 412 without replay | Conditionally remove the generation used; the next acquisition verifies the sessions again |
-| Phala Cloud ACI/1 receipt whose signature, keyset, response hash, cited session or `served_at` fails, a malformed receipt, or a successful response without one `X-Receipt-Id` | No | Conditionally remove the generation used |
+| Phala Cloud ACI/1 receipt whose signature, keyset, forwarding evidence, upstream model, unique serving attempt, response hash, cited session or `served_at` fails, a malformed receipt, or a successful response without one `X-Receipt-Id` | No | Conditionally remove the generation used |
 | Phala Cloud ACI/1 response with a 2xx status other than 200 | No | Refuse before relaying anything; conditionally remove the generation used, with the failure cooldown |
 | Phala Cloud ACI/1 receipt whose request hash differs from the request sent, after the service's own statements verified | No | Retain; the statement depends on one client's request |
 | Phala Cloud ACI/1 receipt check that cannot read a string `model` from the request body (a request without one fails before it is sent) | No | Retain; the body is one client's request |
 | Phala Cloud ACI/1 receipt whose endpoint, method or model differs from the request sent, after the service's own statements verified | No | Stream: conditionally remove the generation used. Non-stream: retain |
-| Phala Cloud ACI/1 receipt not served: HTTP 404 on 3 attempts 200 ms apart (after a stream that failed or that the client left: HTTP 404 until the 30 s fetch bound, delays doubling from 200 ms to 2 s), another HTTP status, or a connection failure | No | Non-stream: retain. Stream: conditionally remove the generation used |
-| Phala Cloud ACI/1 stream whose relay fails after content was relayed, for any reason but the client side (a reset, a cut, a stream that does not parse, teep's own deadline, a downstream write that failed on teep's write deadline with the client still connected) | No | Read the rest of the response for up to 30 s (the upstream request runs 30 s past the attempt deadline), then fetch and check the receipt under its own 30 s; on a failure that the gateway causes, conditionally remove the generation used |
+| Phala Cloud ACI/1 receipt not served: HTTP 404 on 3 attempts 200 ms apart (after a stream that failed or that the client left: HTTP 404 until the 30 s fetch bound, delays doubling from 200 ms to 2 s), another HTTP status, or an ordinary connection failure | No | Non-stream: retain. Stream: conditionally remove the generation used |
+| Phala Cloud ACI/1 stream whose relay fails after content was relayed, for any reason but the client side (a reset, a cut, a stream that does not parse, teep's own deadline, a downstream write that failed on teep's write deadline with the client still connected) | No | Read the rest of the response for up to 30 s. The upstream deadline permits up to 2 min past the attempt deadline for a client disconnect. Fetch and check the receipt within a separate 30 s. If the gateway causes a failure, conditionally remove the generation used |
 | Phala Cloud ACI/1 stream whose relay error is the downstream write error (not on teep's write deadline) or the error of the client's ended request context, after content reached the client | No | Read the rest of the stream within the drain bound (2 min, 16 MiB from the client's end), then check the receipt; on a failure (a stall past the bound, a receipt not served or not verified), conditionally remove the generation used; an honest gateway retains it |
 | Phala Cloud ACI/1 stream that the client leaves before any content reached it | No | Cancel the upstream request; retain |
 | Exact NearCloud chat 421 stale-key rejection, TLS-only attempt | No | Conditionally remove the generation used; the next request acquires authorization |
 | Chutes E2EE inner roundtrip: transport error (other than `context.Canceled` or `tlsct.ErrConnectionCapacity`), retryable E2EE body-build error, nil response, or HTTP 500, 502, 503, or 504 | Up to 3 attempts (`chutesMaxAttempts = 3`) per outer relay attempt | For post-selection failures, lower the failed `instance_id`'s preference in the Chutes nonce pool (`MarkFailed`; retryable body-build errors retry without `MarkFailed`, because a body-build error returns no instance even when one was already taken from the pool) and take the next available instance from the pool (which may be the same instance if it is the only one with nonces) |
 | Chutes E2EE outer relay (before response headers are sent): any `doUpstreamRoundtrip` error (other than `tlsct.ErrConnectionCapacity`, including build errors, redirects, and exhausted transport errors), missing E2EE session, or `e2ee.ErrDecryptionFailed` | Up to 3 outer attempts (`chutesMaxAttempts = 3`) while no headers have been sent (a 2xx status other than 200 is refused on the attempt that receives it, with no further retry) | On `e2ee.ErrDecryptionFailed`, call `MarkFailed` on `instance_id` and retry with another instance from the pool; only when `e2ee.ErrDecryptionFailed` exhausts outer attempts or occurs after headers — or when `refuseUncheckedRelaySuccess` refuses a 2xx status other than 200 — invalidate the chute's nonce pool (`Invalidate`) and delete the cached report and signing key for the used publication |
 | Report-cache providers (`venice`, `nanogpt`, `chutes` without E2EE): transport error, HTTP error, or response decryption failure | No | On E2EE decryption failure or unchecked 2xx status (`!= 200`), delete the cached report and signing key for the used publication; `venice` and `nanogpt` also mark the provider and model in `e2eeFailed` until re-attestation |
-| Origin TLS WebPKI, CT, or SPKI authentication failure | No | Conditionally remove the generation used |
+| Origin TLS WebPKI, CT, or SPKI authentication failure, including a receipt GET | No | Conditionally remove the generation used |
 | HTTPS forward-proxy handshake failure | No | Retain origin authorization, including replacement generations |
 | Response authentication, decryption, or encryption-policy failure | No | Conditionally remove the generation used and record a negative-cache cooldown |
 | Cancellation, deadline, ordinary I/O failure, ambiguous EOF or connection reset, or protocol error after connection assignment | No | Retain; evidence expiration does not invalidate authorization |
@@ -119,6 +119,11 @@ re-fetches the NVIDIA JWKS and retries signature verification once when it sees
 an unverifiable token (`jwt.ErrTokenUnverifiable`, such as after key rotation)
 and the cached JWKS is not too fresh to re-fetch.
 
+The dashboard identifies a blocked authorization by `model@authority`.
+When evidence covers a shared router, the dashboard shows
+`router@authority` for all its models. These labels do not determine
+which requests share a cooldown. Report-cache entries keep the model name.
+
 An intermediate collateral failure does not establish that verification has
 failed. Finish the bounded retrieval operation before recording a negative
 entry for a terminal verification failure. Concurrent requests for the same
@@ -126,6 +131,9 @@ evidence scope join that verification instead of starting separate retry
 sequences. A waiting client's cancellation must neither cancel shared
 verification nor negatively cache it. Cancellation of the shared operation
 and local capacity errors also do not create negative entries.
+Both caches check the verification context. A provider timeout while
+that context is still active can start a cooldown. After a local
+capacity failure, the next request can start verification immediately.
 
 Keep valid authorization after ordinary inference I/O errors. A new connection
 does not require full attestation when valid authorization already covers its
@@ -178,7 +186,10 @@ than 200 with or without E2EE (`refusesUncheckedSuccess`).
 Unknown provider names return an error from rejection parsing. Provider-wide
 TLS/E2EE flags do not establish an endpoint-specific rejection contract.
 
-The parser uses strict validation and a 64 KiB size limit. It rejects duplicate
+Each candidate rejection requires exactly one `Content-Type` header.
+Missing or repeated values fail the attempt before body parsing, even
+when both values are identical. The parser uses strict validation and a
+64 KiB size limit. It rejects duplicate
 object members at every depth, including names with equivalent JSON escapes.
 An ambiguous envelope must not invalidate authorization or authorize replay.
 It returns an error for unknown fields, missing required fields, invalid JSON,

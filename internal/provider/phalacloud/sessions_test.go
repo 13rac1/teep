@@ -493,3 +493,173 @@ func TestListsModelHost(t *testing.T) {
 		}
 	}
 }
+
+func TestSelectBundlesAndAuditRefuseExtensionChannelBinding(t *testing.T) {
+	privatemode := &aci.Session{
+		ID:              strings.Repeat("aa", 32),
+		VerifierID:      "privatemode-proxy/co-deployed-contrast/v1",
+		EvidenceDigest:  "sha256:" + strings.Repeat("11", 32),
+		ChannelBindings: []aci.ChannelBinding{{Type: "proxy_image_sha256", Unsupported: true}},
+	}
+	phalaExtension := &aci.Session{
+		ID:             strings.Repeat("bb", 32),
+		VerifierID:     verifierPhalaDirect,
+		EvidenceDigest: "sha256:" + strings.Repeat("22", 32),
+		ChannelBindings: []aci.ChannelBinding{
+			{Type: aci.BindingTLSSPKI, Origin: "https://model.phala.example", SPKISHA256: strings.Repeat("33", 32)},
+			{Type: "proxy_image_sha256", Unsupported: true},
+		},
+	}
+	phalaValid := &aci.Session{
+		ID:              phalaDirectSessionID,
+		VerifierID:      verifierPhalaDirect,
+		EvidenceDigest:  "sha256:" + strings.Repeat("44", 32),
+		ChannelBindings: []aci.ChannelBinding{{Type: aci.BindingTLSSPKI, Origin: "https://model.phala.example", SPKISHA256: strings.Repeat("55", 32)}},
+	}
+	nearGateway := &aci.Session{
+		ID:              nearGatewaySessionID,
+		VerifierID:      verifierNearGateway,
+		EvidenceDigest:  "sha256:" + strings.Repeat("66", 32),
+		ChannelBindings: []aci.ChannelBinding{{Type: aci.BindingTLSSPKI, Origin: "https://cloud-api.near.ai", SPKISHA256: strings.Repeat("77", 32)}},
+	}
+
+	set := &sessionSet{}
+	bundles := selectBundles([]*aci.Session{privatemode, phalaExtension, phalaValid}, set)
+	if len(bundles) != 1 || len(bundles[0]) != 1 || bundles[0][0].ID != phalaDirectSessionID {
+		t.Fatalf("selectBundles kept %+v, want only valid phala-direct session", bundles)
+	}
+	if len(set.refused) != 2 {
+		t.Fatalf("refused = %+v, want 2 refused entries", set.refused)
+	}
+	if !strings.Contains(set.refused[0].Reason, "privatemode-proxy/co-deployed-contrast/v1") {
+		t.Errorf("refused[0] = %+v, want unsupported verifier reason", set.refused[0])
+	}
+	if !strings.Contains(set.refused[1].Reason, `channel_binding type "proxy_image_sha256"`) {
+		t.Errorf("refused[1] = %+v, want unsupported channel_binding reason", set.refused[1])
+	}
+
+	// Extension-binding model-host session prevents downgrading to a gateway-scope session.
+	if !listsModelHost([]*aci.Session{privatemode, nearGateway}) {
+		t.Fatal("listsModelHost returned false for privatemode + near-ai-gateway")
+	}
+	near := loadSession(t, "session_near_ai_gateway.json", nearGatewaySessionID)
+	gwOnlySet := &sessionSet{
+		sessions:   []*aci.Session{near},
+		refused:    []attestation.ACISessionRefusal{{ID: privatemode.ID, VerifierID: privatemode.VerifierID, Reason: "teep does not verify the evidence of " + privatemode.VerifierID}},
+		hostListed: listsModelHost([]*aci.Session{privatemode, near}),
+	}
+	gwResult := AuditSessions(context.Background(), offlineAuditor(near), &attestation.RawAttestation{ACISessions: gwOnlySet})
+	if len(gwResult.Pinned) != 0 || len(gwResult.Refused) != 2 {
+		t.Fatalf("privatemode + near gateway: pinned %+v, refused %+v; want zero pinned", gwResult.Pinned, gwResult.Refused)
+	}
+
+	// Defense in depth: Audit refuses a session carrying an unsupported binding directly.
+	if _, err := (SessionAuditor{Offline: true}).Audit(context.Background(), phalaExtension); err == nil || !strings.Contains(err.Error(), `channel_binding type "proxy_image_sha256"`) {
+		t.Fatalf("Audit(phalaExtension) = %v, want unsupported channel_binding error", err)
+	}
+}
+
+func TestFetchSessionsDoesNotFetchExtensionChannelBinding(t *testing.T) {
+	testtls.RunWithFallbackRoot(t, func(t *testing.T, authority *testtls.Authority) {
+		t.Helper()
+		phalaBody, err := os.ReadFile("../aci/testdata/session_phala_direct.json")
+		if err != nil {
+			t.Fatal(err)
+		}
+		listRaw, err := os.ReadFile("../aci/testdata/session_list.json")
+		if err != nil {
+			t.Fatal(err)
+		}
+		var list map[string]any
+		if err := json.Unmarshal(listRaw, &list); err != nil {
+			t.Fatal(err)
+		}
+		sessions := list["sessions"].([]any)
+		var phalaEntry map[string]any
+		for _, item := range sessions {
+			m := item.(map[string]any)
+			if m["session_id"] == phalaDirectSessionID {
+				phalaEntry = m
+				break
+			}
+		}
+		if phalaEntry == nil {
+			t.Fatalf("session_list.json missing %s", phalaDirectSessionID)
+		}
+		// Keep the valid phala-direct session plus a cloned phala-direct
+		// entry carrying an unsupported extension channel_binding.
+		var extEntry map[string]any
+		rawFirst, err := json.Marshal(phalaEntry)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := json.Unmarshal(rawFirst, &extEntry); err != nil {
+			t.Fatal(err)
+		}
+		extID := strings.Repeat("ee", 32)
+		extEntry["session_id"] = extID
+		extEntry["evidence"].(map[string]any)["digest"] = "sha256:" + strings.Repeat("ef", 32)
+		extEntry["channel_binding"] = []any{map[string]any{
+			"type":               "proxy_image_sha256",
+			"provider":           "privatemode",
+			"proxy_image_digest": "sha256:" + strings.Repeat("12", 32),
+		}}
+		list["sessions"] = []any{extEntry, phalaEntry}
+		listBytes, err := json.Marshal(list)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		var mu sync.Mutex
+		var paths []string
+		ts := authority.NewTLSServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			mu.Lock()
+			paths = append(paths, r.URL.Path)
+			mu.Unlock()
+			switch r.URL.Path {
+			case aci.SessionsPath:
+				_, _ = w.Write(listBytes)
+			case aci.SessionsPath + "/" + phalaDirectSessionID:
+				_, _ = w.Write(phalaBody)
+			default:
+				t.Errorf("unexpected session fetch %s", r.URL.Path)
+				http.NotFound(w, r)
+			}
+		}))
+
+		a := NewAttester(ts.URL, "key", true)
+		set := a.fetchSessions(context.Background(), "qwen/qwen3.8-27b", serverIdentity(t, ts))
+		if set.err != nil {
+			t.Fatal(set.err)
+		}
+		if slices.Contains(paths, aci.SessionsPath+"/"+extID) {
+			t.Fatalf("fetchSessions fetched refused extension-binding session %s", extID)
+		}
+		if len(set.sessions) != 1 || set.sessions[0].ID != phalaDirectSessionID {
+			t.Fatalf("fetched sessions = %+v, want only %s", set.sessions, phalaDirectSessionID)
+		}
+		if len(set.refused) != 1 || set.refused[0].ID != extID || !strings.Contains(set.refused[0].Reason, `channel_binding type "proxy_image_sha256"`) {
+			t.Fatalf("refused = %+v, want refusal for %s", set.refused, extID)
+		}
+	})
+}
+
+func TestAuditSessionsPreservesRefusalError(t *testing.T) {
+	phala := loadSession(t, "session_phala_direct.json", phalaDirectSessionID)
+	capErr := errors.New("outbound connection capacity exhausted")
+	auditor := SessionAuditor{
+		Offline: false,
+		TDX: func(_ context.Context, _ string) *attestation.TDXVerifyResult {
+			return &attestation.TDXVerifyResult{CollateralErr: capErr}
+		},
+	}
+	set := &sessionSet{sessions: []*aci.Session{phala}, hostListed: true}
+	res := AuditSessions(context.Background(), auditor, &attestation.RawAttestation{ACISessions: set})
+	if len(res.Refused) != 1 || !errors.Is(res.Refused[0].Err, capErr) {
+		t.Fatalf("refused = %+v, want preserved cause %v", res.Refused, capErr)
+	}
+	in := &attestation.ReportInput{ACISessions: res}
+	if !errors.Is(in.VerificationErrors(), capErr) {
+		t.Fatalf("VerificationErrors() = %v, want %v", in.VerificationErrors(), capErr)
+	}
+}

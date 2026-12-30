@@ -334,9 +334,9 @@ separate [dstack boot-measurement gap](dstack_integrity.md).
 ## Teep Status
 
 - **Current policy and resolver status:** Teep reports `sigstore_verification`
-  failures as allowed by default for both NEAR providers and for Venice. Teep
-  resolves a platform manifest pin through Docker Hub's tags to a signed
-  index, as the [NEAR provider reference](../providers/near/near_attestation.md#supply-chain-image-index-and-platform-manifest)
+  failures as allowed by default for both NEAR providers and for Venice dstack.
+  Teep uses Docker Hub tags to find an index that lists the platform
+  manifest and meets the repository policy, as the [NEAR provider reference](../providers/near/near_attestation.md#supply-chain-image-index-and-platform-manifest)
   describes. A deployment whose index no tag names still fails, as the
   analysis above describes. Implementation and test files:
   [NEAR policy](../../internal/provider/neardirect/policy.go),
@@ -361,15 +361,31 @@ separate [dstack boot-measurement gap](dstack_integrity.md).
   through the resolver: Docker Hub's tag `prod-20260702-8e07c35` named index
   `91fdff3c…`, which lists `079a14b4…` as its only `linux/amd64` manifest,
   and its Rekor record carries the `build.yml` identity.
-- **Report display:** When the image's policy names a signer, as it does for
-  the launcher, the report shows an empty Rekor lookup without a signed index
-  as `"no Rekor entry, and no signed image index lists it: "` and the cause.
-  For another image, it shows `"HTTP 404"`.
+- **Report display:** The [shared coverage report](../../README_ADVANCED.md#supply-chain-evidence-and-policy)
+  distinguishes a direct match for the launcher digest from a match through
+  its containing index. If the tag search fails, the report gives the cause.
 - **Signed-index test coverage:**
   [`TestNearIndexPinnedComposePassesEnforcedSigstore`](../../internal/attestation/sigstore_index_pin_test.go)
   checks that a compose pinning the signed index (`91fdff3c…`) passes the Rekor
   lookup and passes `sigstore_verification` with the factor enforced (using a
   test-built Rekor response).
+
+### Rekor v1 shard order
+
+The signed entry timestamp (SET) covers a global log index, while the Merkle
+inclusion proof uses an index within one shard tree. A signed checkpoint
+identifies a tree and commits to its size and root, but does not state which
+trees preceded it or whether a reported size was final. An untrusted responder
+can therefore supply an incorrect shard order or omit a tree, so checking only
+the local proof does not establish inclusion at the global position named by
+the SET.
+
+The [production Rekor client](../../internal/attestation/rekor.go) does not
+yet authenticate checkpoints ([#167](https://github.com/13rac1/teep/issues/167))
+or verify an approved shard map, so a passing transparency factor does not
+establish the global position. [PR #190](https://github.com/13rac1/teep/pull/190)
+proposes signed allowlist updates that could distribute a reviewed shard map
+once tree order and finality are established independently before signing.
 
 ### Temporary teep policy
 
@@ -383,8 +399,19 @@ fleet evidence that every instance passes.
 The [verify path](../../internal/verify/attest.go) and
 [proxy path](../../internal/proxy/proxy.go) fetch provenance only for digests
 whose Rekor search, directly or through a signed index, succeeded. The
-remaining provenance factors
-evaluate the retrieved subset. They can pass while a missing component has
-no provenance record to evaluate. If other enforced factors fail, the
-request still blocks. Compose binding and event-log replay do not supply
-the missing publisher authentication.
+`build_transparency_log` factor and both signer checks
+require evidence for every repository and digest pair that needs a
+signer. A service with only a tag supplies no digest for a verifier to
+authenticate. A signed literal default cannot establish the
+[runtime image selection](near_compose_manager.md#teep-status). These
+limits also apply to Venice deployments that use the sampled launcher. An operator
+who supplies an image without a record can still pass the compose check,
+but the enforced signer checks block the request.
+
+The [December public lookup](../../internal/integration/testdata/launcher_index/README.md)
+connects the November launcher manifest to index `91fdff3c…`.
+[Replays](../../internal/integration/launcher_index_test.go) of the November
+Venice dstack, NearDirect and NearCloud reports block without the registry
+exchanges. With the separate public responses the launcher passes the
+current identity checks. This does not resolve the
+[publisher verification defect](../providers/near/near_attestation.md#teep-publisher-verification-defect).

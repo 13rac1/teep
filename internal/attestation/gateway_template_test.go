@@ -44,7 +44,7 @@ const (
 	// (261760d0).
 	gatewayTemplateNow = "2b59a4d0c56f4833356d3aadb9171e334fccfc0ae7595e59698aa83ed35bef2a"
 	// branchOnlyCommit is on a branch of the gateway repository but not on
-	// its default branch.
+	// its main branch.
 	branchOnlyCommit = "9c2b3bceee4ab284c442efdaf667cf465218383c"
 )
 
@@ -95,7 +95,7 @@ func loadGatewayReleases(t *testing.T) []gatewayRelease {
 	return rels
 }
 
-// fakeGitHub answers compare for the gateway repository. HEAD...<commit> is
+// fakeGitHub answers compare for the gateway repository. refs/heads/main...<commit> is
 // "behind" for published commits, "diverged" for branchOnlyCommit, 404
 // otherwise. <base>...<commit> of two published commits is "ahead" when the
 // commit comes later in published, "behind" when it comes earlier. It counts
@@ -116,9 +116,9 @@ func newFakeGitHub(t *testing.T, published []string) *fakeGitHub {
 		var status string
 		switch {
 		case !ok:
-		case base == "HEAD" && commit == branchOnlyCommit:
+		case base == "refs/heads/main" && commit == branchOnlyCommit:
 			status = "diverged"
-		case base == "HEAD" && ci >= 0:
+		case base == "refs/heads/main" && ci >= 0:
 			status = "behind"
 		case bi >= 0 && ci > bi:
 			status = "ahead"
@@ -131,7 +131,14 @@ func newFakeGitHub(t *testing.T, published []string) *fakeGitHub {
 			http.NotFound(w, r)
 			return
 		}
-		_ = json.NewEncoder(w).Encode(map[string]string{"status": status, "url": r.URL.String()})
+		if base == "refs/heads/main" {
+			base = strings.Repeat("f", 40)
+		}
+		behind := 117
+		if status == "identical" {
+			behind = 0
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"status": status, "url": r.URL.String(), "base_commit": map[string]string{"sha": base}, "merge_base_commit": map[string]string{"sha": commit}, "ahead_by": 0, "behind_by": behind, "total_commits": 0, "commits": []string{}, "files": []string{}})
 	}))
 	t.Cleanup(f.Close)
 	return f
@@ -202,7 +209,7 @@ func gatewayRulePolicy(t *testing.T, templates []string, rels []gatewayRelease) 
 
 // TestGatewayComposeTemplateReplay checks every recorded gateway change
 // against one rule: the seven recorded templates, the one launcher, a commit
-// published on the default branch, and the OS measurements of dstack 0.5.9
+// published on the main branch, and the OS measurements of dstack 0.5.9
 // and 0.5.12.
 func TestGatewayComposeTemplateReplay(t *testing.T) {
 	rels := loadGatewayReleases(t)
@@ -236,6 +243,9 @@ func TestGatewayComposeTemplateReplay(t *testing.T) {
 		}
 		prev = tmpl
 		in := gatewayInput(t, g, rel, policy)
+		if detail, err := gatewayComposeRuleDetail(in.GatewaySource); err != nil || !strings.Contains(detail, "refs/heads/main") {
+			t.Error("missing trusted branch confirmation")
+		}
 		for _, got := range [][]FactorResult{evalGatewayComposeBinding(in), evalGatewayMeasurement(in), evalGatewayBootConfig(in)} {
 			if got[0].Status != Pass {
 				t.Errorf("%s (%s): %s %v: %s", rel.ComposeHash[:8], rel.OSImage, got[0].Name, got[0].Status, got[0].Detail)
@@ -283,7 +293,7 @@ func TestGatewayComposeTemplateRefusals(t *testing.T) {
 		{"other launcher", edit(gatewayLauncher, otherDigest), nil, "gateway_launcher_digest_allow", 0},
 		{"commit on a branch only", edit(now.Commit, branchOnlyCommit), nil, `is "diverged"`, 1},
 		{"unknown commit", edit(now.Commit, strings.Repeat("0", 40)), nil, "HTTP 404", 1},
-		{"older than the minimum", edit(now.Commit, rels[len(rels)-2].Commit), nil, `is "behind", want "ahead"`, 2},
+		{"older than the minimum", edit(now.Commit, rels[len(rels)-2].Commit), nil, `is "ahead", want "behind"`, 2},
 		{"extra service", edit(`\n  dstack-verifier:\n`, `\n  extra:\n    image: alpine@sha256:`+otherDigest+`\n\n  dstack-verifier:\n`), nil, "gateway_compose_template_allow", 0},
 		{"root key allowed", edit(`"allowed_envs":[`, `"allowed_envs":["DSTACK_ROOT_PUBLIC_KEY",`), nil, "gateway_compose_template_allow", 0},
 		{"other ingress", edit(`dstack-ingress:2.8@sha256:60e6`, `dstack-ingress:2.8@sha256:60e7`), nil, "gateway_compose_template_allow", 0},
@@ -294,6 +304,9 @@ func TestGatewayComposeTemplateRefusals(t *testing.T) {
 		{"debug quote", same, func(in *ReportInput) { in.GatewayTDX.DebugEnabled = true }, "no valid gateway TDX quote", 0},
 		{"no quote", same, func(in *ReportInput) { in.GatewayTDX = nil }, "no valid gateway TDX quote", 0},
 		{"compose not bound", same, func(in *ReportInput) { in.GatewayCompose.Err = errors.New("mismatch") }, "binding failed", 0},
+		{"other MRSEAM", same, func(in *ReportInput) { in.GatewayTDX.MRSeam[0] ^= 1 }, "MRSEAM", 0},
+		{"missing MRSEAM", same, func(in *ReportInput) { in.GatewayTDX.MRSeam = nil }, "MRSEAM", 0},
+		{"no MRSEAM policy", same, func(in *ReportInput) { in.GatewayPolicy.MRSeamAllow = nil }, "gateway_mrseam_allow", 0},
 		{"other MRTD", same, func(in *ReportInput) { in.GatewayTDX.MRTD = make([]byte, 48) }, "MRTD", 0},
 		{"other RTMR2", same, func(in *ReportInput) { in.GatewayTDX.RTMRs[2][0] ^= 1 }, "RTMR2", 0},
 		{"no RTMR1 policy", same, func(in *ReportInput) { in.GatewayPolicy.RTMRAllow[1] = nil }, "needs gateway_mrtd_allow", 0},
@@ -338,18 +351,29 @@ func TestGatewayComposeRuleOSBlocks(t *testing.T) {
 	rels := loadGatewayReleases(t)
 	now := rels[len(rels)-1]
 	g := newFakeGitHub(t, []string{now.Commit}).sources(time.Now)
-	in := gatewayInput(t, g, &now, gatewayRulePolicy(t, []string{gatewayTemplateNow}, rels[len(rels)-1:]))
-	in.GatewayTDX.RTMRs[1][0] ^= 1
-	in.GatewaySource = g.Check(context.Background(), now.compose, in.GatewayTDX, in.GatewayCompose, in.GatewayPolicy)
-	in.Provider, in.Model, in.Nonce = "phalacloud", "m", NewNonce()
-	for _, allowFail := range [][]string{ACIDefaultAllowFail, PhalaCloudACIDefaultAllowFail} {
-		in.AllowFail = allowFail
-		r := BuildReport(in)
-		if f := findFactor(t, r, FactorGWBootConfig); f.Status != Fail || f.Enforced {
-			t.Errorf("gateway_tee_boot_config = %+v, want an allowed failure", f)
+	for _, field := range []string{"MRSEAM", "RTMR1"} {
+		in := gatewayInput(t, g, &now, gatewayRulePolicy(t, []string{gatewayTemplateNow}, rels[len(rels)-1:]))
+		if in.GatewaySource.Err != nil {
+			t.Fatal(in.GatewaySource.Err)
 		}
-		if f := findFactor(t, r, FactorGWComposeBinding); f.Status != Fail || !f.Enforced || !strings.Contains(f.Detail, "RTMR1") || !r.Blocked() {
-			t.Errorf("gateway_compose_binding = %+v blocked=%v, want an enforced failure on RTMR1 that blocks", f, r.Blocked())
+		name := FactorGWBootConfig
+		if field == "MRSEAM" {
+			in.GatewayTDX.MRSeam[0] ^= 1
+			name = FactorGWMeasurement
+		} else {
+			in.GatewayTDX.RTMRs[1][0] ^= 1
+		}
+		in.GatewaySource = g.Check(context.Background(), now.compose, in.GatewayTDX, in.GatewayCompose, in.GatewayPolicy)
+		in.Provider, in.Model, in.Nonce = "phalacloud", "m", NewNonce()
+		for _, allowFail := range [][]string{ACIDefaultAllowFail, PhalaCloudACIDefaultAllowFail} {
+			in.AllowFail = allowFail
+			r := BuildReport(in)
+			if f := findFactor(t, r, name); f.Status != Fail || f.Enforced {
+				t.Errorf("%s = %+v, want an allowed failure", name, f)
+			}
+			if f := findFactor(t, r, FactorGWComposeBinding); f.Status != Fail || !f.Enforced || !strings.Contains(f.Detail, field) || !r.Blocked() {
+				t.Errorf("gateway_compose_binding = %+v blocked=%v, want an enforced failure on %s that blocks", f, r.Blocked(), field)
+			}
 		}
 	}
 }
@@ -612,14 +636,23 @@ func TestGatewaySourcesCompareAnswer(t *testing.T) {
 	rels := loadGatewayReleases(t)
 	now := rels[len(rels)-1]
 	policy := gatewayRulePolicy(t, []string{gatewayTemplateNow}, rels[len(rels)-1:])
+	complete := fmt.Sprintf(`{"status":"identical","base_commit":{"sha":%q},"merge_base_commit":{"sha":%q},"ahead_by":0,"behind_by":0,"total_commits":0,"commits":[],"files":[],"extra":true}`, now.Commit, now.Commit)
+	const testCompareLimit = 1024
 	for name, tc := range map[string]struct {
 		body string
 		want string
 	}{
-		"extra members": {`{"status":"identical","ahead_by":0,"commits":[]}`, ""},
-		"no status":     {`{"ahead_by":0}`, "no status"},
-		"malformed":     {`{"status":`, "no status"},
-		"too large":     {`{"status":"behind","x":"` + strings.Repeat("a", maxGitHubCompareBytes) + `"}`, "more than"},
+		"extra members":   {complete, ""},
+		"status only":     {`{"status":"identical"}`, "incomplete"},
+		"missing base":    {strings.Replace(complete, "base_commit", "ignored", 1), "incomplete"},
+		"null count":      {strings.Replace(complete, `"behind_by":0`, `"behind_by":null`, 1), "incomplete"},
+		"other ancestor":  {strings.ReplaceAll(complete, now.Commit, strings.Repeat("e", 40)), "inconsistent"},
+		"forward changes": {strings.Replace(complete, `"total_commits":0`, `"total_commits":1`, 1), "inconsistent"},
+		"nonempty files":  {strings.Replace(complete, `"files":[]`, `"files":[{}]`, 1), "inconsistent"},
+		"wrong count":     {strings.Replace(complete, `"behind_by":0`, `"behind_by":1`, 1), "inconsistent"},
+		"no status":       {`{"ahead_by":0}`, "no status"},
+		"malformed":       {`{"status":`, "no status"},
+		"too large":       {`{"status":"behind","x":"` + strings.Repeat("a", testCompareLimit) + `"}`, "more than"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -627,6 +660,7 @@ func TestGatewaySourcesCompareAnswer(t *testing.T) {
 			}))
 			defer srv.Close()
 			g := newGatewaySources(nil, srv.URL, srv.Client(), false, time.Now)
+			g.maxCompareBytes = testCompareLimit
 			err := gatewayInput(t, g, &now, policy).GatewaySource.Err
 			if (tc.want == "") != (err == nil) || (err != nil && !strings.Contains(err.Error(), tc.want)) {
 				t.Errorf("err = %v, want %q", err, tc.want)
@@ -834,5 +868,32 @@ func TestGatewaySourcesStoppedSendsNoRequest(t *testing.T) {
 	}
 	if n := requests.Load(); n != 0 {
 		t.Fatalf("%d GitHub requests after stop closed, want 0", n)
+	}
+}
+
+func TestGatewayUntrustedHEAD(t *testing.T) {
+	// A branch or tag named HEAD would accept the candidate. The trusted
+	// branch is absent, so no comparison with the minimum is permitted.
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.Contains(r.URL.Path, "/compare/refs/heads/main...") {
+			http.NotFound(w, r)
+			return
+		}
+		t.Error("used ambiguous HEAD or queried minimum after missing branch")
+		_, _ = w.Write([]byte(`{"status":"identical"}`))
+	}))
+	defer srv.Close()
+	gh := &fakeGitHub{Server: srv}
+	key := gatewaySourceKey{repo: "Dstack-TEE/private-ai-gateway", minCommit: strings.Repeat("1", 40), commit: strings.Repeat("2", 40)}
+	if err := gh.sources(time.Now).checkPublished(t.Context(), key); err == nil || !strings.Contains(err.Error(), "HTTP 404") {
+		t.Error("missing trusted branch must fail")
+	}
+}
+
+func TestGatewayAncestryCase(t *testing.T) {
+	head := strings.Repeat("a", 40)
+	body := fmt.Sprintf(`{"status":"behind","base_commit":{"sha":%q},"merge_base_commit":{"sha":%q},"ahead_by":0,"behind_by":1,"total_commits":0,"commits":[],"files":[]}`, strings.ToUpper(head), head)
+	if err := verifyAncestry([]byte(body), gatewayPublicationBranch, head); err == nil {
+		t.Fatal("same commit with a positive distance passed")
 	}
 }

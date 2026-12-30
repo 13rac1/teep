@@ -9,6 +9,20 @@ import (
 	"github.com/13rac1/teep/internal/attestation"
 )
 
+func TestGatewayTCBHelp(t *testing.T) {
+	for _, tc := range []struct{ name, check string }{
+		{attestation.FactorGWTCBCurrent, "UpToDate"},
+		{attestation.FactorGWTCBNotRevoked, "PCK"},
+	} {
+		f, ok := findFactorByName(tc.name)
+		for _, term := range []string{"Intel PCS", tc.check, "SEV-SNP", "offline"} {
+			if !ok || !strings.Contains(f.Description, term) {
+				t.Errorf("%s omits %s", tc.name, term)
+			}
+		}
+	}
+}
+
 // Every allowlistable factor must be documented, in report order. The registry
 // may hold more: a factor kept out of KnownFactors so no allow_fail list can
 // reach it still blocks requests, so an operator must be able to look it up.
@@ -321,5 +335,44 @@ func TestRunHelp_SelfCheck(t *testing.T) {
 	t.Logf("runHelp(self-check) output length: %d", len(out))
 	if !strings.Contains(out, "self-check") {
 		t.Error("runHelp(self-check) should print self-check help")
+	}
+}
+
+func TestComposeProvenanceHelp(t *testing.T) {
+	for _, name := range []string{attestation.FactorBuildTransparency, attestation.FactorSigstoreVerify} {
+		f, ok := findFactorByName(name)
+		if !ok || !strings.Contains(f.Description, "publisher signature") || !strings.Contains(f.Description, "Rekor") || strings.Contains(f.Description, "prove the components") {
+			t.Errorf("%s must describe the limits of Rekor evidence", name)
+		}
+	}
+}
+
+func TestCoreTCBHelp(t *testing.T) {
+	f, ok := findFactorByName(attestation.FactorTEETCBCurrent)
+	for _, term := range []string{"only UpToDate", "SWHardeningNeeded fails", "SEV-SNP"} {
+		if !ok || !strings.Contains(f.Description, term) {
+			t.Errorf("core TCB help omits %s", term)
+		}
+	}
+}
+
+func TestCPUGPUChainHelp(t *testing.T) {
+	f, ok := findFactorByName(attestation.FactorCPUGPUChain)
+	if !ok {
+		t.Fatal("missing CPU and GPU binding help")
+	}
+	for _, term := range []string{
+		"Tinfoil", "GPU evidence hash", "CPU REPORTDATA", "rejects all device evidence items",
+		"no supported route passes", attestation.FactorTEEReportData, attestation.FactorNvidiaClientNonce,
+		"proves neither a joint request nor that the CPU and GPU are on the same machine",
+	} {
+		if !strings.Contains(f.Description, term) {
+			t.Errorf("CPU and GPU binding help omits %q", term)
+		}
+	}
+	for _, term := range []string{"factors 1, 8, 14", "requested together", "RTMR"} {
+		if strings.Contains(f.Description, term) {
+			t.Errorf("CPU and GPU binding help retains %q", term)
+		}
 	}
 }

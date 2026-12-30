@@ -13,6 +13,7 @@ import (
 	"maps"
 	"mime"
 	"mime/multipart"
+	"net/textproto"
 	"slices"
 	"strconv"
 	"strings"
@@ -46,7 +47,9 @@ var sessionClaimNames = []string{
 }
 
 // ChannelBinding is one channel_binding entry of a session (ACI/1 §8.2).
-// The fields of the other type are empty.
+// The fields of the other type are empty. Unsupported is true for a list
+// entry carrying a non-core ACI/1 Appendix B extension type (such as
+// proxy_image_sha256); callers must refuse and never pin such a session.
 type ChannelBinding struct {
 	Type            string
 	Origin          string // tls_spki_sha256
@@ -55,6 +58,7 @@ type ChannelBinding struct {
 	KeyID           string // e2ee_public_key_sha256, optional
 	Algorithm       string // e2ee_public_key_sha256
 	PublicKeySHA256 string // e2ee_public_key_sha256
+	Unsupported     bool
 }
 
 // SessionClaim is one typed claim (ACI/1 §8.3). Source and Reason are empty
@@ -93,6 +97,17 @@ type Session struct {
 	// value is the parsed record in the ACI canonical value space, without
 	// session_id, for RebuildSession.
 	value map[string]any
+}
+
+// UnsupportedChannelBinding reports the first channel_binding type in s that
+// teep does not implement. Callers must refuse and never pin such a session.
+func (s *Session) UnsupportedChannelBinding() (string, bool) {
+	for _, b := range s.ChannelBindings {
+		if b.Unsupported {
+			return b.Type, true
+		}
+	}
+	return "", false
 }
 
 // SessionEvidence is a decoded evidence data URI.
@@ -371,9 +386,24 @@ func checkSessionAbsent(r *sessionJSON, prefix string, missing []string, full bo
 	}
 	for i, b := range r.ChannelBinding {
 		at := fmt.Sprintf("channel_binding[%d].", i)
-		members, ok := bindingMembers[b.Type]
-		if !ok || absent[at+"type"] {
+		if absent[at+"type"] || strings.TrimSpace(b.Type) == "" || strings.TrimSpace(b.Type) != b.Type {
 			return fmt.Errorf("channel_binding[%d]: type %q is not a channel binding of ACI/1", i, b.Type)
+		}
+		members, ok := bindingMembers[b.Type]
+		if !ok {
+			if full {
+				return fmt.Errorf("channel_binding[%d]: type %q is not a channel binding of ACI/1", i, b.Type)
+			}
+			// List entries may carry ACI/1 Appendix B extension bindings (such as
+			// proxy_image_sha256) that teep does not verify. Allow core binding
+			// members to be absent here so the session list parses and callers
+			// refuse this entry individually without aborting valid siblings.
+			for _, m := range allBindingMembers {
+				if m != "type" {
+					allowed[at+m] = true
+				}
+			}
+			continue
 		}
 		for _, m := range allBindingMembers {
 			required := slices.Contains(members.required, m)
@@ -473,7 +503,7 @@ func sessionFromJSON(r *sessionJSON, full bool) (*Session, error) {
 		}
 	}
 	var err error
-	if s.ChannelBindings, err = channelBindings(r.ChannelBinding); err != nil {
+	if s.ChannelBindings, err = channelBindings(r.ChannelBinding, full); err != nil {
 		return nil, err
 	}
 	if s.Claims, err = sessionClaims(&r.Claims); err != nil {
@@ -489,7 +519,7 @@ func sessionFromJSON(r *sessionJSON, full bool) (*Session, error) {
 	return s, nil
 }
 
-func channelBindings(entries []channelBindingJSON) ([]ChannelBinding, error) {
+func channelBindings(entries []channelBindingJSON, full bool) ([]ChannelBinding, error) {
 	if len(entries) == 0 || len(entries) > maxChannelBindings {
 		return nil, fmt.Errorf("channel_binding: expected 1 to %d entries", maxChannelBindings)
 	}
@@ -507,7 +537,10 @@ func channelBindings(entries []channelBindingJSON) ([]ChannelBinding, error) {
 			}
 			out = append(out, ChannelBinding{Type: b.Type, Provider: b.Provider, KeyID: b.KeyID, Algorithm: b.Algorithm, PublicKeySHA256: b.PublicKeySHA256})
 		default:
-			return nil, fmt.Errorf("channel_binding[%d]: type %q is not a channel binding of ACI/1", i, b.Type)
+			if full || strings.TrimSpace(b.Type) == "" || strings.TrimSpace(b.Type) != b.Type {
+				return nil, fmt.Errorf("channel_binding[%d]: type %q is not a channel binding of ACI/1", i, b.Type)
+			}
+			out = append(out, ChannelBinding{Type: b.Type, Unsupported: true})
 		}
 	}
 	return out, nil
@@ -596,7 +629,14 @@ func (e *SessionEvidence) Parts() ([]EvidencePart, error) {
 	if e.MediaType != "multipart/mixed" || e.Params["boundary"] == "" {
 		return nil, fmt.Errorf("evidence is %s, not a multipart/mixed bundle", e.MediaType)
 	}
-	reader := multipart.NewReader(bytes.NewReader(e.Data), e.Params["boundary"])
+	boundary := e.Params["boundary"]
+	nl, err := checkMultipartPartHeaders(e.Data, boundary)
+	if err != nil {
+		return nil, fmt.Errorf("evidence bundle: %w", err)
+	}
+	// A physical EOF inside a part header must not look like the clean io.EOF
+	// that multipart.Reader returns after the closing delimiter.
+	reader := multipart.NewReader(io.MultiReader(bytes.NewReader(e.Data), bytes.NewReader(nl), truncatedEvidence{}), boundary)
 	var parts []EvidencePart
 	seen := map[string]bool{}
 	for {
@@ -614,10 +654,22 @@ func (e *SessionEvidence) Parts() ([]EvidencePart, error) {
 		if err != nil {
 			return nil, fmt.Errorf("evidence bundle part %d: %w", len(parts), err)
 		}
+		contentType, err := singlePartHeader(part.Header, "Content-Type")
+		if err != nil {
+			return nil, fmt.Errorf("evidence bundle part %d: %w", len(parts), err)
+		}
+		contentID, err := singlePartHeader(part.Header, "Content-ID")
+		if err != nil {
+			return nil, fmt.Errorf("evidence bundle part %d: %w", len(parts), err)
+		}
+		contentLocation, err := singlePartHeader(part.Header, "Content-Location")
+		if err != nil {
+			return nil, fmt.Errorf("evidence bundle part %d: %w", len(parts), err)
+		}
 		p := EvidencePart{
-			ContentType:     part.Header.Get("Content-Type"),
-			ContentID:       part.Header.Get("Content-ID"),
-			ContentLocation: part.Header.Get("Content-Location"),
+			ContentType:     contentType,
+			ContentID:       contentID,
+			ContentLocation: contentLocation,
 			Body:            body,
 		}
 		if p.ContentType == "" || p.ContentID == "" {
@@ -636,6 +688,147 @@ func (e *SessionEvidence) Parts() ([]EvidencePart, error) {
 		return nil, errors.New("evidence bundle has no parts")
 	}
 	return parts, nil
+}
+
+type truncatedEvidence struct{}
+
+func (truncatedEvidence) Read([]byte) (int, error) { return 0, io.ErrUnexpectedEOF }
+
+// checkMultipartPartHeaders verifies that a multipart payload closes with
+// --<boundary>-- using the same CRLF/LF delimiter rules as mime/multipart.Reader
+// and that every part header line has a strict header name without whitespace
+// before the colon (which textproto.ReadMIMEHeader trims). It returns the
+// active line ending ("\r\n" or "\n") for the closing delimiter wrapper.
+func checkMultipartPartHeaders(body []byte, boundary string) ([]byte, error) {
+	dash := []byte("--" + boundary)
+	nl := []byte("\r\n")
+	pos := 0
+	partsSeen := 0
+	for {
+		idx, lineNL, closing, err := findMultipartBoundaryLine(body, pos, dash, nl, partsSeen == 0)
+		if err != nil {
+			return nil, err
+		}
+		if idx < 0 {
+			return nil, errors.New("missing closing multipart boundary")
+		}
+		if closing {
+			return nl, nil
+		}
+		if partsSeen == 0 {
+			nl = lineNL
+		}
+		partsSeen++
+		after := idx + len(dash)
+		for after < len(body) && (body[after] == ' ' || body[after] == '\t') {
+			after++
+		}
+		after += len(nl)
+		nextPos, err := validateMultipartHeaderBlock(body, after)
+		if err != nil {
+			return nil, err
+		}
+		pos = nextPos
+	}
+}
+
+func validateMultipartHeaderBlock(body []byte, start int) (int, error) {
+	after := start
+	for {
+		nl := bytes.IndexByte(body[after:], '\n')
+		if nl < 0 {
+			return 0, errors.New("truncated multipart part headers")
+		}
+		line := body[after : after+nl]
+		if len(line) > 0 && line[len(line)-1] == '\r' {
+			line = line[:len(line)-1]
+		}
+		after += nl + 1
+		if len(line) == 0 {
+			return after, nil
+		}
+		colon := bytes.IndexByte(line, ':')
+		if colon <= 0 {
+			return 0, errors.New("invalid multipart part header")
+		}
+		for _, b := range line[:colon] {
+			if b == ' ' || b == '\t' || b < 0x21 || b > 0x7e {
+				return 0, errors.New("invalid multipart part header name")
+			}
+		}
+	}
+}
+
+func findMultipartBoundaryLine(body []byte, start int, dash, nl []byte, first bool) (idx int, lineNL []byte, closing bool, err error) {
+	for pos := start; pos < len(body); {
+		rel := bytes.Index(body[pos:], dash)
+		if rel < 0 {
+			return -1, nil, false, nil
+		}
+		idx = pos + rel
+		anchored := idx == 0 || body[idx-1] == '\n'
+		if !first {
+			anchored = idx == start || (idx >= start+len(nl) && bytes.HasPrefix(body[idx-len(nl):], nl))
+		}
+		if anchored {
+			matched, lnl, isClose, cerr := classifyMultipartBoundary(body, idx+len(dash), nl, first)
+			if cerr != nil {
+				return -1, nil, false, cerr
+			}
+			if matched {
+				return idx, lnl, isClose, nil
+			}
+		}
+		pos = idx + 1
+	}
+	return -1, nil, false, nil
+}
+
+func classifyMultipartBoundary(body []byte, after int, nl []byte, first bool) (matched bool, lineNL []byte, closing bool, err error) {
+	if bytes.HasPrefix(body[after:], []byte("--")) {
+		end := after + 2
+		for end < len(body) && (body[end] == ' ' || body[end] == '\t') {
+			end++
+		}
+		if end == len(body) || bytes.HasPrefix(body[end:], nl) {
+			return true, nl, true, nil
+		}
+		if !first {
+			return false, nil, false, errors.New("malformed closing multipart boundary")
+		}
+		return false, nil, false, nil
+	}
+	end := after
+	for end < len(body) && (body[end] == ' ' || body[end] == '\t') {
+		end++
+	}
+	if first {
+		if bytes.HasPrefix(body[end:], []byte("\r\n")) {
+			return true, []byte("\r\n"), false, nil
+		}
+		if bytes.HasPrefix(body[end:], []byte("\n")) {
+			return true, []byte("\n"), false, nil
+		}
+		return false, nil, false, nil
+	}
+	if bytes.HasPrefix(body[end:], nl) {
+		return true, nl, false, nil
+	}
+	if after == len(body) || body[after] == ' ' || body[after] == '\t' || body[after] == '\r' || body[after] == '\n' {
+		return false, nil, false, errors.New("malformed multipart boundary")
+	}
+	return false, nil, false, nil
+}
+
+func singlePartHeader(h textproto.MIMEHeader, key string) (string, error) {
+	values := h.Values(key)
+	if len(values) > 1 {
+		return "", fmt.Errorf("duplicate %s header", key)
+	}
+	if len(values) == 0 {
+		return "", nil
+	}
+	return values[0], nil
 }
 
 func checkPartDigest(values []string, body []byte) error {

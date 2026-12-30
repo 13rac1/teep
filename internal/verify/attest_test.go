@@ -159,7 +159,7 @@ func TestVerifyGatewayTDX_NoQuote(t *testing.T) {
 
 func TestCheckSigstore_Empty(t *testing.T) {
 	ctx := context.Background()
-	sig, rekor := checkSigstore(ctx, []string{}, nil, nil, nil, false, attestation.NewSupplyChainMemo())
+	sig, rekor := checkSigstore(ctx, []string{}, nil, nil, nil, nil, false, attestation.NewSupplyChainMemo())
 	if sig != nil {
 		t.Errorf("expected nil sigstore results for empty digests, got %v", sig)
 	}
@@ -174,7 +174,7 @@ func TestCheckSigstore_Empty(t *testing.T) {
 func TestCheckSigstore_Online_CanceledContext(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	sig, rekor := checkSigstore(ctx, []string{"deadbeefdeadbeefdeadbeef"}, nil, nil, &http.Client{}, false, attestation.NewSupplyChainMemo())
+	sig, rekor := checkSigstore(ctx, []string{"deadbeefdeadbeefdeadbeef"}, nil, nil, nil, &http.Client{}, false, attestation.NewSupplyChainMemo())
 	t.Logf("checkSigstore canceled ctx: sig=%v rekor=%v", sig, rekor)
 	// We don't assert specific values — just ensure no panic and code is exercised.
 }
@@ -199,11 +199,11 @@ func (rt *rekorProxyTransport) RoundTrip(req *http.Request) (*http.Response, err
 // the prov.Err!=nil slog branch (line 148) by mocking the Rekor index/retrieve
 // endpoint to return a UUID while returning 500 for the entry fetch.
 func TestCheckSigstore_Found_EntryFetchError(t *testing.T) {
-	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	ts := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		t.Logf("mock rekor: %s %s", r.Method, r.URL.Path)
 		if strings.HasSuffix(r.URL.Path, "/index/retrieve") {
 			w.Header().Set("Content-Type", "application/json")
-			w.Write([]byte(`["test-uuid-abc"]`))
+			fmt.Fprintf(w, `[%q]`, strings.Repeat("a", 80))
 			return
 		}
 		// Entry fetch → error so prov.Err != nil
@@ -213,14 +213,14 @@ func TestCheckSigstore_Found_EntryFetchError(t *testing.T) {
 
 	client := &http.Client{
 		Transport: &rekorProxyTransport{
-			targetScheme: "http",
-			targetHost:   strings.TrimPrefix(ts.URL, "http://"),
+			targetScheme: "https",
+			targetHost:   strings.TrimPrefix(ts.URL, "https://"),
 			inner:        ts.Client().Transport,
 		},
 	}
 
 	const digest = "abcd1234abcd1234abcd1234abcd1234abcd1234abcd1234abcd1234abcd1234"
-	sig, rekor := checkSigstore(context.Background(), []string{digest}, nil, nil, client, false, attestation.NewSupplyChainMemo())
+	sig, rekor := checkSigstore(context.Background(), []string{digest}, nil, nil, nil, client, false, attestation.NewSupplyChainMemo())
 	t.Logf("sig=%v rekor=%v", sig, rekor)
 	if len(sig) != 1 {
 		t.Fatalf("expected 1 sigstore result, got %d", len(sig))
@@ -237,7 +237,7 @@ func TestCheckSigstore_Found_EntryFetchError(t *testing.T) {
 // TestCheckSigstore_NotFound exercises the r.OK=false && r.Err==nil slog
 // branch (line 136) — index/retrieve returns empty UUID list.
 func TestCheckSigstore_NotFound_StatusOnly(t *testing.T) {
-	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	ts := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		w.Write([]byte(`[]`))
 	}))
@@ -245,14 +245,14 @@ func TestCheckSigstore_NotFound_StatusOnly(t *testing.T) {
 
 	client := &http.Client{
 		Transport: &rekorProxyTransport{
-			targetScheme: "http",
-			targetHost:   strings.TrimPrefix(ts.URL, "http://"),
+			targetScheme: "https",
+			targetHost:   strings.TrimPrefix(ts.URL, "https://"),
 			inner:        ts.Client().Transport,
 		},
 	}
 
 	const digest = "abcd1234abcd1234abcd1234abcd1234abcd1234abcd1234abcd1234abcd1234"
-	sig, rekor := checkSigstore(context.Background(), []string{digest}, nil, nil, client, false, attestation.NewSupplyChainMemo())
+	sig, rekor := checkSigstore(context.Background(), []string{digest}, nil, nil, nil, client, false, attestation.NewSupplyChainMemo())
 	t.Logf("sig=%v rekor=%v", sig, rekor)
 	if len(sig) != 1 {
 		t.Fatalf("expected 1 sigstore result, got %d", len(sig))
@@ -270,7 +270,7 @@ func TestCheckSigstore_NotFound_StatusOnly(t *testing.T) {
 
 func TestCheckSigstore_Offline(t *testing.T) {
 	ctx := context.Background()
-	sig, rekor := checkSigstore(ctx, []string{"sha256:abc123"}, nil, nil, nil, true, attestation.NewSupplyChainMemo())
+	sig, rekor := checkSigstore(ctx, []string{"sha256:abc123"}, nil, nil, nil, nil, true, attestation.NewSupplyChainMemo())
 	if sig != nil {
 		t.Errorf("expected nil sigstore results in offline mode, got %v", sig)
 	}
@@ -783,12 +783,12 @@ func TestCheckSigstore_ResolvesSignedIndex(t *testing.T) {
 		case "/api/v1/index/retrieve":
 			body, _ := io.ReadAll(r.Body)
 			if strings.Contains(string(body), indexDigest) {
-				_, _ = w.Write([]byte(`["entry"]`))
+				fmt.Fprintf(w, `[%q]`, indexDigest)
 				return
 			}
 			_, _ = w.Write([]byte(`[]`))
 		case "/api/v1/log/entries/retrieve":
-			fmt.Fprintf(w, `[{"entry":{"body":%q}}]`, entry)
+			fmt.Fprintf(w, `[{%q:{"body":%q}}]`, indexDigest, entry)
 		case "/v2/repositories/" + repo + "/tags":
 			fmt.Fprintf(w, `{"next":null,"results":[{"digest":"sha256:%s","images":[{"digest":"sha256:%s"}]}]}`, indexDigest, manifest)
 		case "/token":
@@ -807,7 +807,7 @@ func TestCheckSigstore_ResolvesSignedIndex(t *testing.T) {
 	policy := &attestation.SupplyChainPolicy{Images: []attestation.ImageProvenance{{
 		Repo: repo, ModelTier: true, Provenance: attestation.SigstorePresent, KeyFingerprint: fingerprint,
 	}}}
-	sig, rekor := checkSigstore(t.Context(), []string{manifest}, map[string]string{manifest: repo}, policy, client, false, attestation.NewSupplyChainMemo())
+	sig, rekor := checkSigstore(t.Context(), []string{manifest}, map[string]string{manifest: repo}, nil, policy, client, false, attestation.NewSupplyChainMemo())
 	if len(sig) != 1 || !sig[0].OK || sig[0].Index != indexDigest {
 		t.Fatalf("sigstore = %+v, want a pass through index %s", sig, indexDigest)
 	}

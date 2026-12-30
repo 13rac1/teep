@@ -368,3 +368,15 @@ func TestSessionEvidenceNearGatewayUnknownMember(t *testing.T) {
 		t.Fatal("the unknown GPU member reached the evidence")
 	}
 }
+
+func TestChutesEvidenceNonceRejectsMalformedQuery(t *testing.T) {
+	validNonce := strings.Repeat("ab", 32)
+	for _, raw := range []string{
+		"https://api.chutes.ai/chutes/c1/evidence?nonce=" + validNonce + "&bad=%ZZ",
+		"https://api.chutes.ai/chutes/c1/evidence?nonce=" + validNonce + ";extra=1",
+	} {
+		if _, err := chutesEvidenceNonce(raw); err == nil {
+			t.Errorf("chutesEvidenceNonce(%q) succeeded, want error", raw)
+		}
+	}
+}

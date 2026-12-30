@@ -212,6 +212,8 @@ func TestACIv2DecryptChunkPinsResponseID(t *testing.T) {
 	}
 	if err := s.DecryptChunk(chunk("id-2")); !errors.Is(err, ErrDecryptionFailed) {
 		t.Fatalf("chunk with another id: err = %v, want ErrDecryptionFailed", err)
+	} else if strings.Contains(err.Error(), "id-1") || strings.Contains(err.Error(), "id-2") {
+		t.Fatal("response identifier in decryption error")
 	}
 }
 
@@ -339,5 +341,13 @@ func TestACIv2ReassembledNonStream(t *testing.T) {
 	}
 	if len(resp.Choices) != 1 || resp.Choices[0].Message.Content != "Hello" {
 		t.Fatalf("reassembled = %s", w.Body.String())
+	}
+}
+
+func TestACIResponseUnknownField(t *testing.T) {
+	s := newACIv2Gateway(t).session()
+	event := `{"id":"a","choices":[{"delta":{"private_member":"value"}}]}`
+	if out, err := DecryptSSEChunk(event, s, EndpointChat); !errors.Is(err, ErrDecryptionFailed) || out != "" || strings.Contains(err.Error(), "private_member") {
+		t.Error("unsupported delta member was exposed")
 	}
 }

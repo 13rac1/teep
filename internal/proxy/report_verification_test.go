@@ -353,6 +353,27 @@ func TestReportVerificationCachesSigningKeyOnce(t *testing.T) {
 	}
 }
 
+func TestReportVerificationCapacityCooldown(t *testing.T) {
+	attester := newHeldReportAttester(fmt.Errorf("fetch: %w", tlsct.ErrConnectionCapacity))
+	close(attester.release)
+	s, prov := newReportTestServer(t, attester)
+	for range 2 {
+		rec := httptest.NewRecorder()
+		if _, status := s.attestAndCache(t.Context(), rec, prov, "model", &modelStats{}); status != "attest_overloaded" || rec.Code != http.StatusServiceUnavailable || rec.Header().Get("Retry-After") != "1" {
+			t.Fatalf("unexpected capacity result %s %d", status, rec.Code)
+		}
+		if s.negCache.Len() != 0 {
+			t.Fatal("local capacity failure blocked the model")
+		}
+		if _, ok := s.cache.Get(prov.Name, "model"); ok {
+			t.Fatal("local capacity failure published a report")
+		}
+	}
+	if attester.calls.Load() != 2 {
+		t.Fatal("next request did not retry verification")
+	}
+}
+
 func TestReportVerificationEndsAtServerClose(t *testing.T) {
 	attester := newHeldReportAttester(nil)
 	s, prov := newReportTestServer(t, attester)
@@ -368,6 +389,9 @@ func TestReportVerificationEndsAtServerClose(t *testing.T) {
 	attester.mu.Unlock()
 	if !errors.Is(verifyCtx.Err(), context.Canceled) {
 		t.Fatal("server close did not end the shared verification")
+	}
+	if s.negCache.Len() != 0 {
+		t.Fatal("canceled verification blocked the model")
 	}
 	if _, ok := s.cache.Get(prov.Name, "model"); ok {
 		t.Fatal("ended verification populated the report cache")

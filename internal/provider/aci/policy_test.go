@@ -24,6 +24,8 @@ func TestGatewayImages(t *testing.T) {
 		"ghcr.io/dstack-tee/dstack-verifier",
 		"ghcr.io/edgelesssys/privatemode/privatemode-proxy",
 		"prom/node-exporter",
+		"grafana/alloy",
+		"ghcr.io/phala-network/cvm-log-collector",
 	}
 	if !slices.Equal(repos, want) {
 		t.Fatalf("gateway images = %v, want %v", repos, want)
