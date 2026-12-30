@@ -206,6 +206,9 @@ func (s *Server) authorizedAttempt(ctx context.Context, input *authorizedRequest
 	client, err := s.pinnedClientForIdentity(input.provider.Name, value.identity)
 	if err == nil {
 		ur.Resp, err = client.Do(ur.Request) //nolint:bodyclose // cleanupAuthorized closes rejected attempts; inferAuthorized owns successful responses.
+		if err != nil {
+			err = tlsct.SanitizeTransportError(err)
+		}
 	}
 	if err != nil {
 		retry := trace.RetryConnectionFailure(attemptCtx, err)

@@ -3,12 +3,16 @@ package tlsct
 import (
 	"context"
 	"crypto/tls"
+	"errors"
+	"io"
 	"log/slog"
 	"mime"
 	"net"
 	"net/http"
+	"net/url"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 )
 
@@ -63,6 +67,10 @@ func (t *loggingTransport) RoundTrip(req *http.Request) (*http.Response, error) 
 		if resp != nil && resp.Body != nil {
 			resp.Body.Close()
 		}
+		err = SanitizeTransportError(err)
+		if !PrivateURL(req.Context()) {
+			diagnostic = err
+		}
 		t.log().DebugContext(req.Context(), "http request failed",
 			"method", req.Method,
 			"host", host,
@@ -90,6 +98,63 @@ func (t *loggingTransport) log() *slog.Logger {
 		return t.logger
 	}
 	return slog.Default()
+}
+
+type sanitizedTransportError struct {
+	msg string
+	err error
+}
+
+func (e *sanitizedTransportError) Error() string { return e.msg }
+func (e *sanitizedTransportError) Unwrap() error { return e.err }
+
+// SanitizeTransportError wraps raw HTTP wire-parsing errors (which can quote
+// malformed status lines or unsupported Transfer-Encoding header values from an
+// upstream response) with a non-secret message while preserving typed causes
+// via Unwrap for retry, trust, proxy, and cancellation classification.
+func SanitizeTransportError(err error) error {
+	if err == nil {
+		return nil
+	}
+	if isSafeTransportError(err) {
+		return err
+	}
+	return &sanitizedTransportError{msg: "upstream HTTP protocol error", err: err}
+}
+
+func isSafeTransportError(err error) bool {
+	if err == nil {
+		return true
+	}
+	if _, ok := errors.AsType[*privateTransportError](err); ok {
+		return true
+	}
+	if _, ok := errors.AsType[*sanitizedTransportError](err); ok {
+		return true
+	}
+	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) ||
+		errors.Is(err, ErrConnectionCapacity) || errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
+		return true
+	}
+	if IsTrustFailure(err) || isProxyFailure(err) {
+		return true
+	}
+	if _, ok := errors.AsType[*net.OpError](err); ok {
+		return true
+	}
+	if _, ok := errors.AsType[*net.DNSError](err); ok {
+		return true
+	}
+	if _, ok := errors.AsType[*net.AddrError](err); ok {
+		return true
+	}
+	if _, ok := errors.AsType[syscall.Errno](err); ok {
+		return true
+	}
+	if urlErr, ok := errors.AsType[*url.Error](err); ok && urlErr.Err != nil {
+		return isSafeTransportError(urlErr.Err)
+	}
+	return false
 }
 
 // MediaTypeForLog returns the type/subtype media type of a Content-Type value,
