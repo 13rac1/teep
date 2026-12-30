@@ -890,6 +890,9 @@ func EncryptCompletionsNearCloud(body []byte, modelKey NearModelKey) (out []byte
 		return nil, nil, fmt.Errorf("%w: missing prompt", ErrCompletionsShape)
 	}
 	encrypt := func(item json.RawMessage, what string) (json.RawMessage, error) {
+		if IsJSONNull(item) {
+			return nil, fmt.Errorf("%w: %s is null", ErrCompletionsShape, what)
+		}
 		var s string
 		if err := json.Unmarshal(item, &s); err != nil {
 			return nil, fmt.Errorf("%w: %s is not a string", ErrCompletionsShape, what)

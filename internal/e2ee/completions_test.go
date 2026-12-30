@@ -65,6 +65,8 @@ func TestEncryptCompletionsNearCloudRefuses(t *testing.T) {
 	pubHex, _ := ed25519KeyPairHex(t)
 	for _, body := range []string{
 		`{"model":"m","prompt":[1,2,3]}`,
+		`{"model":"m","prompt":[null]}`,
+		`{"model":"m","prompt":["hello",null]}`,
 		`{"model":"m","prompt":["hello",7]}`,
 		`{"model":"m","prompt":12}`,
 		`{"model":"m"}`,
