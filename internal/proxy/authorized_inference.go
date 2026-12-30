@@ -204,6 +204,14 @@ func (s *Server) authorizedAttempt(ctx context.Context, input *authorizedRequest
 	ur.Cancel = cancel
 	result.upstream = ur
 	client, err := s.pinnedClientForIdentity(input.provider.Name, value.identity)
+	if err == nil && value.report.ACIKeysetExpired(s.authorizations.now()) {
+		removed := s.authorizations.deleteGeneration(input.key, value.generation)
+		s.logAuthorizationRejection(ctx, input, value, "keyset_expired", removed, false)
+		cleanupAuthorized(ur)
+		result.upstream = nil
+		result.retryReason = "keyset_expired"
+		return result, true, errors.New("ACI workload keyset expired before dispatch")
+	}
 	if err == nil {
 		ur.Resp, err = client.Do(ur.Request) //nolint:bodyclose // cleanupAuthorized closes rejected attempts; inferAuthorized owns successful responses.
 		if err != nil {

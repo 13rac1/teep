@@ -473,3 +473,51 @@ func checkSessionsRefused(t *testing.T, got *standaloneProbe, retry bool, err er
 		t.Errorf("err %T does not make the probe verify again", err)
 	}
 }
+
+func TestStandaloneProbeRefusesKeysetExpiredBeforeDispatch(t *testing.T) {
+	testtls.RunWithFallbackRoot(t, func(t *testing.T, authority *testtls.Authority) {
+		t.Helper()
+		var hits atomic.Int32
+		upstream := authority.NewTLSServer(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			hits.Add(1)
+			w.WriteHeader(http.StatusOK)
+		}))
+		defer upstream.Close()
+		route, err := provider.NewResolvedRoute(upstream.URL, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		fp := sha256.Sum256(upstream.Certificate().RawSubjectPublicKeyInfo)
+		identity, err := tlsct.NewTransportIdentity(route.Authority(), hex.EncodeToString(fp[:]))
+		if err != nil {
+			t.Fatal(err)
+		}
+		client, err := tlsct.NewSPKIPinnedHTTPClientWithTransport(0, tlsct.NewPooledTransport(), identity, tlsct.CTDisabled)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(client.CloseIdleConnections)
+
+		gw := aciv2test.New(t)
+		notAfter := time.Unix(1_800_000_000, 0).Unix()
+		raw := &attestation.RawAttestation{
+			BackendFormat:     attestation.FormatACI1,
+			SigningKey:        gw.PubKeyHex(),
+			ACIKeysetNotAfter: notAfter,
+		}
+		pinned := []attestation.ACIPinnedSession{{ID: pinnedSessionID, EstablishedAt: notAfter - 3600, ExpiresAt: notAfter}}
+		opts := withProvider(t, &Options{
+			ProviderName: "phalacloud",
+			Provider:     &config.Provider{BaseURL: upstream.URL, APIKey: "test-key", E2EE: true},
+			ModelName:    "qwen/model",
+			now:          func() time.Time { return time.Unix(notAfter, 0) },
+		})
+		_, _, err = testStandaloneInference(t.Context(), opts, route, raw, e2ee.NearModelKey{}, pinned, client)
+		if err == nil || !strings.Contains(err.Error(), "expired before probe dispatch") {
+			t.Fatalf("testStandaloneInference err = %v, want expired before probe dispatch", err)
+		}
+		if got := hits.Load(); got != 0 {
+			t.Fatalf("upstream received %d requests after keyset expired, want 0", got)
+		}
+	})
+}

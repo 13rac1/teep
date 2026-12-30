@@ -249,6 +249,12 @@ func testStandaloneInference(ctx context.Context, opts *Options, route provider.
 		recorded.Transport = opts.capture.recordE2EE(client.Transport)
 		client = &recorded
 	}
+	if raw != nil && raw.BackendFormat == attestation.FormatACI1 {
+		probeReport := &attestation.VerificationReport{BackendFormat: raw.BackendFormat, ACIKeysetNotAfter: raw.ACIKeysetNotAfter}
+		if probeReport.ACIKeysetExpired(opts.currentTime()) {
+			return nil, false, errors.New("ACI workload keyset expired before probe dispatch")
+		}
+	}
 	resp, err := client.Do(req)
 	if err != nil {
 		return nil, phase.RetryConnectionFailure(ctx, err), err

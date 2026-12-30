@@ -53,12 +53,23 @@ type Options struct {
 	nearRoute   *capture.NearRoute
 	replayRoute provider.ResolvedRoute
 	replay      bool
+	now         func() time.Time
 	// prov is the provider as teep serve constructs it. Run sets it; the
 	// verification reads its fields in place of the provider name. Its
 	// Attester never attests and starts no route resolution:
 	// initializeClients only asks which clients it accepts, and each
 	// evidence attempt constructs and stops its own attester (runEvidence).
 	prov *provider.Provider
+}
+
+func (o *Options) currentTime() time.Time {
+	if o != nil && o.now != nil {
+		return o.now()
+	}
+	if o != nil && !o.VerificationTime.IsZero() {
+		return o.VerificationTime
+	}
+	return time.Now()
 }
 
 func (o *Options) log() *slog.Logger {
