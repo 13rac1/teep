@@ -96,7 +96,7 @@ func TestIntegration_NearDirect_VL(t *testing.T) {
 
 	if resp.StatusCode != http.StatusOK {
 		respBody, _ := io.ReadAll(resp.Body)
-		t.Fatalf("status = %d, want 200; body=%s", resp.StatusCode, respBody)
+		t.Fatalf("status = %d, want 200 (%s)", resp.StatusCode, diagnosticBodySnippet(respBody))
 	}
 
 	respBody, err := io.ReadAll(resp.Body)
@@ -106,9 +106,9 @@ func TestIntegration_NearDirect_VL(t *testing.T) {
 
 	content := extractMessageContent(t, respBody)
 	if !isPrintableUTF8(content) {
-		t.Errorf("content is not valid printable UTF-8: %q", content)
+		t.Errorf("content is not valid printable UTF-8 (%d bytes)", len(content))
 	}
-	t.Logf("VL response: %q", content)
+	t.Logf("VL response: %d bytes", len(content))
 }
 
 func TestIntegration_NearDirect_VL_E2EE(t *testing.T) {
@@ -173,7 +173,7 @@ func TestIntegration_Chutes_VL(t *testing.T) {
 
 	if resp.StatusCode != http.StatusOK {
 		respBody, _ := io.ReadAll(resp.Body)
-		t.Fatalf("status = %d, want 200; body=%s", resp.StatusCode, respBody)
+		t.Fatalf("status = %d, want 200 (%s)", resp.StatusCode, diagnosticBodySnippet(respBody))
 	}
 
 	respBody, err := io.ReadAll(resp.Body)
@@ -185,7 +185,7 @@ func TestIntegration_Chutes_VL(t *testing.T) {
 	// with thinking mode (Qwen3.5) — the test's purpose is model name
 	// resolution and proxy forwarding, not model output quality.
 	content := extractMessageContent(t, respBody)
-	t.Logf("chutes VL model response: %q", content)
+	t.Logf("chutes VL model response: %d bytes", len(content))
 }
 
 // TestIntegration_Chutes_VL_E2EE sends a real VL request with an image through
@@ -251,7 +251,7 @@ func TestIntegration_NearDirect_Images(t *testing.T) {
 
 	if resp.StatusCode != http.StatusOK {
 		respBody, _ := io.ReadAll(resp.Body)
-		t.Fatalf("status = %d, want 200; body=%s", resp.StatusCode, respBody)
+		t.Fatalf("status = %d, want 200 (%s)", resp.StatusCode, diagnosticBodySnippet(respBody))
 	}
 
 	respBody, err := io.ReadAll(resp.Body)
@@ -279,7 +279,7 @@ func TestIntegration_NearDirect_Images_E2EE(t *testing.T) {
 
 	if resp.StatusCode != http.StatusOK {
 		respBody, _ := io.ReadAll(resp.Body)
-		t.Fatalf("status = %d, want 200; body=%s", resp.StatusCode, respBody)
+		t.Fatalf("status = %d, want 200 (%s)", resp.StatusCode, diagnosticBodySnippet(respBody))
 	}
 
 	respBody, err := io.ReadAll(resp.Body)
@@ -343,7 +343,7 @@ func TestIntegration_NearDirect_Audio(t *testing.T) {
 
 	if resp.StatusCode != http.StatusOK {
 		respBody, _ := io.ReadAll(resp.Body)
-		t.Fatalf("status = %d, want 200; body=%s", resp.StatusCode, respBody)
+		t.Fatalf("status = %d, want 200 (%s)", resp.StatusCode, diagnosticBodySnippet(respBody))
 	}
 
 	respBody, err := io.ReadAll(resp.Body)
@@ -385,7 +385,7 @@ func TestIntegration_NearDirect_Rerank(t *testing.T) {
 
 	if resp.StatusCode != http.StatusOK {
 		respBody, _ := io.ReadAll(resp.Body)
-		t.Fatalf("status = %d, want 200; body=%s", resp.StatusCode, respBody)
+		t.Fatalf("status = %d, want 200 (%s)", resp.StatusCode, diagnosticBodySnippet(respBody))
 	}
 
 	respBody, err := io.ReadAll(resp.Body)
@@ -413,7 +413,7 @@ func TestIntegration_NearDirect_Rerank_E2EE(t *testing.T) {
 
 	if resp.StatusCode != http.StatusOK {
 		respBody, _ := io.ReadAll(resp.Body)
-		t.Fatalf("status = %d, want 200; body=%s", resp.StatusCode, respBody)
+		t.Fatalf("status = %d, want 200 (%s)", resp.StatusCode, diagnosticBodySnippet(respBody))
 	}
 
 	respBody, err := io.ReadAll(resp.Body)
@@ -451,7 +451,7 @@ func TestIntegration_NearDirect_Score(t *testing.T) {
 
 	if resp.StatusCode != http.StatusOK {
 		respBody, _ := io.ReadAll(resp.Body)
-		t.Fatalf("status = %d, want 200; body=%s", resp.StatusCode, respBody)
+		t.Fatalf("status = %d, want 200 (%s)", resp.StatusCode, diagnosticBodySnippet(respBody))
 	}
 
 	respBody, err := io.ReadAll(resp.Body)
@@ -482,7 +482,7 @@ func TestIntegration_NearDirect_Score_E2EE(t *testing.T) {
 	}
 
 	if resp.StatusCode != http.StatusOK {
-		t.Fatalf("status = %d, want 200; body=%s", resp.StatusCode, respBody)
+		t.Fatalf("status = %d, want 200 (%s)", resp.StatusCode, diagnosticBodySnippet(respBody))
 	}
 
 	assertScoreResponse(t, respBody)
@@ -504,7 +504,7 @@ func assertImagesResponse(t *testing.T, body []byte) {
 		} `json:"data"`
 	}
 	if err := json.Unmarshal(body, &resp); err != nil {
-		t.Fatalf("decode images response: %v\nraw: %s", err, body[:min(500, len(body))])
+		t.Fatalf("decode images response: %v (%s)", err, diagnosticBodySnippet(body))
 	}
 
 	if len(resp.Data) == 0 {
@@ -581,12 +581,12 @@ func assertAudioResponse(t *testing.T, body []byte) {
 		Text string `json:"text"`
 	}
 	if err := json.Unmarshal(body, &resp); err != nil {
-		t.Fatalf("decode audio response: %v\nraw: %s", err, body[:min(500, len(body))])
+		t.Fatalf("decode audio response: %v (%s)", err, diagnosticBodySnippet(body))
 	}
 
 	// A silent WAV produces empty or whitespace-only transcription. The test
 	// validates the response structure, not speech content.
-	t.Logf("audio transcription: %q", resp.Text)
+	t.Logf("audio transcription: %d bytes", len(resp.Text))
 }
 
 // assertRerankResponse validates the response body matches a rerank response spec.
@@ -605,7 +605,7 @@ func assertRerankResponse(t *testing.T, body []byte) {
 		} `json:"results"`
 	}
 	if err := json.Unmarshal(body, &resp); err != nil {
-		t.Fatalf("decode rerank response: %v\nraw: %s", err, body[:min(500, len(body))])
+		t.Fatalf("decode rerank response: %v (%s)", err, diagnosticBodySnippet(body))
 	}
 
 	if len(resp.Results) == 0 {
@@ -633,7 +633,7 @@ func assertScoreResponse(t *testing.T, body []byte) {
 		} `json:"data"`
 	}
 	if err := json.Unmarshal(body, &resp); err != nil {
-		t.Fatalf("decode score response: %v\nraw: %s", err, body[:min(500, len(body))])
+		t.Fatalf("decode score response: %v (%s)", err, diagnosticBodySnippet(body))
 	}
 
 	if len(resp.Data) == 0 {

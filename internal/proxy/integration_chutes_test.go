@@ -123,7 +123,7 @@ func TestIntegration_Chutes(t *testing.T) {
 
 		if resp.StatusCode != http.StatusOK {
 			body, _ := io.ReadAll(resp.Body)
-			t.Fatalf("status = %d, want 200; body=%s", resp.StatusCode, body)
+			t.Fatalf("status = %d, want 200 (%s)", resp.StatusCode, diagnosticBodySnippet(body))
 		}
 
 		chunks := readSSEChunks(t, resp.Body)
@@ -137,9 +137,9 @@ func TestIntegration_Chutes(t *testing.T) {
 		}
 		content := sb.String()
 		if !isPrintableUTF8(content) {
-			t.Errorf("aggregated content is not valid printable UTF-8: %q", content)
+			t.Errorf("aggregated content is not valid printable UTF-8 (%d bytes)", len(content))
 		}
-		t.Logf("response (%d chunks): %q", len(chunks), content)
+		t.Logf("response (%d chunks, %d bytes)", len(chunks), len(content))
 	})
 
 	t.Run("E2EENonStream", func(t *testing.T) {
@@ -151,7 +151,7 @@ func TestIntegration_Chutes(t *testing.T) {
 
 		if resp.StatusCode != http.StatusOK {
 			body, _ := io.ReadAll(resp.Body)
-			t.Fatalf("status = %d, want 200; body=%s", resp.StatusCode, body)
+			t.Fatalf("status = %d, want 200 (%s)", resp.StatusCode, diagnosticBodySnippet(body))
 		}
 
 		body, err := io.ReadAll(resp.Body)
@@ -160,9 +160,9 @@ func TestIntegration_Chutes(t *testing.T) {
 		}
 		content := extractMessageContent(t, body)
 		if !isPrintableUTF8(content) {
-			t.Errorf("content is not valid printable UTF-8: %q", content)
+			t.Errorf("content is not valid printable UTF-8 (%d bytes)", len(content))
 		}
-		t.Logf("response: %q", content)
+		t.Logf("response: %d bytes", len(content))
 	})
 
 	t.Run("AttestationReport", func(t *testing.T) {
@@ -189,7 +189,7 @@ func TestIntegration_Chutes(t *testing.T) {
 
 		if reportResp.StatusCode != http.StatusOK {
 			body, _ := io.ReadAll(reportResp.Body)
-			t.Fatalf("status = %d, want 200; body=%s", reportResp.StatusCode, body)
+			t.Fatalf("status = %d, want 200 (%s)", reportResp.StatusCode, diagnosticBodySnippet(body))
 		}
 
 		var report attestation.VerificationReport

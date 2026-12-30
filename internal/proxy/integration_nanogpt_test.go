@@ -115,7 +115,7 @@ func TestIntegration_NanoGPT(t *testing.T) {
 
 		if reportResp.StatusCode != http.StatusOK {
 			body, _ := io.ReadAll(reportResp.Body)
-			t.Fatalf("status = %d, want 200; body=%s", reportResp.StatusCode, body)
+			t.Fatalf("status = %d, want 200 (%s)", reportResp.StatusCode, diagnosticBodySnippet(body))
 		}
 
 		var report attestation.VerificationReport

@@ -63,7 +63,7 @@ func TestIntegration_NearDirect_Embeddings(t *testing.T) {
 
 	if resp.StatusCode != http.StatusOK {
 		respBody, _ := io.ReadAll(resp.Body)
-		t.Fatalf("status = %d, want 200; body=%s", resp.StatusCode, respBody)
+		t.Fatalf("status = %d, want 200 (%s)", resp.StatusCode, diagnosticBodySnippet(respBody))
 	}
 
 	respBody, err := io.ReadAll(resp.Body)
@@ -105,7 +105,7 @@ func TestIntegration_NearDirect_Embeddings_E2EE(t *testing.T) {
 
 			if resp.StatusCode != http.StatusOK {
 				respBody, _ := io.ReadAll(resp.Body)
-				t.Fatalf("status = %d, want 200; body=%s", resp.StatusCode, respBody)
+				t.Fatalf("status = %d, want 200 (%s)", resp.StatusCode, diagnosticBodySnippet(respBody))
 			}
 
 			respBody, err := io.ReadAll(resp.Body)
@@ -158,7 +158,7 @@ func TestIntegration_NearCloud_Embeddings_E2EE(t *testing.T) {
 
 			if resp.StatusCode != http.StatusOK {
 				respBody, _ := io.ReadAll(resp.Body)
-				t.Fatalf("status = %d, want 200; body=%s", resp.StatusCode, respBody)
+				t.Fatalf("status = %d, want 200 (%s)", resp.StatusCode, diagnosticBodySnippet(respBody))
 			}
 
 			respBody, err := io.ReadAll(resp.Body)
@@ -203,7 +203,7 @@ func TestIntegration_Chutes_Embeddings(t *testing.T) {
 
 	if resp.StatusCode != http.StatusOK {
 		respBody, _ := io.ReadAll(resp.Body)
-		t.Fatalf("status = %d, want 200; body=%s", resp.StatusCode, respBody)
+		t.Fatalf("status = %d, want 200 (%s)", resp.StatusCode, diagnosticBodySnippet(respBody))
 	}
 
 	respBody, err := io.ReadAll(resp.Body)
@@ -230,7 +230,7 @@ func TestIntegration_Chutes_EmbeddingsE2EE(t *testing.T) {
 
 	if resp.StatusCode != http.StatusOK {
 		respBody, _ := io.ReadAll(resp.Body)
-		t.Fatalf("status = %d, want 200; body=%s", resp.StatusCode, respBody)
+		t.Fatalf("status = %d, want 200 (%s)", resp.StatusCode, diagnosticBodySnippet(respBody))
 	}
 
 	respBody, err := io.ReadAll(resp.Body)
@@ -324,7 +324,7 @@ func assertEmbeddingsResponse(t *testing.T, body []byte) {
 		} `json:"usage"`
 	}
 	if err := json.Unmarshal(body, &resp); err != nil {
-		t.Fatalf("decode embeddings response: %v\nraw: %s", err, body)
+		t.Fatalf("decode embeddings response: %v (%s)", err, diagnosticBodySnippet(body))
 	}
 
 	if resp.Object != "list" {

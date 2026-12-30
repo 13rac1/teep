@@ -144,7 +144,7 @@ func runNearCloudNonStream(t *testing.T, proxyURL string) {
 
 	if resp.StatusCode != http.StatusOK {
 		body, _ := io.ReadAll(resp.Body)
-		t.Fatalf("status = %d, want 200; body=%s", resp.StatusCode, body)
+		t.Fatalf("status = %d, want 200 (%s)", resp.StatusCode, diagnosticBodySnippet(body))
 	}
 
 	body, err := io.ReadAll(resp.Body)
@@ -153,9 +153,9 @@ func runNearCloudNonStream(t *testing.T, proxyURL string) {
 	}
 	content := extractMessageContent(t, body)
 	if !isPrintableUTF8(content) {
-		t.Errorf("content is not valid printable UTF-8: %q", content)
+		t.Errorf("content is not valid printable UTF-8 (%d bytes)", len(content))
 	}
-	t.Logf("response: %q", content)
+	t.Logf("response: %d bytes", len(content))
 }
 
 func runNearCloudStreaming(t *testing.T, proxyURL string) {
@@ -165,7 +165,7 @@ func runNearCloudStreaming(t *testing.T, proxyURL string) {
 
 	if resp.StatusCode != http.StatusOK {
 		body, _ := io.ReadAll(resp.Body)
-		t.Fatalf("status = %d, want 200; body=%s", resp.StatusCode, body)
+		t.Fatalf("status = %d, want 200 (%s)", resp.StatusCode, diagnosticBodySnippet(body))
 	}
 
 	chunks := readSSEChunks(t, resp.Body)
@@ -179,9 +179,9 @@ func runNearCloudStreaming(t *testing.T, proxyURL string) {
 	}
 	content := sb.String()
 	if !isPrintableUTF8(content) {
-		t.Errorf("aggregated content is not valid printable UTF-8: %q", content)
+		t.Errorf("aggregated content is not valid printable UTF-8 (%d bytes)", len(content))
 	}
-	t.Logf("response (%d chunks): %q", len(chunks), content)
+	t.Logf("response (%d chunks, %d bytes)", len(chunks), len(content))
 }
 
 func runNearCloudModels(t *testing.T, proxyURL string) {
@@ -194,7 +194,7 @@ func runNearCloudModels(t *testing.T, proxyURL string) {
 
 	if resp.StatusCode != http.StatusOK {
 		body, _ := io.ReadAll(resp.Body)
-		t.Fatalf("status = %d, want 200; body=%s", resp.StatusCode, body)
+		t.Fatalf("status = %d, want 200 (%s)", resp.StatusCode, diagnosticBodySnippet(body))
 	}
 
 	var result struct {
@@ -259,7 +259,7 @@ func runNearCloudAttestationReport(t *testing.T, proxyURL string) {
 
 	if reportResp.StatusCode != http.StatusOK {
 		body, _ := io.ReadAll(reportResp.Body)
-		t.Fatalf("status = %d, want 200; body=%s", reportResp.StatusCode, body)
+		t.Fatalf("status = %d, want 200 (%s)", reportResp.StatusCode, diagnosticBodySnippet(body))
 	}
 
 	var report attestation.VerificationReport
@@ -466,7 +466,7 @@ func TestIntegration_NearCloud_Images(t *testing.T) {
 
 		if resp.StatusCode != http.StatusOK {
 			respBody, _ := io.ReadAll(resp.Body)
-			t.Fatalf("status = %d, want 200; body=%s", resp.StatusCode, respBody)
+			t.Fatalf("status = %d, want 200 (%s)", resp.StatusCode, diagnosticBodySnippet(respBody))
 		}
 
 		respBody, err := io.ReadAll(resp.Body)
@@ -576,7 +576,7 @@ func TestIntegration_NearCloud_Rerank_E2EE(t *testing.T) {
 
 	if resp.StatusCode != http.StatusOK {
 		respBody, _ := io.ReadAll(resp.Body)
-		t.Fatalf("status = %d, want 200; body=%s", resp.StatusCode, respBody)
+		t.Fatalf("status = %d, want 200 (%s)", resp.StatusCode, diagnosticBodySnippet(respBody))
 	}
 
 	respBody, err := io.ReadAll(resp.Body)
@@ -616,7 +616,7 @@ func TestIntegration_NearCloud_Score_E2EE(t *testing.T) {
 	}
 
 	if resp.StatusCode != http.StatusOK {
-		t.Fatalf("status = %d, want 200; body=%s", resp.StatusCode, respBody)
+		t.Fatalf("status = %d, want 200 (%s)", resp.StatusCode, diagnosticBodySnippet(respBody))
 	}
 	assertScoreResponse(t, respBody)
 }
