@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/13rac1/teep/internal/provider"
@@ -201,5 +202,65 @@ func TestFetchAttestationWithTLS_Non200(t *testing.T) {
 		if strings.Contains(err.Error(), forbidden) {
 			t.Errorf("error %q leaked forbidden upstream text %q", err, forbidden)
 		}
+	}
+}
+
+func TestFetchAttestation_RejectsRedirectWithoutLocationLeak(t *testing.T) {
+	const secretKey = "sk-secret-redirect-leak-key"
+	const malformedLocation = "https://[::1]:bad/redirect?token=" + secretKey + "\t%zz"
+
+	tests := []struct {
+		name string
+		call func(client *http.Client, url string) error
+	}{
+		{
+			name: "FetchAttestationJSON",
+			call: func(client *http.Client, u string) error {
+				body, err := provider.FetchAttestationJSON(context.Background(), client, u, secretKey, 1<<20)
+				if body != nil {
+					t.Errorf("expected nil body on redirect, got %q", body)
+				}
+				return err
+			},
+		},
+		{
+			name: "FetchAttestationWithTLS",
+			call: func(client *http.Client, u string) error {
+				body, spki, err := provider.FetchAttestationWithTLS(context.Background(), client, u, secretKey, 1<<20)
+				if body != nil || spki != "" {
+					t.Errorf("expected nil body and empty spki on redirect, got body=%q spki=%q", body, spki)
+				}
+				return err
+			},
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			var hits atomic.Int32
+			srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				hits.Add(1)
+				w.Header().Set("Location", malformedLocation)
+				w.WriteHeader(http.StatusFound)
+				_, _ = w.Write([]byte("redirect body " + secretKey))
+			}))
+			defer srv.Close()
+
+			err := tc.call(srv.Client(), srv.URL+"/attest")
+			if err == nil {
+				t.Fatal("expected error for 302 redirect")
+			}
+			if hits.Load() != 1 {
+				t.Errorf("request count = %d, want 1 (must not follow redirects)", hits.Load())
+			}
+			if !strings.Contains(err.Error(), "HTTP 302 redirect") {
+				t.Errorf("error = %q, want HTTP 302 redirect", err)
+			}
+			for _, forbidden := range []string{secretKey, "[::1]:bad", "%zz", "redirect body", "Location"} {
+				if strings.Contains(err.Error(), forbidden) {
+					t.Errorf("error %q leaked forbidden content %q", err, forbidden)
+				}
+			}
+		})
 	}
 }

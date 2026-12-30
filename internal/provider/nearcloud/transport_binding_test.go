@@ -21,6 +21,12 @@ func TestFetchAttestation_HappyPath(t *testing.T) {
 	testGatewayTransportBinding(t, "matching_gateway", true)
 }
 
+func TestFetchAttestation_GatewayBatch(t *testing.T) {
+	for _, mode := range []string{"batch", "oversized_model"} {
+		t.Run(mode, func(t *testing.T) { testGatewayTransportBinding(t, mode, mode == "batch") })
+	}
+}
+
 func TestFetchAttestation_TransportBindingFailures(t *testing.T) {
 	for _, mode := range []string{"only_backend_matches", "missing", "malformed", "wrong_length", "redirect"} {
 		t.Run(mode, func(t *testing.T) { testGatewayTransportBinding(t, mode, false) })
@@ -67,7 +73,7 @@ func testGatewayTransportBinding(t *testing.T, mode string, wantSuccess bool) {
 				return
 			}
 			if mode == "oversized" {
-				_, _ = w.Write([]byte(strings.Repeat("x", nearparse.MaxEvidenceBytes+1)))
+				_, _ = w.Write([]byte(strings.Repeat("x", nearparse.MaxGatewayBytes+1)))
 				return
 			}
 			if mode == "invalid_json" {
@@ -85,7 +91,7 @@ func testGatewayTransportBinding(t *testing.T, mode string, wantSuccess bool) {
 			case "wrong_length":
 				gatewayFP = "ab"
 			}
-			body := nearcloudAttestationJSON(gatewayFP, nonce.Hex())
+			body := nearcloudAttestationJSON(gatewayFP, nonce.Hex(), mode)
 			if mode == "matching_gateway" {
 				index := strings.LastIndex(body, gatewayFP)
 				body = body[:index] + strings.Repeat("ab", 32) + body[index+len(gatewayFP):]
@@ -103,10 +109,10 @@ func testGatewayTransportBinding(t *testing.T, mode string, wantSuccess bool) {
 		base.DialContext = func(ctx context.Context, network, _ string) (net.Conn, error) {
 			return (&net.Dialer{Timeout: time.Second}).DialContext(ctx, network, ts.Listener.Addr().String())
 		}
-		client := tlsct.NewHTTPClientWithTransport(5*time.Second, base, false)
+		client := tlsct.NewHTTPClientWithTransport(5*time.Second, base, tlsct.CTDisabled)
 		defer client.CloseIdleConnections()
 		// The synthetic public-host certificate has no public-log SCTs.
-		// This unit test selects offline CT policy to test attestation binding.
+		// This unit test injects a CTDisabled client to test attestation binding.
 		a := NewAttester("test-key", true)
 		a.SetClient(client)
 		raw, err := a.FetchAttestation(context.Background(), "test-model", nonce)
@@ -123,43 +129,66 @@ func testGatewayTransportBinding(t *testing.T, mode string, wantSuccess bool) {
 		if raw.TransportTLSAuthority != gatewayHost || !tlsct.SPKIFingerprintsEqual(raw.TransportTLSFingerprint, fingerprint) {
 			t.Fatal("incorrect gateway transport identity")
 		}
+		if mode == "batch" && len(raw.Replicas) != nearparse.MaxModelInstances-1 {
+			t.Fatal("gateway batch lost model instances")
+		}
 		if raw.GatewayAppCompose != "test-compose" {
 			t.Fatal("gateway evidence was lost")
 		}
 	})
 }
 
-func nearcloudAttestationJSON(spkiHash, nonceHex string) string {
+func nearcloudAttestationJSON(spkiHash, nonceHex, mode string) string {
+	size, count := 0, 1
+	switch mode {
+	case "batch":
+		size, count = 224<<10, nearparse.MaxModelInstances
+	case "oversized_model":
+		size = nearparse.MaxEvidenceBytes
+	}
+	const model = `{
+				"model_name": "test-model",
+				"intel_quote": "",
+				"nvidia_payload": %q,
+				"signing_public_key": "04aaaa",
+				"signing_address": "ab",
+				"signing_algo": "ecdsa",
+				"tls_cert_fingerprint": %q,
+				"request_nonce": %q,
+ "event_log":[{"imr":3,"event_type":134217729,"digest":"","event":"instance-id","event_payload":%[4]q}],
+ "info":{"instance_id":%[4]q,"app_name":"app","compose_hash":"ab","os_image_hash":"ab","device_id":"ab","tcb_info":{"app_compose":"test-compose"}}
+ }`
+	payload := strings.Repeat("a", size)
+	entries := make([]string, count)
+	for i := range entries {
+		entries[i] = fmt.Sprintf(model, payload, spkiHash, nonceHex, fmt.Sprintf("%040x", i+1))
+	}
+	gwAddr := strings.Repeat("aa", 32)
+	addrBytes, _ := hex.DecodeString(gwAddr)
+	fpBytes, _ := hex.DecodeString(spkiHash)
+	sum := sha256.Sum256(append(addrBytes, fpBytes...))
+	reportData := hex.EncodeToString(sum[:]) + strings.ToLower(nonceHex)
 	return fmt.Sprintf(`{
 		"gateway_attestation": {
-"signing_address":"ab", "signing_algo":"ecdsa", "report_data":"ab", "vpc":{"vpc_server_app_id":"ab","vpc_hostname":"test.internal"},
+"signing_address":%q, "signing_algo":"ed25519", "report_data":%q, "vpc":{"vpc_server_app_id":"ab","vpc_hostname":"test.internal"},
 			"request_nonce": %q,
-			"intel_quote": "",
+			"intel_quote": "deadbeef",
 			"event_log": "[]",
 			"tls_cert_fingerprint": %q,
 			"info": {"app_name":"app","compose_hash":"ab","os_image_hash":"ab","device_id":"ab",
 				"tcb_info": "{\"app_compose\":\"test-compose\"}"
 			}
 		},
-		"model_attestations": [
-			{
-				"model_name": "test-model",
-				"intel_quote": "",
-				"nvidia_payload": "",
-				"signing_public_key": "04aaaa",
-				"signing_address": "0xtest",
-				"signing_algo": "ecdsa",
-				"tls_cert_fingerprint": %q,
-				"request_nonce": %q,
-"event_log":[],"info":{"app_name":"app","compose_hash":"ab","os_image_hash":"ab","device_id":"ab","tcb_info":{"app_compose":"test-compose"}}
-			}
-		]
-	}`, nonceHex, spkiHash, spkiHash, nonceHex)
+		"model_attestations": [%s]
+ }`, gwAddr, reportData, nonceHex, spkiHash, strings.Join(entries, ","))
 }
 
 func assertGatewayFetchLimit(t *testing.T, mode string, err error) {
 	t.Helper()
-	if mode == "oversized" && (err == nil || !strings.Contains(err.Error(), fmt.Sprintf("attestation response body exceeds size limit %d", nearparse.MaxEvidenceBytes))) {
+	if mode == "oversized_model" && (err == nil || !strings.Contains(err.Error(), "model: object exceeds size limit")) {
+		t.Fatalf("individual model bound: %v", err)
+	}
+	if mode == "oversized" && (err == nil || !strings.Contains(err.Error(), fmt.Sprintf("attestation response body exceeds size limit %d", nearparse.MaxGatewayBytes))) {
 		t.Fatalf("fetch did not enforce the parser byte limit: %v", err)
 	}
 }

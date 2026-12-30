@@ -27,6 +27,7 @@ import (
 	"time"
 
 	"github.com/13rac1/teep/internal/jsonstrict"
+	"github.com/13rac1/teep/internal/tlsct"
 )
 
 // RecordedEntry holds metadata for one HTTP request/response pair.
@@ -92,10 +93,11 @@ type E2EEOutcome struct {
 // ReceiptOutcome records the result of the ACI/1 receipt check of a probe.
 // A replay restores it; it does not check the recorded receipt again.
 type ReceiptOutcome struct {
-	Failed  bool     `json:"failed,omitempty"`
-	ErrMsg  string   `json:"error,omitempty"`
-	Detail  string   `json:"detail,omitempty"`
-	Unknown []string `json:"unknown,omitempty"`
+	TransformationFailed bool   `json:"transformation_failed,omitempty"`
+	Failed               bool   `json:"failed,omitempty"`
+	ErrMsg               string `json:"error,omitempty"`
+	Detail               string `json:"detail,omitempty"`
+	UnknownCount         int    `json:"unknown_count,omitempty"`
 }
 
 // TLSInferenceOutcome records a TLS-only probe independently of E2EE.
@@ -124,6 +126,7 @@ type Manifest struct {
 	TLSInference *TLSInferenceOutcome `json:"tls_inference,omitempty"`
 	NearConfig   *NearConfig          `json:"near_config,omitempty"`
 	NearRoute    *NearRoute           `json:"near_route,omitempty"`
+	NearV4       bool                 `json:"near_v4,omitempty"`
 	Provider     string               `json:"provider"`
 	Model        string               `json:"model"`
 	NonceHex     string               `json:"nonce_hex"`
@@ -202,7 +205,7 @@ func (t *RecordingTransport) RoundTrip(req *http.Request) (*http.Response, error
 			Method:   req.Method,
 			URL:      req.URL.String(),
 			ReqBody:  reqBody,
-			Err:      err.Error(),
+			Err:      recordedError(req, err),
 			Duration: elapsed,
 		})
 		t.mu.Unlock()
@@ -219,7 +222,7 @@ func (t *RecordingTransport) RoundTrip(req *http.Request) (*http.Response, error
 	}
 	var bodyErr string
 	if err != nil {
-		bodyErr = err.Error()
+		bodyErr = recordedError(req, err)
 		resp.Body = errorAfter(body, err)
 		resp.ContentLength = -1
 	} else {
@@ -312,7 +315,7 @@ func (t *replayTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 			switch {
 			case len(e.ReqBody) == 0 && len(reqBody) == 0:
 				slog.WarnContext(req.Context(), "replay: POST match with both bodies empty",
-					"url", e.URL)
+					"url", replayURL(req))
 			case len(e.ReqBody) == 0 || len(reqBody) == 0:
 				continue // Asymmetric body — not a match.
 			default:
@@ -325,13 +328,13 @@ func (t *replayTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 		if e.Err != "" {
 			slog.DebugContext(req.Context(), "replay hit: recorded transport error",
 				"method", e.Method,
-				"url", e.URL,
+				"url", replayURL(req),
 			)
 			return nil, errors.New(e.Err)
 		}
 		slog.DebugContext(req.Context(), "replay hit",
 			"method", e.Method,
-			"url", e.URL,
+			"url", replayURL(req),
 			"status", e.Status,
 			"body_len", len(e.Body),
 		)
@@ -362,7 +365,7 @@ func (t *replayTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 		}
 		return resp, nil
 	}
-	return nil, fmt.Errorf("replay: no matching entry for %s %s", req.Method, req.URL)
+	return nil, fmt.Errorf("replay: no matching entry for %s %s", req.Method, replayURL(req))
 }
 
 // Save writes a capture to dir, creating a timestamped subdirectory.
@@ -408,6 +411,7 @@ func Save(dir string, m *Manifest, reportText string, entries []RecordedEntry) (
 			Headers:     e.Headers,
 			ReqBody:     base64Encode(e.ReqBody),
 			Error:       e.Err,
+			BodyError:   e.BodyErr,
 			DurationMS:  e.Duration.Milliseconds(),
 		}, "", "  ")
 		if err != nil {
@@ -438,6 +442,7 @@ type entryMeta struct {
 	Headers     http.Header `json:"headers"`
 	ReqBody     string      `json:"req_body_base64,omitempty"`
 	Error       string      `json:"error,omitempty"`
+	BodyError   string      `json:"body_error,omitempty"`
 	DurationMS  int64       `json:"duration_ms,omitempty"`
 }
 
@@ -534,6 +539,7 @@ func Load(dir string) (Manifest, []RecordedEntry, error) {
 			Headers:     meta.Headers,
 			ReqBody:     reqBody,
 			Err:         meta.Error,
+			BodyErr:     meta.BodyError,
 			Body:        body,
 			Duration:    time.Duration(meta.DurationMS) * time.Millisecond,
 		})
@@ -597,4 +603,18 @@ func (t *RecordingTransport) CloseIdleConnections() {
 	if closer, ok := t.Base.(interface{ CloseIdleConnections() }); ok {
 		closer.CloseIdleConnections()
 	}
+}
+
+func replayURL(req *http.Request) string {
+	if tlsct.PrivateURL(req.Context()) {
+		return "[private]"
+	}
+	return req.URL.String()
+}
+
+func recordedError(req *http.Request, err error) string {
+	if tlsct.PrivateURL(req.Context()) {
+		return "private request failed"
+	}
+	return err.Error()
 }

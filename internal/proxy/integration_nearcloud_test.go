@@ -1,6 +1,7 @@
 package proxy_test
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -143,7 +144,7 @@ func runNearCloudNonStream(t *testing.T, proxyURL string) {
 
 	if resp.StatusCode != http.StatusOK {
 		body, _ := io.ReadAll(resp.Body)
-		t.Fatalf("status = %d, want 200; body=%s", resp.StatusCode, body)
+		t.Fatalf("status = %d, want 200 (%s)", resp.StatusCode, diagnosticBodySnippet(body))
 	}
 
 	body, err := io.ReadAll(resp.Body)
@@ -152,9 +153,9 @@ func runNearCloudNonStream(t *testing.T, proxyURL string) {
 	}
 	content := extractMessageContent(t, body)
 	if !isPrintableUTF8(content) {
-		t.Errorf("content is not valid printable UTF-8: %q", content)
+		t.Errorf("content is not valid printable UTF-8 (%d bytes)", len(content))
 	}
-	t.Logf("response: %q", content)
+	t.Logf("response: %d bytes", len(content))
 }
 
 func runNearCloudStreaming(t *testing.T, proxyURL string) {
@@ -164,7 +165,7 @@ func runNearCloudStreaming(t *testing.T, proxyURL string) {
 
 	if resp.StatusCode != http.StatusOK {
 		body, _ := io.ReadAll(resp.Body)
-		t.Fatalf("status = %d, want 200; body=%s", resp.StatusCode, body)
+		t.Fatalf("status = %d, want 200 (%s)", resp.StatusCode, diagnosticBodySnippet(body))
 	}
 
 	chunks := readSSEChunks(t, resp.Body)
@@ -178,9 +179,9 @@ func runNearCloudStreaming(t *testing.T, proxyURL string) {
 	}
 	content := sb.String()
 	if !isPrintableUTF8(content) {
-		t.Errorf("aggregated content is not valid printable UTF-8: %q", content)
+		t.Errorf("aggregated content is not valid printable UTF-8 (%d bytes)", len(content))
 	}
-	t.Logf("response (%d chunks): %q", len(chunks), content)
+	t.Logf("response (%d chunks, %d bytes)", len(chunks), len(content))
 }
 
 func runNearCloudModels(t *testing.T, proxyURL string) {
@@ -193,7 +194,7 @@ func runNearCloudModels(t *testing.T, proxyURL string) {
 
 	if resp.StatusCode != http.StatusOK {
 		body, _ := io.ReadAll(resp.Body)
-		t.Fatalf("status = %d, want 200; body=%s", resp.StatusCode, body)
+		t.Fatalf("status = %d, want 200 (%s)", resp.StatusCode, diagnosticBodySnippet(body))
 	}
 
 	var result struct {
@@ -258,7 +259,7 @@ func runNearCloudAttestationReport(t *testing.T, proxyURL string) {
 
 	if reportResp.StatusCode != http.StatusOK {
 		body, _ := io.ReadAll(reportResp.Body)
-		t.Fatalf("status = %d, want 200; body=%s", reportResp.StatusCode, body)
+		t.Fatalf("status = %d, want 200 (%s)", reportResp.StatusCode, diagnosticBodySnippet(body))
 	}
 
 	var report attestation.VerificationReport
@@ -347,7 +348,7 @@ func runNearCloudE2EEStreamingWithTools(t *testing.T, proxyURL string) {
 	// Validate that tool-call function leaves are surfaced as plaintext after E2EE relay decryption.
 	resp := postChatWithTools(t, proxyURL, nearCloudIntegrationModel(), true)
 	defer resp.Body.Close()
-	if !assertStreamToolCallLeaves(t, resp, "nearcloud") {
+	if !assertStreamToolCallLeaves(t, resp, "nearcloud", namedTool) {
 		t.Fatal("nearcloud: expected at least one tool call in streaming tools integration test")
 	}
 }
@@ -356,7 +357,7 @@ func runNearCloudE2EENonStreamWithTools(t *testing.T, proxyURL string) {
 	t.Helper()
 	resp := postChatWithTools(t, proxyURL, nearCloudIntegrationModel(), false)
 	defer resp.Body.Close()
-	if !assertNonStreamToolCallLeaves(t, resp, "nearcloud") {
+	if !assertNonStreamToolCallLeaves(t, resp, "nearcloud", namedTool) {
 		t.Fatal("nearcloud: expected at least one tool call in non-stream tools integration test")
 	}
 }
@@ -465,7 +466,7 @@ func TestIntegration_NearCloud_Images(t *testing.T) {
 
 		if resp.StatusCode != http.StatusOK {
 			respBody, _ := io.ReadAll(resp.Body)
-			t.Fatalf("status = %d, want 200; body=%s", resp.StatusCode, respBody)
+			t.Fatalf("status = %d, want 200 (%s)", resp.StatusCode, diagnosticBodySnippet(respBody))
 		}
 
 		respBody, err := io.ReadAll(resp.Body)
@@ -575,7 +576,7 @@ func TestIntegration_NearCloud_Rerank_E2EE(t *testing.T) {
 
 	if resp.StatusCode != http.StatusOK {
 		respBody, _ := io.ReadAll(resp.Body)
-		t.Fatalf("status = %d, want 200; body=%s", resp.StatusCode, respBody)
+		t.Fatalf("status = %d, want 200 (%s)", resp.StatusCode, diagnosticBodySnippet(respBody))
 	}
 
 	respBody, err := io.ReadAll(resp.Body)
@@ -615,7 +616,35 @@ func TestIntegration_NearCloud_Score_E2EE(t *testing.T) {
 	}
 
 	if resp.StatusCode != http.StatusOK {
-		t.Fatalf("status = %d, want 200; body=%s", resp.StatusCode, respBody)
+		t.Fatalf("status = %d, want 200 (%s)", resp.StatusCode, diagnosticBodySnippet(respBody))
 	}
 	assertScoreResponse(t, respBody)
+}
+
+// TestIntegration_NearCloudV4 checks both client modes through the online
+// gateway with the same policy as serve.
+func TestIntegration_NearCloudV4(t *testing.T) {
+	skipNearCloudIntegration(t)
+	const upstream = "deepseek-ai/DeepSeek-V4.1-Flash-1017"
+	const model = "nearcloud:" + upstream
+	cfg := integrationNearCloudE2EEConfig(t)
+	cfg.Providers["nearcloud"].NearV4Models = []string{upstream}
+
+	for _, stream := range []bool{false, true} {
+		t.Run(fmt.Sprintf("stream=%t", stream), func(t *testing.T) {
+			srv := newProxyServer(t, cfg)
+			ctx, cancel := context.WithTimeout(t.Context(), integrationRequestTimeout(t))
+			defer cancel()
+			_, report, err := integrationChatAndReport(ctx, t, integrationClient, srv.URL, model, chatBodyForIntegration(model, stream), stream, noTools)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if f, ok := findFactor(report.Factors, attestation.FactorE2EEUsable); !ok || f.Status != attestation.Pass || !strings.HasPrefix(f.Detail, "NEAR v4 ") {
+				t.Fatal("missing verified v4 response")
+			}
+			if report.Blocked() || report.Model != upstream || report.Provider != "nearcloud" {
+				t.Fatal("unexpected NEAR Cloud report")
+			}
+		})
+	}
 }

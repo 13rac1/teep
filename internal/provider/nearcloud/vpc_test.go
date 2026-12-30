@@ -14,7 +14,7 @@ const testVPC = `"vpc":{"vpc_server_app_id":"ab","vpc_hostname":"test.internal"}
 // A gateway response without the vpc member parses. The NEAR Cloud gateway
 // omitted vpc in one live response on 2026-11-11.
 func TestParseGatewayResponse_NoVPC(t *testing.T) {
-	body := minimalGatewayJSON("test-model", "abc123", "sha256:fp")
+	body := minimalGatewayJSON("test-model", testNonceHex)
 	if !strings.Contains(body, testVPC) {
 		t.Fatal("test fixture does not contain the vpc member")
 	}
@@ -24,8 +24,8 @@ func TestParseGatewayResponse_NoVPC(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ParseGatewayResponse without vpc: %v", err)
 	}
-	if gw.NonceHex != "abc123" || gw.TLSCertFingerprint != "sha256:fp" {
-		t.Errorf("gateway = %+v, want nonce abc123 and fingerprint sha256:fp", gw)
+	if gw.NonceHex != testNonceHex || gw.TLSCertFingerprint != testSPKIHashHex {
+		t.Errorf("gateway = %+v, want nonce %s and fingerprint %s", gw, testNonceHex, testSPKIHashHex)
 	}
 	if len(raw.UnknownFields) != 0 {
 		t.Errorf("UnknownFields = %v, want none", raw.UnknownFields)
@@ -36,7 +36,7 @@ func TestParseGatewayResponse_NoVPC(t *testing.T) {
 // member is an error, and an unknown member is returned to the caller.
 func TestParseGatewayResponse_VPCPresentStrict(t *testing.T) {
 	ctx := context.Background()
-	base := minimalGatewayJSON("test-model", "abc123", "sha256:fp")
+	base := minimalGatewayJSON("test-model", testNonceHex)
 
 	missing := strings.Replace(base, testVPC, `"vpc":{"vpc_server_app_id":"ab"},`, 1)
 	if _, _, err := nearcloud.ParseGatewayResponse(ctx, []byte(missing), "test-model"); err == nil {

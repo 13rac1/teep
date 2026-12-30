@@ -17,6 +17,7 @@ import (
 	"github.com/13rac1/teep/internal/attestation"
 	"github.com/13rac1/teep/internal/jsonstrict"
 	"github.com/13rac1/teep/internal/reqid"
+	"github.com/13rac1/teep/internal/tlsct"
 )
 
 // maxExploreReqBytes bounds JSON request bodies for POST /explore/attest and
@@ -112,37 +113,37 @@ func (s *Server) handleExploreAttest(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if prov.UsesTLSBinding {
-		route, key, routeErr := resolveRequestRoute(ctx, prov, upstreamModel)
-		if routeErr != nil {
-			writeRouteError(w, routeErr)
-			return
-		}
-		value, blocked, loadErr := s.loadAuthorization(ctx, prov, route, key)
-		if loadErr != nil {
-			http.Error(w, "authorization failed", http.StatusBadGateway)
-			return
-		}
-		report := blocked
-		if value != nil {
-			report = value.report
-		}
-		w.Header().Set("Content-Type", "application/json")
-		if err := json.NewEncoder(w).Encode(report); err != nil {
-			slog.ErrorContext(ctx, "encode attest response", "err", err)
-		}
+	route, key, routeErr := resolveRequestRoute(ctx, prov, upstreamModel)
+	if routeErr != nil {
+		writeRouteError(w, routeErr)
 		return
 	}
-
-	report, _ := s.fetchAndVerify(ctx, prov, upstreamModel)
+	value, blocked, loadErr := s.loadAuthorization(ctx, prov, route, key)
+	if loadErr != nil {
+		code := http.StatusBadGateway
+		msg := "authorization failed"
+		if _, ok := errors.AsType[*verificationOverloadError](loadErr); ok || errors.Is(loadErr, tlsct.ErrConnectionCapacity) {
+			code = http.StatusServiceUnavailable
+			msg = "attestation verification temporarily unavailable"
+			w.Header().Set("Retry-After", "1")
+		} else if httpErr, ok := errors.AsType[*httpError](loadErr); ok {
+			code = httpErr.code
+			if code == http.StatusServiceUnavailable {
+				msg = "attestation recently failed; retry later"
+				w.Header().Set("Retry-After", "1")
+			}
+		}
+		http.Error(w, msg, code)
+		return
+	}
+	report := blocked
+	if value != nil {
+		report = value.report
+	}
 	if report == nil {
-		http.Error(w, "attestation fetch failed; see server logs", http.StatusBadGateway)
+		http.Error(w, "authorization failed", http.StatusBadGateway)
 		return
 	}
-	// Do not write this report to the report cache. The endpoint does not
-	// enforce it, and only the shared verification publishes, under the
-	// invalidation epoch and with the signing key.
-
 	w.Header().Set("Content-Type", "application/json")
 	if err := json.NewEncoder(w).Encode(report); err != nil {
 		slog.ErrorContext(ctx, "encode attest response", "err", err)
@@ -213,8 +214,7 @@ func (s *Server) loopbackInfer(ctx context.Context, model string, body []byte) e
 	inner.Header.Set("Content-Type", "application/json")
 
 	rec := newInferenceRecorder()
-	var usedReport *attestation.VerificationReport
-	var usedE2EE bool
+	var observed inferenceObservation
 	var aborted bool
 	func() {
 		defer func() {
@@ -226,9 +226,7 @@ func (s *Server) loopbackInfer(ctx context.Context, model string, body []byte) e
 				panic(rv)
 			}
 		}()
-		s.endpointHandler(&chatEndpoint, func(report *attestation.VerificationReport, encrypted bool) {
-			usedReport, usedE2EE = report, encrypted
-		})(rec, inner)
+		s.endpointHandler(&chatEndpoint, func(o inferenceObservation) { observed = o })(rec, inner)
 	}()
 	if aborted {
 		return exploreInferResponse{
@@ -239,6 +237,15 @@ func (s *Server) loopbackInfer(ctx context.Context, model string, body []byte) e
 
 	result := rec.Result()
 	defer result.Body.Close()
+	if observed.blocked {
+		return exploreInferResponse{
+			Model: model, Blocked: true, Report: observed.report,
+			Error: fmt.Sprintf("attestation blocked (HTTP %d)", result.StatusCode),
+		}
+	}
+	if result.StatusCode != http.StatusOK {
+		return exploreInferResponse{Model: model, Error: fmt.Sprintf("HTTP %d", result.StatusCode)}
+	}
 	const maxExploreRespBytes = 1 << 20
 	respBody, err := io.ReadAll(io.LimitReader(result.Body, maxExploreRespBytes+1))
 	if err != nil {
@@ -254,53 +261,41 @@ func (s *Server) loopbackInfer(ctx context.Context, model string, body []byte) e
 		}
 	}
 
-	if result.StatusCode != http.StatusOK {
-		// Try to parse as a verification report (502 blocked response).
-		var report attestation.VerificationReport
-		if err := json.Unmarshal(respBody, &report); err == nil && report.Provider != "" {
-			return exploreInferResponse{
-				Model:   model,
-				Blocked: true,
-				Report:  &report,
-				Error:   fmt.Sprintf("attestation blocked (HTTP %d)", result.StatusCode),
-			}
-		}
-		errBody := bytes.TrimSpace(respBody)
-		if len(errBody) > 512 {
-			errBody = append(errBody[:512], []byte("... (truncated)")...)
-		}
-		return exploreInferResponse{
-			Model: model,
-			Error: fmt.Sprintf("HTTP %d: %s", result.StatusCode, errBody),
-		}
+	responseText, ok := exploreChatText(respBody)
+	if !ok {
+		return exploreInferResponse{Model: model, Error: "invalid chat response"}
 	}
+	return exploreInferResponse{
+		Report:   observed.report,
+		Model:    model,
+		Response: responseText,
+		E2EE:     observed.e2eeConfirmed,
+	}
+}
 
-	// Parse OpenAI chat completion response to extract the reply text.
-	var chatResp struct {
+// Explore displays the first message only after checking every choice.
+// A message may have null content, for example when it contains tool calls.
+func exploreChatText(body []byte) (string, bool) {
+	var reply struct {
+		Error   *json.RawMessage `json:"error,omitempty"`
 		Choices []struct {
-			Message struct {
-				Content string `json:"content"`
+			Message *struct {
+				Content string `json:"content,omitempty"`
 			} `json:"message"`
 		} `json:"choices"`
 	}
-	if err := json.Unmarshal(respBody, &chatResp); err != nil {
-		return exploreInferResponse{
-			Model: model,
-			Error: fmt.Sprintf("failed to parse response: %v", err),
+	if _, _, err := jsonstrict.Unmarshal(body, &reply); err != nil || reply.Error != nil || reply.Choices == nil {
+		return "", false
+	}
+	for _, choice := range reply.Choices {
+		if choice.Message == nil {
+			return "", false
 		}
 	}
-
-	var responseText string
-	if len(chatResp.Choices) > 0 {
-		responseText = chatResp.Choices[0].Message.Content
+	if len(reply.Choices) == 0 {
+		return "", true
 	}
-
-	return exploreInferResponse{
-		Report:   usedReport,
-		Model:    model,
-		Response: responseText,
-		E2EE:     usedE2EE,
-	}
+	return reply.Choices[0].Message.Content, true
 }
 
 // inferenceRecorder collects the explore response in memory. Its writes never

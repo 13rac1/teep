@@ -13,32 +13,75 @@ import (
 	"github.com/13rac1/teep/internal/e2ee"
 )
 
-// E2EE implements provider.RequestEncryptor for E2EE v2 of the
-// private-ai-gateway with the secp256k1 suite (spec/e2ee-v2.md). It encrypts
-// each message content to the gateway E2EE key that the gateway quote binds,
-// and forces stream=true so that the response is an SSE stream, which the
-// session decrypts field by field.
+// E2EE encrypts each chat request to the gateway key that the quote
+// binds. Both suites use an upstream stream for all chat requests.
 type E2EE struct {
 	now func() time.Time
 }
 
-// NewE2EE returns the E2EE v2 RequestEncryptor.
+// NewE2EE returns the ACI request encryptor.
 func NewE2EE() *E2EE { return &E2EE{now: time.Now} }
 
-// EncryptRequest encrypts a chat completions request body for E2EE v2. The
-// attestation must be ACI/1: only the gateway quote binds the key that E2EE
-// v2 encrypts to. The body's top-level model is bound into every field's
-// associated data, so a party that changes it makes the request fail.
+// StrictChatSchema reports that ACI E2EE validates chat requests against a
+// closed field schema and rejects injected proxy extension fields.
+func (*E2EE) StrictChatSchema() bool { return true }
+
+// EncryptRequest selects the suite from the authenticated keyset. Both
+// versions bind the model in each field's associated data.
 func (a *E2EE) EncryptRequest(body []byte, raw *attestation.RawAttestation, endpoint e2ee.EndpointType) (e2ee.EncryptResult, error) {
+	return a.encryptRequest(body, nil, false, raw, endpoint)
+}
+
+// EncryptPinnedRequest validates body once, pins sessionIDs into
+// provider.aci_session_ids in place, encrypts the chat fields, seals the
+// request (for v2.1), and computes the received and forwarded receipt hashes
+// without re-encoding or re-validating intermediate JSON.
+func (a *E2EE) EncryptPinnedRequest(body []byte, sessionIDs []string, raw *attestation.RawAttestation, endpoint e2ee.EndpointType) (e2ee.EncryptResult, error) {
+	return a.encryptRequest(body, sessionIDs, true, raw, endpoint)
+}
+
+// CoversE2EE reports whether this E2EE covers endpoint. E2EE v2 is defined for chat completions only.
+func (a *E2EE) CoversE2EE(endpoint e2ee.EndpointType) bool {
+	switch endpoint {
+	case e2ee.EndpointChat:
+		return true
+	default:
+		return false
+	}
+}
+
+func (a *E2EE) encryptRequest(body []byte, sessionIDs []string, pinSessions bool, raw *attestation.RawAttestation, endpoint e2ee.EndpointType) (e2ee.EncryptResult, error) {
+	if pinSessions {
+		if err := validateSessionIDs(sessionIDs); err != nil {
+			return e2ee.EncryptResult{}, err
+		}
+	}
 	if !a.CoversE2EE(endpoint) {
 		return e2ee.EncryptResult{}, fmt.Errorf("E2EE v2: endpoint %q: %w", endpoint, e2ee.ErrEndpointNotCovered)
 	}
-	if raw.BackendFormat != attestation.FormatACI1 {
-		return e2ee.EncryptResult{}, fmt.Errorf("E2EE v2 requires an ACI/1 attestation, got format %q", raw.BackendFormat)
+	if raw == nil || raw.BackendFormat != attestation.FormatACI1 {
+		return e2ee.EncryptResult{}, errors.New("E2EE v2 requires an ACI/1 attestation")
+	}
+	v21, err := useV21(raw)
+	if err != nil {
+		return e2ee.EncryptResult{}, err
+	}
+	if v21 {
+		if err := e2ee.ValidateACIJSON(body); err != nil {
+			return e2ee.EncryptResult{}, errors.New("invalid ACI v2.1 request JSON")
+		}
+	}
+	if err := validateChatRequest(body, v21, pinSessions); err != nil {
+		return e2ee.EncryptResult{}, err
 	}
 	var full map[string]json.RawMessage
 	if err := json.Unmarshal(body, &full); err != nil {
 		return e2ee.EncryptResult{}, fmt.Errorf("parse body for E2EE v2: %w", err)
+	}
+	if pinSessions {
+		if err := pinSessionsInMap(full, sessionIDs); err != nil {
+			return e2ee.EncryptResult{}, err
+		}
 	}
 	var model string
 	if err := json.Unmarshal(full["model"], &model); err != nil || model == "" {
@@ -47,60 +90,69 @@ func (a *E2EE) EncryptRequest(body []byte, raw *attestation.RawAttestation, endp
 	if raw, ok := full["n"]; ok && !e2ee.IsJSONNull(raw) && string(bytes.TrimSpace(raw)) != "1" {
 		return e2ee.EncryptResult{}, errors.New("E2EE v2 supports only n=1: the response relay reads one choice")
 	}
-	if err := refuseUnencryptedFreeText(full); err != nil {
-		return e2ee.EncryptResult{}, err
+	var session *e2ee.ACIv2Session
+	if v21 {
+		session, err = e2ee.NewACIv21Session(raw.ACIV21Key, model, a.now())
+	} else {
+		session, err = e2ee.NewACIv2Session(raw.SigningKey, model, a.now())
 	}
-	session, err := e2ee.NewACIv2Session(raw.SigningKey, model, a.now())
 	if err != nil {
 		return e2ee.EncryptResult{}, err
 	}
-	out, restored, err := encryptMessages(full, session)
+	result, err := encryptChat(full, session, raw.ACICanonicalReport)
 	if err != nil {
 		session.Zero()
+		return e2ee.EncryptResult{}, err
+	}
+	return result, nil
+}
+
+// A compatibility quote binds only the secp256k1 key. Only the canonical
+// statement can authorize a v2.1 key and its identifier.
+func useV21(raw *attestation.RawAttestation) (bool, error) {
+	if raw.ACIV21Key != "" || raw.ACIV21KeyID != "" {
+		if !raw.ACICanonicalReport || raw.ACIV2Permitted || raw.ACIV21Key == "" || raw.ACIV21KeyID == "" || raw.SigningKey == "" {
+			return false, errors.New("inconsistent ACI v2.1 key selection")
+		}
+		return true, nil
+	}
+	if raw.ACICanonicalReport && !raw.ACIV2Permitted {
+		return false, errors.New("canonical ACI keyset does not permit v2 and lacks a verified v2.1 key")
+	}
+	return false, nil
+}
+
+func encryptChat(full map[string]json.RawMessage, session *e2ee.ACIv2Session, canonical bool) (e2ee.EncryptResult, error) {
+	out, restored, err := encryptMessages(full, session)
+	if err != nil {
 		return e2ee.EncryptResult{}, err
 	}
 	hash, err := RestoredRequestHash(restored)
 	if err != nil {
-		session.Zero()
-		return e2ee.EncryptResult{}, fmt.Errorf("restored E2EE v2 request: %w", err)
+		return e2ee.EncryptResult{}, fmt.Errorf("restored ACI request: %w", err)
+	}
+	if session.IsV21() {
+		if hash == nil {
+			return e2ee.EncryptResult{}, errors.New("cannot reproduce the ACI v2.1 restored request hash")
+		}
+		// This digest covers the complete encrypted wire body, including
+		// the session pin and forced stream flag. The receipt covers the
+		// restored plaintext instead.
+		if err := session.SealValidatedRequest(out, true); err != nil {
+			return e2ee.EncryptResult{}, err
+		}
 	}
 	session.SetRestoredRequestHash(hash)
-	return e2ee.EncryptResult{Body: out, Session: session}, nil
-}
-
-// refuseUnencryptedFreeText refuses a request that carries free text in a
-// field that E2EE v2 cannot encrypt: the gateway's E2EE v2 defines field
-// paths only for message content, and it has no mode that encrypts every
-// field. Short identifiers (model, messages[].name, stop, tool_choice and
-// the top-level function_call, which name a function) and the other request
-// parameters pass through in plaintext.
-func refuseUnencryptedFreeText(full map[string]json.RawMessage) error {
-	for _, key := range []string{"prediction", "tools", "functions"} {
-		if hasValue(full[key]) {
-			return unencryptableFieldError(key)
+	result := e2ee.EncryptResult{Body: out, Session: session}
+	// PrepareInference adds provider.aci_session_ids for every pinned
+	// request. A standalone keyset diagnostic carries no constraints.
+	if _, constrained := full["provider"]; canonical && constrained {
+		result.ACIForwardedHash, err = ForwardedRequestHash(restored)
+		if err != nil {
+			return e2ee.EncryptResult{}, err
 		}
 	}
-	if raw := full["response_format"]; hasValue(raw) {
-		var format map[string]json.RawMessage
-		if err := json.Unmarshal(raw, &format); err != nil {
-			return fmt.Errorf("parse response_format for E2EE v2: %w", err)
-		}
-		if hasValue(format["json_schema"]) {
-			return unencryptableFieldError("response_format.json_schema")
-		}
-	}
-	var messages []map[string]json.RawMessage
-	if err := json.Unmarshal(full["messages"], &messages); err != nil {
-		return fmt.Errorf("parse messages for E2EE v2: %w", err)
-	}
-	for i, msg := range messages {
-		for _, key := range []string{"tool_calls", "function_call", "refusal", "audio"} {
-			if hasValue(msg[key]) {
-				return unencryptableFieldError(fmt.Sprintf("messages.%d.%s", i, key))
-			}
-		}
-	}
-	return nil
+	return result, nil
 }
 
 // hasValue reports whether raw is present and not null, "", [] or {}.
@@ -123,9 +175,8 @@ func unencryptableFieldError(field string) error {
 // path messages.{m}.content and returns the request body with stream=true.
 // It also returns the restored body: the same members in the same order
 // with the plaintext in place of each ciphertext, which the gateway hashes
-// for the receipt (E2EE v2 §8). refuseUnencryptedFreeText has refused the
-// message fields that hold free text; the other message fields (role, name,
-// tool_call_id) pass through.
+// for the receipt (E2EE v2 §8). Version 2.1 also encrypts reasoning
+// and tool call arguments.
 func encryptMessages(full map[string]json.RawMessage, session *e2ee.ACIv2Session) (wire, restored []byte, err error) {
 	var messages []map[string]json.RawMessage
 	if err := json.Unmarshal(full["messages"], &messages); err != nil {
@@ -134,12 +185,22 @@ func encryptMessages(full map[string]json.RawMessage, session *e2ee.ACIv2Session
 	plain := make([]map[string]json.RawMessage, len(messages))
 	encrypted := 0
 	for i, msg := range messages {
+		if msg == nil {
+			return nil, nil, fmt.Errorf("message %d is null", i)
+		}
 		plain[i] = maps.Clone(msg)
+		if session.IsV21() {
+			count, err := encryptV21Fields(session, i, msg, plain[i])
+			if err != nil {
+				return nil, nil, err
+			}
+			encrypted += count
+		}
 		raw, ok := msg["content"]
 		if !ok || e2ee.IsJSONNull(raw) {
 			continue
 		}
-		plaintext, restoredContent, err := contentPlaintext(raw, i)
+		plaintext, restoredContent, err := contentPlaintext(raw, i, session.IsV21())
 		if err != nil {
 			return nil, nil, err
 		}
@@ -152,7 +213,7 @@ func encryptMessages(full map[string]json.RawMessage, session *e2ee.ACIv2Session
 		encrypted++
 	}
 	if encrypted == 0 {
-		return nil, nil, errors.New("E2EE v2 request has no message content to encrypt")
+		return nil, nil, errors.New("ACI request has no field to encrypt")
 	}
 	full["stream"] = json.RawMessage("true")
 	if wire, err = marshalWithMessages(full, messages); err != nil {
@@ -182,13 +243,17 @@ func marshalWithMessages(full map[string]json.RawMessage, messages []map[string]
 // compact JSON of a structured content array, which the gateway restores as
 // structured content (spec §5).
 //
-// The gateway restores every plaintext that parses as a JSON array as
+// Under v2 the gateway restores every plaintext that parses as a JSON array as
 // structured content, also the text of a string. A string whose text is a
 // JSON array is therefore sent as one text part,
 // [{"type":"text","text":<string>}], so that the model receives the string
 // as text and the restored request is the one that teep hashes.
-func contentPlaintext(raw json.RawMessage, idx int) (plaintext []byte, restored json.RawMessage, err error) {
+func contentPlaintext(raw json.RawMessage, idx int, v21 bool) (plaintext []byte, restored json.RawMessage, err error) {
 	trimmed := bytes.TrimSpace(raw)
+	// Version 2.1 restores content by parsing a JSON string or array.
+	if v21 && len(trimmed) > 0 && trimmed[0] == '"' {
+		return trimmed, trimmed, nil
+	}
 	switch {
 	case len(trimmed) > 0 && trimmed[0] == '"':
 		var s string
@@ -225,14 +290,4 @@ type textPart struct {
 func parsesAsJSONArray(s string) bool {
 	t := strings.TrimLeft(s, " \t\r\n")
 	return strings.HasPrefix(t, "[") && json.Valid([]byte(t))
-}
-
-// CoversE2EE reports whether this E2EE covers endpoint. E2EE v2 is defined for chat completions only.
-func (a *E2EE) CoversE2EE(endpoint e2ee.EndpointType) bool {
-	switch endpoint {
-	case e2ee.EndpointChat:
-		return true
-	default:
-		return false
-	}
 }

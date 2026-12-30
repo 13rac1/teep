@@ -2,12 +2,17 @@ package tlsct
 
 import (
 	"context"
+	"crypto/sha256"
 	"crypto/tls"
+	"encoding/hex"
 	"errors"
+	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -36,7 +41,7 @@ func TestPooledTransportHandshakeBudgets(t *testing.T) {
 				}
 				base := newPooledTransport(time.Second, tc.budget)
 				base.MaxConnsPerHost = 1
-				client := NewHTTPClientWithTransport(time.Second, base, true)
+				client := NewHTTPClientWithTransport(time.Second, base, CTLive)
 				defer base.CloseIdleConnections()
 				for range 2 {
 					resp, err := client.Get(ts.URL)
@@ -71,7 +76,7 @@ func TestPooledTransportHTTP2(t *testing.T) {
 		if base.MaxConnsPerHost != 16 || base.TLSHandshakeTimeout != 5*time.Minute || base.DialContext == nil {
 			t.Fatal("missing finite transport limits")
 		}
-		client := NewHTTPClientWithTransport(5*time.Second, base, true)
+		client := NewHTTPClientWithTransport(5*time.Second, base, CTLive)
 		defer base.CloseIdleConnections()
 		resp, err := client.Get(ts.URL)
 		if err != nil {
@@ -98,7 +103,7 @@ func TestPooledTransportConnectionWaitCancellation(t *testing.T) {
 		base := NewPooledTransport()
 		base.MaxConnsPerHost = 1
 		base.ForceAttemptHTTP2 = false
-		client := NewHTTPClientWithTransport(5*time.Second, base, true)
+		client := NewHTTPClientWithTransport(5*time.Second, base, CTLive)
 		defer base.CloseIdleConnections()
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
@@ -182,7 +187,7 @@ func TestSocketBudgetRejectsInvalidConfiguration(t *testing.T) {
 		"zero limit":                  func() { NewSocketBudget(0) },
 		"attestation limit below two": func() { NewAttestationSocketBudget(1) },
 		"fresh view of nil budget":    func() { (*SocketBudget)(nil).Fresh() },
-		"client with nil budget":      func() { NewHTTPClientWithBudget(time.Second, nil, false) },
+		"client with nil budget":      func() { NewHTTPClientWithBudget(time.Second, nil, CTDisabled) },
 	} {
 		t.Run(name, func(t *testing.T) {
 			defer func() {
@@ -192,5 +197,94 @@ func TestSocketBudgetRejectsInvalidConfiguration(t *testing.T) {
 			}()
 			construct()
 		})
+	}
+}
+
+func TestNewSPKIPinnedHTTPClientWithBudget(t *testing.T) {
+	testtls.RunWithFallbackRoot(t, func(t *testing.T, authority *testtls.Authority) {
+		t.Helper()
+		ts := authority.NewTLSServer(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			_, _ = io.WriteString(w, "ok")
+		}))
+		u, err := url.Parse(ts.URL)
+		if err != nil {
+			t.Fatal(err)
+		}
+		fp := sha256.Sum256(ts.Certificate().RawSubjectPublicKeyInfo)
+		identity, err := NewTransportIdentity(u.Host, hex.EncodeToString(fp[:]))
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		budget := NewSocketBudget(1)
+		c1, err := NewSPKIPinnedHTTPClientWithBudget(t.Context(), 5*time.Second, budget, identity, CTDisabled)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(c1.CloseIdleConnections)
+		c2, err := NewSPKIPinnedHTTPClientWithBudget(t.Context(), 5*time.Second, budget, identity, CTDisabled)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(c2.CloseIdleConnections)
+
+		resp, err := c1.Get(ts.URL)
+		if err != nil {
+			t.Fatalf("first pinned client failed: %v", err)
+		}
+		_, _ = io.Copy(io.Discard, resp.Body)
+		resp.Body.Close()
+
+		// Budget limit is 1; second pinned pool must fail with ErrConnectionCapacity.
+		respCap, err := c2.Get(ts.URL)
+		if respCap != nil {
+			respCap.Body.Close()
+		}
+		if !errors.Is(err, ErrConnectionCapacity) {
+			t.Fatalf("second pinned client err = %v, want ErrConnectionCapacity", err)
+		}
+
+		// Closing c1 releases the permit for c2.
+		c1.CloseIdleConnections()
+		resp2, err := c2.Get(ts.URL)
+		if err != nil {
+			t.Fatalf("second pinned client after release: %v", err)
+		}
+		_, _ = io.Copy(io.Discard, resp2.Body)
+		resp2.Body.Close()
+
+		// Canceled parent context must prevent new dials.
+		canceledCtx, cancel := context.WithCancel(t.Context())
+		cancel()
+		c3, err := NewSPKIPinnedHTTPClientWithBudget(canceledCtx, 5*time.Second, NewSocketBudget(1), identity, CTDisabled)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(c3.CloseIdleConnections)
+		respCanceled, err := c3.Get(ts.URL)
+		if respCanceled != nil {
+			respCanceled.Body.Close()
+		}
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("canceled parent context err = %v, want context.Canceled", err)
+		}
+	})
+}
+
+func TestNewSPKIPinnedHTTPClientWithBudget_ConcurrentParentCancelRace(t *testing.T) {
+	identity, err := NewTransportIdentity("example.com", strings.Repeat("a", 64))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for range 64 {
+		parent, cancel := context.WithCancel(t.Context())
+		var wg sync.WaitGroup
+		wg.Go(cancel)
+		client, err := NewSPKIPinnedHTTPClientWithBudget(parent, time.Second, NewSocketBudget(1), identity, CTDisabled)
+		if err != nil {
+			t.Fatal(err)
+		}
+		client.CloseIdleConnections()
+		wg.Wait()
 	}
 }

@@ -30,11 +30,11 @@ func TestInvalidNearModelsLogRefusal(t *testing.T) {
 				request.Header.Set("Content-Type", "application/json")
 				response := httptest.NewRecorder()
 				logs := captureSlogWithLevel(t, slog.LevelWarn, func() { server.ServeHTTP(response, request) })
-				wantStatus := http.StatusBadRequest
+				wantStatus, wantError := http.StatusBadRequest, "invalid_model"
 				if path == "/explore/infer" {
-					wantStatus = http.StatusOK
+					wantStatus, wantError = http.StatusOK, `"error":"HTTP 400"`
 				}
-				if response.Code != wantStatus || !strings.Contains(response.Body.String(), "invalid_model") {
+				if response.Code != wantStatus || !strings.Contains(response.Body.String(), wantError) {
 					t.Fatalf("%s: status=%d body=%s", path, response.Code, response.Body.String())
 				}
 				for _, want := range []string{"level=WARN", "inference blocked", "action=validate_model", "provider=" + name, "status=400"} {

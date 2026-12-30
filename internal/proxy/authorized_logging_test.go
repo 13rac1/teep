@@ -72,19 +72,24 @@ func TestRelayInputFailureRetainsWarningAfterCancellation(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx, cancel := context.WithCancel(t.Context())
 			defer cancel()
-			writer, err := newResponseLifetime(ctx, cancelResponseWriter{newInferenceRecorder(), cancel})
-			if err != nil {
+			dw, writer := newDownstreamWriter(cancelResponseWriter{newInferenceRecorder(), cancel})
+			if err := dw.startAttempt(ctx, ctx, nil); err != nil {
 				t.Fatal(err)
 			}
 			_, relayErr := relayResponse(ctx, writer, strings.NewReader(tc.body), nil, nil, tc.stream, e2ee.EndpointChat)
+			finishRelay(writer, relayErr, func() {
+				if ctx.Err() != nil {
+					t.Error("wrote error before classification")
+				}
+			})
 			if relayErr == nil || !strings.Contains(relayErr.Error(), tc.diagnostic) {
 				t.Fatalf("missing input failure: %v", relayErr)
 			}
-			if !errors.Is(writer.check(), context.Canceled) {
+			if !errors.Is(dw.check(), context.Canceled) {
 				t.Fatal("error response did not cancel caller")
 			}
 			out := authorizedOutcome{status: "upstream_failed"}
-			if !classifyAuthorizedFailure(ctx, errors.Join(relayErr, writer.check()), &out) || out.status != "upstream_failed" {
+			if !classifyAuthorizedFailure(ctx, errors.Join(relayErr, dw.check()), &out) || out.status != "upstream_failed" {
 				t.Fatalf("input failure hidden by cancellation: %s", out.status)
 			}
 		})

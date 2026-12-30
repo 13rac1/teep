@@ -4,9 +4,12 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -14,8 +17,8 @@ import (
 
 	"github.com/13rac1/teep/internal/attestation"
 	"github.com/13rac1/teep/internal/config"
+	"github.com/13rac1/teep/internal/jsonstrict"
 	"github.com/13rac1/teep/internal/provider"
-	"github.com/13rac1/teep/internal/provider/venice"
 	"github.com/13rac1/teep/internal/tlsct/testtls"
 )
 
@@ -121,40 +124,53 @@ func TestHandleExploreInfer_UnknownProvider(t *testing.T) {
 // endpointHandler pathway without test hooks in production code.
 func newExploreTestServer(t *testing.T, chatHandler http.HandlerFunc) *Server {
 	t.Helper()
+	route, err := provider.NewResolvedRoute("https://test.example.com", "")
+	if err != nil {
+		t.Fatal(err)
+	}
 	prov := &provider.Provider{
 		Name:              "testprov",
 		BaseURL:           "https://test.example.com",
+		StaticRoute:       route,
 		ChatPath:          "/v1/chat/completions",
 		E2EE:              false,
 		SupplyChainPolicy: attestation.NoSupplyChainPolicy(),
 	}
 	s := &Server{
-		cfg:             &config.Config{ListenAddr: "127.0.0.1:8337"},
-		cache:           attestation.NewCache(10 * time.Minute),
-		negCache:        attestation.NewNegativeCache(0),
-		signingKeyCache: attestation.NewSigningKeyCache(signingKeyCacheTTL),
-		authorizations:  newAuthorizationStore(maxAuthorizations, maxAuthorizationVerifications, authorizationVerificationTimeout),
-		reportAdmission: make(chan struct{}, maxAuthorizationVerifications),
-		reportEpochs:    make(map[providerModelKey]uint64),
-		reportPubs:      make(map[providerModelKey]uint64),
-		mux:             http.NewServeMux(),
-		stats:           stats{startTime: time.Now(), models: make(map[string]*modelStats)},
-		composeSources:  attestation.NewComposeSources(nil, true),
-		providers:       map[string]*provider.Provider{"testprov": prov},
+		cfg:            &config.Config{ListenAddr: "127.0.0.1:8337"},
+		negCache:       attestation.NewNegativeCache(0),
+		authorizations: newAuthorizationStore(maxAuthorizations, maxAuthorizationVerifications, authorizationVerificationTimeout),
+		mux:            http.NewServeMux(),
+		stats:          stats{startTime: time.Now(), models: make(map[string]*modelStats)},
+		composeSources: attestation.NewComposeSources(nil, true),
+		providers:      map[string]*provider.Provider{"testprov": prov},
 	}
 	t.Cleanup(s.authorizations.close)
 	if chatHandler != nil {
 		upstream := httptest.NewTLSServer(chatHandler)
 		t.Cleanup(upstream.Close)
+		upstreamRoute, err := provider.NewResolvedRoute(upstream.URL, "")
+		if err != nil {
+			t.Fatal(err)
+		}
 		prov.BaseURL = upstream.URL
+		prov.StaticRoute = upstreamRoute
 		s.upstreamClient = upstream.Client()
-		s.cache.Put("testprov", "test-model", &attestation.VerificationReport{
+		key, err := upstreamRoute.AuthorizationKey(prov, "test-model")
+		if err != nil {
+			t.Fatal(err)
+		}
+		candidate, err := newAuthorization(key, &attestation.VerificationReport{
 			Provider: "testprov",
 			Model:    "test-model",
 			Factors: []attestation.FactorResult{
 				{Name: attestation.FactorNonceMatch, Status: attestation.Pass},
 			},
-		})
+		}, "", false, false, keyPolicyOf(prov))
+		if err != nil {
+			t.Fatal(err)
+		}
+		loadTestAuthorization(t, s.authorizations, key, candidate)
 	}
 	return s
 }
@@ -163,21 +179,18 @@ func TestLoopbackInfer_Success(t *testing.T) {
 	testtls.RunWithFallbackRoot(t, func(t *testing.T, authority *testtls.Authority) {
 		t.Helper()
 		upstream := &publicationUpstream{decrypt: true}
-		s, prov := newReportTestServer(t, &mockAttester{err: errors.New("unexpected fetch")})
-		prov.E2EE = true
-		prov.Encryptor = venice.NewE2EE()
-		key := providerModelKey{prov.Name, "model"}
-		prov.BaseURL = authority.NewTLSServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			// Evict the report during the second request, after key selection.
+		var evict func()
+		ready := make(chan struct{})
+		origin := authority.NewTLSServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			<-ready
 			if len(upstream.modelKeys()) == 1 {
-				s.cache.Delete(key.provider, key.model)
+				evict()
 			}
 			upstream.ServeHTTP(w, r)
 		})).URL
-		raw := &attestation.RawAttestation{SigningKey: newVeniceSigningKey(t)}
-		if _, err := s.publishReport(t.Context(), prov, key.model, key, s.reportEpoch(key), attestation.AdmissionTime{}, bindingReport(), raw); err != nil {
-			t.Fatal(err)
-		}
+		s, _, first := veniceStoreServer(t, origin, attestation.FormatDstack, true)
+		evict = func() { s.authorizations.invalidate(first.key) }
+		close(ready)
 
 		body := []byte(`{"model":"venice:model","messages":[{"role":"user","content":"hi"}]}`)
 		for attempt := 1; attempt <= 2; attempt++ {
@@ -192,7 +205,7 @@ func TestLoopbackInfer_Success(t *testing.T) {
 		if s.stats.cacheHits.Load() != 2 || len(upstream.modelKeys()) != 2 {
 			t.Fatal("expected two cache hits and two upstream requests")
 		}
-		if _, ok := s.cache.Get(key.provider, key.model); ok {
+		if s.authorizations.has(first.key) {
 			t.Fatal("expected the report to remain evicted")
 		}
 	})
@@ -212,8 +225,8 @@ func TestLoopbackInfer_HTTPError(t *testing.T) {
 	if resp.Error == "" {
 		t.Fatal("expected error for HTTP 400")
 	}
-	if !strings.Contains(resp.Error, "HTTP 400") {
-		t.Errorf("error = %q, want to contain 'HTTP 400'", resp.Error)
+	if resp.Error != "HTTP 400" {
+		t.Error("expected only HTTP 400")
 	}
 }
 
@@ -235,6 +248,41 @@ func TestLoopbackInfer_BlockedResponse(t *testing.T) {
 	}
 	if resp.Report.Provider != "testprov" {
 		t.Errorf("report.Provider = %q, want testprov", resp.Report.Provider)
+	}
+}
+
+func TestLoopbackInfer_InvalidReply(t *testing.T) {
+	for _, body := range []string{
+		`{"provider":"testprov","factors":[]}`,
+		`{"choices":[],"choices":[]}`,
+		`{"choices":[null]}`,
+		`{"choices":[{}]}`,
+		`{"choices":[{"message":null}]}`,
+		`{"choices":[{"message":{"content":"first"}},null]}`,
+		`{"choices":[],"error":{"message":"failed"}}`,
+		`{"choices":[{"message":{"content":"first"}}],"error":"failed"}`,
+		`{"choices":null}`,
+		`{"choices":[{"message":{"content":true}}]}`,
+	} {
+		s := newExploreTestServer(t, func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = io.WriteString(w, body)
+		})
+		got := s.loopbackInfer(t.Context(), "testprov:test-model", []byte(`{"model":"testprov:test-model","messages":[{"role":"user","content":"hi"}]}`))
+		if got.Error != "invalid chat response" || got.Blocked || got.Report != nil || got.Response != "" || got.E2EE {
+			t.Error("expected a fixed error without a report for invalid chat JSON")
+		}
+	}
+}
+
+func TestLoopbackInfer_NullableContent(t *testing.T) {
+	s := newExploreTestServer(t, func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"choices":[{"message":{"role":"assistant","content":null}}],"error":null}`)
+	})
+	got := s.loopbackInfer(t.Context(), "testprov:test-model", []byte(`{"model":"testprov:test-model","messages":[{"role":"user","content":"hi"}]}`))
+	if got.Error != "" || got.Blocked || got.Response != "" {
+		t.Error("expected a valid reply with nullable content")
 	}
 }
 
@@ -266,8 +314,8 @@ func TestLoopbackInfer_NoE2EEWithoutCache(t *testing.T) {
 	if s.stats.cacheMisses.Load() != 1 || resp.Error == "" || resp.E2EE {
 		t.Fatal("expected a cache miss and failed attestation without E2EE")
 	}
-	if _, ok := s.cache.Get(prov.Name, "model"); ok {
-		t.Fatal("unexpected report after failed fetch")
+	if len(s.authorizations.snapshots()) != 0 {
+		t.Fatal("unexpected authorization after failed fetch")
 	}
 }
 
@@ -323,10 +371,9 @@ func TestHandleExploreAttest_Success(t *testing.T) {
 		t.Errorf("Provider = %q, want testprov", report.Provider)
 	}
 
-	// The report cache accepts only shared verifications, which check for
-	// invalidation before they publish.
-	if _, ok := s.cache.Get("testprov", "test-model"); ok {
-		t.Error("explore attestation wrote the report cache")
+	// A blocked report must not publish an authorization into the store.
+	if len(s.authorizations.snapshots()) != 0 {
+		t.Error("explore attestation published a blocked authorization")
 	}
 }
 
@@ -344,27 +391,58 @@ func TestHandleExploreAttest_NoAttester(t *testing.T) {
 	}
 }
 
-func TestLoopbackInfer_LargeErrorBodyTruncated(t *testing.T) {
-	largeBody := strings.Repeat("x", 2000)
-	s := newExploreTestServer(t, func(w http.ResponseWriter, _ *http.Request) {
-		http.Error(w, largeBody, http.StatusInternalServerError)
+func TestExploreUpstreamErrors(t *testing.T) {
+	testtls.RunWithFallbackRoot(t, func(t *testing.T, authority *testtls.Authority) {
+		t.Helper()
+		const marker = "private-upstream-error"
+		for _, tc := range []struct {
+			name string
+			code int
+			body string
+		}{
+			{"short", 400, marker},
+			{"report", 502, `{"provider":"venice","model":"model","factors":[]}`},
+			{"large", 500, strings.Repeat(marker, (1<<20)/len(marker)+1)},
+		} {
+			for _, authorized := range []bool{false, true} {
+				path := "report-cache"
+				if authorized {
+					path = "authorization"
+				}
+				t.Run(path+"/"+tc.name, func(t *testing.T) {
+					var calls atomic.Int32
+					upstream := func(w http.ResponseWriter, _ *http.Request) {
+						calls.Add(1)
+						w.Header().Set("Content-Type", "application/json")
+						w.WriteHeader(tc.code)
+						_, _ = io.WriteString(w, tc.body)
+					}
+					var s *Server
+					model := "testprov:test-model"
+					if authorized {
+						ts := authority.NewTLSServer(t, http.HandlerFunc(upstream))
+						s, _, _ = veniceStoreServer(t, ts.URL, attestation.FormatDstack, true)
+						model = "venice:model"
+					} else {
+						s = newExploreTestServer(t, upstream)
+					}
+					req := httptest.NewRequest(http.MethodPost, "/explore/infer", strings.NewReader(`{"model":"`+model+`"}`))
+					rec := httptest.NewRecorder()
+					s.handleExploreInfer(rec, req)
+					if calls.Load() != 1 || rec.Code != http.StatusOK {
+						t.Fatal("expected one upstream call and an Explore result")
+					}
+					var got exploreInferResponse
+					if _, _, err := jsonstrict.Unmarshal(rec.Body.Bytes(), &got); err != nil {
+						t.Fatal("invalid Explore response")
+					}
+					if got.Error != fmt.Sprintf("HTTP %d", tc.code) || got.Report != nil || got.Blocked || got.Response != "" || got.E2EE || strings.Contains(rec.Body.String(), marker) {
+						t.Error("Explore must report only the HTTP status for an upstream error")
+					}
+				})
+			}
+		}
 	})
-
-	body, _ := json.Marshal(map[string]any{
-		"model":    "testprov:test-model",
-		"messages": []map[string]string{{"role": "user", "content": "hi"}},
-	})
-
-	resp := s.loopbackInfer(context.Background(), "testprov:test-model", body)
-	if resp.Error == "" {
-		t.Fatal("expected error")
-	}
-	if len(resp.Error) > 600 {
-		t.Errorf("error body not truncated: len=%d", len(resp.Error))
-	}
-	if !strings.Contains(resp.Error, "truncated") {
-		t.Error("truncated error should contain 'truncated' indicator")
-	}
 }
 
 func TestHandleExplorePage_WithProviders(t *testing.T) {

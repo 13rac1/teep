@@ -4,20 +4,12 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"io"
 	"net/http"
 	"strings"
 
 	"github.com/13rac1/teep/internal/jsonstrict"
 	"github.com/13rac1/teep/internal/provider"
 )
-
-// rawModelsResponse is the top-level /v1/models response with raw JSON entries,
-// kept separate from modelsListResponse (used by ModelResolver) to preserve all
-// upstream fields for client-facing model listing.
-type rawModelsResponse struct {
-	Data []json.RawMessage `json:"data"`
-}
 
 // chutesModelEntry matches the Chutes /v1/models entry schema. Used for
 // jsonstrict schema drift detection and confidential_compute filtering.
@@ -67,45 +59,48 @@ func NewModelLister(modelsBase, apiKey string, client *http.Client) *ModelLister
 	}
 }
 
+// parseChutesModelEntry decodes and validates one Chutes /v1/models catalog
+// entry. Both ModelLister and ModelResolver use this check so discovery never
+// advertises an entry that resolution rejects.
+func parseChutesModelEntry(raw json.RawMessage, index int, seen map[string]bool, warnUnknown bool) (chutesModelEntry, error) {
+	var entry chutesModelEntry
+	var err error
+	if warnUnknown {
+		_, _, err = jsonstrict.UnmarshalWarn(raw, &entry, "chutes model entry")
+	} else {
+		_, _, err = jsonstrict.Unmarshal(raw, &entry)
+	}
+	if err != nil {
+		return chutesModelEntry{}, fmt.Errorf("chutes: unmarshal model entry %d: %w", index, err)
+	}
+	if entry.ID == "" || strings.TrimSpace(entry.ID) != entry.ID || seen[entry.ID] {
+		return chutesModelEntry{}, fmt.Errorf("chutes: invalid or duplicate model id at index %d", index)
+	}
+	seen[entry.ID] = true
+	if entry.ChuteID != "" && !looksLikeUUID(entry.ChuteID) {
+		return chutesModelEntry{}, fmt.Errorf("chutes: invalid chute_id at index %d", index)
+	}
+	if entry.ConfidentialCompute && entry.ChuteID == "" {
+		return chutesModelEntry{}, fmt.Errorf("chutes: confidential model entry %d missing chute_id", index)
+	}
+	return entry, nil
+}
+
 // ListModels fetches models from the Chutes LLM gateway and returns raw JSON
 // entries for those with confidential_compute enabled (running in Intel TDX
 // TEE). All upstream fields (pricing, context_length, etc.) are preserved.
 func (l *ModelLister) ListModels(ctx context.Context) ([]json.RawMessage, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, l.modelsBase+modelsPath, http.NoBody)
+	rawEntries, err := provider.FetchModelCatalog(ctx, l.client, l.modelsBase+modelsPath, l.apiKey)
 	if err != nil {
-		return nil, fmt.Errorf("chutes: build models request: %w", err)
-	}
-	req.Header.Set("Authorization", "Bearer "+l.apiKey)
-	provider.SetUserAgent(req)
-
-	resp, err := l.client.Do(req)
-	if err != nil {
-		return nil, fmt.Errorf("chutes: GET %s: %w", l.modelsBase+modelsPath, err)
-	}
-	defer resp.Body.Close()
-
-	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("chutes: models endpoint returned HTTP %d", resp.StatusCode)
-	}
-
-	body, err := io.ReadAll(io.LimitReader(resp.Body, modelsMaxBody+1))
-	if err != nil {
-		return nil, fmt.Errorf("chutes: read models response: %w", err)
-	}
-	if len(body) > modelsMaxBody {
-		return nil, fmt.Errorf("chutes: models response exceeds %d bytes", modelsMaxBody)
-	}
-
-	var mr rawModelsResponse
-	if err := json.Unmarshal(body, &mr); err != nil {
-		return nil, fmt.Errorf("chutes: unmarshal models response: %w", err)
+		return nil, fmt.Errorf("chutes: %w", err)
 	}
 
 	var models []json.RawMessage
-	for _, raw := range mr.Data {
-		var entry chutesModelEntry
-		if _, _, err := jsonstrict.UnmarshalWarn(raw, &entry, "chutes model entry"); err != nil {
-			return nil, fmt.Errorf("chutes: unmarshal model entry: %w", err)
+	seen := make(map[string]bool, len(rawEntries))
+	for i, raw := range rawEntries {
+		entry, err := parseChutesModelEntry(raw, i, seen, true)
+		if err != nil {
+			return nil, err
 		}
 		if entry.ConfidentialCompute {
 			models = append(models, raw)

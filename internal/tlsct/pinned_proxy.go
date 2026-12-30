@@ -27,7 +27,7 @@ func (e *proxyHandshakeError) Unwrap() error { return e.cause }
 // configurePinnedProxy selects the proxy once for this origin's dedicated
 // transport. For an HTTPS proxy, DialContext authenticates the outer TLS
 // connection. net/http then performs CONNECT and the pinned origin handshake.
-func configurePinnedProxy(base *http.Transport, authority string, ctEnabled bool) error {
+func configurePinnedProxy(base *http.Transport, authority string, mode CTMode) error {
 	if base.Proxy == nil {
 		return nil
 	}
@@ -44,20 +44,20 @@ func configurePinnedProxy(base *http.Transport, authority string, ctEnabled bool
 		if base.Dial != nil { //nolint:staticcheck // Reject deprecated dialers that cannot honor setup deadlines.
 			return errors.New("HTTPS proxy requires a context-aware TCP dialer")
 		}
-		configureHTTPSProxyDial(base, &proxy, ctEnabled)
+		configureHTTPSProxyDial(base, &proxy, mode)
 	}
 	base.Proxy = http.ProxyURL(&proxy)
 	return nil
 }
 
-func configureHTTPSProxyDial(base *http.Transport, proxy *url.URL, ctEnabled bool) {
+func configureHTTPSProxyDial(base *http.Transport, proxy *url.URL, mode CTMode) {
 	config := &tls.Config{
 		MinVersion: tls.VersionTLS13,
 		ServerName: proxy.Hostname(),
 		NextProtos: []string{"http/1.1"}, // net/http sends CONNECT using HTTP/1.1.
 	}
-	if ctEnabled {
-		addCTVerifyConnection(config, defaultChecker)
+	if checker := checkerForMode(mode); checker != nil {
+		addCTVerifyConnection(config, checker)
 	}
 	port := proxy.Port()
 	if port == "" {

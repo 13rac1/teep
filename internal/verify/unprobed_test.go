@@ -28,7 +28,7 @@ func e2eeFactor(r *attestation.VerificationReport) attestation.FactorResult {
 
 // A model in its provider's unprobed-model table keeps e2ee_usable as a
 // deferred, enforced Skip with the full detail, and gets no probe; any other
-// model, a blocked report, E2EE off, a provider without a table and a replay
+// model, a blocked report, a TLS-only NEAR probe, a provider without a table and a replay
 // with a captured probe outcome keep their path.
 func TestMarkUnprobedModel(t *testing.T) {
 	opts := func(provider, model string, e2ee bool) *Options {
@@ -67,7 +67,7 @@ func TestMarkUnprobedModel(t *testing.T) {
 		{"chat model", opts("nearcloud", "z-ai/glm-5.3-flash", true), false},
 		{"blocked report", opts("nearcloud", "Qwen/Qwen3-Embedding-0.6B", true), true},
 		{"TLS-only neardirect", opts("neardirect", "Qwen/Qwen3-Embedding-0.6B", false), false},
-		{"tinfoil with E2EE off", opts("tinfoil_v3_cloud", "nomic-embed-text", false), false},
+		{"blocked tinfoil with E2EE off", opts("tinfoil_v3_cloud", "nomic-embed-text", false), true},
 		{"tinfoil chat model", opts("tinfoil_v3_cloud", "gpt-oss-120b", true), false},
 		{"model of another provider's table", opts("tinfoil_v3_cloud", "Qwen/Qwen3-Embedding-0.6B", true), false},
 		{"phalacloud chat model", opts("phalacloud", "z-ai/glm-5.3", true), false},
@@ -111,5 +111,34 @@ func TestMarkUnprobedModelReceipt(t *testing.T) {
 	}
 	if r.Blocked() {
 		t.Error("report blocked")
+	}
+}
+
+func TestUnprobedCanonicalModelWithProxyE2EEOff(t *testing.T) {
+	opts := withProvider(t, &Options{ProviderName: "phalacloud", ModelName: "jaredpalmer/kev-4b", Provider: &config.Provider{Name: "phalacloud", E2EE: false}})
+	report := unprobedReport(false)
+	report.Factors = append(report.Factors,
+		attestation.FactorResult{Name: attestation.FactorACIReceiptVerified, Status: attestation.Skip, Enforced: true, Deferred: true},
+		attestation.FactorResult{Name: attestation.FactorACIRequestTransformationVerified, Status: attestation.Skip, Deferred: true})
+	if !markUnprobedModel(opts, report) || report.Blocked() {
+		t.Fatal("non-chat model must skip the encrypted standalone probe")
+	}
+	for _, f := range report.Factors {
+		if f.Status != attestation.Skip || !f.Deferred || f.Detail == "" {
+			t.Errorf("expected deferred diagnostic for %s", f.Name)
+		}
+	}
+}
+
+func TestUnprobedEncryptedDiagnosticWithProxyE2EEOff(t *testing.T) {
+	opts := withProvider(t, &Options{ProviderName: "tinfoil_v3_cloud", ModelName: "nomic-embed-text", Provider: &config.Provider{Name: "tinfoil_v3_cloud"}})
+	r := unprobedReport(false)
+	r.Factors[0].Enforced = false
+	r.Factors[0].Deferred = false
+	if !markUnprobedModel(opts, r) {
+		t.Fatal("non-chat model would receive an encrypted standalone request")
+	}
+	if f := e2eeFactor(r); f.Status != attestation.Skip || f.Enforced || f.Deferred {
+		t.Error("the diagnostic changed the configured factor policy")
 	}
 }

@@ -180,3 +180,18 @@ func TestEncryptRequestArrayTextStaysText(t *testing.T) {
 		t.Fatal("teep hashed another request than the one the gateway restores")
 	}
 }
+
+// An ACI compatibility exchange has no pin or per-request receipt.
+func TestCompatibilityRequestHasNoForwardedHash(t *testing.T) {
+	gw := aciv2test.New(t)
+	raw := &attestation.RawAttestation{SigningKey: gw.PubKeyHex(), BackendFormat: attestation.FormatACI1}
+	body := []byte(`{"model":"m","messages":[{"role":"user","content":"test"}]}`)
+	got, err := NewE2EE().EncryptRequest(body, raw, e2ee.EndpointChat)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer got.Session.Zero()
+	if got.ACIForwardedHash != nil {
+		t.Fatal("computed a forwarding hash without session pinning")
+	}
+}

@@ -6,9 +6,11 @@ import (
 	"strings"
 	"testing"
 
+	"time"
+
 	"github.com/13rac1/teep/internal/attestation"
+	"github.com/13rac1/teep/internal/attestpipeline"
 	"github.com/13rac1/teep/internal/capture"
-	"github.com/13rac1/teep/internal/config"
 	"github.com/13rac1/teep/internal/provider"
 	"github.com/13rac1/teep/internal/provider/phalacloud"
 )
@@ -26,9 +28,7 @@ func TestVerifyGatewayTDX_MRConfigIDVersion3(t *testing.T) {
 	event := func(name, payload string) attestation.EventLogEntry {
 		return attestation.EventLogEntry{IMR: 3, EventType: attestation.DstackRuntimeEventType, Event: name, EventPayload: payload}
 	}
-	s := newMinimalServer()
-	s.cfg = &config.Config{Offline: true}
-	s.verifyQuote = func(context.Context, string) *attestation.TDXVerifyResult {
+	verifyQuote := func(context.Context, string) *attestation.TDXVerifyResult {
 		return &attestation.TDXVerifyResult{MRConfigID: id}
 	}
 	prov := &provider.Provider{Name: "phalacloud"}
@@ -46,7 +46,7 @@ func TestVerifyGatewayTDX_MRConfigIDVersion3(t *testing.T) {
 				GatewayAppCompose: tc.compose,
 				GatewayEventLog:   []attestation.EventLogEntry{event("app-id", strings.Repeat("11", 20)), event("instance-id", strings.Repeat("44", 20))},
 			}
-			_, compose, _ := s.verifyGatewayTDX(context.Background(), raw, attestation.Nonce{}, prov)
+			_, compose, _ := attestpipeline.VerifyGatewayTDX(context.Background(), raw, attestation.Nonce{}, nil, true, verifyQuote, prov.GatewayReportDataVerifier, time.Time{})
 			if compose == nil || !compose.Checked || (compose.Err == nil) != tc.pass {
 				t.Fatalf("compose binding = %+v, want pass=%v", compose, tc.pass)
 			}
@@ -66,12 +66,10 @@ func TestVerifyGatewayTDX_RapidCapture(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	s := newMinimalServer()
-	s.cfg = &config.Config{Offline: true}
-	s.verifyQuote = attestation.NewTDXVerifier(true, nil, manifest.CapturedAt)
+	verifyQuote := attestation.NewTDXVerifier(true, nil, manifest.CapturedAt)
 	prov := &provider.Provider{Name: "phalacloud"}
 
-	tdx, compose, _ := s.verifyGatewayTDX(context.Background(), raw, attestation.Nonce{}, prov)
+	tdx, compose, _ := attestpipeline.VerifyGatewayTDX(context.Background(), raw, attestation.Nonce{}, nil, true, verifyQuote, prov.GatewayReportDataVerifier, manifest.CapturedAt)
 	if tdx == nil || tdx.ParseErr != nil || len(tdx.MRConfigID) == 0 || tdx.MRConfigID[0] != 3 {
 		t.Fatalf("gateway quote: %+v, want an MRConfigID of version 3", tdx)
 	}
@@ -80,7 +78,7 @@ func TestVerifyGatewayTDX_RapidCapture(t *testing.T) {
 	}
 
 	raw.GatewayAppCompose += " "
-	if _, compose, _ := s.verifyGatewayTDX(context.Background(), raw, attestation.Nonce{}, prov); compose == nil || compose.Err == nil {
+	if _, compose, _ := attestpipeline.VerifyGatewayTDX(context.Background(), raw, attestation.Nonce{}, nil, true, verifyQuote, prov.GatewayReportDataVerifier, manifest.CapturedAt); compose == nil || compose.Err == nil {
 		t.Fatalf("compose binding of a changed app_compose = %+v, want a failure", compose)
 	}
 }

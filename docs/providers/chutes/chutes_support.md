@@ -93,21 +93,24 @@ endpoint and E2EE matrices.
 - **Model listing (`ModelLister` in
   [`internal/provider/chutes/models.go`](../../../internal/provider/chutes/models.go)):**
   Fetches `GET https://llm.chutes.ai/v1/models` with
-  `Authorization: Bearer <api_key>`, bounded to `modelsMaxBody` (1 MiB). Each
-  entry is decoded with `jsonstrict.UnmarshalWarn` into `chutesModelEntry`.
-  Only entries with `confidential_compute: true` are returned, preserving all
-  upstream JSON fields. The proxy rewrites each `id` to `chutes:<id>` and adds
-  the `teep` E2EE metadata object.
+  `Authorization: Bearer <api_key>`, bounded to 1 MiB by
+  `provider.FetchModelCatalog`. Each entry is decoded with
+  `jsonstrict.UnmarshalWarn` into `chutesModelEntry` and checked by the shared
+  entry validator (non-empty unique `id`, valid `8-4-4-4-12` hex UUID for any
+  non-empty `chute_id`, and non-empty `chute_id` required when
+  `confidential_compute: true`). Only entries with `confidential_compute: true`
+  are returned, preserving all upstream JSON fields. The proxy rewrites each
+  `id` to `chutes:<id>` and adds the `teep` E2EE metadata object.
 - **Model-to-chute resolution (`ModelResolver` in
   [`internal/provider/chutes/resolve.go`](../../../internal/provider/chutes/resolve.go)):**
   Chutes' E2EE and attestation endpoints take a chute UUID. If the requested
-  model string is 36 characters long and consists of five dash-separated hex
-  groups (`looksLikeUUID`, which does not check `8-4-4-4-12` group lengths),
+  model string is a 36-character `8-4-4-4-12` hex UUID (`looksLikeUUID`),
   `Resolve` returns it unchanged. Otherwise `Resolve` consults the cached
   `id -> chute_id` map from `GET https://llm.chutes.ai/v1/models` (1 MiB limit,
-  5-minute TTL). If a model name is absent from a non-expired map, `Resolve`
-  forces one refresh before returning an error. `Attester` and `NoncePool`
-  share the same `ModelResolver` (`attester.Resolver()` in
+  5-minute TTL) using the same shared catalog entry validation as `ModelLister`.
+  If a model name is absent from a non-expired map, `Resolve` forces one refresh
+  before returning an error. `Attester` and `NoncePool` share the same
+  `ModelResolver` (`attester.Resolver()` in
   `internal/provider/registry/registry.go`).
 - **Request targeting and headers (`Preparer.PrepareRequest` in
   [`internal/provider/chutes/chutes.go`](../../../internal/provider/chutes/chutes.go)):**
@@ -116,6 +119,11 @@ endpoint and E2EE matrices.
   `Content-Type: application/octet-stream`, sets the routing and E2EE headers
   (`X-Chute-Id`, `X-Instance-Id`, `X-E2E-Nonce`, `X-E2E-Stream`, `X-E2E-Path`),
   and rewrites both `req.URL` and `req.Host` to `{apiBaseURL}/e2e/invoke`.
+
+A successful stream confirms `e2ee_usable` only after teep authenticates
+at least one encrypted chunk. Plaintext usage data, an end marker or
+the end of the connection alone cannot confirm encryption. Such a stream
+leaves the [response check](../../api_support.md#response-checks) pending.
 
 ## Unreliable provider pools, candidate selection, nonce pool, and failover
 
@@ -198,69 +206,58 @@ two-step attestation fetch.
 
 Chutes sets `prov.SkipSigningKeyCache = true` in `internal/provider/registry/registry.go`
 because each E2EE request requires a fresh single-use `E2ENonce` and
-`InstanceID`, not only a cached public key. However, `publishReport`
-([`internal/proxy/report_verification.go`](../../../internal/proxy/report_verification.go))
-still stores the REPORTDATA-verified `raw.SigningKey` in `s.signingKeyCache`
-under `s.reportMu` when a report passes enforcement and
-`ReportDataBindingPassed()` is true.
+`InstanceID`, not only a cached public key. Chutes shares the proxy's unified
+[`authorizationStore`](../../../internal/proxy/authorization.go), which stores
+the `REPORTDATA`-verified ML-KEM-768 `signingKey` alongside the report and a
+one-shot `singleUseMaterial` handle for the leader verification's instance and
+nonce.
 
-On a report cache hit (`freshRaw == nil`), `buildUpstreamBody`
-([`internal/proxy/proxy.go`](../../../internal/proxy/proxy.go)) binds the nonce
-pool to the verified attestation:
+In [`inferMaterialPool`](../../../internal/proxy/authorized_inference.go), each
+attempt binds the nonce pool to the verified authorization:
 
-1. Checks `s.currentSigningKey(key)`. If the signing key cache is cold, it
-   skips the nonce pool (avoiding wasted nonces) and runs `s.loadSigningKey`
-   for full attestation verification.
-2. If a verified signing key is cached, it calls
-   `NoncePool.FetchE2EEMaterial(ctx, upstreamModel)` and compares
-   `mat.E2EPubKey` against `cachedKey` using `subtle.ConstantTimeCompare`.
-3. If the keys match, the request uses the pool's `InstanceID`, `E2EPubKey`,
-   `E2ENonce`, and `ChuteID` under the cached report publication.
-4. **Key-mismatch failover edge case:** If `mat.E2EPubKey` differs from
-   `cachedKey` (for example, because `MarkFailed` shifted selection to a
-   different miner instance with its own ML-KEM-768 key, or because an instance
-   restarted), `buildUpstreamBody` calls `NoncePool.Invalidate(mat.ChuteID)`,
-   records `stale = current`, and falls through to `s.loadSigningKey`.
-   `loadSigningKey` deletes the stale cached key (only if `stale.publication`
-   is still current) and runs a full verification to attest the new key.
-5. **Concurrent flight edge case:** If `loadSigningKey` joins a shared
-   `loadReport` flight whose single-use `raw` material was already claimed by
-   another request or superseded by a newer publication, `SkipSigningKeyCache`
-   prevents reusing the bare key without an instance and nonce; `loadSigningKey`
-   returns `"verified E2EE material went to another request"`. That error is
-   retryable in `doUpstreamRoundtrip`, whose next attempt draws fresh material
-   from the nonce pool.
+1. Acquires a verified generation from `loadAuthorization`. On attempt 0 of a
+   cold verification, the leader's `singleUseMaterial` (`claimed atomic.Bool`)
+   hands its `InstanceID`, `E2ENonce`, and `ChuteID` to at most one caller
+   after verifying matching generation and constant-time `signingKey` equality.
+2. Subsequent callers and retries fetch fresh material from
+   `NoncePool.FetchE2EEMaterial`, verify that `mat.ChuteID` matches the
+   generation's bound `chuteID`, and compare `mat.E2EPubKey` against the
+   generation's `signingKey` in constant time (`subtle.ConstantTimeCompare`).
+3. **Key- or chute-mismatch failover:** If `mat.ChuteID` differs from the
+   generation's `chuteID` or `mat.E2EPubKey` differs from the generation's
+   `signingKey` (for example after `MarkFailed` shifts selection to a different
+   instance, an instance restarts, or the model resolves to another chute), teep
+   invalidates `NoncePool` for both the authorized and returned chute IDs,
+   deletes only the matching authorization generation, and runs a fresh
+   verification to attest the new mapping and key.
+4. **Peer-claimed leader material:** If a concurrent caller sees that a peer
+   claimed the leader's single-use material, `acquireMaterialPoolEntry` returns
+   `errMaterialClaimedByPeer` so the next attempt in `inferMaterialPool` draws
+   fresh single-use material from the nonce pool.
 
 ### Request-time failover, retries, and cache invalidation
 
-Chutes uses the report-cache relay path (`relayWithRetry` and
-`doUpstreamRoundtrip` in
-[`internal/proxy/proxy.go`](../../../internal/proxy/proxy.go)), not the shared
-TLS-binding authorized-inference loop. The nested retry bounds, retryable error
-classification, unchecked 2xx refusal, and publication invalidation rules are
-maintained in
+Chutes E2EE runs the single `inferMaterialPool` loop (`chutesMaxAttempts = 3`
+total attempts, defined in [`internal/proxy/proxy.go`](../../../internal/proxy/proxy.go)
+and run in [`internal/proxy/authorized_inference.go`](../../../internal/proxy/authorized_inference.go))
+on top of the shared `authorizationStore` and `provider.PrepareInference`
+pipeline. Retry bounds, error classification, unchecked 2xx refusal, and
+invalidation rules are maintained in
 [inference retry contracts](../../transport/retries.md#chutes-e2ee-instance-failover).
 
 Chutes-specific details in that path:
 
-- **Activation:** Failover runs only when `isChutesE2EE(prov, ar.E2EEActive)`
-  is true (`e2eeActive && prov.E2EEMaterialFetcher != nil &&
-  prov.SkipSigningKeyCache`). Without E2EE, and in standalone `teep verify`,
-  no inference retry occurs.
-- **Per-attempt instance selection:** On each inner retry (`attempt > 0`) and
-  outer retry (`relayAttempt > 0`), the proxy clears `freshRaw` / `attemptRaw`
-  so `buildUpstreamBody` draws a fresh single-use nonce and instance from
-  `NoncePool` rather than reusing the initial attestation's nonce.
+- **Activation:** `inferMaterialPool` runs when `e2ee = true` and
+  `prov.E2EEMaterialFetcher != nil`. With `e2ee = false`, or in standalone
+  `teep verify`, teep makes a single attempt with no retry.
 - **Provider HTTP 429 behavior:** Chutes' `api/e2e/router.py`
   (`chutesai/chutes-api@3b5609f4`, lines 266–269 and 323–328) returns HTTP 429
   (`"Instance is at maximum capacity, try again later"`) for a saturated
   instance; under the shared retry contract, teep forwards 4xx responses to the
   client without failover.
 
-Instance deprioritization (`MarkFailed`), response-header withholding in
-`RelayStreamChutes` and `RelayNonStreamChutes`, HTTP 4xx handling, and
-`handleE2EEDecryptionFailure` cache invalidation (without setting
-`s.e2eeFailed`) follow
+Instance deprioritization (`MarkFailed`), pre-header rollback in
+`downstreamWriter`, HTTP 4xx handling, and terminal `Invalidate` follow
 [inference retry contracts](../../transport/retries.md#chutes-e2ee-instance-failover).
 
 ## Attestation evidence and cryptographic binding
@@ -286,10 +283,11 @@ Instance deprioritization (`MarkFailed`), response-header withholding in
 - **GPU requester nonce (`chutes.GPURequesterNonce` in
   [`internal/provider/chutes/reportdata.go`](../../../internal/provider/chutes/reportdata.go)):**
   Computes the same `SHA256(nonce.Hex() + e2ePubKey)` 32-byte digest and
-  refuses an empty `e2ePubKey`. Both `internal/verify/attest.go` and
-  `internal/proxy/proxy.go` pass this requester nonce to
-  `attestation.VerifyNVIDIAGPUDirect` (local SPDM verification) and to
-  `attestation.GPUEvidenceToEAT` for online NRAS verification.
+  refuses an empty `e2ePubKey`. The shared verification pipeline in
+  [`internal/attestpipeline/pipeline.go`](../../../internal/attestpipeline/pipeline.go)
+  passes this requester nonce to `attestation.VerifyNVIDIAGPUDirect` (local
+  SPDM verification) and `attestation.GPUEvidenceToEAT` for online NRAS
+  verification.
 - **No echoed nonce:** Chutes' evidence response echoes no top-level nonce
   (`raw.NonceSource = attestation.NonceSourceNotEchoed`). In
   `internal/attestation/report.go`, `evalNonceMatch` reports `nonce_match` as
@@ -351,17 +349,36 @@ Instance deprioritization (`MarkFailed`), response-header withholding in
     `kemCiphertext(1088) || nonce(12) || ciphertext || tag(16)`, sent as
     `Content-Type: application/octet-stream` to `POST /e2e/invoke`.
   - **Streaming response decryption (`RelayStreamChutes`):** Reads SSE `data:`
-    JSON events containing `e2e_init`, `e2e`, `usage`, or `e2e_error`, ending
-    with `data: [DONE]`. `e2e_init` carries a base64 1088-byte ML-KEM-768
+    JSON events containing `e2e_init`, `e2e`, `usage`, or `e2e_error`. `e2e_init` carries a base64 1088-byte ML-KEM-768
     ciphertext encapsulated to `e2e_response_pk`; teep decapsulates and derives
     the 32-byte `streamKey` with HKDF-SHA256 (`salt = ct[:16]`,
     `info = "e2e-stream-v1"`). Each `e2e` event carries base64
     `nonce(12) || ciphertext || tag(16)` decrypted with ChaCha20-Poly1305
     (stream chunks are not gzipped) and written as plaintext SSE to the client.
-    An `e2e` event before `e2e_init`, an unparseable event, or an `e2e_error`
-    event fails with `e2ee.ErrDecryptionFailed`; teep logs the length of the
-    raw JSON `e2e_error` value, not its text. Plaintext `usage` events are
-    parsed only for `completion_tokens` throughput stats.
+    The relay and probe require exactly one recognized member per data
+    object. They reject duplicate, case-variant, null or mixed event
+    members before processing the event. A usage event cannot hide an
+    outer `e2e_error` member. Additional metadata may accompany a valid member.
+    The relay and probe read decrypted SSE lines across chunk boundaries.
+    They accept clean EOF without a marker. Either stream can carry
+    `data: [DONE]`. After each marker, only bounded blank lines and
+    comments may follow in that stream. The relay records an observed
+    marker even if a later check or write fails. It forwards one marker
+    only after it decrypts at least one chunk and both streams finish
+    successfully with a marker in at least one stream. Generated markers and errors start separate events.
+    Each decrypted SSE data line must contain a JSON object or the
+    end marker; a bare decrypted JSON object is normalized to SSE `data:`
+    framing, and any other non-SSE line is rejected. A top-level `error` member
+    in a decrypted object (including null), an explicit
+    `event: error`, invalid trailing data or a read failure prevents
+    confirmation. These framing failures alone
+    do not trigger a retry or invalidate the cached report or nonce pool.
+    An `e2e` event before `e2e_init`, an unparseable or ambiguous event, or an
+    `e2e_error` event fails with `e2ee.ErrDecryptionFailed`; teep logs the
+    length of the raw JSON `e2e_error` value, not its text. Plaintext `usage`
+    events are parsed only for `completion_tokens` throughput stats, and pure
+    `usage` schema failures fail with `e2ee.ErrRelayFailed` rather than
+    `e2ee.ErrDecryptionFailed`.
   - **Non-streaming response decryption (`RelayNonStreamChutes` /
     `DecryptResponseBlobChutes`):** Reads up to 10 MiB of
     `kemCiphertext(1088) || nonce(12) || ciphertext || tag(16)`, decapsulates
@@ -371,13 +388,21 @@ Instance deprioritization (`MarkFailed`), response-header withholding in
   - **Key cleanup (`ChutesSession.Zero`):** Clears `RequestCiphertext` and nils
     all key references; Go's `crypto/mlkem` does not expose in-place zeroing of
     decapsulation key bytes.
-  - **Standalone probe (`testE2EEChutes` in
-    [`internal/verify/e2ee.go`](../../../internal/verify/e2ee.go)):** Sends a
-    single streaming chat request to `{base_url}/e2e/invoke` with
-    `Connection: close`, requires `e2e_init` and at least one decrypted `e2e`
-    chunk with valid JSON (or `[DONE]` / empty separator), and records
-    cleartext `usage` counts and bounded non-standard response header names
-    (never values) in the factor detail.
+  - **Standalone probe (`verifyChutesProbe` in
+    [`internal/verify/e2ee.go`](../../../internal/verify/e2ee.go), dispatched by
+    `testStandaloneInference` in
+    [`internal/verify/tls_inference.go`](../../../internal/verify/tls_inference.go)):** Sends a
+    single streaming chat request to `{base_url}/e2e/invoke` after teep
+    evaluates the report policy, verifies the key binding to the client
+    nonce and checks GPU admission. An enforced failure prevents this
+    request even when the proxy has encryption disabled. The probe
+    retires its [private connection pool](../../transport/README.md#request-and-response-ownership)
+    after response cleanup or a send failure. It requires `e2e_init`
+    and at least one decrypted `e2e` chunk. The probe validates JSON
+    on complete lines across chunks and accepts empty separators and
+    `[DONE]`. The factor detail counts decrypted chunks, any
+    cleartext `usage` events, and bounded non-standard response header
+    names (never values).
 
 ## Measurement pins, factor enforcement, and applicability
 
@@ -471,58 +496,29 @@ and inapplicable factors are defined in `chutes.InapplicableFactors`
 
 ## Test coverage
 
-- **Provider parsing, attester, and preparer:**
-  [`internal/provider/chutes/chutes_test.go`](../../../internal/provider/chutes/chutes_test.go)
-  (candidate matching, fleet-churn skipping, size and entry bounds, two-step
-  fetch, `Preparer` header injection and `/e2e/invoke` URL rewriting,
-  `SetClient` sharing with `ModelResolver`);
-  [`internal/provider/chutes/evidence_test.go`](../../../internal/provider/chutes/evidence_test.go)
-  (`ParseEvidence`, `ParseInstanceAttestation`, `checkAttestedBody`,
-  `failed_instance_ids` / `excluded_instance_ids` validation);
-  [`internal/provider/chutes/alias_test.go`](../../../internal/provider/chutes/alias_test.go)
-  (`TestParseAttestationResponseRefusesFoldedAlias`);
-  [`internal/provider/chutes/fuzz_test.go`](../../../internal/provider/chutes/fuzz_test.go)
-  (`FuzzParseAttestationResponse`).
-- **Nonce pool:**
-  [`internal/provider/chutes/noncepool_test.go`](../../../internal/provider/chutes/noncepool_test.go)
-  (`TestNoncePool_Take`, `TestNoncePool_PrefersHealthyInstances`,
-  `TestNoncePool_ExpiresNonces`, `TestNoncePool_Invalidate`,
-  `TestNoncePool_ConcurrentTake`, nil-argument panics).
-- **Cryptographic binding and GPU requester nonce:**
-  [`internal/provider/chutes/reportdata_test.go`](../../../internal/provider/chutes/reportdata_test.go)
-  and [`internal/provider/chutes/gpu_nonce_test.go`](../../../internal/provider/chutes/gpu_nonce_test.go).
-- **Measurement policy and applicability:**
-  [`internal/provider/chutes/policy_test.go`](../../../internal/provider/chutes/policy_test.go)
-  (MRSEAM extension isolation, MRTD/RTMR0–2 SHA-384 checks, sek8s 1.3.0 and
-  1.4.1 acceptance, defensive map copies, `InapplicableFactors`).
-- **Model listing and resolution:**
-  [`internal/provider/chutes/models_test.go`](../../../internal/provider/chutes/models_test.go)
+- **Provider parsing, attester, preparer, and resolution:**
+  [`internal/provider/chutes/chutes_test.go`](../../../internal/provider/chutes/chutes_test.go),
+  [`internal/provider/chutes/evidence_test.go`](../../../internal/provider/chutes/evidence_test.go),
+  [`internal/provider/chutes/alias_test.go`](../../../internal/provider/chutes/alias_test.go),
+  [`internal/provider/chutes/fuzz_test.go`](../../../internal/provider/chutes/fuzz_test.go),
+  [`internal/provider/chutes/models_test.go`](../../../internal/provider/chutes/models_test.go),
   and [`internal/provider/chutes/resolve_test.go`](../../../internal/provider/chutes/resolve_test.go).
+- **Nonce pool, binding, and policy:**
+  [`internal/provider/chutes/noncepool_test.go`](../../../internal/provider/chutes/noncepool_test.go),
+  [`internal/provider/chutes/reportdata_test.go`](../../../internal/provider/chutes/reportdata_test.go),
+  [`internal/provider/chutes/gpu_nonce_test.go`](../../../internal/provider/chutes/gpu_nonce_test.go),
+  and [`internal/provider/chutes/policy_test.go`](../../../internal/provider/chutes/policy_test.go).
 - **E2EE encryption and relay:**
   [`internal/provider/chutes/e2ee_test.go`](../../../internal/provider/chutes/e2ee_test.go),
-  [`internal/e2ee/chutes_test.go`](../../../internal/e2ee/chutes_test.go)
-  (ML-KEM-768 encapsulation/decapsulation, HKDF key derivation, ChaCha20-Poly1305
-  payload and stream decryption, key zeroing), and
-  [`internal/e2ee/relay_chutes_test.go`](../../../internal/e2ee/relay_chutes_test.go)
-  (streaming and non-streaming relay, `e2e_init`/`e2e`/`usage`/`e2e_error`,
-  pre-header error suppression for failover).
-- **Proxy failover, nonce-pool binding, and GPU claims:**
-  `TestNoncePoolAccept`, `TestNoncePoolReject_ColdSigningKeyCache`,
-  `TestNoncePoolMismatch_Invalidate`, `TestChutesRetry_FailoverOnUpstream502`,
-  `TestChutesRetry_NoRetryOnSuccess`, `TestChutesRetry_AllAttemptsFail`, and
-  `TestChutesRetryableError` in
-  [`internal/proxy/proxy_test.go`](../../../internal/proxy/proxy_test.go);
-  [`internal/proxy/nvidia_claims_test.go`](../../../internal/proxy/nvidia_claims_test.go);
-  [`internal/proxy/nvidia_chutes_test.go`](../../../internal/proxy/nvidia_chutes_test.go)
-  (`TestVerifyNVIDIAChutesGPUEvidence` on the proxy path).
-- **Registry construction and captured GPU evidence:**
+  [`internal/e2ee/chutes_test.go`](../../../internal/e2ee/chutes_test.go), and
+  [`internal/e2ee/relay_chutes_test.go`](../../../internal/e2ee/relay_chutes_test.go).
+- **Proxy failover, cold start, and shared pipeline:**
+  [`internal/proxy/chutes_cold_start_test.go`](../../../internal/proxy/chutes_cold_start_test.go),
+  [`internal/proxy/proxy_test.go`](../../../internal/proxy/proxy_test.go),
+  [`internal/attestpipeline/pipeline_test.go`](../../../internal/attestpipeline/pipeline_test.go),
   [`internal/provider/registry/registry_test.go`](../../../internal/provider/registry/registry_test.go),
-  [`internal/verify/nvidia_chutes_test.go`](../../../internal/verify/nvidia_chutes_test.go)
-  (`TestVerifyNVIDIAChutesGPUEvidence`), and
-  [`internal/verify/chutes_capture_test.go`](../../../internal/verify/chutes_capture_test.go)
-  (offline replay of `chutes_chutes` through `verify` with no-dial assertion).
-- **Integration replay:**
-  `TestIntegration_Chutes_Fixture` in
+  and [`internal/verify/chutes_capture_test.go`](../../../internal/verify/chutes_capture_test.go).
+- **Offline integration replay:**
   [`internal/integration/chutes_test.go`](../../../internal/integration/chutes_test.go)
-  (full offline replay of captured `chutes_chutes` fixture with production
-  `ChutesDefaultAllowFail` and `InapplicableFactors`).
+  replays the captured `chutes_chutes` fixture under production
+  `ChutesDefaultAllowFail` and `InapplicableFactors`.

@@ -55,8 +55,7 @@ func capturedImageProvenance(t *testing.T, body []byte) map[string]any {
 }
 
 // ACI/1 §4 allows any JSON value in image_provenance. The parsers accept
-// the captured object, and report the extension member build_output_sha256
-// in UnknownFields (response_schema) without refusing the report.
+// the captured object and recognize the optional build digest.
 func TestParseAcceptsImageProvenanceObject(t *testing.T) {
 	for _, tc := range []struct {
 		name, file, provider string
@@ -73,8 +72,8 @@ func TestParseAcceptsImageProvenanceObject(t *testing.T) {
 				t.Fatalf("parse: %v", err)
 			}
 			unknown := raw.UnknownFields
-			if !slices.ContainsFunc(unknown, func(p string) bool { return strings.HasSuffix(p, "build_output_sha256") }) {
-				t.Errorf("UnknownFields = %v, want build_output_sha256 reported", unknown)
+			if slices.ContainsFunc(unknown, func(p string) bool { return strings.HasSuffix(p, "build_output_sha256") }) {
+				t.Errorf("UnknownFields = %v, unexpected build_output_sha256 diagnostic", unknown)
 			}
 			if slices.ContainsFunc(unknown, func(p string) bool { return strings.Contains(p, "image_provenance") }) {
 				t.Errorf("UnknownFields = %v, want no member of image_provenance", unknown)

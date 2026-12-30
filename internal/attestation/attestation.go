@@ -183,8 +183,8 @@ type RawAttestation struct {
 	CandidatesAvail int             // node pool size
 	CandidatesEval  int             // nodes evaluated
 
-	// ModelInstanceID is the instance id of a NEAR cloud model entry.
-	// Replicas holds the other instances of the same model, which share the
+	// ModelInstanceID is the VM ID of a NEAR model report. It can repeat.
+	// Replicas holds the other reports for the same model, which share the
 	// signing key. The gateway selects the instance for each request, so
 	// every replica must pass the same verification as this attestation.
 	ModelInstanceID string            `json:"-"`
@@ -238,6 +238,9 @@ type RawAttestation struct {
 	ACIWorkloadKeysetDigest string `json:"-"` // top-level workload_keyset_digest
 	ACIDownstreamTLSDomain  string `json:"-"` // attestation.evidence.downstream_tls_binding.domain
 	ACIDownstreamTLSSPKI    string `json:"-"` // attestation.evidence.downstream_tls_binding.spki_sha256
+	// ACIQuoteReportData holds the decoded 64-byte attestation.evidence.quote_report_data
+	// echo when present, cross-checked against the signed quote's REPORTDATA.
+	ACIQuoteReportData []byte `json:"-"`
 	// ACIGatewayVariant is true for the gateway variant of an ACI/1 response:
 	// it carries all_attestations and defines no echoed nonce or model.
 	ACIGatewayVariant bool `json:"-"`
@@ -245,6 +248,11 @@ type RawAttestation struct {
 	// it defines no echoed nonce or model, and its quote binds the workload
 	// keyset digest through the ACI/1 §3.2 statement.
 	ACICanonicalReport bool `json:"-"`
+	// ACIV2Permitted records suite selection from the canonical keyset.
+	// The gateway quote must still authenticate the keyset before use.
+	ACIV2Permitted bool   `json:"-"`
+	ACIV21Key      string `json:"-"`
+	ACIV21KeyID    string `json:"-"`
 	// ACIWorkloadKeyset and ACIKeyCustody hold the parsed ACI/1 structs of
 	// the aci package (opaque `any` here because concrete types would create
 	// an attestation → aci import cycle; aci.VerifyKeyset type-asserts them
@@ -273,8 +281,11 @@ type RawAttestation struct {
 	GatewaySigningAddress string          `json:"-"`
 	GatewayTLSFingerprint string          `json:"-"`
 
+	// RequireComposeManager comes from the local route, never the response.
+	RequireComposeManager bool `json:"-"`
+
 	// ComposeManagerAttestation is the compose_manager_attestation member
-	// of a NEAR model entry as served, empty when absent. VerifyComposeManager
+	// of a model entry as served, empty when absent. VerifyComposeManager
 	// decodes and verifies it.
 	ComposeManagerAttestation []byte `json:"-"`
 
@@ -298,145 +309,13 @@ type cacheKey struct {
 	model    string
 }
 
-// cacheEntry stores a verified report, its publication number, and the time
-// it was populated.
-type cacheEntry struct {
-	report      *VerificationReport
-	publication uint64
-	fetchedAt   time.Time
-}
-
 // evictWarnInterval throttles eviction warnings so that sustained cache
 // pressure does not fill the log.
 const evictWarnInterval = 10 * time.Second
 
-// Cache stores expensive attestation verification results keyed by
-// provider+model. The signing key is cached separately in SigningKeyCache
-// with a shorter TTL to avoid re-fetching attestation on every E2EE request.
-type Cache struct {
-	mu            sync.RWMutex
-	entries       map[cacheKey]*cacheEntry
-	ttl           time.Duration
-	lastEvictWarn time.Time
-	published     uint64 // last publication number that Put assigned
-	now           func() time.Time
-}
-
-// NewCache returns a Cache with the specified TTL.
-func NewCache(ttl time.Duration) *Cache {
-	return &Cache{
-		entries: make(map[cacheKey]*cacheEntry),
-		ttl:     ttl,
-		now:     time.Now,
-	}
-}
-
-// Get returns the cached VerificationReport for the given provider and model,
-// or (nil, false) if absent or expired.
-func (c *Cache) Get(provider, model string) (*VerificationReport, bool) {
-	report, _, ok := c.GetPublication(provider, model)
-	return report, ok
-}
-
-// GetPublication returns the cached VerificationReport for the given provider
-// and model and the publication number that Put assigned to it, or
-// (nil, 0, false) if absent or expired.
-func (c *Cache) GetPublication(provider, model string) (*VerificationReport, uint64, bool) {
-	c.mu.RLock()
-	defer c.mu.RUnlock()
-	e, ok := c.entries[cacheKey{provider, model}]
-	now := c.now()
-	if !ok || now.Sub(e.fetchedAt) > c.ttl || e.report.ACIKeysetExpired(now) {
-		// An ACI/1 report ends at its keyset not_after even within the
-		// TTL; the signing key pairs only with a cached report.
-		return nil, 0, false
-	}
-	return e.report, e.publication, true
-}
-
 // maxCacheEntries is the threshold above which expired entries are evicted
-// during Put/Record to prevent unbounded memory growth.
+// during Record to prevent unbounded memory growth.
 const maxCacheEntries = 1000
-
-// Put stores a VerificationReport for the given provider and model and
-// returns its publication number. Each Put assigns a new number, starting at
-// 1, so no two stored reports have the same number.
-func (c *Cache) Put(provider, model string, report *VerificationReport) uint64 {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	key := cacheKey{provider, model}
-	// Only evict when inserting a new key that would exceed the cap.
-	// Updates to existing keys don't grow the map.
-	if _, exists := c.entries[key]; !exists && len(c.entries) >= maxCacheEntries {
-		now := time.Now()
-		sizeBefore := len(c.entries)
-		for k, e := range c.entries {
-			if now.Sub(e.fetchedAt) > c.ttl {
-				delete(c.entries, k)
-			}
-		}
-		// If still at capacity after pruning expired entries,
-		// evict the oldest entry to enforce the hard cap.
-		if len(c.entries) >= maxCacheEntries {
-			var oldestKey cacheKey
-			var oldestTime time.Time
-			for k, e := range c.entries {
-				if oldestTime.IsZero() || e.fetchedAt.Before(oldestTime) {
-					oldestKey = k
-					oldestTime = e.fetchedAt
-				}
-			}
-			if !oldestTime.IsZero() {
-				delete(c.entries, oldestKey)
-			}
-		}
-		if len(c.entries) < sizeBefore && now.Sub(c.lastEvictWarn) > evictWarnInterval {
-			slog.Warn("attestation cache at capacity, evicting entries",
-				"cache", "attestation",
-				"size", len(c.entries),
-				"max", maxCacheEntries,
-			)
-			c.lastEvictWarn = now
-		}
-	}
-	c.published++
-	c.entries[key] = &cacheEntry{
-		report:      report,
-		publication: c.published,
-		fetchedAt:   c.now(),
-	}
-	return c.published
-}
-
-// Replace stores report in place of the entry with the given publication
-// number for the given provider and model. It keeps the entry's publication
-// number and the time at which the entry was populated, so a replacement does
-// not extend the entry's lifetime. It returns false and changes nothing if the
-// entry is absent, expired, or has a different publication number.
-func (c *Cache) Replace(provider, model string, publication uint64, report *VerificationReport) bool {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	e, ok := c.entries[cacheKey{provider, model}]
-	if !ok || e.publication != publication || time.Since(e.fetchedAt) > c.ttl {
-		return false
-	}
-	c.entries[cacheKey{provider, model}] = &cacheEntry{report: report, publication: publication, fetchedAt: e.fetchedAt}
-	return true
-}
-
-// Delete removes the cached report for the given provider and model.
-func (c *Cache) Delete(provider, model string) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	delete(c.entries, cacheKey{provider, model})
-}
-
-// Len returns the number of entries in the cache (including expired ones).
-func (c *Cache) Len() int {
-	c.mu.RLock()
-	defer c.mu.RUnlock()
-	return len(c.entries)
-}
 
 // CacheInfo describes a single cached attestation entry for status reporting.
 type CacheInfo struct {
@@ -445,31 +324,19 @@ type CacheInfo struct {
 	FetchedAt time.Time
 }
 
-// Models returns (provider, model, fetchedAt) for all non-expired entries.
-func (c *Cache) Models() []CacheInfo {
-	c.mu.RLock()
-	defer c.mu.RUnlock()
-	now := time.Now()
-	var out []CacheInfo
-	for k, e := range c.entries {
-		if now.Sub(e.fetchedAt) <= c.ttl {
-			out = append(out, CacheInfo{
-				Provider:  k.provider,
-				Model:     k.model,
-				FetchedAt: e.fetchedAt,
-			})
-		}
-	}
-	return out
-}
-
 // NegativeCache records attestation failures to prevent repeated upstream
 // requests when attestation has recently failed. Entries expire after TTL.
 type NegativeCache struct {
 	mu            sync.RWMutex
-	entries       map[cacheKey]time.Time
+	entries       map[cacheKey]negativeEntry
 	ttl           time.Duration
 	lastEvictWarn time.Time
+}
+
+type negativeEntry struct {
+	ttl        time.Duration
+	recordedAt time.Time
+	label      string
 }
 
 // NegativeCacheInfo describes an active negative-cache entry.
@@ -495,7 +362,7 @@ type NegativeCacheRecord struct {
 // NewNegativeCache returns a NegativeCache with the specified TTL.
 func NewNegativeCache(ttl time.Duration) *NegativeCache {
 	return &NegativeCache{
-		entries: make(map[cacheKey]time.Time),
+		entries: make(map[cacheKey]negativeEntry),
 		ttl:     ttl,
 	}
 }
@@ -505,80 +372,59 @@ func NewNegativeCache(ttl time.Duration) *NegativeCache {
 func (c *NegativeCache) IsBlocked(provider, model string) bool {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
-	t, ok := c.entries[cacheKey{provider, model}]
-	return ok && time.Since(t) < c.ttl
+	entry, ok := c.entries[cacheKey{provider, model}]
+	return ok && time.Since(entry.recordedAt) < entry.ttl
 }
 
 // ActiveInfo returns metadata for an active negative-cache entry.
 func (c *NegativeCache) ActiveInfo(provider, model string) (NegativeCacheInfo, bool) {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
-	t, ok := c.entries[cacheKey{provider, model}]
+	entry, ok := c.entries[cacheKey{provider, model}]
 	if !ok {
 		return NegativeCacheInfo{}, false
 	}
 	now := time.Now()
-	age := now.Sub(t)
-	if age >= c.ttl {
+	age := now.Sub(entry.recordedAt)
+	if age >= entry.ttl {
 		return NegativeCacheInfo{}, false
 	}
 	return NegativeCacheInfo{
 		Provider:   provider,
-		Model:      model,
-		RecordedAt: t,
+		Model:      entry.label,
+		RecordedAt: entry.recordedAt,
 		Age:        age,
-		TTL:        c.ttl,
-		Remaining:  c.ttl - age,
+		TTL:        entry.ttl,
+		Remaining:  entry.ttl - age,
 	}, true
 }
 
 // Record records an attestation failure for the given provider and model and
 // returns stable metadata for the recorded entry.
 func (c *NegativeCache) Record(provider, model string) NegativeCacheRecord {
+	return c.RecordScope(provider, model, model, 0)
+}
+
+// RecordScope keeps the display label separate from the exact lookup key.
+// A minimum delay applies only to this entry and cannot enable a disabled cache.
+func (c *NegativeCache) RecordScope(provider, identity, label string, minimum time.Duration) NegativeCacheRecord {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.recordLocked(cacheKey{provider, identity}, label, minimum, time.Now())
+}
+
+// RecordReportFailure starts a cooldown only if none is active.
+// Explore and inference can finish independent fetches for the same model.
+// The result describes the effective entry and whether this call wrote it.
+func (c *NegativeCache) RecordReportFailure(provider, model string, minimum time.Duration) (NegativeCacheRecord, bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	key := cacheKey{provider, model}
-	recordedAt := time.Now()
-	// Only evict when inserting a new key that would exceed the cap.
-	// Updates to existing keys don't grow the map.
-	if _, exists := c.entries[key]; !exists && len(c.entries) >= maxCacheEntries {
-		sizeBefore := len(c.entries)
-		for k, t := range c.entries {
-			if recordedAt.Sub(t) > c.ttl {
-				delete(c.entries, k)
-			}
-		}
-		// If still at capacity after pruning expired entries,
-		// evict the oldest entry to enforce the hard cap.
-		if len(c.entries) >= maxCacheEntries {
-			var oldestKey cacheKey
-			var oldestTime time.Time
-			for k, t := range c.entries {
-				if oldestTime.IsZero() || t.Before(oldestTime) {
-					oldestKey = k
-					oldestTime = t
-				}
-			}
-			if !oldestTime.IsZero() {
-				delete(c.entries, oldestKey)
-			}
-		}
-		if len(c.entries) < sizeBefore && recordedAt.Sub(c.lastEvictWarn) > evictWarnInterval {
-			slog.Warn("attestation cache at capacity, evicting entries",
-				"cache", "negative",
-				"size", len(c.entries),
-				"max", maxCacheEntries,
-			)
-			c.lastEvictWarn = recordedAt
-		}
+	now := time.Now()
+	if entry, ok := c.entries[key]; ok && now.Sub(entry.recordedAt) < entry.ttl {
+		return NegativeCacheRecord{Provider: provider, Model: entry.label, RecordedAt: entry.recordedAt, TTL: entry.ttl}, false
 	}
-	c.entries[key] = recordedAt
-	return NegativeCacheRecord{
-		Provider:   provider,
-		Model:      model,
-		RecordedAt: recordedAt,
-		TTL:        c.ttl,
-	}
+	return c.recordLocked(key, model, minimum, now), true
 }
 
 // Len returns the number of entries in the negative cache (including expired ones).
@@ -603,65 +449,29 @@ func (c *NegativeCache) Blocked() []BlockedEntry {
 	defer c.mu.RUnlock()
 	now := time.Now()
 	var out []BlockedEntry
-	for k, t := range c.entries {
-		if now.Sub(t) < c.ttl {
+	for k, entry := range c.entries {
+		if now.Sub(entry.recordedAt) < entry.ttl {
 			out = append(out, BlockedEntry{
 				Provider:  k.provider,
-				Model:     k.model,
-				ExpiresAt: t.Add(c.ttl),
+				Model:     entry.label,
+				ExpiresAt: entry.recordedAt.Add(entry.ttl),
 			})
 		}
 	}
 	return out
 }
 
-// signingKeyEntry stores a REPORTDATA-verified signing key and fetch time.
-type signingKeyEntry struct {
-	signingKey string
-	fetchedAt  time.Time
-}
-
-// SigningKeyCache stores REPORTDATA-verified signing keys for providers without
-// TLS binding. TLS-binding providers keep keys in atomic authorizations.
-type SigningKeyCache struct {
-	mu            sync.RWMutex
-	entries       map[cacheKey]*signingKeyEntry
-	ttl           time.Duration
-	lastEvictWarn time.Time
-}
-
-// NewSigningKeyCache returns a SigningKeyCache with the specified TTL.
-func NewSigningKeyCache(ttl time.Duration) *SigningKeyCache {
-	return &SigningKeyCache{
-		entries: make(map[cacheKey]*signingKeyEntry),
-		ttl:     ttl,
+func (c *NegativeCache) recordLocked(key cacheKey, label string, minimum time.Duration, recordedAt time.Time) NegativeCacheRecord {
+	ttl := c.ttl
+	if ttl > 0 {
+		ttl = max(ttl, minimum)
 	}
-}
-
-// Get returns the cached signing key for the given provider and model,
-// or ("", false) if absent or expired.
-func (c *SigningKeyCache) Get(provider, model string) (string, bool) {
-	c.mu.RLock()
-	defer c.mu.RUnlock()
-	e, ok := c.entries[cacheKey{provider, model}]
-	if !ok || time.Since(e.fetchedAt) > c.ttl {
-		return "", false
-	}
-	return e.signingKey, true
-}
-
-// Put stores a signing key for the given provider and model.
-func (c *SigningKeyCache) Put(provider, model, signingKey string) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	key := cacheKey{provider, model}
 	// Only evict when inserting a new key that would exceed the cap.
 	// Updates to existing keys don't grow the map.
 	if _, exists := c.entries[key]; !exists && len(c.entries) >= maxCacheEntries {
-		now := time.Now()
 		sizeBefore := len(c.entries)
-		for k, e := range c.entries {
-			if now.Sub(e.fetchedAt) > c.ttl {
+		for k, entry := range c.entries {
+			if recordedAt.Sub(entry.recordedAt) >= entry.ttl {
 				delete(c.entries, k)
 			}
 		}
@@ -670,41 +480,30 @@ func (c *SigningKeyCache) Put(provider, model, signingKey string) {
 		if len(c.entries) >= maxCacheEntries {
 			var oldestKey cacheKey
 			var oldestTime time.Time
-			for k, e := range c.entries {
-				if oldestTime.IsZero() || e.fetchedAt.Before(oldestTime) {
+			for k, entry := range c.entries {
+				if oldestTime.IsZero() || entry.recordedAt.Before(oldestTime) {
 					oldestKey = k
-					oldestTime = e.fetchedAt
+					oldestTime = entry.recordedAt
 				}
 			}
 			if !oldestTime.IsZero() {
 				delete(c.entries, oldestKey)
 			}
 		}
-		if len(c.entries) < sizeBefore && now.Sub(c.lastEvictWarn) > evictWarnInterval {
+		if len(c.entries) < sizeBefore && recordedAt.Sub(c.lastEvictWarn) > evictWarnInterval {
 			slog.Warn("attestation cache at capacity, evicting entries",
-				"cache", "signing_key",
+				"cache", "negative",
 				"size", len(c.entries),
 				"max", maxCacheEntries,
 			)
-			c.lastEvictWarn = now
+			c.lastEvictWarn = recordedAt
 		}
 	}
-	c.entries[key] = &signingKeyEntry{
-		signingKey: signingKey,
-		fetchedAt:  time.Now(),
+	c.entries[key] = negativeEntry{recordedAt: recordedAt, label: label, ttl: ttl}
+	return NegativeCacheRecord{
+		Provider:   key.provider,
+		Model:      label,
+		RecordedAt: recordedAt,
+		TTL:        ttl,
 	}
-}
-
-// Delete removes the cached signing key for the given provider and model.
-func (c *SigningKeyCache) Delete(provider, model string) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	delete(c.entries, cacheKey{provider, model})
-}
-
-// Len returns the number of entries in the signing key cache (including expired).
-func (c *SigningKeyCache) Len() int {
-	c.mu.RLock()
-	defer c.mu.RUnlock()
-	return len(c.entries)
 }

@@ -16,6 +16,7 @@ package venice
 
 import (
 	"context"
+	"crypto/subtle"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -23,6 +24,7 @@ import (
 	"maps"
 	"net/http"
 	"net/url"
+	"slices"
 
 	"github.com/13rac1/teep/internal/attestation"
 	"github.com/13rac1/teep/internal/config"
@@ -31,84 +33,43 @@ import (
 	"github.com/13rac1/teep/internal/jsonstrict"
 	"github.com/13rac1/teep/internal/provider"
 	"github.com/13rac1/teep/internal/provider/aci"
+	"github.com/13rac1/teep/internal/provider/nearparse"
 )
 
 // attestationPath is the Venice API path for TEE attestation.
 const attestationPath = "/api/v1/tee/attestation"
 
-// eventLogFlexible handles event_log being either a JSON array of objects or a
-// JSON-encoded string containing the array.
-type eventLogFlexible []attestation.EventLogEntry
+// Venice sends a bounded event array or its JSON string encoding.
+type eventLogFlexible struct{ nearparse.EventLog }
 
 func (e *eventLogFlexible) UnmarshalJSON(data []byte) error {
-	// Try direct array first. Error intentionally discarded — fall through to string parse.
-	var entries []attestation.EventLogEntry
-	if json.Unmarshal(data, &entries) == nil {
-		*e = entries
+	if len(data) > 0 && data[0] == '"' {
+		var encoded nearparse.EncodedEventLog
+		if err := encoded.UnmarshalJSON(data); err != nil {
+			return err
+		}
+		e.EventLog = encoded.Log
 		return nil
 	}
-	// Try JSON-encoded string containing the array.
-	var str string
-	if err := json.Unmarshal(data, &str); err != nil {
-		return fmt.Errorf("event_log: expected array or string, got: %.50s", data)
-	}
-	return json.Unmarshal([]byte(str), (*[]attestation.EventLogEntry)(e))
+	return e.EventLog.UnmarshalJSON(data)
 }
 
-// tcbInfo holds the parsed info.tcb_info object from Venice's attestation
-// response. Contains dstack measurements and the docker-compose manifest.
-type tcbInfo struct {
-	AppCompose  string           `json:"app_compose"`  // JSON-encoded dstack manifest
-	ComposeHash string           `json:"compose_hash"` // hex SHA-256
-	DeviceID    string           `json:"device_id"`    // hex TDX device ID
-	EventLog    eventLogFlexible `json:"event_log"`    // TDX RTMR extend events
-	MRTD        string           `json:"mrtd"`         // hex SHA-384
-	OSImageHash string           `json:"os_image_hash"`
-	RTMR0       string           `json:"rtmr0"` // hex SHA-384
-	RTMR1       string           `json:"rtmr1"`
-	RTMR2       string           `json:"rtmr2"`
-	RTMR3       string           `json:"rtmr3"`
-}
-
-// UnmarshalJSON handles tcb_info being either a direct JSON object or a
-// JSON-encoded string containing JSON (double-encoded by some dstack versions).
-func (t *tcbInfo) UnmarshalJSON(data []byte) error {
-	type alias tcbInfo
-	return json.Unmarshal(provider.UnwrapDoubleEncoded(data), (*alias)(t))
-}
-
-// veniceInfo holds the nested "info" object from Venice's attestation
-// response, containing dstack environment metadata.
-type veniceInfo struct {
-	AppCert      string  `json:"app_cert"`
-	AppID        string  `json:"app_id"`
-	AppName      string  `json:"app_name"`
-	ComposeHash  string  `json:"compose_hash"`
-	DeviceID     string  `json:"device_id"`
-	InstanceID   string  `json:"instance_id"`
-	KeyProvider  string  `json:"key_provider_info"`
-	MRAggregated string  `json:"mr_aggregated"`
-	OSImageHash  string  `json:"os_image_hash"`
-	TCBInfo      tcbInfo `json:"tcb_info"`
-	VMConfig     string  `json:"vm_config"`
-}
-
-// attestationResponse is the JSON shape returned by Venice's attestation
-// endpoint. All 20 fields are parsed to eliminate jsonstrict warnings.
 type attestationResponse struct {
-	// Core fields (original 8).
-	Verified       bool   `json:"verified"`
-	Nonce          string `json:"nonce"`
-	Model          string `json:"model"`
-	TEEProvider    string `json:"tee_provider"`
-	SigningKey     string `json:"signing_public_key"`
-	SigningAddress string `json:"signing_address"`
-	IntelQuote     string `json:"intel_quote"`
-	NvidiaPayload  string `json:"nvidia_payload"`
+	Manager        *nearparse.ComposeManagerAttestation `json:"compose_manager_attestation,omitempty"`
+	Omitted        *bool                                `json:"gpu_evidence_omitted"`
+	Auxiliary      *nearparse.OHTTP                     `json:"ohttp_attestation,omitempty"`
+	Flat           *string                              `json:"ohttp_key_config,omitempty"`
+	Verified       bool                                 `json:"verified"`
+	Nonce          string                               `json:"nonce"`
+	Model          string                               `json:"model"`
+	TEEProvider    string                               `json:"tee_provider"`
+	SigningKey     string                               `json:"signing_public_key"`
+	SigningAddress string                               `json:"signing_address"`
+	IntelQuote     string                               `json:"intel_quote"`
+	NvidiaPayload  string                               `json:"nvidia_payload"`
 
-	// Extended fields (10 propagated to RawAttestation).
 	EventLog           eventLogFlexible        `json:"event_log"`
-	Info               veniceInfo              `json:"info"`
+	Info               nearparse.DecodedInfo   `json:"info"`
 	ServerVerification *aci.ServerVerification `json:"server_verification"`
 	ModelName          string                  `json:"model_name"`
 	UpstreamModel      string                  `json:"upstream_model"`
@@ -118,7 +79,7 @@ type attestationResponse struct {
 	CandidatesAvail    int                     `json:"candidates_available"`
 	CandidatesEval     int                     `json:"candidates_evaluated"`
 
-	// Duplicate top-level fields (parsed to silence jsonstrict, not propagated).
+	// Optional copies must agree with the required fields.
 	// quote == intel_quote; vm_config == info.vm_config. Venice flattens these.
 	// signing_key is an alternate name for signing_public_key used by some backends.
 	RequestNonce  string `json:"request_nonce"`
@@ -131,19 +92,31 @@ type attestationResponse struct {
 // endpoint. It sends the client-supplied nonce as a query parameter so Venice
 // echoes it back in the response for nonce_match verification.
 type Attester struct {
+	routes  config.VeniceRoutes
 	baseURL string
 	apiKey  string
 	client  *http.Client
 }
 
 // NewAttester returns a Venice Attester configured with the given base URL and
-// API key. It uses a 30-second HTTP timeout via config.NewAttestationClient.
-func NewAttester(baseURL, apiKey string, offline ...bool) *Attester {
+// API key. It freezes the selected routes before sending any requests.
+func NewAttester(baseURL, apiKey string, routes []config.VeniceRoute, offline bool) (*Attester, error) {
+	compiled, err := config.CompileVeniceRoutes(baseURL, routes)
+	if err != nil {
+		return nil, err
+	}
 	return &Attester{
+		routes:  compiled,
 		baseURL: baseURL,
 		apiKey:  apiKey,
-		client:  config.NewAttestationClient(len(offline) > 0 && offline[0]),
-	}
+		client:  config.NewAttestationClient(offline),
+	}, nil
+}
+
+// ValidateModel refuses unknown aliases before the proxy reads its caches.
+func (a *Attester) ValidateModel(model string) error {
+	_, err := a.routes.Resolve(model)
+	return err
 }
 
 // SetClient replaces the HTTP client used for attestation fetches.
@@ -153,40 +126,46 @@ func (a *Attester) SetClient(c *http.Client) { a.client = c }
 // The nonce is sent to Venice as a hex string query parameter; Venice echoes it
 // back in the response so callers can verify nonce_match.
 func (a *Attester) FetchAttestation(ctx context.Context, model string, nonce attestation.Nonce) (*attestation.RawAttestation, error) {
-	endpoint, err := url.Parse(a.baseURL + attestationPath)
+	route, err := a.routes.Resolve(model)
+	if err != nil {
+		return nil, err
+	}
+	path := attestationPath
+	limit := int64(1 << 20)
+	if route.Protocol == "near-v4" {
+		path += "/near/4"
+		limit = nearparse.MaxGatewayBytes
+	}
+	endpoint, err := url.Parse(a.baseURL + path)
 	if err != nil {
 		return nil, fmt.Errorf("venice: parse base URL %q: %w", a.baseURL, err)
 	}
 	q := endpoint.Query()
 	q.Set("model", model)
 	q.Set("nonce", nonce.Hex())
+	if route.Protocol == "near-v4" {
+		q.Set("signing_algo", "ed25519")
+	}
 	endpoint.RawQuery = q.Encode()
 
-	body, err := provider.FetchAttestationJSON(ctx, a.client, endpoint.String(), a.apiKey, 1<<20)
+	body, err := provider.FetchAttestationJSON(ctx, a.client, endpoint.String(), a.apiKey, limit)
 	if err != nil {
 		return nil, fmt.Errorf("venice: %w", err)
 	}
-	return ParseAttestationResponse(ctx, body)
+	return ParseAttestationResponse(ctx, body, route, nonce)
 }
 
-// ParseAttestationResponse detects the attestation format from the JSON body
-// and delegates to the matching parser. Venice serves two formats today: the
-// original dstack structure (top-level intel_quote, no api_version) and the
-// newer ACI/1 structure (api_version == "aci/1"). Detection is delegated to
-// formatdetect.Detect, which checks api_version before intel_quote — ACI/1
-// bodies also carry a top-level intel_quote, so checking intel_quote first
-// would misclassify them as dstack. Any other api_version value (or no
-// recognized format at all) is a parse error, never a silent dstack fallback.
-func ParseAttestationResponse(ctx context.Context, body []byte) (*attestation.RawAttestation, error) {
-	format := formatdetect.Detect(body)
-	slog.DebugContext(ctx, "venice format detected", "format", format)
+// ParseAttestationResponse validates the attestation format against route,
+// decodes the evidence with strict JSON parsing, and enforces route and nonce
+// binding across all Venice formats (dstack, ACI/1, and near-v4).
+// Detection uses formatdetect.Detect to cross-check the wire payload against
+// route.Format before dispatching; unrecognized formats or format mismatches
+// fail closed.
+func ParseAttestationResponse(ctx context.Context, body []byte, route config.VeniceRoute, nonce attestation.Nonce) (*attestation.RawAttestation, error) {
+	detected := formatdetect.Detect(body)
+	slog.DebugContext(ctx, "venice format detected", "format", detected, "route_format", route.Format)
 
-	switch format {
-	case attestation.FormatDstack:
-		return parseDstack(ctx, body)
-	case attestation.FormatACI1:
-		return aci.Parse(ctx, body, "venice")
-	default:
+	if detected == "" {
 		if !json.Valid(body) {
 			return nil, errors.New("venice: attestation response is not valid JSON")
 		}
@@ -195,18 +174,99 @@ func ParseAttestationResponse(ctx context.Context, body []byte) (*attestation.Ra
 		}
 		return nil, errors.New("venice: unrecognized attestation format (no known format keys found)")
 	}
+
+	if route.Protocol == "near-v4" {
+		if route.Format != attestation.FormatNear || detected != attestation.FormatGateway {
+			return nil, errors.New("venice: expected near-v4 gateway evidence")
+		}
+		return parseV4(body, route, nonce)
+	}
+	if route.Protocol != "v1" {
+		return nil, fmt.Errorf("venice: unsupported route protocol %q", route.Protocol)
+	}
+	if detected != route.Format {
+		return nil, fmt.Errorf("venice: response format %q does not match configured route format %q", detected, route.Format)
+	}
+
+	var (
+		raw *attestation.RawAttestation
+		err error
+	)
+	switch route.Format {
+	case attestation.FormatDstack:
+		raw, err = parseDstack(ctx, body)
+		if err != nil {
+			return nil, err
+		}
+		raw.RequireComposeManager = true
+	case attestation.FormatACI1:
+		raw, err = aci.Parse(ctx, body, "venice")
+		if err != nil {
+			return nil, err
+		}
+	default:
+		return nil, fmt.Errorf("venice: unsupported evidence format %q", route.Format)
+	}
+
+	if err := checkV1Route(raw, route, nonce); err != nil {
+		return nil, err
+	}
+	return raw, nil
+}
+
+func checkV1Route(raw *attestation.RawAttestation, route config.VeniceRoute, nonce attestation.Nonce) error {
+	if route.Model == "" || route.Upstream == "" || raw.Model != route.Model || raw.UpstreamModel != route.Upstream {
+		return errors.New("venice: response does not match the configured v1 route")
+	}
+	var key e2ee.VeniceSession
+	if raw.SigningAlgo != "ecdsa" || key.SetModelKey(raw.SigningKey) != nil {
+		return errors.New("venice: v1 requires an ECDSA secp256k1 key")
+	}
+	if subtle.ConstantTimeCompare([]byte(raw.Nonce), []byte(nonce.Hex())) != 1 {
+		return errors.New("venice: response nonce does not match client nonce")
+	}
+	return rejectConflictingFormatFields(route.Format, raw.UnknownFields)
+}
+
+func rejectConflictingFormatFields(format attestation.BackendFormat, unknown []string) error {
+	for _, field := range unknown {
+		switch field {
+		case "gateway_attestation", "model_attestations", "all_attestations", "format", "evidence":
+			return errors.New("venice: conflicting attestation formats")
+		case "api_version", "attestation":
+			if format == attestation.FormatDstack {
+				return errors.New("venice: expected dstack evidence")
+			}
+		case "info", "compose_manager_attestation", "ohttp_attestation", "ohttp_key_config":
+			if format == attestation.FormatACI1 {
+				return errors.New("venice: expected ACI/1 evidence")
+			}
+		}
+	}
+	return nil
 }
 
 // parseDstack unmarshals a Venice dstack-format attestation JSON response
 // body into a RawAttestation.
 func parseDstack(ctx context.Context, body []byte) (*attestation.RawAttestation, error) {
 	var ar attestationResponse
-	unknown, missing, err := jsonstrict.UnmarshalWarn(body, &ar, "venice dstack attestation")
+	unknown, missing, err := jsonstrict.Unmarshal(body, &ar)
 	if err != nil {
 		return nil, fmt.Errorf("venice dstack: unmarshal attestation response: %w", err)
 	}
 
-	aci.LogEventLog(ctx, ar.EventLog, "venice")
+	if err := ar.checkCopies(missing); err != nil {
+		return nil, err
+	}
+	unknown = append(unknown, ar.Auxiliary.UnknownFields("venice")...)
+	unknown = append(unknown, ar.Info.UnknownFields("venice")...)
+	unknown = append(unknown, ar.EventLog.UnknownFields("venice.event_log")...)
+	unknown = append(unknown, ar.Manager.UnknownFields("venice")...)
+	missing = slices.DeleteFunc(missing, func(name string) bool {
+		return name == "quote" || name == "vm_config" || name == "signing_key" || name == "request_nonce"
+	})
+	events := ar.EventLog.Values()
+	aci.LogEventLog(ctx, events, "venice")
 
 	return &attestation.RawAttestation{
 		BackendFormat:  attestation.FormatDstack,
@@ -219,24 +279,45 @@ func parseDstack(ctx context.Context, body []byte) (*attestation.RawAttestation,
 		IntelQuote:     ar.IntelQuote,
 		NvidiaPayload:  ar.NvidiaPayload,
 
-		TEEHardware:     ar.TEEHardware,
-		SigningAlgo:     ar.SigningAlgo,
-		UpstreamModel:   ar.UpstreamModel,
-		AppName:         ar.Info.AppName,
-		ComposeHash:     ar.Info.ComposeHash,
-		OSImageHash:     ar.Info.OSImageHash,
-		DeviceID:        ar.Info.DeviceID,
-		AppCompose:      ar.Info.TCBInfo.AppCompose,
-		EventLog:        ar.EventLog,
-		EventLogCount:   len(ar.EventLog),
-		NonceSource:     ar.NonceSource,
-		CandidatesAvail: ar.CandidatesAvail,
-		CandidatesEval:  ar.CandidatesEval,
+		TEEHardware:               ar.TEEHardware,
+		SigningAlgo:               ar.SigningAlgo,
+		UpstreamModel:             ar.UpstreamModel,
+		AppName:                   ar.Info.Info.AppName,
+		ComposeHash:               ar.Info.Info.ComposeHash,
+		OSImageHash:               ar.Info.Info.OSImageHash,
+		DeviceID:                  ar.Info.Info.DeviceID,
+		AppCompose:                ar.Info.Info.TCBInfo.AppCompose,
+		EventLog:                  events,
+		ComposeManagerAttestation: ar.Manager.Bytes(),
+		EventLogCount:             len(events),
+		NonceSource:               ar.NonceSource,
+		CandidatesAvail:           ar.CandidatesAvail,
+		CandidatesEval:            ar.CandidatesEval,
 
 		UnknownFields: unknown,
 		MissingFields: missing,
 		RawBody:       body,
 	}, nil
+}
+
+func (a *attestationResponse) checkCopies(missing []string) error {
+	if a.IntelQuote == "" || a.Info.Info.VMConfig == "" || a.SigningKey == "" || a.Nonce == "" {
+		return errors.New("venice: missing required dstack evidence")
+	}
+	if a.Omitted == nil || *a.Omitted != (a.NvidiaPayload == "") {
+		return errors.New("venice: inconsistent GPU evidence")
+	}
+	for _, pair := range []struct{ name, value, required string }{
+		{"quote", a.Quote, a.IntelQuote},
+		{"vm_config", a.VMConfig, a.Info.Info.VMConfig},
+		{"signing_key", a.DupSigningKey, a.SigningKey},
+		{"request_nonce", a.RequestNonce, a.Nonce},
+	} {
+		if !slices.Contains(missing, pair.name) && subtle.ConstantTimeCompare([]byte(pair.value), []byte(pair.required)) != 1 {
+			return fmt.Errorf("venice: conflicting %s", pair.name)
+		}
+	}
+	return nil
 }
 
 // Preparer injects Venice E2EE headers into an outgoing chat completions
@@ -251,9 +332,21 @@ func NewPreparer(apiKey string) *Preparer {
 	return &Preparer{apiKey: apiKey}
 }
 
-// PrepareRequest merges pre-built E2EE headers into req and sets Authorization.
-func (p *Preparer) PrepareRequest(req *http.Request, e2eeHeaders http.Header, _ *e2ee.ChutesE2EE, _ bool, _ string, _ provider.PreparationData) error {
+// PrepareRequest merges pre-built E2EE headers into req, sets relayed NEAR v4
+// headers when authenticated.NearV4 is active, and sets Authorization.
+func (p *Preparer) PrepareRequest(req *http.Request, e2eeHeaders http.Header, _ *e2ee.ChutesE2EE, _ bool, _ string, authenticated provider.PreparationData) error {
 	req.Header.Set("Authorization", "Bearer "+p.apiKey)
+	if v := authenticated.NearV4; v != nil {
+		if len(e2eeHeaders) != 0 || authenticated.Model == "" || authenticated.ModelKey.Hex() == "" {
+			return errors.New("venice: incomplete NEAR v4 preparation data")
+		}
+		req.Header.Set("X-Venice-Model-Id", authenticated.Model)
+		req.Header.Set("X-Venice-Tee-E2ee-Version", "near-v4")
+		req.Header.Set("X-Venice-Tee-Signing-Algo", "ed25519")
+		req.Header.Set("X-Venice-Tee-Client-Pub-Key", v.ReplyKey())
+		req.Header.Set("X-Venice-Tee-Model-Pub-Key", authenticated.ModelKey.Hex())
+		return nil
+	}
 	maps.Copy(req.Header, e2eeHeaders)
 	return nil
 }

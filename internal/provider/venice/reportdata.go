@@ -17,15 +17,9 @@ import (
 // key — the same derivation used by dstack to identify enclave keys.
 //
 // Reused unchanged for ACI/1: the caller always passes the 64 REPORTDATA
-// bytes parsed from the binary intel_quote (in.TDX.ReportData — see
-// internal/verify/attest.go and internal/proxy/proxy.go), and that binding
-// scheme is identical across both Venice formats (same keccak256(signing
-// key)+nonce layout). The ACI/1 JSON response also carries top-level
-// "report_data" / "quote_report_data" fields, but those are informational
-// echoes of the same bytes, not a separate binding to verify — this verifier
-// does not read them. Do not add ACI/1-specific branching here; if ACI/1
-// ever changes its REPORTDATA layout, that is a new format requiring its own
-// verifier registered via multi.Verifier.
+// bytes parsed from the binary intel_quote (in.TDX.ReportData). When an
+// ACI/1 response also includes evidence.quote_report_data, VerifyReportData
+// confirms that the echo matches the signed quote's REPORTDATA.
 type ReportDataVerifier struct{}
 
 // VerifyReportData checks that reportData[0:20] matches the keccak256-derived
@@ -74,6 +68,9 @@ func (ReportDataVerifier) VerifyReportData(reportData [64]byte, raw *attestation
 	if subtle.ConstantTimeCompare(nonce[:], reportNonce) != 1 {
 		return "", fmt.Errorf("REPORTDATA[32:64] = %s, expected nonce %s",
 			hex.EncodeToString(reportNonce), nonce.Hex())
+	}
+	if len(raw.ACIQuoteReportData) > 0 && subtle.ConstantTimeCompare(raw.ACIQuoteReportData, reportData[:]) != 1 {
+		return "", errors.New("attestation.evidence.quote_report_data does not match quote REPORTDATA")
 	}
 
 	return fmt.Sprintf("REPORTDATA binds enclave key (%s) and nonce", derived), nil

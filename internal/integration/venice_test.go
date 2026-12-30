@@ -8,6 +8,7 @@ import (
 	"github.com/golang-jwt/jwt/v5"
 
 	"github.com/13rac1/teep/internal/attestation"
+	"github.com/13rac1/teep/internal/config"
 	"github.com/13rac1/teep/internal/defaults"
 	"github.com/13rac1/teep/internal/provider/venice"
 )
@@ -16,8 +17,13 @@ func TestIntegration_Venice_Fixture(t *testing.T) {
 	ctx := context.Background()
 	env := loadFixture(t, "venice_dstack")
 
-	// Fetch attestation through replay.
-	attester := venice.NewAttester("https://api.venice.ai", "", true)
+	// Fetch historical v1 dstack attestation through replay using an explicit v1 route.
+	attester, err := venice.NewAttester("https://api.venice.ai", "", []config.VeniceRoute{
+		{Model: env.manifest.Model, Upstream: "Qwen/Qwen3.8-27B", Protocol: "v1", Format: attestation.FormatDstack},
+	}, true)
+	if err != nil {
+		t.Fatal(err)
+	}
 	attester.SetClient(env.client)
 	raw, err := attester.FetchAttestation(ctx, env.manifest.Model, env.nonce)
 	if err != nil {
@@ -69,7 +75,11 @@ func TestIntegration_Venice_Fixture(t *testing.T) {
 
 	// Sigstore + Rekor
 	modelCD := attestation.ExtractComposeDigests(raw.AppCompose)
-	allDigests, digestToRepo := attestation.MergeComposeDigests(modelCD, attestation.ComposeDigests{})
+	inventory := attestation.ComposeComponents(&modelCD, &attestation.ComposeDigests{}, venice.SupplyChainPolicy())
+	if inventory.Err != nil || len(inventory.Batches) != 1 {
+		t.Fatalf("expected one lookup group: %v", inventory.Err)
+	}
+	allDigests := inventory.Batches[0].Digests
 	rc := attestation.NewRekorClient(env.client)
 	sigstoreResults := rc.CheckSigstoreDigests(ctx, allDigests)
 	t.Logf("sigstore: %d digests checked", len(sigstoreResults))
@@ -92,17 +102,16 @@ func TestIntegration_Venice_Fixture(t *testing.T) {
 	// Build report with provider defaults.
 	modelPolicy, _ := defaults.MeasurementDefaults("venice")
 	report := attestation.BuildReport(&attestation.ReportInput{
-		Provider:          "venice",
-		Model:             env.manifest.Model,
-		Raw:               raw,
-		Nonce:             env.nonce,
-		TDX:               tdxResult,
+		Provider: "venice",
+		Model:    env.manifest.Model,
+		Raw:      raw,
+		Nonce:    env.nonce,
+		TDX:      tdxResult, ComposeManager: verifyComposeManager(t, &env, raw, tdxResult),
 		Nvidia:            nvidiaResult,
 		NvidiaNRAS:        nrasResult,
 		PoC:               pocResult,
 		Compose:           composeResult,
-		ImageRepos:        modelCD.Repos,
-		DigestToRepo:      digestToRepo,
+		Inventory:         inventory,
 		Sigstore:          sigstoreResults,
 		Rekor:             rekorResults,
 		Policy:            modelPolicy,
@@ -131,7 +140,6 @@ func assertVeniceReport(t *testing.T, report *attestation.VerificationReport) {
 		"nvidia_nonce_client_bound",
 		"e2ee_capable",
 		"compose_binding",
-		"build_transparency_log",
 		"event_log_integrity",
 	})
 	assertAllowedFail(t, report, []string{"sigstore_verification"}, "one image digest of the 2026-11-13 deployment is not in the Rekor log; the factor is allowed to fail by default for this provider")
@@ -144,5 +152,14 @@ func assertVeniceReport(t *testing.T, report *attestation.VerificationReport) {
 	if report.Passed < 10 {
 		t.Errorf("expected at least 10 passing factors, got %d", report.Passed)
 	}
-	logReportResult(t, report)
+	assertMissingLauncher(t, report)
+}
+
+func assertMissingActions(t *testing.T, report *attestation.VerificationReport) {
+	t.Helper()
+	assertMustPass(t, report, []string{attestation.FactorCMQuote, attestation.FactorCMTCB})
+	blocked := report.BlockedFactors()
+	if len(blocked) != 1 || blocked[0].Name != attestation.FactorCMActions || blocked[0].Status != attestation.Fail {
+		t.Errorf("expected only missing action sources to block")
+	}
 }

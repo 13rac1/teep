@@ -59,7 +59,7 @@ var gatewayImageRTMRs = []struct{ rtmr1, rtmr2 string }{
 // compose-pinned like the other images; its own attestation is not part of
 // the gateway's evidence (SEE: docs/attestation_gaps/aci_gateway.md).
 //
-// The list matches the gateway compose deployed on 2026-10-27, observed in
+// The list matches the gateway compose deployed on 2026-12-24, observed in
 // live Venice, Phala Cloud and NanoGPT attestations. The earlier
 // dstacktee/dstack-ingress and dstacktee/dstack-verifier names are not
 // listed: no deployed compose uses them.
@@ -70,5 +70,7 @@ func GatewayImages() []attestation.ImageProvenance {
 		{Repo: "ghcr.io/dstack-tee/dstack-verifier", GatewayTier: true, Provenance: attestation.ComposeBindingOnly},
 		{Repo: "ghcr.io/edgelesssys/privatemode/privatemode-proxy", GatewayTier: true, Provenance: attestation.ComposeBindingOnly},
 		{Repo: "prom/node-exporter", GatewayTier: true, Provenance: attestation.ComposeBindingOnly},
+		{Repo: "grafana/alloy", GatewayTier: true, Provenance: attestation.ComposeBindingOnly},
+		{Repo: "ghcr.io/phala-network/cvm-log-collector", GatewayTier: true, Provenance: attestation.ComposeBindingOnly},
 	}
 }

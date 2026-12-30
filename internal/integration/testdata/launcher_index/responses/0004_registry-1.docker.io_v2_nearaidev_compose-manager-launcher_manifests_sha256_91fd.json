@@ -1,0 +1,11 @@
+{
+  "method": "GET",
+  "url": "https://registry-1.docker.io/v2/nearaidev/compose-manager-launcher/manifests/sha256:91fdff3cfa3543d72656b2368c7d8a0a83d95a0f1087378c897aa1537acdba56",
+  "status": 200,
+  "proto": "HTTP/2.0",
+  "tls_version": "TLS 1.3",
+  "tls_cipher": "TLS_AES_128_GCM_SHA256",
+  "peer_spki_der_base64": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAmzBT0fpJ1WipLeBD/K9ZsLUFaIPtsL9ooB5oDwAgaeBgFoO9/l54tslkFfRzWwEHnCvSFnP51QxL0qYeQlGiXDvPPTh9T7bwkdNSZKsBfSRl1fMaeW6SzZ6RvMtgi1c5XOCVYOHrJrhQhbmP+Ozcfaf8goYUsLb7nIh7OGb8t18GndqeC1v9PZ2qEVbb+U0E0kEwlh+j3zJr42aQJcGEtEmavLshMT10M1Ys8PRwtdftEPH1H2uIPzqJTADVoh/HmIIY/zhBjJvAEHr5l1e/KqrYxDsyyle8v470ZfD+yn5zdWpYQ8I9+zu6KmRNb4rPJFkAkcXziW9b7ePTM9YwGwIDAQAB",
+  "headers": null,
+  "duration_ms": 222
+}

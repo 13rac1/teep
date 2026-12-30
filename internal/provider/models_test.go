@@ -3,9 +3,11 @@ package provider_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/13rac1/teep/internal/provider"
@@ -339,8 +341,9 @@ func TestValidatingModelLister(t *testing.T) {
 	defer srv.Close()
 
 	inner := provider.NewModelLister(srv.URL, "test-key", srv.Client())
-	lister := provider.NewValidatingModelLister(inner, func(_ json.RawMessage) {
+	lister := provider.NewValidatingModelLister(inner, func(_ json.RawMessage) error {
 		validated = true
+		return nil
 	})
 
 	models, err := lister.ListModels(context.Background())
@@ -353,4 +356,68 @@ func TestValidatingModelLister(t *testing.T) {
 	if !validated {
 		t.Error("validate function was not called")
 	}
+
+	failing := provider.NewValidatingModelLister(inner, func(_ json.RawMessage) error {
+		return errors.New("schema failure")
+	})
+	if _, err := failing.ListModels(context.Background()); err == nil {
+		t.Fatal("expected error when entry validator fails")
+	}
+}
+
+func TestValidateEntriesFailClosed(t *testing.T) {
+	if err := provider.ValidateTinfoilEntry(json.RawMessage(`{"id":123}`)); err == nil {
+		t.Fatal("ValidateTinfoilEntry accepted non-string id")
+	}
+	if err := provider.ValidatePhalaEntry(json.RawMessage(`{"id":"a","id":"b"}`)); err == nil {
+		t.Fatal("ValidatePhalaEntry accepted duplicate keys")
+	}
+}
+
+func TestModelLister_RejectsMalformedCatalogAndRedirect(t *testing.T) {
+	for name, body := range map[string]string{
+		"missing data":   `{}`,
+		"null data":      `{"data":null}`,
+		"null entry":     `{"data":[null]}`,
+		"empty id":       `{"data":[{"id":""}]}`,
+		"padded id":      `{"data":[{"id":" model-a "}]}`,
+		"duplicate id":   `{"data":[{"id":"m1"},{"id":"m1"}]}`,
+		"duplicate key":  `{"data":[{"id":"m1","id":"m2"}]}`,
+		"case-fold data": `{"Data":[{"id":"m1"}]}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				_, _ = w.Write([]byte(body))
+			}))
+			defer srv.Close()
+			if _, err := provider.NewModelLister(srv.URL, "key", srv.Client()).ListModels(context.Background()); err == nil {
+				t.Fatalf("ListModels accepted malformed catalog %q", name)
+			}
+		})
+	}
+
+	t.Run("redirect without location leak", func(t *testing.T) {
+		const secretKey = "sk-models-redirect-secret"
+		var hits atomic.Int32
+		srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			hits.Add(1)
+			w.Header().Set("Location", "https://[::1]:bad/redirect?key="+secretKey)
+			w.WriteHeader(http.StatusFound)
+		}))
+		defer srv.Close()
+
+		_, err := provider.NewModelLister(srv.URL, secretKey, srv.Client()).ListModels(context.Background())
+		if err == nil {
+			t.Fatal("expected error for 302 redirect")
+		}
+		if hits.Load() != 1 {
+			t.Fatalf("hits = %d, want 1", hits.Load())
+		}
+		if !strings.Contains(err.Error(), "HTTP 302 redirect") {
+			t.Errorf("err = %q, want HTTP 302 redirect", err)
+		}
+		if strings.Contains(err.Error(), secretKey) || strings.Contains(err.Error(), "[::1]:bad") {
+			t.Errorf("err leaked redirect Location: %v", err)
+		}
+	})
 }

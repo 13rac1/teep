@@ -61,7 +61,7 @@ func TestSigstoreVerifier_FetchBounded_ReturnsBody(t *testing.T) {
 }
 
 func TestSigstoreVerifier_FetchBounded_SizeLimit(t *testing.T) {
-	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	ts := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		// Write more than the limit.
 		w.Write(make([]byte, 100))
 	}))
@@ -72,8 +72,8 @@ func TestSigstoreVerifier_FetchBounded_SizeLimit(t *testing.T) {
 	if err == nil {
 		t.Fatal("expected error for response exceeding size limit")
 	}
-	if !strings.Contains(err.Error(), "exceeds size limit") {
-		t.Errorf("error %q should mention exceeds size limit", err)
+	if !strings.Contains(err.Error(), "exceeds 50 bytes") {
+		t.Errorf("error %q should mention exceeds 50 bytes", err)
 	}
 }
 

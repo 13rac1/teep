@@ -2,14 +2,11 @@ package proxy_test
 
 import (
 	"context"
-	"encoding/json"
+	"errors"
 	"fmt"
-	"io"
-	"net/http"
 	"os"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/13rac1/teep/internal/attestation"
 	"github.com/13rac1/teep/internal/config"
@@ -27,63 +24,53 @@ func skipIntegration(t *testing.T) {
 	}
 }
 
-// integrationModel returns the Venice E2EE model to use, defaulting to a
-// known-good model if VENICE_E2EE_MODEL is unset.
+const (
+	liveDstack = "venice:e2ee-glm-5-3-flash"
+	liveACI    = "venice:e2ee-glm-5-3-p"
+)
+
 func integrationModel() string {
-	if m := os.Getenv("VENICE_E2EE_MODEL"); m != "" {
-		if strings.HasPrefix(m, "venice:") {
-			return m
-		}
-		return "venice:" + m
+	model := "venice:" + strings.TrimPrefix(os.Getenv("VENICE_E2EE_MODEL"), "venice:")
+	if model != liveDstack && model != liveACI {
+		return ""
 	}
-	return "venice:e2ee-qwen3-6-35b-a3b"
+	return model
 }
 
 func TestIntegrationModel_PrefixHandling(t *testing.T) {
-	t.Setenv("VENICE_E2EE_MODEL", "e2ee-qwen3-6-35b-a3b")
-	if got, want := integrationModel(), "venice:e2ee-qwen3-6-35b-a3b"; got != want {
-		t.Fatalf("integrationModel() = %q, want %q", got, want)
-	}
-
-	t.Setenv("VENICE_E2EE_MODEL", "venice:e2ee-qwen3-6-35b-a3b")
-	if got, want := integrationModel(), "venice:e2ee-qwen3-6-35b-a3b"; got != want {
-		t.Fatalf("integrationModel() = %q, want %q", got, want)
-	}
-
-	// Model ID containing ':' but without the venice: prefix must still be prefixed.
-	t.Setenv("VENICE_E2EE_MODEL", "hf:org/model:v1")
-	if got, want := integrationModel(), "venice:hf:org/model:v1"; got != want {
-		t.Fatalf("integrationModel() = %q, want %q", got, want)
+	for _, want := range []string{liveDstack, liveACI} {
+		for _, input := range []string{want, strings.TrimPrefix(want, "venice:")} {
+			t.Setenv("VENICE_E2EE_MODEL", input)
+			if integrationModel() != want {
+				t.Error("wrong Venice integration route")
+			}
+		}
 	}
 }
 
-// with E2EE disabled and Offline true (skips Intel PCS, NRAS, PoC network
-// calls).
 func integrationPlaintextConfig(t *testing.T) *config.Config {
 	t.Helper()
 	return &config.Config{
 		ListenAddr: "127.0.0.1:0",
-		Offline:    true,
 		Providers: map[string]*config.Provider{
 			"venice": {
 				Name:    "venice",
 				BaseURL: "https://api.venice.ai",
 				APIKey:  os.Getenv("VENICE_API_KEY"),
 				E2EE:    false,
+				Routes: []config.VeniceRoute{
+					{Model: "e2ee-glm-5-3-flash", Upstream: "z-ai/glm-5.3-flash", Protocol: "v1", Format: attestation.FormatDstack},
+					{Model: "e2ee-glm-5-3-p", Upstream: "z-ai/glm-5.3", Protocol: "v1", Format: attestation.FormatACI1},
+				},
 			},
 		},
 	}
 }
 
-// integrationE2EEConfig returns a config pointing at the live Venice API with
-// E2EE enabled and Offline true (skips Intel PCS, NRAS, PoC in the initial
-// fetchAndVerify; buildUpstreamBody always uses offline=true for its own
-// fresh TDX check).
 func integrationE2EEConfig(t *testing.T) *config.Config {
 	t.Helper()
 	return &config.Config{
 		ListenAddr: "127.0.0.1:0",
-		Offline:    true,
 		Providers: map[string]*config.Provider{
 			"venice": {
 				Name:    "venice",
@@ -95,202 +82,211 @@ func integrationE2EEConfig(t *testing.T) *config.Config {
 	}
 }
 
-// assertReportFactors verifies tier-1 factors pass, REPORTDATA binding holds,
-// and e2ee_usable is Pass (the test issues a chat request with E2EE before
-// fetching the report).
-func assertReportFactors(t *testing.T, report *attestation.VerificationReport) {
-	t.Helper()
-
-	mustPass := []string{
-		"nonce_match",
-		"tee_quote_present",
-		"tee_quote_structure",
-		"tee_cert_chain",
-		"tee_quote_signature",
-		"tee_debug_disabled",
-		"signing_key_present",
-		"tee_reportdata_binding",
-		"e2ee_usable",
+// The requested model determines the checks even if a server changes format.
+func checkVeniceReport(model string, encrypted bool, report *attestation.VerificationReport) error {
+	if report.Model != strings.TrimPrefix(model, "venice:") || report.Provider != "venice" {
+		return errors.New("unexpected report identity")
 	}
-	for _, name := range mustPass {
-		f, ok := findFactor(report.Factors, name)
-		if !ok {
-			t.Errorf("factor %q not found in report", name)
-			continue
+	required := []string{"nonce_match", "signing_key_present"}
+	if encrypted {
+		required = append(required, "e2ee_usable")
+	}
+	switch model {
+	case liveDstack:
+		required = append(required, "tee_quote_present", "tee_quote_structure", "tee_cert_chain", "tee_quote_signature", "tee_debug_disabled", "tee_reportdata_binding", "compose_manager_quote", "compose_manager_tcb")
+		if encrypted {
+			// Default encrypted Venice NEAR routes use near-v4 (which attests the
+			// NEAR gateway alongside each model VM and allows compose_manager_actions).
+			required = append(required, "gateway_tee_quote_present", "gateway_tee_reportdata_binding")
+		} else {
+			required = append(required, "compose_manager_actions")
 		}
-		if f.Status != attestation.Pass {
-			t.Errorf("factor %q: status = %v, want Pass; detail: %s", name, f.Status, f.Detail)
+	case liveACI:
+		required = append(required, "gateway_nonce_match", "gateway_tee_quote_present", "gateway_tee_quote_structure", "gateway_tee_cert_chain", "gateway_tee_quote_signature", "gateway_tee_debug_disabled", "gateway_tee_reportdata_binding", "aci_key_custody")
+		for _, name := range []string{"aci_keyset_binding", "aci_session_verified", "aci_session_host_attested", "tee_quote_present", "tee_reportdata_binding"} {
+			if f, ok := findFactor(report.Factors, name); !ok || f.Status != attestation.Fail || f.Enforced {
+				return fmt.Errorf("expected visible allowed failure for %s", name)
+			}
+		}
+	default:
+		return errors.New("unreviewed Venice model")
+	}
+	for _, name := range required {
+		if f, ok := findFactor(report.Factors, name); !ok || f.Status != attestation.Pass {
+			return fmt.Errorf("missing pass for %s", name)
 		}
 	}
-
-	for _, f := range report.Factors {
-		if f.Status != attestation.Pass {
-			logReportFactor(t, f)
-		}
+	if report.Blocked() {
+		return errors.New("blocked Venice report")
 	}
-
-	logReportScore(t, report)
+	return nil
 }
 
 func TestIntegration_Venice(t *testing.T) {
 	skipIntegration(t)
 
-	t.Run("NonStream", func(t *testing.T) {
-		proxySrv := newProxyServer(t, integrationPlaintextConfig(t))
-		defer proxySrv.Close()
-		resp := postChatIntegration(t, proxySrv.URL, integrationModel(), false)
-		defer resp.Body.Close()
-		assertNonStreamResponse(t, resp)
-	})
-
-	t.Run("Streaming", func(t *testing.T) {
-		proxySrv := newProxyServer(t, integrationPlaintextConfig(t))
-		defer proxySrv.Close()
-		resp := postChatIntegration(t, proxySrv.URL, integrationModel(), true)
-		defer resp.Body.Close()
-		assertStreamResponse(t, resp)
-	})
-
-	t.Run("E2EEStreaming", func(t *testing.T) {
-		proxySrv := newProxyServer(t, integrationE2EEConfig(t))
-		defer proxySrv.Close()
-		resp := postChatIntegration(t, proxySrv.URL, integrationModel(), true)
-		defer resp.Body.Close()
-		assertStreamResponse(t, resp)
-	})
-
-	t.Run("E2EENonStream", func(t *testing.T) {
-		proxySrv := newProxyServer(t, integrationE2EEConfig(t))
-		defer proxySrv.Close()
-		resp := postChatIntegration(t, proxySrv.URL, integrationModel(), false)
-		defer resp.Body.Close()
-		assertNonStreamResponse(t, resp)
-	})
-
-	t.Run("AttestationReport", func(t *testing.T) {
-		cfg := integrationE2EEConfig(t)
-		cfg.Offline = false
-		proxySrv := newProxyServer(t, cfg)
-		defer proxySrv.Close()
-
-		model := integrationModel()
-		_, upstreamModel, _ := strings.Cut(model, ":")
-		chatResp := postChatIntegration(t, proxySrv.URL, model, true)
-		io.Copy(io.Discard, chatResp.Body)
-		chatResp.Body.Close()
-
-		reportURL := fmt.Sprintf("%s/v1/tee/report?provider=venice&model=%s", proxySrv.URL, upstreamModel)
-		reportResp, err := integrationClient.Get(reportURL)
-		if err != nil {
-			t.Fatalf("GET report: %v", err)
-		}
-		defer reportResp.Body.Close()
-
-		if reportResp.StatusCode != http.StatusOK {
-			body, _ := io.ReadAll(reportResp.Body)
-			t.Fatalf("status = %d, want 200; body=%s", reportResp.StatusCode, body)
-		}
-
-		var report attestation.VerificationReport
-		if err := json.NewDecoder(reportResp.Body).Decode(&report); err != nil {
-			t.Fatalf("decode report: %v", err)
-		}
-		assertReportFactors(t, &report)
-	})
-
-	t.Run("E2EEStreamingWithTools", func(t *testing.T) {
-		// Validate that Venice tool-call function leaves are surfaced as plaintext.
-		proxySrv := newProxyServer(t, integrationE2EEConfig(t))
-		defer proxySrv.Close()
-		resp := postChatWithTools(t, proxySrv.URL, integrationModel(), true)
-		defer resp.Body.Close()
-		if !assertStreamToolCallLeaves(t, resp, "venice") {
-			t.Skip("venice live model returned no tool calls; cannot assert tool-call leaf status in this run")
-		}
-	})
-
-	t.Run("E2EENonStreamWithTools", func(t *testing.T) {
-		proxySrv := newProxyServer(t, integrationE2EEConfig(t))
-		defer proxySrv.Close()
-		resp := postChatWithTools(t, proxySrv.URL, integrationModel(), false)
-		defer resp.Body.Close()
-		if !assertNonStreamToolCallLeaves(t, resp, "venice") {
-			t.Skip("venice live model returned no tool calls; cannot assert tool-call leaf status in this run")
-		}
-	})
-
-	t.Run("E2EEPlaintextToolCalls", func(t *testing.T) {
-		// Venice E2EE preserves plaintext for tool_calls function name and arguments
-		// (unlike NearCloud/NearDirect which use full-field encryption).
-		// This test validates that when Venice returns tool_calls, the function
-		// name and arguments are accessible as plaintext strings without decryption.
-		proxySrv := newProxyServer(t, integrationE2EEConfig(t))
-		defer proxySrv.Close()
-
-		// Use a prompt that encourages tool use and a tool that would be called.
-		// Model behavior varies; if it chooses to return content instead of calling
-		// a tool, we still validate the response structure is valid.
-		toolPrompt := integrationToolPrompt
-		model := integrationModel()
-		toolJSON := fmt.Sprintf(
-			`{"model":%q,"messages":[{"role":"user","content":%q}],"stream":false,"tool_choice":{"type":"function","function":{"name":"get_weather"}},"tools":[{"type":"function","function":{"name":"get_weather","description":"Get the current weather in a location","parameters":{"type":"object","properties":{"location":{"type":"string","description":"The location to get weather for"}},"required":["location"]}}}]}`,
-			model, toolPrompt)
-
-		const maxAttempts = 3
-		const attemptTimeout = 25 * time.Second
-		lastReason := ""
-		for attempt := 1; attempt <= maxAttempts; attempt++ {
-			attemptCtx, cancel := context.WithTimeout(context.Background(), attemptTimeout)
-			req, reqErr := http.NewRequestWithContext(
-				attemptCtx,
-				http.MethodPost,
-				proxySrv.URL+"/v1/chat/completions",
-				strings.NewReader(toolJSON),
-			)
-			if reqErr != nil {
-				cancel()
-				t.Fatalf("construct tool-call request: %v", reqErr)
+	model := integrationModel()
+	if model == "" {
+		t.Fatal("set VENICE_E2EE_MODEL to e2ee-glm-5-3-flash or e2ee-glm-5-3-p")
+	}
+	for _, tc := range []struct {
+		name                     string
+		stream, encrypted, tools bool
+	}{
+		{"NonStream", false, false, false},
+		{"Streaming", true, false, false},
+		{"E2EEStreaming", true, true, false},
+		{"E2EENonStream", false, true, false},
+		{"E2EEStreamingWithTools", true, true, true},
+		{"E2EENonStreamWithTools", false, true, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := integrationE2EEConfig(t)
+			if !tc.encrypted {
+				cfg = integrationPlaintextConfig(t)
 			}
-			req.Header.Set("Content-Type", "application/json")
-
-			resp, err := http.DefaultClient.Do(req)
+			srv := newProxyServer(t, cfg)
+			ctx, cancel := context.WithTimeout(t.Context(), integrationRequestTimeout(t))
+			defer cancel()
+			body := chatBodyForIntegration(model, tc.stream)
+			selection := noTools
+			if model == liveDstack && tc.encrypted {
+				// Leave room for reasoning tokens on default near-v4 models.
+				body = fmt.Sprintf(`{"model":%q,"messages":[{"role":"user","content":%q}],"stream":%v,"max_tokens":512}`, model, integrationPrompt, tc.stream)
+			}
+			if tc.tools {
+				if model == liveDstack && tc.encrypted {
+					selection = automaticTools
+					body = fmt.Sprintf(`{"model":%q,"messages":[{"role":"user","content":%q}],"stream":%v,"max_tokens":512,"tool_choice":"auto","tools":[{"type":"function","function":{"name":"get_weather","description":"Get the weather","parameters":{"type":"object","properties":{"location":{"type":"string"}},"required":["location"]}}}]}`, model, integrationToolPrompt, tc.stream)
+				} else {
+					selection = namedTool
+					body = toolChatBody(model, tc.stream)
+				}
+			}
+			result, report, err := integrationChatAndReport(ctx, t, integrationClient, srv.URL, model, body, tc.stream, selection)
 			if err != nil {
-				cancel()
-				lastReason = fmt.Sprintf("request error: %v", err)
-				t.Logf("attempt %d/%d: %s", attempt, maxAttempts, lastReason)
-				continue
+				t.Fatal(err)
 			}
+			if err := checkVeniceReport(model, tc.encrypted, report); err != nil {
+				t.Fatal(err)
+			}
+			logReportScore(t, report)
+			if tc.tools && len(result.calls) == 0 {
+				if model == liveDstack && tc.encrypted {
+					t.Fatal("Venice default near-v4 completed without tool calls")
+				}
+				t.Skip("Venice completed without tool calls. Tool coverage unavailable.")
+			}
+		})
+	}
+}
 
-			body, readErr := io.ReadAll(resp.Body)
-			_ = resp.Body.Close()
-			cancel()
-			if readErr != nil {
-				lastReason = fmt.Sprintf("read body: %v", readErr)
-				t.Logf("attempt %d/%d: %s", attempt, maxAttempts, lastReason)
-				continue
-			}
-
-			if resp.StatusCode != http.StatusOK {
-				lastReason = fmt.Sprintf("status=%d body=%s", resp.StatusCode, body)
-				t.Logf("attempt %d/%d: %s", attempt, maxAttempts, lastReason)
-				continue
-			}
-
-			calls, err := decodeNonStreamToolCallLeaves(body)
-			if err != nil {
-				t.Fatalf("decode tool response: %v; body=%s", err, body)
-			}
-			if len(calls) == 0 {
-				lastReason = "response contained no tool_calls"
-				t.Logf("attempt %d/%d: %s; snippet=%q", attempt, maxAttempts, lastReason, diagnosticBodySnippet(body))
-				continue
-			}
-
-			assertToolCallLeavesPlaintext(t, "venice", calls)
-			t.Logf("venice non-stream tool calls verified in plaintext test: %d", len(calls))
-			return
+func TestVeniceLiveSelection(t *testing.T) {
+	for _, model := range []string{"", "venice:venice:e2ee-glm-5-3-flash", "e2ee-qwen3-6-35b-a3b", "e2ee-qwen3-8-27b", "e2ee-qwen3-5-122b-a10b", "e2ee-glm-5-2-p"} {
+		t.Setenv("VENICE_E2EE_MODEL", model)
+		if integrationModel() != "" {
+			t.Error("accepted unreviewed live selection")
 		}
+	}
+}
 
-		t.Skipf("venice live model did not return verifiable tool_calls after %d attempts: %s", maxAttempts, lastReason)
-	})
+func TestVeniceReportExpectations(t *testing.T) {
+	for _, model := range []string{liveDstack, liveACI} {
+		t.Run(model, func(t *testing.T) {
+			r := &attestation.VerificationReport{Provider: "venice", Model: strings.TrimPrefix(model, "venice:")}
+			pass := []string{"e2ee_usable", "nonce_match", "signing_key_present"}
+			if model == liveACI {
+				pass = append(pass, "gateway_nonce_match", "gateway_tee_quote_present", "gateway_tee_quote_structure", "gateway_tee_cert_chain", "gateway_tee_quote_signature", "gateway_tee_debug_disabled", "gateway_tee_reportdata_binding", "aci_key_custody")
+				for _, name := range []string{"aci_keyset_binding", "aci_session_verified", "aci_session_host_attested", "tee_quote_present", "tee_reportdata_binding"} {
+					r.Factors = append(r.Factors, attestation.FactorResult{Name: name, Status: attestation.Fail})
+				}
+			} else {
+				pass = append(pass, "tee_quote_present", "tee_quote_structure", "tee_cert_chain", "tee_quote_signature", "tee_debug_disabled", "tee_reportdata_binding", "compose_manager_quote", "compose_manager_tcb", "gateway_tee_quote_present", "gateway_tee_reportdata_binding")
+			}
+			for _, name := range pass {
+				r.Factors = append(r.Factors, attestation.FactorResult{Name: name, Status: attestation.Pass, Enforced: true})
+			}
+			if err := checkVeniceReport(model, true, r); err != nil {
+				t.Fatal(err)
+			}
+			for i, f := range r.Factors {
+				r.Factors[i].Status = attestation.Skip
+				if checkVeniceReport(model, true, r) == nil {
+					t.Errorf("accepted missing %s", f.Name)
+				}
+				if f.Name == "e2ee_usable" && model == liveACI && checkVeniceReport(model, false, r) != nil {
+					t.Error("TLS control requires E2EE")
+				}
+				r.Factors[i] = f
+			}
+			if model == liveDstack {
+				// TLS-only control runs explicit v1 dstack, requiring compose_manager_actions without E2EE.
+				if checkVeniceReport(model, false, r) == nil {
+					t.Error("v1 TLS control accepted missing compose_manager_actions")
+				}
+				v1 := &attestation.VerificationReport{Provider: "venice", Model: r.Model}
+				for _, name := range []string{"nonce_match", "signing_key_present", "tee_quote_present", "tee_quote_structure", "tee_cert_chain", "tee_quote_signature", "tee_debug_disabled", "tee_reportdata_binding", "compose_manager_quote", "compose_manager_tcb", "compose_manager_actions"} {
+					v1.Factors = append(v1.Factors, attestation.FactorResult{Name: name, Status: attestation.Pass, Enforced: true})
+				}
+				if err := checkVeniceReport(model, false, v1); err != nil {
+					t.Fatalf("v1 TLS control failed: %v", err)
+				}
+			}
+			other := liveDstack
+			if model == liveDstack {
+				other = liveACI
+			}
+			if checkVeniceReport(other, true, r) == nil {
+				t.Error("accepted wrong model")
+			}
+			r.Model = strings.TrimPrefix(other, "venice:")
+			if checkVeniceReport(other, true, r) == nil {
+				t.Error("accepted wrong evidence")
+			}
+		})
+	}
+}
+
+func TestIntegration_VeniceV4(t *testing.T) {
+	skipIntegration(t)
+	const upstream = "e2ee-deepseek-v4-1-flash-1017"
+	const model = "venice:" + upstream
+	cfg := integrationE2EEConfig(t)
+
+	for _, tc := range []struct {
+		name   string
+		stream bool
+		tools  bool
+	}{
+		{"stream=false", false, false},
+		{"stream=true", true, false},
+		{"stream=false/tools", false, true},
+		{"stream=true/tools", true, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := newProxyServer(t, cfg)
+			ctx, cancel := context.WithTimeout(t.Context(), integrationRequestTimeout(t))
+			defer cancel()
+			// Leave space for reasoning tokens before the final answer or tool call.
+			selection := noTools
+			body := fmt.Sprintf(`{"model":%q,"messages":[{"role":"user","content":%q}],"stream":%v,"max_tokens":256}`, model, integrationPrompt, tc.stream)
+			if tc.tools {
+				selection = automaticTools
+				body = fmt.Sprintf(`{"model":%q,"messages":[{"role":"user","content":%q}],"stream":%v,"max_tokens":512,"tool_choice":"auto","tools":[{"type":"function","function":{"name":"get_weather","description":"Get the weather","parameters":{"type":"object","properties":{"location":{"type":"string"}},"required":["location"]}}}]}`, model, integrationToolPrompt, tc.stream)
+			}
+			result, report, err := integrationChatAndReport(ctx, t, integrationClient, srv.URL, model, body, tc.stream, selection)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tc.tools && len(result.calls) == 0 {
+				t.Fatal("Venice near-v4 completed without tool calls")
+			}
+			if f, ok := findFactor(report.Factors, attestation.FactorE2EEUsable); !ok || f.Status != attestation.Pass || !strings.HasPrefix(f.Detail, "NEAR v4 ") {
+				t.Fatal("missing verified v4 response")
+			}
+			if report.Blocked() || report.Model != upstream || report.Provider != "venice" {
+				t.Fatal("unexpected Venice report")
+			}
+		})
+	}
 }

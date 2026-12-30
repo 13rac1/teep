@@ -29,7 +29,7 @@ import (
 func newCoverageServer(t *testing.T, name string) *Server {
 	t.Helper()
 	s, err := New(&config.Config{Offline: true, Providers: map[string]*config.Provider{
-		name: {Name: name, BaseURL: "https://example.com", APIKey: "test-key", E2EE: true},
+		name: {Name: name, BaseURL: "https://api.venice.ai", APIKey: "test-key", E2EE: true},
 	}})
 	if err != nil {
 		t.Fatal(err)
@@ -172,7 +172,7 @@ func TestE2EECoverage(t *testing.T) {
 		t.Run(tt.provider, func(t *testing.T) {
 			s := newCoverageServer(t, tt.provider)
 			prov := s.providers[tt.provider]
-			covered, notCovered := e2eeCoverage(prov)
+			covered, notCovered := e2eeCoverage(prov, "")
 			if !slices.Equal(covered, tt.covered) || !slices.Equal(notCovered, tt.notCovered) {
 				t.Errorf("coverage = %v / %v, want %v / %v", covered, notCovered, tt.covered, tt.notCovered)
 			}
@@ -182,17 +182,17 @@ func TestE2EECoverage(t *testing.T) {
 			}
 			off := *prov
 			off.E2EE = false
-			if c, n := e2eeCoverage(&off); c != nil || n != nil {
+			if c, n := e2eeCoverage(&off, ""); c != nil || n != nil {
 				t.Errorf("E2EE off: coverage = %v / %v, want none", c, n)
 			}
 			for _, ep := range routedEndpoints() {
-				if !endpointCovered(&off, ep) {
+				if !endpointCovered(&off, ep, "") {
 					t.Errorf("E2EE off: %s refused", ep.name)
 				}
 			}
 			none := *prov
 			none.Encryptor = nil
-			c, n := e2eeCoverage(&none)
+			c, n := e2eeCoverage(&none, "")
 			if c != nil || len(n) != len(tt.covered)+len(tt.notCovered) {
 				t.Errorf("no encryptor: coverage = %v / %v, want every endpoint not covered", c, n)
 			}
@@ -248,5 +248,28 @@ func TestEncryptorsRefuseUncoveredEndpoints(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestNearV4Coverage(t *testing.T) {
+	s := newCoverageServer(t, "nearcloud")
+	p := s.providers["nearcloud"]
+	p.NearV4Selected = func(m string) bool { return m == "selected" }
+	for _, m := range []string{"selected", "ordinary"} {
+		raw, err := annotateModel(p, json.RawMessage(`{"id":"`+m+`"}`))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var model struct {
+			Teep teepModelInfo `json:"teep"`
+		}
+		if json.Unmarshal(raw, &model) != nil || !slices.Contains(model.Teep.E2EECovers, p.ChatPath) || slices.Contains(model.Teep.E2EECovers, p.EmbeddingsPath) != (m == "ordinary") {
+			t.Error("wrong model coverage")
+		}
+	}
+	rec := httptest.NewRecorder()
+	s.mux.ServeHTTP(rec, uncoveredRequest(p.EmbeddingsPath, "nearcloud:selected"))
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("got %d", rec.Code)
 	}
 }

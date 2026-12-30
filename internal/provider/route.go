@@ -43,6 +43,7 @@ type AuthorizationKey struct {
 	model     string
 	authority string
 	router    bool
+	nearV4    bool
 }
 
 // AuthorizationKey derives the key of prov and model from this route's
@@ -51,14 +52,14 @@ func (r ResolvedRoute) AuthorizationKey(prov *Provider, model string) (Authoriza
 	if r.authority == "" || prov == nil || prov.Name == "" || model == "" {
 		return AuthorizationKey{}, errors.New("authorization key requires provider, model, and resolved route")
 	}
-	return AuthorizationKey{provider: prov.Name, model: model, authority: r.authority, router: prov.RouterEvidence}, nil
+	return AuthorizationKey{provider: prov.Name, model: model, authority: r.authority, router: prov.RouterEvidence, nearV4: prov.UsesNearV4(model)}, nil
 }
 
 // SingleflightKey provides one unambiguous serialization for shared work.
 // It serializes each field of the key, so keys that differ are never
 // joined in one verification or one negative-cache entry.
 func (k AuthorizationKey) SingleflightKey() string {
-	return keyPart(k.provider) + keyPart(k.model) + keyPart(k.authority) + keyPart(strconv.FormatBool(k.router))
+	return keyPart(k.provider) + keyPart(k.model) + keyPart(k.authority) + keyPart(strconv.FormatBool(k.router)) + keyPart(strconv.FormatBool(k.nearV4))
 }
 
 func keyPart(value string) string { return strconv.Itoa(len(value)) + ":" + value }
@@ -105,3 +106,6 @@ func (k AuthorizationKey) EvidenceScope() AuthorizationKey {
 	}
 	return k
 }
+
+// UsesNearV4 identifies the protocol selected before authorization.
+func (k AuthorizationKey) UsesNearV4() bool { return k.nearV4 }

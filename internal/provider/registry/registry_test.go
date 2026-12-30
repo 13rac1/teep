@@ -1,8 +1,10 @@
 package registry
 
 import (
+	"context"
 	"crypto/sha256"
 	"errors"
+	"net/http"
 	"strings"
 	"testing"
 
@@ -12,6 +14,7 @@ import (
 	"github.com/13rac1/teep/internal/provider"
 	"github.com/13rac1/teep/internal/provider/tinfoil"
 	"github.com/13rac1/teep/internal/provider/venice"
+	"github.com/13rac1/teep/internal/tlsct/testtls"
 )
 
 func TestNew_UnknownProvider(t *testing.T) {
@@ -36,6 +39,59 @@ func TestNew_Nanogpt(t *testing.T) {
 	if p.ChatPath != "/v1/chat/completions" {
 		t.Errorf("ChatPath = %q, want /v1/chat/completions", p.ChatPath)
 	}
+}
+
+func TestNew_Nanogpt_BaseURLValidationAndNormalization(t *testing.T) {
+	for _, bad := range []string{
+		"http://nano-gpt.com/api",
+		"https://user:pass@nano-gpt.com/api",
+		"https://nano-gpt.com/api?foo=bar",
+		"https://nano-gpt.com/api#frag",
+		"https://nano-gpt.com/api/../v1",
+		"https://nano-gpt.com/api//",
+	} {
+		cp := &config.Provider{Name: "nanogpt", BaseURL: bad, APIKey: "test-key"}
+		if _, err := New(cp, false, attestation.MeasurementPolicy{}, attestation.MeasurementPolicy{}); err == nil {
+			t.Errorf("New(nanogpt, %q) succeeded, want error", bad)
+		}
+	}
+
+	var attestPath, modelsPath string
+	testtls.RunWithFallbackRoot(t, func(t *testing.T, authority *testtls.Authority) {
+		t.Helper()
+		ts := authority.NewTLSServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch {
+			case strings.HasSuffix(r.URL.Path, "/tee/attestation"):
+				attestPath = r.URL.Path
+				w.WriteHeader(http.StatusInternalServerError)
+			case strings.HasSuffix(r.URL.Path, "/models"):
+				modelsPath = r.URL.Path
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = w.Write([]byte(`{"object":"list","data":[]}`))
+			default:
+				http.NotFound(w, r)
+			}
+		}))
+		cp := &config.Provider{Name: "nanogpt", BaseURL: ts.URL + "/api/", APIKey: "test-key"}
+		p, err := New(cp, true, attestation.MeasurementPolicy{}, attestation.MeasurementPolicy{})
+		if err != nil {
+			t.Fatalf("New(nanogpt trailing slash): %v", err)
+		}
+		if p.BaseURL != ts.URL+"/api" || p.BasePathPrefix != "/api" {
+			t.Fatalf("normalized BaseURL=%q BasePathPrefix=%q, want %q and /api", p.BaseURL, p.BasePathPrefix, ts.URL+"/api")
+		}
+		p.Attester.(interface{ SetClient(*http.Client) }).SetClient(ts.Client())
+		_, _ = p.Attester.FetchAttestation(context.Background(), "TEE/model", attestation.NewNonce())
+		if attestPath != "/api/v1/tee/attestation" {
+			t.Errorf("attestation path = %q, want /api/v1/tee/attestation", attestPath)
+		}
+		if _, err := p.ModelLister.ListModels(context.Background()); err != nil {
+			t.Fatalf("ListModels: %v", err)
+		}
+		if modelsPath != "/api/v1/models" {
+			t.Errorf("models path = %q, want /api/v1/models", modelsPath)
+		}
+	})
 }
 
 // NanoGPT relays Chutes evidence: teep serve checks its quote with the
@@ -99,20 +155,61 @@ func TestNew_Phalacloud_RootPathAllowed(t *testing.T) {
 	if err != nil {
 		t.Fatalf("unexpected error for phalacloud with root slash: %v", err)
 	}
+	if p.BaseURL != "https://api.redpill.ai" {
+		t.Errorf("BaseURL = %q, want https://api.redpill.ai", p.BaseURL)
+	}
 	if p.ChatPath != "/v1/chat/completions" {
 		t.Errorf("ChatPath = %q, want /v1/chat/completions", p.ChatPath)
 	}
+
+	var attestPath, modelsPath string
+	testtls.RunWithFallbackRoot(t, func(t *testing.T, authority *testtls.Authority) {
+		t.Helper()
+		ts := authority.NewTLSServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch {
+			case strings.HasSuffix(r.URL.Path, "/aci/attestation"):
+				attestPath = r.URL.Path
+				w.WriteHeader(http.StatusInternalServerError)
+			case strings.HasSuffix(r.URL.Path, "/models"):
+				modelsPath = r.URL.Path
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = w.Write([]byte(`{"object":"list","data":[]}`))
+			default:
+				http.NotFound(w, r)
+			}
+		}))
+		p2, err := New(&config.Provider{Name: "phalacloud", BaseURL: ts.URL + "/", APIKey: "test-key"}, true, attestation.MeasurementPolicy{}, attestation.MeasurementPolicy{})
+		if err != nil {
+			t.Fatalf("New(phalacloud trailing slash): %v", err)
+		}
+		p2.Attester.(interface{ SetClient(*http.Client) }).SetClient(ts.Client())
+		_, _ = p2.Attester.FetchAttestation(context.Background(), "model", attestation.NewNonce())
+		if attestPath != "/v1/aci/attestation" {
+			t.Errorf("attestation path = %q, want /v1/aci/attestation", attestPath)
+		}
+		if _, err := p2.ModelLister.ListModels(context.Background()); err != nil {
+			t.Fatalf("ListModels: %v", err)
+		}
+		if modelsPath != "/v1/models" {
+			t.Errorf("models path = %q, want /v1/models", modelsPath)
+		}
+	})
 }
 
 func TestNew_Venice(t *testing.T) {
-	cp := &config.Provider{Name: "venice", BaseURL: "https://api.venice.ai", APIKey: "test-key"}
+	cp := &config.Provider{Name: "venice", BaseURL: "https://api.venice.ai", APIKey: "test-key", E2EE: true}
 	p, err := New(cp, false, attestation.MeasurementPolicy{}, attestation.MeasurementPolicy{})
-	t.Logf("New(venice): err=%v ChatPath=%s", err, p.ChatPath)
 	if err != nil {
 		t.Fatalf("unexpected error for venice: %v", err)
 	}
+	t.Logf("New(venice): ChatPath=%s", p.ChatPath)
 	if p.ChatPath != "/api/v1/chat/completions" {
 		t.Errorf("ChatPath = %q, want /api/v1/chat/completions", p.ChatPath)
+	}
+	// Default Venice routes include near-v4, so e2ee=false without explicit v1 routes fails loudly.
+	noE2EE := &config.Provider{Name: "venice", BaseURL: "https://api.venice.ai", APIKey: "test-key", E2EE: false}
+	if _, err := New(noE2EE, false, attestation.MeasurementPolicy{}, attestation.MeasurementPolicy{}); err == nil {
+		t.Fatal("New(venice, e2ee=false) succeeded despite default near-v4 routes")
 	}
 }
 
@@ -138,14 +235,22 @@ func TestNew_Nearcloud(t *testing.T) {
 }
 
 func TestNew_Chutes(t *testing.T) {
-	cp := &config.Provider{Name: "chutes", APIKey: "test-key"}
+	cp := &config.Provider{Name: "chutes", BaseURL: "https://api.chutes.ai", APIKey: "test-key"}
 	p, err := New(cp, false, attestation.MeasurementPolicy{}, attestation.MeasurementPolicy{})
-	t.Logf("New(chutes): err=%v ChatPath=%s", err, p.ChatPath)
 	if err != nil {
 		t.Fatalf("unexpected error for chutes: %v", err)
 	}
+	t.Logf("New(chutes): ChatPath=%s", p.ChatPath)
 	if p.ChatPath != "/v1/chat/completions" {
 		t.Errorf("ChatPath = %q, want /v1/chat/completions", p.ChatPath)
+	}
+	if _, err := New(&config.Provider{Name: "chutes", APIKey: "test-key", BaseURL: "https://api.chutes.ai/"}, false, attestation.MeasurementPolicy{}, attestation.MeasurementPolicy{}); err != nil {
+		t.Fatalf("New(chutes) rejected trailing-slash https origin: %v", err)
+	}
+	for _, bad := range []string{"http://api.chutes.ai", "https://api.chutes.ai//"} {
+		if _, err := New(&config.Provider{Name: "chutes", APIKey: "test-key", BaseURL: bad}, false, attestation.MeasurementPolicy{}, attestation.MeasurementPolicy{}); err == nil {
+			t.Fatalf("New(chutes) accepted invalid platform base_url %q", bad)
+		}
 	}
 }
 
@@ -179,9 +284,11 @@ func TestValidate(t *testing.T) {
 		p    *provider.Provider
 		want string
 	}{
-		{"no REPORTDATA verifier", &provider.Provider{SupplyChainPolicy: attestation.NoSupplyChainPolicy()}, "ReportDataVerifier is nil"},
-		{"no supply-chain policy", &provider.Provider{ReportDataVerifier: venice.ReportDataVerifier{}}, "supply chain policy is nil"},
-		{"both set", &provider.Provider{ReportDataVerifier: venice.ReportDataVerifier{}, SupplyChainPolicy: attestation.NoSupplyChainPolicy()}, ""},
+		{"no REPORTDATA verifier", &provider.Provider{SupplyChainPolicy: attestation.NoSupplyChainPolicy(), ClassifyRejection: provider.NoKeyRejection}, "ReportDataVerifier is nil"},
+		{"no rejection classifier", &provider.Provider{ReportDataVerifier: venice.ReportDataVerifier{}, SupplyChainPolicy: attestation.NoSupplyChainPolicy()}, "ClassifyRejection is nil"},
+		{"empty by-format key map", &provider.Provider{ReportDataVerifier: venice.ReportDataVerifier{}, SupplyChainPolicy: attestation.NoSupplyChainPolicy(), ClassifyRejection: provider.NoKeyRejection, AuthorizationKey: provider.AuthorizationKeyByFormat}, "AuthorizationKeyFormats"},
+		{"no supply-chain policy", &provider.Provider{ReportDataVerifier: venice.ReportDataVerifier{}, ClassifyRejection: provider.NoKeyRejection}, "supply chain policy is nil"},
+		{"all required set", &provider.Provider{ReportDataVerifier: venice.ReportDataVerifier{}, SupplyChainPolicy: attestation.NoSupplyChainPolicy(), ClassifyRejection: provider.NoKeyRejection}, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			err := validate(tc.p)

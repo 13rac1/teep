@@ -14,7 +14,7 @@ import (
 func newRoutedTestServer(t *testing.T) *Server {
 	t.Helper()
 	server, err := New(&config.Config{Offline: true, Providers: map[string]*config.Provider{
-		"venice": {Name: "venice", BaseURL: "https://venice.test", APIKey: "test-key"},
+		"venice": {Name: "venice", Routes: localRoutes(), BaseURL: "https://venice.test", APIKey: "test-key"},
 	}})
 	if err != nil {
 		t.Fatal(err)
@@ -166,7 +166,7 @@ func TestCheckHostLogsNoClientText(t *testing.T) {
 				Offline:      true,
 				AllowedHosts: []string{"allowed.test"},
 				Providers: map[string]*config.Provider{
-					"venice": {Name: "venice", BaseURL: "https://venice.test", APIKey: "test-key"},
+					"venice": {Name: "venice", Routes: localRoutes(), BaseURL: "https://venice.test", APIKey: "test-key"},
 				},
 			})
 			if err != nil {
@@ -258,14 +258,14 @@ func TestMultipartParseErrorLogsNoClientText(t *testing.T) {
 		{
 			name:        "malformed multipart part header during parse",
 			contentType: "multipart/form-data; boundary=abc",
-			body:        "--abc\r\nsecret-audio-prompt-line\r\n\r\n",
+			body:        "--abc\r\nsecret-audio-prompt-line\r\n\r\n\r\n--abc--\r\n",
 			secret:      "secret-audio-prompt-line",
 			wantMsg:     "invalid multipart body",
 		},
 		{
-			name:        "malformed second part header during rewrite",
+			name:        "malformed second part header during parse",
 			contentType: "multipart/form-data; boundary=abc",
-			body:        "--abc\r\nContent-Disposition: form-data; name=\"model\"\r\n\r\nvenice:whisper\r\n--abc\r\nsecret-part2-line\r\n\r\n",
+			body:        "--abc\r\nContent-Disposition: form-data; name=\"model\"\r\n\r\nvenice:whisper\r\n--abc\r\nsecret-part2-line\r\n\r\n\r\n--abc--\r\n",
 			secret:      "secret-part2-line",
 			wantMsg:     "invalid multipart body",
 		},
@@ -300,7 +300,7 @@ func TestRequireAPIKeyLogsSanitizedMetadata(t *testing.T) {
 		Offline: true,
 		APIKey:  "local-proxy-secret-key",
 		Providers: map[string]*config.Provider{
-			"venice": {Name: "venice", BaseURL: "https://venice.test", APIKey: "test-key"},
+			"venice": {Name: "venice", Routes: localRoutes(), BaseURL: "https://venice.test", APIKey: "test-key"},
 		},
 	})
 	if err != nil {

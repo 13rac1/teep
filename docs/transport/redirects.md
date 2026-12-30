@@ -3,9 +3,7 @@
 TEE Proof (teep) HTTP clients return 3xx responses without requesting the redirect target.
 The policy includes redirects to the same authority. Fetch callers reject
 these responses. Proxy inference returns HTTP 502 without copying the upstream
-`Location` header. A redirect does not authorize inference replay (except
-Chutes E2EE pre-header retries in
-[Chutes E2EE instance failover](retries.md#chutes-e2ee-instance-failover)).
+`Location` header. A redirect does not authorize inference replay.
 
 Redirect following belongs to the client constructor; status handling belongs
 to the caller. These are different responsibilities: stopping the client from

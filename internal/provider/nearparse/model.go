@@ -13,18 +13,37 @@ import (
 	"github.com/13rac1/teep/internal/jsonstrict"
 )
 
-// ModelFields is the required NEAR model report structure.
+// ModelEvidence is common to direct and relayed NEAR reports.
+type ModelEvidence struct {
+	ModelName        string `json:"model_name"`
+	IntelQuote       string `json:"intel_quote"`
+	NvidiaPayload    string `json:"nvidia_payload"`
+	SigningPublicKey string `json:"signing_public_key"`
+	SigningAddress   string `json:"signing_address"`
+	SigningAlgo      string `json:"signing_algo"`
+
+	RequestNonce string      `json:"request_nonce"`
+	EventLog     EventLog    `json:"event_log"`
+	Info         DecodedInfo `json:"info"`
+}
+
+// ModelFields requires the certificate fingerprint for native NEAR.
 type ModelFields struct {
-	ModelName          string      `json:"model_name"`
-	IntelQuote         string      `json:"intel_quote"`
-	NvidiaPayload      string      `json:"nvidia_payload"`
-	SigningPublicKey   string      `json:"signing_public_key"`
-	SigningAddress     string      `json:"signing_address"`
-	SigningAlgo        string      `json:"signing_algo"`
-	TLSCertFingerprint string      `json:"tls_cert_fingerprint"`
-	RequestNonce       string      `json:"request_nonce"`
-	EventLog           EventLog    `json:"event_log"`
-	Info               DecodedInfo `json:"info"`
+	ModelEvidence
+	TLSCertFingerprint string `json:"tls_cert_fingerprint"`
+}
+
+// RelayEvidence contains the model fields that a relay supplies without TLS binding.
+type RelayEvidence struct {
+	ModelEvidence
+	ComposeManagerAttestation *ComposeManagerAttestation `json:"compose_manager_attestation,omitempty"`
+	OHTTPAttestation          *OHTTP                     `json:"ohttp_attestation,omitempty"`
+	OHTTPKeyConfig            *string                    `json:"ohttp_key_config,omitempty"`
+}
+
+// Model builds the common verification inputs without a transport identity.
+func (r *RelayEvidence) Model() Model {
+	return Model{Fields: ModelFields{ModelEvidence: r.ModelEvidence}, composeManager: r.ComposeManagerAttestation, ohttp: r.OHTTPAttestation, ohttpKeyConfig: r.OHTTPKeyConfig}
 }
 
 // Model retains every supported model field after nested validation.
@@ -78,7 +97,7 @@ type Models []Model
 // UnmarshalJSON rejects null and validates every array entry.
 func (m *Models) UnmarshalJSON(data []byte) error {
 	data = bytes.TrimSpace(data)
-	if len(data) == 0 || data[0] != '[' || len(data) > MaxEvidenceBytes {
+	if len(data) == 0 || data[0] != '[' || len(data) > MaxGatewayBytes {
 		return errors.New("model_attestations: expected bounded array")
 	}
 	var wrapped struct {
@@ -104,18 +123,15 @@ func (m *Models) UnmarshalJSON(data []byte) error {
 // every entry, and each entry costs a quote, GPU and supply chain check.
 const MaxModelInstances = 8
 
-// Select rejects empty model names and duplicate entries after complete
+// Select rejects empty model names and invalid groups after complete
 // decoding, and selects the entries of the requested model: the entries
 // with the exact name; else the entries of the one name that contains, or
 // is contained in, the requested name; else the entries of the only name
 // in the array. Any other array has no entry that teep can attribute to
 // the request, and fails.
 //
-// Several entries of one name are instances of one model behind the
-// gateway. Each must have its own instance id, and all must hold the same
-// signing key and OHTTP key configuration: the gateway selects the
-// instance, so a client key must be valid for every instance. The caller
-// verifies every returned entry.
+// One VM can register several proxies for the same model. Keep each
+// report for verification because the gateway selects the serving proxy.
 func (m Models) Select(requested, path string) ([]Model, ModelNameMatch, []string, error) {
 	if requested == "" {
 		return nil, "", nil, errors.New("requested model name is empty")
@@ -179,8 +195,8 @@ func selectName(requested string, names []string) (string, ModelNameMatch, error
 	}
 }
 
-// checkInstances accepts several entries of one name only as distinct
-// instances that share the signing key and the OHTTP key configuration.
+// checkInstances checks the ID binding of each entry and requires a
+// common signing key and OHTTP key configuration for the model.
 func (m Models) checkInstances(idx []int) error {
 	if len(idx) == 1 {
 		return nil
@@ -189,14 +205,8 @@ func (m Models) checkInstances(idx []int) error {
 		return fmt.Errorf("%d entries, more than %d", len(idx), MaxModelInstances)
 	}
 	first := &m[idx[0]]
-	seen := make(map[string]bool, len(idx))
 	for _, i := range idx {
 		entry := &m[i]
-		id := entry.Fields.Info.Info.InstanceID
-		if id == "" || seen[id] {
-			return errors.New("duplicate entry: entries of one model need distinct instance ids")
-		}
-		seen[id] = true
 		if err := checkInstanceID(entry); err != nil {
 			return err
 		}

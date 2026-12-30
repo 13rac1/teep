@@ -38,11 +38,11 @@ func classifyAuthorizedFailure(ctx context.Context, err error, out *authorizedOu
 }
 
 // callerCanceledOnly reports whether err is the caller's cancellation and
-// nothing else: the caller's context is canceled, and err holds no trust,
-// decryption or independent failure. It applies the tests of
+// nothing else: the caller's context is canceled, and err holds no deadline,
+// trust, decryption or independent failure. It applies the tests of
 // classifyAuthorizedFailure for status "canceled" with source "caller".
 func callerCanceledOnly(ctx context.Context, err error) bool {
-	return errors.Is(err, context.Canceled) && errors.Is(ctx.Err(), context.Canceled) && !hasOtherFailure(err)
+	return errors.Is(err, context.Canceled) && errors.Is(ctx.Err(), context.Canceled) && !errors.Is(err, context.DeadlineExceeded) && !hasOtherFailure(err)
 }
 
 // hasOtherFailure reports whether err holds a failure beside a cancellation

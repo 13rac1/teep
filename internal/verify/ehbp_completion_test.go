@@ -20,7 +20,7 @@ import (
 )
 
 func TestStandaloneEHBPStreamCompletion(t *testing.T) {
-	for _, mode := range []string{"complete", "truncated", "invalid_tag", "named_error", "provider_error", "null_error", "error_only", "malformed_json"} {
+	for _, mode := range []string{"complete", "duplicate_nonce", "conflicting_nonce", "duplicate_error", "missing_201", "truncated", "invalid_tag", "named_error", "provider_error", "null_error", "error_only", "malformed_json"} {
 		t.Run(mode, func(t *testing.T) {
 			private, err := ecdh.X25519().GenerateKey(rand.Reader)
 			if err != nil {
@@ -57,6 +57,26 @@ func TestStandaloneEHBPStreamCompletion(t *testing.T) {
 				body[len(body)-1] ^= 1
 			}
 			resp := &http.Response{Header: http.Header{"Ehbp-Response-Nonce": {nonce}}, Body: io.NopCloser(bytes.NewReader(body))}
+			switch mode {
+			case "duplicate_nonce", "duplicate_error":
+				resp.Header.Add("Ehbp-Response-Nonce", nonce)
+			case "conflicting_nonce":
+				resp.Header.Add("Ehbp-Response-Nonce", "invalid")
+			case "missing_201":
+				resp.Header.Del("Ehbp-Response-Nonce")
+			}
+			if mode == "duplicate_error" || mode == "missing_201" {
+				resp.StatusCode = http.StatusBadRequest
+				if mode == "missing_201" {
+					resp.StatusCode = http.StatusCreated
+				}
+				reader := bytes.NewReader(body)
+				resp.Body = io.NopCloser(reader)
+				if err := standaloneInferenceError(resp, session, ""); err == nil || reader.Len() != len(body) {
+					t.Fatal("standalone probe read a body with invalid nonce headers")
+				}
+				return
+			}
 			result := verifyEHBPStreamResponse(resp, session)
 			if (result.Err == nil) != (mode == "complete") {
 				t.Fatalf("completion error: %v", result.Err)

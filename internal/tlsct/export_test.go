@@ -12,7 +12,7 @@ import (
 // Expose pure functions for external tests.
 var IsPrivateHost = isPrivateHost
 var ToCTChain = toCTChain
-var CtEnabledFromOpt = ctEnabledFromOpt
+var CtModeFromOpt = ctModeFromOpt
 
 // AddCacheEntry exposes addCacheEntry for eviction tests.
 var AddCacheEntry = (*Checker).addCacheEntry

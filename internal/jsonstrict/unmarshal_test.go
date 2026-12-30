@@ -77,15 +77,15 @@ func TestUnmarshalWarnBounds(t *testing.T) {
 		t.Parallel()
 		// Prefix with "0" so longKey sorts first, before exactKey and u_*,
 		// ensuring it is rejected by the byte-length check rather than count.
-		longKey := "0" + strings.Repeat("z", maxWarnFieldPathBytes)
-		exactKey := "a" + strings.Repeat("b", maxWarnFieldPathBytes-1)
+		longKey := "0" + strings.Repeat("z", MaxWarnFieldPathBytes)
+		exactKey := "a" + strings.Repeat("b", MaxWarnFieldPathBytes-1)
 		var b strings.Builder
 		b.WriteString(`{"id":"1","inner":{"name":"n"},"items":[],"`)
 		b.WriteString(longKey)
 		b.WriteString(`":1,"`)
 		b.WriteString(exactKey)
 		b.WriteString(`":1`)
-		for i := range maxWarnFieldPaths + 4 {
+		for i := range MaxWarnFieldPaths + 4 {
 			fmt.Fprintf(&b, `,"u_%03d":1`, i)
 		}
 		b.WriteByte('}')
@@ -101,8 +101,8 @@ func TestUnmarshalWarnBounds(t *testing.T) {
 		if len(missing) != 0 {
 			t.Errorf("missing = %v, want empty", missing)
 		}
-		// 1 longKey + 1 exactKey + (maxWarnFieldPaths + 4) u_* = maxWarnFieldPaths + 6.
-		if want := maxWarnFieldPaths + 6; len(unknown) != want {
+		// 1 longKey + 1 exactKey + (MaxWarnFieldPaths + 4) u_* = MaxWarnFieldPaths + 6.
+		if want := MaxWarnFieldPaths + 6; len(unknown) != want {
 			t.Errorf("len(unknown) = %d, want %d (callers receive full slice)", len(unknown), want)
 		}
 		out := logs.String()
@@ -115,14 +115,14 @@ func TestUnmarshalWarnBounds(t *testing.T) {
 		if !strings.Contains(out, "truncated=true") || !strings.Contains(out, "omitted=6") {
 			t.Errorf("log output missing truncated=true omitted=6: %q", out)
 		}
-		if strings.Contains(out, fmt.Sprintf("u_%03d", maxWarnFieldPaths-1)) {
-			t.Errorf("log output exceeded %d retained paths: %q", maxWarnFieldPaths, out)
+		if strings.Contains(out, fmt.Sprintf("u_%03d", MaxWarnFieldPaths-1)) {
+			t.Errorf("log output exceeded %d retained paths: %q", MaxWarnFieldPaths, out)
 		}
 	})
 
 	t.Run("oversized single unknown field omitted", func(t *testing.T) {
 		t.Parallel()
-		longKey := strings.Repeat("k", maxWarnFieldPathBytes+1)
+		longKey := strings.Repeat("k", MaxWarnFieldPathBytes+1)
 		payload := `{"id":"1","inner":{"name":"n"},"items":[],"` + longKey + `":1}`
 
 		var logs bytes.Buffer
@@ -150,7 +150,7 @@ func TestUnmarshalWarnBounds(t *testing.T) {
 
 	t.Run("missing fields capped with omitted count", func(t *testing.T) {
 		t.Parallel()
-		const itemCount = maxWarnFieldPaths + 3
+		const itemCount = MaxWarnFieldPaths + 3
 		var b strings.Builder
 		b.WriteString(`{"id":"1","inner":{"name":"n"},"items":[`)
 		for i := range itemCount {

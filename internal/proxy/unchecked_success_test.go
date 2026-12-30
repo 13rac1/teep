@@ -9,6 +9,8 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/13rac1/teep/internal/attestation"
+	"github.com/13rac1/teep/internal/e2ee"
 	"github.com/13rac1/teep/internal/provider"
 	"github.com/13rac1/teep/internal/tlsct/testtls"
 )
@@ -128,10 +130,9 @@ func TestAuthorizedUncheckedSuccessWithoutE2EE(t *testing.T) {
 	})
 }
 
-// A report-cache provider with E2EE (Venice) refuses a 2xx response other
-// than 200 before anything is relayed, and ends the publication as a
-// decryption failure does: the report and the key are removed and the
-// failure is recorded.
+// An unpinned provider with StickyE2EEFailure (NanoGPT) refuses a 2xx response
+// other than 200 before anything is relayed, ends the authorization generation,
+// records a cooldown, and records the sticky E2EE failure until re-attestation.
 func TestRelayRefusesUncheckedSuccess(t *testing.T) {
 	testtls.RunWithFallbackRoot(t, func(t *testing.T, authority *testtls.Authority) {
 		t.Helper()
@@ -141,9 +142,11 @@ func TestRelayRefusesUncheckedSuccess(t *testing.T) {
 					var requests atomic.Int32
 					s, prov := newPublicationTestServer(t, authority, keyAttester{newVeniceSigningKey(t)}, uncheckedSuccessUpstream(status, &requests))
 					bindTestEvidence(s, prov)
-					key := providerModelKey{prov.Name, "model"}
-					publishTestReport(s, key, bindingReport())
-					body := strings.Replace(publicationTestBody, `"model":"model"`, `"model":"venice:model"`, 1)
+					_, key, err := resolveRequestRoute(t.Context(), prov, "model")
+					if err != nil {
+						t.Fatal(err)
+					}
+					body := strings.Replace(publicationTestBody, `"model":"model"`, `"model":"`+prov.Name+`:model"`, 1)
 					if !stream {
 						body = strings.Replace(body, `"stream":true`, `"stream":false`, 1)
 					}
@@ -157,20 +160,76 @@ func TestRelayRefusesUncheckedSuccess(t *testing.T) {
 					if w.Code != http.StatusBadGateway {
 						t.Errorf("client status=%d, want 502", w.Code)
 					}
-					if _, ok := s.cache.Get(key.provider, key.model); ok {
-						t.Error("the report is still cached")
+					if s.authorizations.has(key) {
+						t.Error("the authorization is still cached")
 					}
-					if _, ok := s.signingKeyCache.Get(key.provider, key.model); ok {
-						t.Error("the key is still cached")
+					if !s.negCache.IsBlocked(key.ProviderName(), key.EvidenceScope().SingleflightKey()) {
+						t.Error("no failure cooldown was recorded")
 					}
-					if _, failed := s.e2eeFailed.Load(key); !failed {
-						t.Error("the failure was not recorded")
+					if !s.authorizations.hasStickyFailure(key) {
+						t.Error("sticky E2EE failure was not recorded")
 					}
 					if requests.Load() != 1 {
 						t.Errorf("upstream requests=%d, want 1", requests.Load())
 					}
 				})
 			}
+		}
+	})
+}
+
+// TestStickyE2EEFailureLifecycle verifies that a StickyE2EEFailure provider
+// records sticky failure on decryption failure, exposes it on the dashboard,
+// ignores late failures from replaced generations, and clears the sticky flag
+// upon fresh re-attestation.
+func TestStickyE2EEFailureLifecycle(t *testing.T) {
+	testtls.RunWithFallbackRoot(t, func(t *testing.T, authority *testtls.Authority) {
+		t.Helper()
+		up := &publicationUpstream{decrypt: false}
+		s, prov := newPublicationTestServer(t, authority, keyAttester{newVeniceSigningKey(t)}, up)
+		bindTestEvidence(s, prov)
+		route, key, err := resolveRequestRoute(t.Context(), prov, "model")
+		if err != nil {
+			t.Fatal(err)
+		}
+		first, blocked, err := s.loadAuthorization(t.Context(), prov, route, key)
+		if err != nil || blocked != nil {
+			t.Fatalf("initial loadAuthorization: err=%v blocked=%v", err, blocked != nil)
+		}
+
+		// Plaintext response triggers decryption failure -> deletes gen 1, sets stickyFailed.
+		rec := newInferenceRecorder()
+		input := &authorizedRequest{
+			provider: prov, route: route, key: key,
+			body: []byte(publicationTestBody), model: "model", stream: true,
+			path: "/v1/chat/completions", endpoint: e2ee.EndpointChat, contentType: "application/json",
+		}
+		out := s.handleAuthorizedEndpoint(t.Context(), rec, input)
+		if out.status != "upstream_failed" || rec.Code != http.StatusBadGateway || strings.Contains(rec.Body.String(), "event: error") {
+			t.Fatalf("decrypt failure status = %q code = %d body = %q, want upstream_failed with pre-header 502", out.status, rec.Code, rec.Body.String())
+		}
+		if s.authorizations.has(key) || !s.authorizations.hasStickyFailure(key) {
+			t.Fatal("decryption failure did not invalidate authorization and record sticky failure")
+		}
+		if failures := s.buildDashboardData().E2EEFailures; len(failures) != 1 || failures[0].Provider != prov.Name || failures[0].Model != "model" {
+			t.Fatalf("dashboard E2EEFailures = %+v, want [%s/model]", failures, prov.Name)
+		}
+
+		// Re-attestation after cooldown clears sticky failure and publishes gen 2.
+		s.SetNegativeCache(attestation.NewNegativeCache(0))
+		second, blocked, err := s.loadAuthorization(t.Context(), prov, route, key)
+		if err != nil || blocked != nil || second.generation == first.generation {
+			t.Fatalf("re-attestation failed: err=%v blocked=%v", err, blocked != nil)
+		}
+		if s.authorizations.hasStickyFailure(key) {
+			t.Fatal("fresh re-attestation did not clear sticky E2EE failure")
+		}
+		// Late rejection of gen 1 must not remove gen 2 or re-set sticky failure.
+		if s.rejectResponseAuthorization(key, first.generation) {
+			t.Fatal("late rejection of old generation affected replacement")
+		}
+		if !s.authorizations.has(key) || s.authorizations.hasStickyFailure(key) {
+			t.Fatal("late rejection altered replacement generation state")
 		}
 	})
 }

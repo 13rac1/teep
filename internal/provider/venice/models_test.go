@@ -225,3 +225,43 @@ func TestModelLister_HTTPError(t *testing.T) {
 		}
 	}
 }
+
+func TestModelListerRejectsMalformedCatalog(t *testing.T) {
+	const valid = `{"id":"valid","model_spec":{"capabilities":{"supportsE2EE":true}}}`
+	for name, body := range map[string]string{
+		"duplicate":       `{"data":[],"data":[` + valid + `]}`,
+		"alias":           `{"Data":[` + valid + `]}`,
+		"missing":         `{}`,
+		"null":            `{"data":null}`,
+		"null entry":      `{"data":[` + valid + `,null]}`,
+		"invalid entry":   `{"data":[` + valid + `,{"id":42}]}`,
+		"missing id":      `{"data":[` + valid + `,{}]}`,
+		"duplicate id":    `{"data":[` + valid + `,` + valid + `]}`,
+		"duplicate field": `{"data":[` + valid + `,{"id":"a","id":"b"}]}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte(body)) }))
+			defer srv.Close()
+			models, err := venice.NewModelLister(srv.URL, "test-key", srv.Client()).ListModels(t.Context())
+			if err == nil || models != nil {
+				t.Error("malformed catalog accepted or returned partial results")
+			}
+		})
+	}
+
+	t.Run("redirect without location leak", func(t *testing.T) {
+		const secretKey = "venice-redirect-secret"
+		srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Location", "https://[::1]:bad/redirect?k="+secretKey)
+			w.WriteHeader(http.StatusFound)
+		}))
+		defer srv.Close()
+		_, err := venice.NewModelLister(srv.URL, secretKey, srv.Client()).ListModels(t.Context())
+		if err == nil || !strings.Contains(err.Error(), "HTTP 302 redirect") {
+			t.Fatalf("err = %v, want HTTP 302 redirect", err)
+		}
+		if strings.Contains(err.Error(), secretKey) || strings.Contains(err.Error(), "[::1]:bad") {
+			t.Fatalf("err leaked redirect Location: %v", err)
+		}
+	})
+}

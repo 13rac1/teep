@@ -48,7 +48,7 @@ func TestDirectAttestationTransportBinding(t *testing.T) {
 					_, _ = io.WriteString(w, directTestResponse(t, "model", map[string]any{"tls_cert_fingerprint": fp, "request_nonce": r.URL.Query().Get("nonce")}))
 				}))
 				fingerprint = serverFingerprint(ts)
-				client := tlsct.NewHTTPClientWithTransport(time.Second, tlsct.NewPooledTransport(), true)
+				client := tlsct.NewHTTPClientWithTransport(time.Second, tlsct.NewPooledTransport(), tlsct.CTLive)
 				defer client.CloseIdleConnections()
 				a := neardirect.NewAttester(ts.URL, "test-key")
 				a.SetClientFactory(func() *http.Client {

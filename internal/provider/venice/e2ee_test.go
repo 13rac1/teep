@@ -454,3 +454,27 @@ func TestVeniceE2EE_UnsupportedContentType(t *testing.T) {
 	}
 	t.Logf("error (expected): %v", err)
 }
+
+func TestSingleEncryptedChatVenice(t *testing.T) {
+	raw := &attestation.RawAttestation{SigningKey: modelPubKeyHex(t)}
+	for _, member := range []string{`"n":2`, `"n":null`, `"N":1`, `"n":2,"n":1`, `"n":1`} {
+		result, err := venice.NewE2EE().EncryptRequest([]byte(`{"messages":[{"role":"user","content":"test"}],`+member+`}`), raw, e2ee.EndpointChat)
+		if result.Session != nil {
+			result.Session.Zero()
+		}
+		if (err == nil) != (member == `"n":1`) || err != nil && result.Session != nil {
+			t.Errorf("wrong n outcome for %s: %v", member, err)
+		}
+	}
+}
+
+func TestSingleEncryptedChatVeniceRequestAlias(t *testing.T) {
+	raw := &attestation.RawAttestation{SigningKey: modelPubKeyHex(t)}
+	result, err := venice.NewE2EE().EncryptRequest([]byte(`{"messages":[{"role":"user","content":"ok","Content":"clear"}]}`), raw, e2ee.EndpointChat)
+	if result.Session != nil {
+		result.Session.Zero()
+	}
+	if err == nil || result.Session != nil || result.Body != nil {
+		t.Error("encrypted request retained a clear alias")
+	}
+}

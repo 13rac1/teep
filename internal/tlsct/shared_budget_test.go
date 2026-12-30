@@ -24,9 +24,9 @@ func TestNestedAttestationTransportSharesSocketBudget(t *testing.T) {
 			t.Fatal(err)
 		}
 		budget := NewSocketBudget(1)
-		ordinary := NewHTTPClientWithBudget(time.Second*5, budget, true)
+		ordinary := NewHTTPClientWithBudget(time.Second*5, budget, CTLive)
 		defer ordinary.CloseIdleConnections()
-		nested := NewHTTPClientWithBudget(time.Second*5, budget, true)
+		nested := NewHTTPClientWithBudget(time.Second*5, budget, CTLive)
 		nested.Transport = NewTLS12FallbackTransportWithBudget(nested.Transport, budget, endpoint.Hostname())
 		defer nested.CloseIdleConnections()
 		request := func(client *http.Client) error {
@@ -52,7 +52,7 @@ func TestNestedAttestationTransportSharesSocketBudget(t *testing.T) {
 		if err := request(nested); err != nil {
 			t.Fatalf("nested transport failed after release: %v", err)
 		}
-		other := NewHTTPClientWithBudget(time.Second*5, budget, true)
+		other := NewHTTPClientWithBudget(time.Second*5, budget, CTLive)
 		defer other.CloseIdleConnections()
 		if err := request(other); !errors.Is(err, ErrConnectionCapacity) {
 			t.Fatalf("nested socket was not accounted: %v", err)

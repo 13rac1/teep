@@ -35,14 +35,19 @@ func TestE2EETestExchangeIsCaptured(t *testing.T) {
 		}))
 		defer ts.Close()
 
-		capture := &verificationCapture{}
-		ctx := withE2EERecorder(context.Background(), capture.recordE2EE)
+		capStore := &verificationCapture{}
 		raw := &attestation.RawAttestation{BackendFormat: attestation.FormatACI1, SigningKey: gw.PubKeyHex()}
-		got := testE2EE(ctx, raw, testProvider(t, "phalacloud", ts.URL), &config.Provider{APIKey: "secret-api-key", BaseURL: ts.URL}, "TEE/m", false)
+		opts := withProvider(t, &Options{
+			ProviderName: "nanogpt",
+			Provider:     &config.Provider{APIKey: "secret-api-key", BaseURL: ts.URL},
+			ModelName:    "TEE/m",
+			capture:      capStore,
+		})
+		got := probeUnpinned(context.Background(), opts, opts.prov.StaticRoute, raw)
 		if got == nil || got.Err != nil {
-			t.Fatalf("testE2EE = %+v", got)
+			t.Fatalf("probeUnpinned = %+v", got)
 		}
-		entries := capture.entries()
+		entries := capStore.entries()
 		if len(entries) != 1 {
 			t.Fatalf("recorded %d entries, want 1", len(entries))
 		}

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -17,6 +18,7 @@ import (
 	"time"
 
 	"github.com/13rac1/teep/internal/attestation"
+	"github.com/13rac1/teep/internal/tlsct/testtls"
 )
 
 // writeConfigFile creates a temporary TOML config file with the given content
@@ -903,17 +905,49 @@ func TestNewAttestationClient(t *testing.T) {
 	}
 }
 
-func TestNewAttestationClientOfflineDisablesCT(t *testing.T) {
-	client := NewAttestationClient(true)
-	if client == nil {
-		t.Fatal("NewAttestationClient returned nil")
-	}
-	if client.Timeout != AttestationTimeout {
-		t.Errorf("client Timeout: got %v, want %v", client.Timeout, AttestationTimeout)
-	}
-	if got := fmt.Sprintf("%T", client.Transport); strings.Contains(got, "ctRoundTripper") {
-		t.Fatalf("offline client transport unexpectedly wrapped with CT checker: %s", got)
-	}
+func TestNewAttestationClientOfflineEnforcesEmbeddedCT(t *testing.T) {
+	testtls.RunWithFallbackRoot(t, func(t *testing.T, authority *testtls.Authority) {
+		t.Helper()
+		// Loopback TLS 1.3 + WebPKI succeeds through NewAttestationClient(true).
+		loopback := authority.NewTLSServer(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(http.StatusOK)
+		}))
+		client := NewAttestationClient(true)
+		if client == nil {
+			t.Fatal("NewAttestationClient returned nil")
+		}
+		defer client.CloseIdleConnections()
+		if client.Timeout != AttestationTimeout {
+			t.Errorf("client Timeout: got %v, want %v", client.Timeout, AttestationTimeout)
+		}
+		req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, loopback.URL, http.NoBody)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp, err := client.Do(req)
+		if err != nil {
+			t.Fatalf("NewAttestationClient(true) loopback TLS failed: %v", err)
+		}
+		resp.Body.Close()
+
+		// Public-IP SAN cert lacking SCTs fails closed through NewAttestationClient(true)
+		// without any transport override.
+		srv := authority.NewTLSServerWithIPs(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			t.Error("request reached server despite missing SCT under offline CT")
+			w.WriteHeader(http.StatusOK)
+		}), "example.com", []net.IP{net.IPv4(127, 0, 0, 1), net.IPv4(198, 51, 100, 1)})
+		pubReq, err := http.NewRequestWithContext(t.Context(), http.MethodGet, srv.URL, http.NoBody)
+		if err != nil {
+			t.Fatal(err)
+		}
+		pubResp, err := client.Do(pubReq)
+		if pubResp != nil {
+			pubResp.Body.Close()
+		}
+		if err == nil || !strings.Contains(err.Error(), "no SCTs") {
+			t.Fatalf("NewAttestationClient(true) public-SAN error = %v, want CT failure (no SCTs)", err)
+		}
+	})
 }
 
 // --- Loopback listen-address detection ---
@@ -1725,7 +1759,7 @@ base_url = "https://example.com"
 gateway_compose_hash_allow = ["` + hash + `"]
 
 [providers.venice]
-base_url = "https://example.com"
+base_url = "https://api.venice.ai"
 `
 	path := writeConfigFile(t, toml, 0o600)
 	setenv(t, "TEEP_CONFIG", path)
@@ -2147,8 +2181,7 @@ func TestMergedAllowFail_TOMLOverridesFormatLayer(t *testing.T) {
 // prove the E2EE key is the gateway's KMS-issued, hardware-bound key must
 // never be waived by default — together they are the whole of what
 // authorizes E2EE for ACI/1. The NVIDIA factors stay enforced in the shared
-// ACI/1 list; only the Venice list allows them, because the Venice response
-// carries no GPU evidence.
+// ACI/1 list. Some Venice responses lack GPU evidence.
 func TestVeniceACIAllowFail_KeyBindingFactorsStayEnforced(t *testing.T) {
 	keyBinding := []string{
 		attestation.FactorACIKeyCustody,
@@ -2177,6 +2210,32 @@ func TestVeniceACIAllowFail_KeyBindingFactorsStayEnforced(t *testing.T) {
 	}
 }
 
+func TestMergedAllowFail_ACIKeysetBinding(t *testing.T) {
+	const binding = attestation.FactorACIKeysetBinding
+	for _, tc := range []struct {
+		name    string
+		format  attestation.BackendFormat
+		allowed bool
+	}{
+		{"venice", attestation.FormatACI1, true},
+		{"nanogpt", attestation.FormatACI1, true},
+		{"phalacloud", attestation.FormatACI1, false},
+		{"venice", attestation.FormatDstack, false},
+		{"nanogpt", attestation.FormatDstack, false},
+	} {
+		for _, offline := range []bool{false, true} {
+			defaults := MergedAllowFail(tc.name, tc.format, &Config{}, offline)
+			if slices.Contains(defaults, binding) != tc.allowed {
+				t.Errorf("%s %s offline=%t: wrong keyset policy", tc.name, tc.format, offline)
+			}
+			strict := &Config{ProviderAllowFail: map[string][]string{tc.name: {}}}
+			if slices.Contains(MergedAllowFail(tc.name, tc.format, strict, offline), binding) {
+				t.Errorf("%s: explicit policy lost", tc.name)
+			}
+		}
+	}
+}
+
 // The gateway MRTD allowance of the ACI/1 list reaches every provider that
 // routes ACI/1 responses through the private-ai-gateway.
 func TestMergedAllowFail_ACIGatewayMeasurement(t *testing.T) {
@@ -2184,6 +2243,80 @@ func TestMergedAllowFail_ACIGatewayMeasurement(t *testing.T) {
 		got := MergedAllowFail(name, attestation.FormatACI1, &Config{}, false)
 		if !slices.Contains(got, attestation.FactorGWMeasurement) {
 			t.Errorf("%s ACI/1 default allow_fail does not allow %s to fail", name, attestation.FactorGWMeasurement)
+		}
+	}
+}
+
+func TestValidateProviderOriginOnlyBaseURL(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		baseURL   string
+		wantErr   bool
+		forbidStr string
+	}{
+		{"valid_origin", "https://tee.redpill.ai", false, ""},
+		{"valid_trailing_slash", "https://tee.redpill.ai/", false, ""},
+		{"http_scheme", "http://tee.redpill.ai", true, ""},
+		{"path_suffix", "https://tee.redpill.ai/v1", true, ""},
+		{"query", "https://tee.redpill.ai?a=1", true, ""},
+		{"bare_query", "https://tee.redpill.ai?", true, ""},
+		{"fragment", "https://tee.redpill.ai#frag", true, ""},
+		{"bare_fragment", "https://tee.redpill.ai#", true, ""},
+		{"userinfo_redacted", "https://alice:super-secret-pass@tee.redpill.ai", true, "super-secret-pass"},
+		{"username_secret", "https://sk-secret-user@tee.redpill.ai", true, "sk-secret-user"},
+		{"path_secret", "https://tee.redpill.ai/sk-secret-path", true, "sk-secret-path"},
+		{"query_secret", "https://tee.redpill.ai?api_key=sk-secret-query", true, "sk-secret-query"},
+		{"fragment_secret", "https://tee.redpill.ai#sk-secret-frag", true, "sk-secret-frag"},
+	} {
+		for _, provName := range []string{"phalacloud", "chutes"} {
+			t.Run(provName+"/"+tc.name, func(t *testing.T) {
+				p := &Provider{
+					Name:    provName,
+					APIKey:  "test-key",
+					BaseURL: tc.baseURL,
+				}
+				err := p.Validate()
+				if (err != nil) != tc.wantErr {
+					t.Fatalf("Validate(%s, %q) = %v, wantErr=%v", provName, tc.baseURL, err, tc.wantErr)
+				}
+				if tc.forbidStr != "" && err != nil && strings.Contains(err.Error(), tc.forbidStr) {
+					t.Fatalf("Validate(%s, %q) leaked credential in error: %v", provName, tc.baseURL, err)
+				}
+			})
+		}
+	}
+}
+
+func TestValidateProviderPathPrefixURLOmitsCredentials(t *testing.T) {
+	const marker = "sk-synthetic-marker-999"
+	cases := []struct {
+		name    string
+		baseURL string
+	}{
+		{"username", "https://" + marker + "@nano-gpt.com/api"},
+		{"userinfo_password", "https://user:" + marker + "@nano-gpt.com/api"},
+		{"query", "https://nano-gpt.com/api?key=" + marker},
+		{"fragment", "https://nano-gpt.com/api#" + marker},
+		{"escaped_path", "https://nano-gpt.com/" + marker + "%2Fapi"},
+		{"dot_segment_path", "https://nano-gpt.com/" + marker + "/../api"},
+		{"invalid_path_char", "https://nano-gpt.com/" + marker + " bad"},
+	}
+	for _, provName := range []string{"nanogpt", "venice"} {
+		for _, tc := range cases {
+			t.Run(provName+"/"+tc.name, func(t *testing.T) {
+				p := &Provider{
+					Name:    provName,
+					APIKey:  "test-key",
+					BaseURL: tc.baseURL,
+				}
+				err := p.Validate()
+				if err == nil {
+					t.Fatalf("Validate(%s, %q) succeeded, want error", provName, tc.baseURL)
+				}
+				if strings.Contains(err.Error(), marker) {
+					t.Fatalf("Validate(%s, %q) leaked marker in error: %v", provName, tc.baseURL, err)
+				}
+			})
 		}
 	}
 }

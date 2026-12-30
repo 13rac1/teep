@@ -1058,12 +1058,12 @@ func pocClosedPeer(t *testing.T) string {
 
 // Two peers return a nonce and one answers HTTP 500 with a control
 // character in its body. The result is a shortfall that gives the counts
-// first and names the failed peer, the body is quoted, and the report says
+// first and names the failed peer without its body. The report says
 // that registration was not checked.
 func TestCheckQuote_ShortfallOnePeerFails(t *testing.T) {
 	alice, bob := pocNoncePeer(t, "alice"), pocNoncePeer(t, "bob")
 	bad := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		http.Error(w, "down\x1b[31m", http.StatusInternalServerError)
+		http.Error(w, "sentinel-peer\x1b[31m", http.StatusInternalServerError)
 	}))
 	t.Cleanup(bad.Close)
 	peers := []string{alice.URL, bob.URL, bad.URL}
@@ -1087,8 +1087,8 @@ func TestCheckQuote_ShortfallOnePeerFails(t *testing.T) {
 	if !strings.HasPrefix(msg, "2 of 3 peers responded, need 3; registration not checked; ") || !strings.Contains(msg, bad.URL) {
 		t.Errorf("Err = %q, want the counts first and the failed peer", msg)
 	}
-	if strings.Contains(msg, "\x1b") || !strings.Contains(msg, `\x1b[31m`) {
-		t.Errorf("Err = %q, want the peer's body quoted", msg)
+	if strings.Contains(msg, "sentinel") || !strings.Contains(msg, "HTTP 500") {
+		t.Error("expected peer status without its body")
 	}
 
 	nonce := NewNonce()
@@ -1101,6 +1101,11 @@ func TestCheckQuote_ShortfallOnePeerFails(t *testing.T) {
 	gf := findFactor(t, gwReport, "gateway_cpu_id_registry")
 	if gf.Status != Skip || !strings.HasPrefix(gf.Detail, "gateway Proof of Cloud: 2 of 3 peers responded, need 3; registration not checked; ") {
 		t.Errorf("gateway_cpu_id_registry = %s %q, want SKIP with the counts first", gf.Status, gf.Detail)
+	}
+	for _, detail := range []string{f.Detail, gf.Detail} {
+		if strings.Contains(detail, "sentinel") || !strings.Contains(detail, "HTTP 500") {
+			t.Error("expected only peer status and context in registry diagnostics")
+		}
 	}
 }
 
@@ -1186,6 +1191,8 @@ func TestCheckQuote_ShortfallKeepsEachPeerCause(t *testing.T) {
 func TestCheckQuote_ForbiddenAmongPeersIsNotShortfall(t *testing.T) {
 	alice, bob := pocNoncePeer(t, "alice"), pocNoncePeer(t, "bob")
 	forbidden := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// No body read is necessary for the registration decision.
+		w.Header().Set("Content-Length", "100")
 		w.WriteHeader(http.StatusForbidden)
 	}))
 	t.Cleanup(forbidden.Close)
@@ -1198,9 +1205,7 @@ func TestCheckQuote_ForbiddenAmongPeersIsNotShortfall(t *testing.T) {
 	}
 }
 
-// Peers that answer stage 2 with an error status and a control character
-// in the body: the error quotes the body.
-func TestCheckQuote_Stage2ErrorBodyQuoted(t *testing.T) {
+func TestCheckQuote_Stage2ErrorBodyOmitted(t *testing.T) {
 	monikers := []string{"alice", "bob", "carol"}
 	peers := make([]string, 0, len(monikers))
 	var client *http.Client
@@ -1212,7 +1217,7 @@ func TestCheckQuote_Stage2ErrorBodyQuoted(t *testing.T) {
 				return
 			}
 			if _, stage2 := body["nonces"]; stage2 {
-				http.Error(w, "down\x1b[31m", http.StatusInternalServerError)
+				http.Error(w, "sentinel-peer\x1b[31m", http.StatusInternalServerError)
 				return
 			}
 			json.NewEncoder(w).Encode(map[string]string{"machineId": "deadbeef", "moniker": moniker, "nonce": "nonce_" + moniker})
@@ -1228,7 +1233,7 @@ func TestCheckQuote_Stage2ErrorBodyQuoted(t *testing.T) {
 		t.Fatal("Err = nil, want the stage 2 error")
 	}
 	msg := result.Err.Error()
-	if !strings.Contains(msg, "stage 2") || !strings.Contains(msg, "returned HTTP 500") || strings.Contains(msg, "\x1b") || !strings.Contains(msg, `\x1b[31m`) {
-		t.Errorf("Err = %q, want the stage 2 body quoted", msg)
+	if !strings.Contains(msg, "stage 2") || !strings.Contains(msg, "HTTP 500") || strings.Contains(msg, "sentinel") {
+		t.Error("expected stage 2 status without the response body")
 	}
 }

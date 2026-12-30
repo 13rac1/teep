@@ -29,7 +29,7 @@ func (r *responseReadProgress) Read(p []byte) (int, error) {
 	return n, err
 }
 
-func streamFailureDiagnostics(started time.Time, stats e2ee.StreamStats, reader *responseReadProgress, writer *responseLifetime) []slog.Attr {
+func streamFailureDiagnostics(started time.Time, stats e2ee.StreamStats, reader *responseReadProgress, writer *downstreamWriter) []slog.Attr {
 	attrs := append(responseFailureDiagnostics(reader, writer),
 		slog.Duration("stream_elapsed", time.Since(started)),
 		slog.Int("stream_chunks_processed", stats.Chunks),
@@ -41,7 +41,7 @@ func streamFailureDiagnostics(started time.Time, stats e2ee.StreamStats, reader 
 	return attrs
 }
 
-func responseFailureDiagnostics(reader *responseReadProgress, writer *responseLifetime) []slog.Attr {
+func responseFailureDiagnostics(reader *responseReadProgress, writer *downstreamWriter) []slog.Attr {
 	attrs := []slog.Attr{
 		slog.Int64("response_body_bytes_read", reader.bytes),
 		slog.Bool("response_body_read_failed", reader.failed),

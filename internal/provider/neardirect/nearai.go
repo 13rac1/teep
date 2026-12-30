@@ -153,11 +153,20 @@ func NewPreparer(apiKey string) *Preparer {
 	return &Preparer{apiKey: apiKey}
 }
 
-// PrepareRequest sets the NEAR AI Authorization header on req. When headers
-// is not empty, it requires each NEAR E2EE header exactly once with the
-// version 3 values, and copies them to req.
-func (p *Preparer) PrepareRequest(req *http.Request, headers http.Header, _ *e2ee.ChutesE2EE, _ bool, _ string, _ provider.PreparationData) error {
+// PrepareRequest sets the NEAR AI Authorization header on req. For NEAR v4
+// sessions it injects the v4 headers directly; for NEAR v3 it requires each
+// v3 header exactly once with valid values.
+func (p *Preparer) PrepareRequest(req *http.Request, headers http.Header, _ *e2ee.ChutesE2EE, _ bool, _ string, authenticated provider.PreparationData) error {
 	req.Header.Set("Authorization", "Bearer "+p.apiKey)
+	if v := authenticated.NearV4; v != nil {
+		if len(headers) != 0 {
+			return errors.New("conflicting NEAR E2EE v3 and v4 headers")
+		}
+		for name, value := range v.Headers() {
+			req.Header.Set(name, value)
+		}
+		return nil
+	}
 	if len(headers) == 0 {
 		return nil
 	}

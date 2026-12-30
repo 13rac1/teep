@@ -1,6 +1,7 @@
 package attestation
 
 import (
+	"bytes"
 	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
@@ -9,6 +10,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -492,16 +494,13 @@ func TestExtractNRASJWT(t *testing.T) {
 		t.Error("expected error for no JWT entry, got nil")
 	}
 
-	// Not JSON: control characters in the bounded prefix must be quoted.
+	// Not JSON: response body and control characters must not appear in the error.
 	_, _, err = extractNRASJWT(context.Background(), "not-json\n\x1b[31mred")
 	if err == nil {
 		t.Fatal("expected error for non-JSON, got nil")
 	}
-	if strings.ContainsAny(err.Error(), "\n\x1b") {
-		t.Errorf("extractNRASJWT error leaked raw control characters: %q", err.Error())
-	}
-	if !strings.Contains(err.Error(), `prefix: "not-json\n\x1b[31mred"`) {
-		t.Errorf("extractNRASJWT error should quote prefix, got: %q", err.Error())
+	if strings.ContainsAny(err.Error(), "\n\x1b") || strings.Contains(err.Error(), "not-json") {
+		t.Errorf("extractNRASJWT error leaked response body or control characters: %q", err.Error())
 	}
 
 	// Empty array.
@@ -595,13 +594,11 @@ func TestVerifyNVIDIAPayload_EATDispatch(t *testing.T) {
 	}
 }
 
-// TestTruncate verifies the truncate helper.
-func TestTruncate(t *testing.T) {
-	if got := truncate("hello", 10); got != "hello" {
-		t.Errorf("truncate short: got %q, want %q", got, "hello")
-	}
-	if got := truncate("hello world", 5); got != "hello..." {
-		t.Errorf("truncate long: got %q, want %q", got, "hello...")
+func TestNVIDIAPayloadDiagnostic(t *testing.T) {
+	logs := captureNVIDIADebug(t)
+	result := VerifyNVIDIAPayload(t.Context(), "sentinel-payload", NewNonce())
+	if result.SignatureErr == nil || strings.Contains(result.SignatureErr.Error(), "sentinel") || strings.Contains(logs.String(), "sentinel") {
+		t.Error("accepted or exposed a malformed NVIDIA payload")
 	}
 }
 
@@ -658,28 +655,79 @@ func TestVerifyNRAS_MockSuccess(t *testing.T) {
 }
 
 func TestVerifyNRAS_ServerError(t *testing.T) {
-	nrasSrv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		t.Logf("NRAS mock: %s %s → 500", r.Method, r.URL.Path)
-		w.WriteHeader(http.StatusInternalServerError)
-		_, _ = w.Write([]byte("{\"error\":\"internal server error\n\x1b[31mraw-body-leak\"}"))
-	}))
-	defer nrasSrv.Close()
-
-	v := NewNVIDIAVerifier(nrasSrv.URL, "")
-	result := v.VerifyNRAS(context.Background(), `{"arch":"HOPPER"}`, nrasSrv.Client())
-
-	t.Logf("result: Format=%s SignatureErr=%v ClaimsErr=%v", result.Format, result.SignatureErr, result.ClaimsErr)
-
-	if result.ClaimsErr == nil {
-		t.Fatal("expected ClaimsErr for 500 response, got nil")
+	for _, status := range []int{http.StatusInternalServerError, http.StatusOK} {
+		t.Run(http.StatusText(status), func(t *testing.T) {
+			srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.WriteHeader(status)
+				_, _ = w.Write([]byte("{\"error\":\"sentinel-nras\n\x1b[31mraw-body-leak\"}"))
+			}))
+			defer srv.Close()
+			logs := captureNVIDIADebug(t)
+			v := NewNVIDIAVerifier(srv.URL, "")
+			defer v.Shutdown()
+			result := v.VerifyNRAS(t.Context(), `{"arch":"HOPPER"}`, srv.Client())
+			f := evalNvidiaNRASVerified(&ReportInput{NvidiaNRAS: result})[0]
+			if f.Status != Fail {
+				t.Errorf("expected FAIL, got %v", f.Status)
+			}
+			for _, forbidden := range []string{"sentinel", "raw-body-leak", "\n", "\x1b"} {
+				if strings.Contains(f.Detail, forbidden) {
+					t.Errorf("factor detail %q leaked forbidden upstream text %q", f.Detail, forbidden)
+				}
+			}
+			if strings.Contains(logs.String(), "sentinel") || strings.Contains(logs.String(), "raw-body-leak") {
+				t.Error("exposed response text in debug logs")
+			}
+			switch {
+			case status == http.StatusOK:
+				if result.SignatureErr == nil {
+					t.Error("accepted malformed NRAS response")
+				}
+			case result.ClaimsErr == nil || !strings.Contains(f.Detail, "HTTP 500"):
+				t.Error("missing NRAS HTTP error")
+			default:
+				for _, forbidden := range []string{"sentinel", "raw-body-leak", "\n", "\x1b"} {
+					if strings.Contains(result.ClaimsErr.Error(), forbidden) {
+						t.Errorf("ClaimsErr %q leaked forbidden upstream text %q", result.ClaimsErr, forbidden)
+					}
+				}
+			}
+		})
 	}
-	if !strings.Contains(result.ClaimsErr.Error(), "HTTP 500") {
-		t.Errorf("ClaimsErr %q does not mention HTTP 500", result.ClaimsErr)
-	}
-	for _, forbidden := range []string{"raw-body-leak", "\n", "\x1b"} {
-		if strings.Contains(result.ClaimsErr.Error(), forbidden) {
-			t.Errorf("ClaimsErr %q leaked forbidden upstream text %q", result.ClaimsErr, forbidden)
+}
+
+func captureNVIDIADebug(t *testing.T) *bytes.Buffer {
+	t.Helper()
+	var buf bytes.Buffer
+	previous := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&buf, &slog.HandlerOptions{Level: slog.LevelDebug})))
+	t.Cleanup(func() { slog.SetDefault(previous) })
+	return &buf
+}
+
+func TestJWKSRefreshErrorDiagnostic(t *testing.T) {
+	key := generateTestECKey(t)
+	stale := makeJWKSBody(t, &key.PublicKey, "old")
+	var requests atomic.Int32
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		if requests.Add(1) == 1 {
+			_, _ = w.Write(stale)
+			return
 		}
+		http.Error(w, "sentinel-refresh", http.StatusServiceUnavailable)
+	}))
+	defer srv.Close()
+	logs := captureNVIDIADebug(t)
+	v := NewNVIDIAVerifier("", srv.URL)
+	v.cooldown = 0
+	defer v.Shutdown()
+	token := makeTestJWT(t, key, "new", NewNonce().Hex(), "https://nras.attestation.nvidia.com", time.Now().Add(time.Hour))
+	result := v.verifyNVIDIAJWT(t.Context(), token, srv.URL, srv.Client())
+	if requests.Load() != 2 || result.SignatureErr == nil || len(v.cache) != 0 {
+		t.Error("expected a failed key refresh with no cached key")
+	}
+	if !strings.Contains(logs.String(), "HTTP 503") || strings.Contains(logs.String(), "sentinel") {
+		t.Error("expected a status-only refresh diagnostic")
 	}
 }
 
@@ -879,35 +927,22 @@ func TestNvidiaErrorMessage_NoKey(t *testing.T) {
 	}
 }
 
-func TestNvidiaErrorMessage_NotMap(t *testing.T) {
-	claims := map[string]any{"x-nvidia-error-details": "raw string value"}
-	got := nvidiaErrorMessage(claims)
-	if got != "raw string value" {
-		t.Errorf("nvidiaErrorMessage (not-map) = %q, want %q", got, "raw string value")
-	}
-}
-
-func TestNvidiaErrorMessage_WithMessage(t *testing.T) {
-	claims := map[string]any{
-		"x-nvidia-error-details": map[string]any{
-			"message": "GPU attestation failed",
-		},
-	}
-	got := nvidiaErrorMessage(claims)
-	if got != "GPU attestation failed" {
-		t.Errorf("nvidiaErrorMessage (with message) = %q, want %q", got, "GPU attestation failed")
-	}
-}
-
-func TestNvidiaErrorMessage_WithDescription(t *testing.T) {
-	claims := map[string]any{
-		"x-nvidia-error-details": map[string]any{
-			"description": "certificate expired",
-		},
-	}
-	got := nvidiaErrorMessage(claims)
-	if got != "certificate expired" {
-		t.Errorf("nvidiaErrorMessage (with description) = %q, want %q", got, "certificate expired")
+func TestNvidiaGPUErrorDiagnostic(t *testing.T) {
+	logs := captureNVIDIADebug(t)
+	for _, tc := range []struct{ value, want string }{
+		{`"sentinel"`, "GPU error"},
+		{`{"message":"sentinel"}`, "GPU error"},
+		{`{"description":"sentinel"}`, "GPU error"},
+		{`{"code":4010,"message":"sentinel"}`, "GPU error code 4010"},
+		{`{"code":"sentinel"}`, "GPU error"},
+	} {
+		body := []byte(`{"x-nvidia-error-details":` + tc.value + `}`)
+		token := "header." + base64.RawURLEncoding.EncodeToString(body) + ".signature"
+		diags := extractGPUDiags(t.Context(), map[string]string{"GPU-0": token})
+		f := evalNvidiaNRASVerified(&ReportInput{NvidiaNRAS: &NvidiaVerifyResult{GPUDiags: diags}})[0]
+		if f.Status != Fail || !strings.Contains(f.Detail, tc.want) || strings.Contains(f.Detail, "sentinel") || strings.Contains(logs.String(), "sentinel") {
+			t.Error("expected a failed factor without per-GPU error text")
+		}
 	}
 }
 
@@ -1022,25 +1057,19 @@ func TestEvictOldestLocked_BelowCap(t *testing.T) {
 	}
 }
 
-// TestFetchAndCacheJWKS_HTTPError covers the HTTP non-200 response path
-// in fetchAndCacheJWKS (lines 274-279).
 func TestFetchAndCacheJWKS_HTTPError(t *testing.T) {
 	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		t.Logf("JWKS server: %s %s → 503", r.Method, r.URL.Path)
-		http.Error(w, "service unavailable\n\x1b[31mraw-jwks-leak", http.StatusServiceUnavailable)
+		http.Error(w, "sentinel-jwks\n\x1b[31mraw-jwks-leak", http.StatusServiceUnavailable)
 	}))
 	defer srv.Close()
 
 	v := NewNVIDIAVerifier("", srv.URL)
 	t.Cleanup(v.Shutdown)
 
-	_, err := v.fetchAndCacheJWKS(context.Background(), srv.URL, srv.Client())
-	t.Logf("fetchAndCacheJWKS(HTTP 503): err=%v", err)
-	if err == nil {
-		t.Fatal("expected error for HTTP 503")
-	}
-	if !strings.Contains(err.Error(), "HTTP 503") {
-		t.Errorf("error should mention 'HTTP 503', got: %v", err)
+	kf, err := v.fetchAndCacheJWKS(t.Context(), srv.URL, srv.Client())
+	if err == nil || kf != nil || len(v.cache) != 0 || !strings.Contains(err.Error(), "HTTP 503") || strings.Contains(err.Error(), "sentinel") {
+		t.Error("expected HTTP 503 without a response body or cached key")
 	}
 	for _, forbidden := range []string{"raw-jwks-leak", "\n", "\x1b"} {
 		if strings.Contains(err.Error(), forbidden) {

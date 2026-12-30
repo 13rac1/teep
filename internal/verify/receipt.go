@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"log/slog"
 	"net/http"
 
 	"github.com/13rac1/teep/internal/attestation"
@@ -16,10 +15,11 @@ import (
 
 // probeReceipt is the receipt check of one Phala Cloud probe response.
 type probeReceipt struct {
-	client      *http.Client
-	route       provider.ResolvedRoute
-	pinned      []attestation.ACIPinnedSession
-	requestHash *[32]byte
+	client        *http.Client
+	route         provider.ResolvedRoute
+	pinned        []attestation.ACIPinnedSession
+	requestHash   *[32]byte
+	forwardedHash *[32]byte
 }
 
 // verifyPhalaProbe checks the E2EE v2 stream of a Phala Cloud probe, then
@@ -76,9 +76,9 @@ func verifyProbeReceipt(ctx context.Context, opts *Options, raw *attestation.Raw
 	check := &aci.ReceiptCheck{
 		Keys: raw.ACIReceiptKeys, KeysetDigest: raw.ACIWorkloadKeysetDigest, NotAfter: raw.ACIKeysetNotAfter,
 		Endpoint: "/v1/chat/completions", Method: http.MethodPost, Model: opts.ModelName,
-		ResponseHash: responseHash, RequestHash: pr.requestHash, Sessions: pr.pinned,
+		ResponseHash: responseHash, RequestHash: pr.requestHash, ForwardedHash: pr.forwardedHash, Sessions: pr.pinned,
 	}
-	result := &attestation.ACIReceiptResult{Unknown: receipt.Unknown}
+	result := &attestation.ACIReceiptResult{UnknownCount: len(receipt.Unknown)}
 	switch err := aci.VerifyReceipt(receipt, check); {
 	case err != nil:
 		result.Err = err
@@ -87,11 +87,14 @@ func verifyProbeReceipt(ctx context.Context, opts *Options, raw *attestation.Raw
 	default:
 		result.Detail = "receipt verified, including the request hash"
 	}
-	// The signature covers these members; log them only for a receipt
+	if result.Err == nil {
+		result.TransformationVerified = receipt.TransformationVerified(check)
+	}
+	// Log only the number of unknown members in a receipt
 	// that verified.
 	if result.Err == nil && len(receipt.Unknown) > 0 {
-		slog.WarnContext(ctx, "ACI receipt has members that teep does not define; they are not checked",
-			"provider", opts.ProviderName, "receipt_id", receipt.ID, "members", receipt.Unknown)
+		opts.log().WarnContext(ctx, "ACI receipt has members that teep does not define; they are not checked",
+			"provider", opts.ProviderName, "unknown_count", len(receipt.Unknown))
 	}
 	return result
 }

@@ -1,6 +1,7 @@
 package e2ee
 
 import (
+	"errors"
 	"net/http/httptest"
 	"slices"
 	"strings"
@@ -138,5 +139,34 @@ func TestSSEDataField(t *testing.T) {
 		if data != tc.data || value != tc.value {
 			t.Fatalf("incorrect data field for %q", tc.line)
 		}
+	}
+}
+
+type partialThenErrReader struct {
+	data []byte
+	err  error
+	done bool
+}
+
+func (r *partialThenErrReader) Read(p []byte) (int, error) {
+	if r.done {
+		return 0, r.err
+	}
+	r.done = true
+	n := copy(p, r.data)
+	return n, r.err
+}
+
+func TestSSEScannerStopsUnterminatedLineOnAnyReadError(t *testing.T) {
+	sentinel := errors.New("network reset")
+	r := &partialThenErrReader{data: []byte("data: partial"), err: sentinel}
+	scanner, cleanup := NewSSEScanner(r)
+	defer cleanup()
+
+	if scanner.Scan() {
+		t.Fatalf("unexpectedly scanned unterminated line %q after read error", scanner.Text())
+	}
+	if !errors.Is(scanner.Err(), sentinel) {
+		t.Fatalf("scanner.Err() = %v, want %v", scanner.Err(), sentinel)
 	}
 }

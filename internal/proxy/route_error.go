@@ -5,12 +5,16 @@ import (
 	"errors"
 	"net/http"
 
+	"github.com/13rac1/teep/internal/config"
 	"github.com/13rac1/teep/internal/provider/nearroute"
 	"github.com/13rac1/teep/internal/tlsct"
 )
 
 // routeErrorResponse is shared by normal inference and Explore.
 func routeErrorResponse(err error) (status int, classification string) {
+	if _, ok := errors.AsType[*config.UnknownModelError](err); ok {
+		return http.StatusBadRequest, "unknown_model"
+	}
 	if failure, ok := errors.AsType[*nearroute.Error](err); ok {
 		switch failure.Kind {
 		case nearroute.Metadata:

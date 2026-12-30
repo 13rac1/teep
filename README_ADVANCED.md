@@ -15,15 +15,28 @@ Most providers use Intel TDX for CPU attestation and NVIDIA confidential computi
 
 ### Venice AI (E2EE)
 
-Venice returns an ECDH public key (`signing_key`) generated inside the TEE. The proxy:
+By default, teep uses [Venice near-v4](docs/providers/venice/venice_support.md#sealed-chat-through-near)
+for Venice's five NEAR-backed models and [Venice v1](docs/providers/venice/venice_support.md)
+for its five ACI/1 compatibility models.
 
-1. Verifies the TDX quote and NVIDIA attestation.
-2. Confirms the public key is bound to the TDX REPORTDATA via `keccak256(uncompressed_secp256k1_pubkey)` — the last 20 bytes of the keccak256 hash are placed in REPORTDATA alongside the nonce.
-3. Derives a shared secret using ECDH (secp256k1).
-4. Encrypts the request body with AES-256-GCM using the shared secret.
-5. Decrypts the streaming response using the same shared secret.
+A Venice `near-v4` route encrypts the normalized chat body, including
+tools, to an Ed25519 model key and authenticates the response. The relay
+TLS certificate has no quote binding.
 
-The provider's infrastructure never sees plaintext — only the TEE enclave can decrypt.
+On Venice `v1`, the TDX quote binds the client nonce and the address of
+the secp256k1 key. The quote covers the model VM on dstack routes and the
+[gateway](docs/attestation_gaps/aci_gateway.md) on ACI/1 compatibility
+routes. The binding does not prove where the private key was generated
+or who else holds a copy.
+
+On Venice v1, teep uses a fresh ECDH key pair for each message and AES-256-GCM to
+encrypt `messages[].content` (a string or serialized array). **Keep
+confidential data out of tool arguments, reasoning fields and other
+unprotected fields.** The relay can read those fields after TLS termination.
+
+Venice v1 uses a separate session public key for response content.
+The relay can substitute that key. Successful decryption does not
+authenticate the sender. See [field coverage](docs/api_support.md#venice).
 
 ### NEAR AI Direct (TLS Pinning)
 
@@ -64,6 +77,22 @@ NEAR AI Cloud routes all traffic through a single TEE-attested API gateway (`clo
 4. Verifies the gateway's own TDX quote, event log, and compose binding (Tier 4 factors). A gateway MRTD that is not in the allowlist fails `gateway_tee_measurement`; teep reports this failure and does not block the request by default.
 5. Sends the request through the gateway SPKI pool with `X-Model-Pub-Key` from its cached authorization. TLS-only requests also require successful model-key binding. E2EE uses the same key for a fresh encryption session. New model backend scopes require full verification.
 
+To use [sealed v4 chat](docs/api_support.md#nearcloud-sealed-chat) for
+specific models, set `TEEP_CONFIG` to a TOML file with this section.
+
+```toml
+[providers.nearcloud]
+api_key_env = "NEARAI_API_KEY"
+e2ee = true
+near_v4_models = ["Qwen/Qwen3-VL-30B-A3B-Instruct"]
+```
+
+Use exact upstream IDs without the `nearcloud:` prefix. The list applies
+to both `serve` and `verify`. Omit it to keep v3 for all encrypted requests.
+Teep rejects an empty list, duplicates, known non-chat models, disabled
+E2EE or use on another provider. Teep checks model availability at request
+time. A selected model can use only chat completions.
+
 The gateway hint does not independently prove backend selection. See [NEAR routing and recovery limits](docs/providers/near/near_attestation.md#nearcloud-model-routing).
 
 Tier 4 defines 15 gateway verification factors covering gateway nonce, quote, cert chain, debug mode, measurement allowlists, REPORTDATA binding, compose binding, CPU registry, event log integrity, and TCB checks.
@@ -87,7 +116,7 @@ Chutes runs multiple confidential compute instances per model. The proxy uses a 
 3. Verifies the TDX quote and REPORTDATA binding: `sha256(nonce_hex + e2e_pubkey_base64)` is placed in REPORTDATA.
 4. Performs ML-KEM-768 key encapsulation to derive a shared secret.
 5. Encrypts the request body with ChaCha20-Poly1305.
-6. Decrypts the streaming response with the same shared secret.
+6. Derives a separate stream key from the ML-KEM ciphertext in `e2e_init` and decrypts each response chunk.
 
 Nonces are managed by a pool per instance to avoid repeated evidence fetches on every request. Failed instances are tracked for failover across the multi-instance deployment.
 
@@ -102,13 +131,13 @@ Phala Cloud serves its TEE models through the dstack private-ai-gateway. The pro
 5. Requires each successful inference response to carry the verified `X-ACI-Keyset-Digest`; a response of another digest fails, and the next request verifies again (ACI/1 §5.2, §3.1).
 6. Fetches the signed ACI receipt of each successful response over the pinned connection and verifies its signature, keyset, request and response hashes, and the pinned session it cites (ACI/1 §7, §9.3). A non-stream response reaches the client only after the receipt verifies.
 
-teep encrypts the message content with E2EE v2 of the gateway to the keyset E2EE key that the gateway quote binds. The report carries no GPU evidence; the GPU factors are allowed to fail. See [Phala Cloud provider support](docs/providers/phalacloud/phalacloud_support.md).
+Teep selects the E2EE suite from the authenticated keyset. A v2.1 entry requires X25519, a sealed request key and a MAC on each response object. A keyset with only known v2 suites uses secp256k1. The report carries no GPU evidence; the GPU factors are allowed to fail. See [Phala Cloud provider support](docs/providers/phalacloud/phalacloud_support.md).
 
 ### Tinfoil Cloud (EHBP via Router)
 
 Tinfoil Cloud routes traffic through a model router at `inference.tinfoil.sh` that runs in an AMD SEV-SNP enclave. The proxy:
 
-1. Fetches attestation from the router's `/enclave/attestation` endpoint with the model name and a client nonce.
+1. Fetches attestation from the router's `/.well-known/tinfoil-attestation` endpoint with the client nonce.
 2. Verifies the SEV-SNP attestation report: checks the AMD certificate chain, debug policy, REPORTDATA binding, and TCB version.
 3. Extracts the HPKE X25519 public key from the attestation's `report_data.hpke_key`.
 4. Optionally verifies Sigstore code measurements: fetches the DSSE bundle from the model's GitHub repo and compares the signed code measurement against the live enclave's SEV-SNP MEASUREMENT register.
@@ -123,7 +152,7 @@ The router decrypts, forwards to the per-model inference enclave internally, and
 
 Tinfoil Direct connects to per-model inference enclaves at `{model-slug}.inference.tinfoil.sh`. The proxy:
 
-1. Resolves the model's enclave domain via the `/v1/models` discovery API.
+1. Resolves the model's enclave domain via the `/.well-known/tinfoil-proxy` discovery endpoint.
 2. Fetches attestation directly from the enclave.
 3. Verifies the SEV-SNP report and Sigstore code measurements (same as Cloud).
 4. The EHBP key belongs to the inference enclave itself — no router intermediary.
@@ -135,111 +164,39 @@ This provides true end-to-end encryption: the shared secret is derived between t
 
 | Provider | Attestation | Channel Security | REPORTDATA Binding |
 |----------|-------------|------------------|--------------------|
-| Venice AI | dstack: TDX + NVIDIA; ACI/1: gateway TDX, plus relayed upstream GPU evidence (absent from some responses) | E2EE (secp256k1 ECDH + AES-256-GCM): dstack to the model enclave; ACI/1 to the gateway | dstack: `keccak256(enclave_pubkey)` + nonce; ACI/1: `keccak256(gateway signing key)` + nonce in the gateway quote |
+| Venice AI | [Sealed routes](docs/providers/venice/venice_support.md#sealed-chat-through-near) use NEAR gateway and model quotes. For v1, dstack: TDX + NVIDIA; ACI/1: gateway TDX, plus relayed upstream GPU evidence (absent from some responses) | Sealed chat or v1 message content only (secp256k1 ECDH + AES-256-GCM): dstack to the model enclave; ACI/1 to the gateway | Sealed chat binds Ed25519 addresses and the client nonce. For v1, dstack: the enclave key address and the client nonce; ACI/1: the gateway signing key address and the client nonce in the gateway quote |
 | NEAR AI Direct | TDX + NVIDIA | TLS pinning (model subdomain) | `sha256(signing_address ‖ tls_fingerprint)` + nonce |
 | NEAR AI Cloud | TDX + NVIDIA | TLS pinning (gateway) | `sha256(signing_address ‖ tls_fingerprint)` + nonce |
-| NanoGPT | Chutes evidence relayed by NanoGPT: TDX + GPU evidence; dstack: TDX + NVIDIA; ACI/1: gateway TDX, plus relayed upstream GPU evidence | None (plaintext over TLS to NanoGPT). With `e2ee = true`, ACI/1 requires E2EE v2 (secp256k1 ECDH + AES-256-GCM) to the gateway; NanoGPT does not forward it, so no model is served | Chutes evidence: not verifiable (the relayed response carries no `e2e_pubkey`); dstack: `keccak256(signing key)` + nonce; ACI/1: `keccak256(gateway signing key)` + nonce in the gateway quote |
+| NanoGPT | Chutes evidence relayed by NanoGPT: TDX + GPU evidence; dstack: TDX + NVIDIA; ACI/1: gateway TDX, plus relayed upstream GPU evidence | None (plaintext over TLS to NanoGPT). With `e2ee = true`, ACI/1 requires E2EE v2 (secp256k1) to the gateway; NanoGPT does not forward it, so no model is served | Chutes evidence: not verifiable (the relayed response carries no `e2e_pubkey`); dstack: the signing key address and the client nonce; ACI/1: the gateway signing key address and the client nonce in the gateway quote |
 | Chutes | TDX + GPU evidence | E2EE (ML-KEM-768 + ChaCha20-Poly1305) | `sha256(nonce_hex + e2e_pubkey_base64)` |
-| Phala Cloud | ACI/1 gateway TDX | E2EE v2 (secp256k1 ECDH + AES-256-GCM) to the gateway | `sha256` of the ACI/1 statement over the keyset digest and the nonce, in the gateway quote |
+| Phala Cloud | ACI/1 gateway TDX | E2EE v2.1 (X25519) or v2 (secp256k1) to the gateway | `sha256` of the ACI/1 statement over the keyset digest and the nonce, in the gateway quote |
 | Tinfoil Cloud | SEV-SNP | E2EE (HPKE X25519 + AES-256-GCM) | `sha256(algorithm URI ‖ nonce ‖ sha256(crypto_material) ‖ sha256(device_evidence))` in REPORTDATA[0:32], zeros in [32:64]; `crypto_material` holds the HPKE key and the TLS key fingerprint |
 | Tinfoil Direct (disabled since 2026-11-12) | SEV-SNP | E2EE (HPKE X25519 + AES-256-GCM) | `sha256(algorithm URI ‖ nonce ‖ sha256(crypto_material) ‖ sha256(device_evidence))` in REPORTDATA[0:32], zeros in [32:64]; `crypto_material` holds the HPKE key and the TLS key fingerprint |
 
+For Venice v1 and NanoGPT dstack and gateway quotes, teep checks the
+last 20 bytes of Keccak-256 of the uncompressed secp256k1 public key
+without its `04` prefix at REPORTDATA offsets 0–19. It checks the client
+nonce at offsets 32–63.
+
 ## Verification Factor Reference
 
-Each factor produces PASS, FAIL, or SKIP. Factors marked `[ENFORCED]` cause the proxy to refuse requests when they fail. Run `teep help <factor>` for a detailed explanation of any individual factor.
+Each factor produces `PASS`, `FAIL`, or `SKIP`. Factors marked `[ENFORCED]` block requests when they fail. The CLI is the canonical per-factor reference: run `teep help factors` for the complete 62-factor specification, `teep help tiers` for one-line summaries, or `teep help <factor>` for any individual factor (implemented in [cmd/teep/help.go](cmd/teep/help.go)).
 
-### Tier 1: Core Attestation
+| Tier | Range | Scope |
+|------|-------|-------|
+| **Tier 1: Core Attestation** | 1–11 | Client nonce echo, hardware quote presence, parsing, certificate chain, signature, and debug state (Intel TDX QuoteV4 or QuoteV5, AMD SEV-SNP), enclave encryption key presence, response schema, and measurement, hardware, and boot allowlists. On AMD SEV-SNP, a failed certificate retrieval and a rejected certificate or report fail the same factors with different details (see [AMD certificate retrieval](docs/providers/tinfoil/tinfoil_support.md#amd-certificate-retrieval)). |
+| **Tier 2: Binding & Crypto** | 12–30 | Hardware `REPORTDATA` key binding, Intel PCS and SEV-SNP TCB currency and revocation, NVIDIA GPU SPDM, EAT, and NRAS verification, E2EE capability and live usability, and ACI/1 workload keyset custody, keyset binding, X25519 derivation, attested sessions, session host coverage, signed receipts, and request transformation checks (see [ACI/1 gateway gaps](docs/attestation_gaps/aci_gateway.md), [Phala Cloud receipts](docs/providers/phalacloud/phalacloud_support.md#receipts), and [dstack KMS key custody](docs/attestation_gaps/dstack_kms_key_custody.md#aci-x25519-custody)). |
+| **Tier 3: Supply Chain & Channel Integrity** | 31–46 | Attested TLS key binding, [CPU and GPU binding](docs/attestation_gaps/gpu_cpu_binding.md), NVSwitch binding, model weight hashes, build transparency and component and signer recognition, Proof of Cloud CPU registry, dstack compose binding, Sigstore and Rekor verification, TDX event-log replay, and [NEAR compose-manager](docs/attestation_gaps/near_compose_manager.md) quote, TCB, and action-log checks. |
+| **Tier 4: Gateway Attestation** | 47–61 | Independent verification of gateway enclaves (`nearcloud`, [Venice sealed chat](docs/providers/venice/venice_support.md#sealed-chat-through-near), `tinfoil_v3_cloud`, and the shared `private-ai-gateway` for Venice, Phala Cloud, and NanoGPT ACI/1): gateway nonce, quote, cert chain, signature, debug bit, measurement, hardware, and boot allowlists, `REPORTDATA` binding, [gateway compose binding](docs/measurement_allowlists.md#gateway-policy), Proof of Cloud registry, event-log replay, and Intel PCS and SEV-SNP TCB currency and revocation. For `tinfoil_v3_cloud`, Venice ACI/1, and NanoGPT ACI/1, Tier 4 is the only CPU attestation exposed; Phala Cloud additionally audits upstream sessions under Tier 2. |
 
-| # | Factor | Description |
-|---|--------|-------------|
-| 1 | `nonce_match` | Attestation response nonce matches submitted nonce. Prevents replay attacks. |
-| 2 | `tee_quote_present` | Attestation includes a hardware quote (Intel TDX or AMD SEV-SNP). |
-| 3 | `tee_quote_structure` | Hardware quote parses as valid QuoteV4 or SEV-SNP report. Displays MRTD or MEASUREMENT. |
-| 4 | `tee_cert_chain` | Certificate chain verifies against Intel or AMD root CA. Proves genuine hardware. |
-| 5 | `tee_quote_signature` | ECDSA signature over the TDX quote body is valid. Proves the quote hasn't been tampered with. |
-| 6 | `tee_debug_disabled` | TD_ATTRIBUTES debug bit is 0. A debug enclave lets the host read enclave memory. |
-| 7 | `tee_measurement` | MRTD and MRSEAM match configured measurement policy allowlists. Skipped when no allowlist is configured. Allowed to fail by default for NEAR Direct and NEAR Cloud: the compiled allowlist changes only with a teep release, so a dstack image update fails this factor and teep reports the failure. |
-| 8 | `tee_hardware_config` | RTMR[0] matches the hardware config allowlist. Skipped when no allowlist is configured. |
-| 9 | `tee_boot_config` | RTMR[1] and RTMR[2] match the boot config allowlists. Skipped when no allowlist is configured. Not applicable to SEV-SNP, whose launch measurement (`tee_measurement`) covers the boot. |
-| 10 | `signing_key_present` | Enclave ECDH public key present in response. Required for E2EE key exchange. |
-| 11 | `response_schema` | Attestation response JSON matches expected schema (no unknown or missing fields). |
+### Unverified evidence
 
-On AMD SEV-SNP, a failed certificate retrieval and a rejected certificate or report fail the same factors with different details. [AMD certificate retrieval](docs/providers/tinfoil/tinfoil_support.md#amd-certificate-retrieval) describes the two classes.
-
-### Tier 2: Binding & Crypto
-
-| # | Factor | Description |
-|---|--------|-------------|
-| 12 | `tee_reportdata_binding` | REPORTDATA cryptographically binds enclave public key to TDX quote. Without this, an attacker can substitute the key while leaving the quote intact, so the client encrypts to the attacker. |
-| 13 | `intel_pcs_collateral` | Intel PCS collateral (TCB info, CRLs) fetched for TCB currency check. Skipped in `--offline` mode. |
-| 14 | `tee_tcb_current` | TCB SVN meets minimum threshold. Passes for `UpToDate` and `SWHardeningNeeded`. Fails for `OutOfDate` or `Revoked`. Reports Intel Security Advisory IDs when applicable. |
-| 15 | `tee_tcb_not_revoked` | TCB SVN is not in the revoked set per Intel PCS. Skipped in `--offline` mode. |
-| 16 | `nvidia_payload_present` | The attestation response has an NVIDIA payload or GPU evidence. Nothing is verified here. |
-| 17 | `nvidia_signature` | Each GPU's certificate chain verifies to the pinned NVIDIA root and its SPDM ECDSA P-384 signature covers the expected requester nonce (EAT payload or direct SPDM evidence). Allowed to fail by default for Venice ACI/1, whose response carries no GPU evidence. |
-| 18 | `nvidia_claims` | NVIDIA EAT: the top-level nonce matches the client nonce and the evidence verified; fails otherwise; not applicable to direct SPDM evidence, which carries no claims. Architecture, GPU count, driver version and confidential computing mode are not checked. |
-| 19 | `nvidia_nonce_client_bound` | Nonce in NVIDIA EAT payload matches submitted nonce. Proves GPU attestation is fresh. Allowed to fail by default for Venice ACI/1, whose response carries no GPU evidence. |
-| 20 | `nvidia_nras_verified` | NVIDIA NRAS RIM measurement comparison passed. Complements local SPDM verification by checking firmware hashes against NVIDIA's Reference Integrity Manifest. Skipped in `--offline` mode. |
-| 21 | `e2ee_capable` | Enclave public key is a valid secp256k1 uncompressed point suitable for ECDH key exchange. |
-| 22 | `e2ee_usable` | E2EE round-trip succeeded with the verified enclave key. Deferred until after the first live request. |
-| 23 | `aci_key_custody` | ACI/1: the workload keyset digest recomputes (SHA-256 over the JCS-canonicalized keyset), the signing key is a member of the keyset E2EE keys, the dstack-KMS custody chain verifies from an accepted KMS root over the app id measured into the quote's RTMR3, and the keyset is unexpired and expires within 365 days. Together with `gateway_tee_reportdata_binding`, proves the E2EE key is the gateway's KMS-issued, hardware-bound key. |
-| 24 | `aci_backend_named` | ACI/1: attested evidence binds a backend for the requested model; no ACI/1 evidence does today, so it fails, allowed by default, and names any provider-asserted model and upstream model. |
-| 25 | `aci_session_verified` | Phala Cloud ACI/1 specific: teep fetches a bounded set of the attested sessions behind the model (ACI/1 §8) and audits the evidence of each: the TDX quote and its TCB, MRTD and MRSEAM, the REPORTDATA binding to the session nonce, the channel binding, the GPU evidence verified locally (a NEAR AI gateway session has none; see `aci_session_host_attested`), and for the Phala model CVM and the NEAR AI gateway the compose binding and the event-log replay. Each request pins the sessions that pass (`provider.aci_session_ids`, ACI/1 §5.3); the gateway refuses a request that none of them can serve (`session_not_accepted`), and teep then verifies again. |
-| 26 | `aci_session_host_attested` | Phala Cloud ACI/1 specific: passes when the evidence of every pinned session covers the model host that serves the request. The evidence of a NEAR AI gateway session (`private-ai-verifier/near-ai-gateway/v1`) covers that gateway, which forwards the request to a model host that no evidence covers, and has no GPU evidence; teep pins such a session only when the session list holds no session of a model host; a model host session that teep refuses blocks the model. Allowed to fail by default for Phala Cloud, so the report states the gap. Skipped when no session is pinned. |
-| 27 | `aci_receipt_verified` | Phala Cloud ACI/1 specific: `teep verify` fetches the signed receipt of its probe response and checks it (ACI/1 §9.3): the signature under a keyset receipt key, the keyset digest, the endpoint, model and served time, the request and response hashes, and that the upstream session it cites is one that teep pinned. Once the probe stream verified, fails on every failure to obtain a verified receipt: a missing or malformed receipt id or receipt, a receipt that the gateway does not serve, a failed check, and a failed receipt request (a network fault can cause that one too; its detail says to run again). A deferred skip, which does not block, when there is no receipt to check: in `teep serve`, which checks the receipt of every response and fails the response otherwise, when the report blocks inference requests, without an API key, with `--offline`, or when the probe stream failed (`e2ee_usable` reports that failure). A replay keeps a recorded failure and shows a recorded pass as a deferred skip: it does not check the receipt again. |
-
-### Tier 3: Supply Chain & Channel Integrity
-
-| # | Factor | Description |
-|---|--------|-------------|
-| 28 | `tls_key_binding` | TLS certificate public key matches attestation document. Without this, a MITM at the provider's load balancer can intercept traffic. |
-| 29 | `cpu_gpu_chain` | CPU (TDX) and GPU (NVIDIA) attestations are cryptographically bound. Without this, attestations could come from different machines. |
-| 30 | `nvswitch_binding` | NVSwitch fabric evidence hash verified in REPORTDATA. On multi-GPU NVLink nodes, authenticates the inter-GPU communication fabric. Skips when topology does not use NVSwitch. |
-| 31 | `measured_model_weights` | Attestation includes hashes of model weight files. Without this, a compromised provider could load a backdoored model. |
-| 32 | `build_transparency_log` | Checks retrieved component provenance and transparency evidence under provider policy. A pass does not establish a source audit or coverage of every image; see [teep publisher-verification defect](docs/providers/near/near_attestation.md#teep-publisher-verification-defect). |
-| 33 | `component_recognition` | Checks whether attested supply-chain components (compose image repositories and model or gateway tier membership, or Tinfoil Sigstore deployment repositories) are known for this provider and role. Allowed to fail by default across default policies except non-ACI/1 Phala Cloud routes (`PhalaCloudDefaultAllowFail`), so repository renames and inventory drift stay visible without weakening signature enforcement. |
-| 34 | `provider_signer_recognition` | Checks whether each signed supply-chain component was signed by a signer trusted provider-wide (first-party provider builders and approved third-party signers). Unconstrained Sigstore presence does not satisfy this factor. |
-| 35 | `component_signature_recognition` | Checks whether each signed supply-chain component matches its component-specific signature policy (Fulcio OIDC issuer, workflow identity, source repository, key fingerprint, or Tinfoil Sigstore DSSE repository policy). |
-| 36 | `cpu_id_registry` | CPU PPID verified against the Proof of Cloud registry — a vendor-neutral, append-only log of hardware identities verified by alliance members. Uses threshold multisig across Secret Labs, Nillion, and iEx.ec; teep asks all three but does not verify the JWT signature (#267). When fewer answer, teep cannot ask for the registration, and the factor is reported as SKIP (FAIL when it is enforced), with the number that answered first, then the error from each peer that failed. |
-| 37 | `compose_binding` | `sha256(app_compose)` matches TDX MRConfigID (encoded as `0x01 + sha256`). Binds the docker-compose deployment manifest to hardware attestation. `app_compose` must be a JSON object without a duplicate member or a member that differs from a defined one only in letter case, so that teep reads the `docker_compose_file` that dstack runs. |
-| 38 | `sigstore_verification` | Checks whether compose-listed image digests occur in the transparency log, with policy exceptions. When the log has no entry for a digest and the image's policy names a signer, teep asks Docker Hub for an image index that lists the digest, and the digest passes if the log has an entry for that index from that signer (see [image index and platform manifest](docs/providers/near/near_attestation.md#supply-chain-image-index-and-platform-manifest)). Presence alone does not verify a publisher signature. teep's NEAR policy allows this factor to fail for the two DeepSeek models; the exception also covers other models and gateway images. See [affected models and prior GLM evidence](docs/attestation_gaps/near_image_provenance.md#scope-and-evidence). The default policy for Venice dstack models allows the same failure, for the same launcher image. |
-| 39 | `sigstore_code_verified` | Tinfoil-specific: Sigstore DSSE bundle code measurements match live enclave's SEV-SNP MEASUREMENT or TDX RTMRs. Skipped for non-Tinfoil providers. |
-| 40 | `event_log_integrity` | TDX event log replayed: `RTMR_new = SHA384(RTMR_old ‖ digest)` starting from 48 zero bytes. All 4 replayed RTMRs match quote. Proves the log is authentic and complete. |
-| 41 | `compose_manager_quote` | NEAR-specific. The model CVM compose runs compose-manager, which starts the inference proxy and model server after boot, so they are in neither RTMR3 nor MRConfigID. `compose_manager_attestation` is a second TDX quote from compose-manager: its chain, signature and debug bit are checked, the instance quote must pass the same checks, MRTD, MRSEAM, MRSIGNERSEAM, MRCONFIGID, MROWNER, MROWNERCONFIG, RTMR0-3, TD_ATTRIBUTES, XFAM and TEE_TCB_SVN must equal the instance quote, and REPORTDATA must be `sha256(canonical action log) ‖ client nonce`. Equal measurements do not prove one TD: dstack derives the instance id in RTMR3 from a seed that the host supplies. |
-| 42 | `compose_manager_tcb` | NEAR-specific. Intel PCS collateral of the compose-manager quote; TCB must be UpToDate. |
-| 43 | `compose_manager_actions` | NEAR-specific. Every compose file that a `compose_up` or `compose_stage` in the bound action log names must be served by raw.githubusercontent.com at its commit under nearai/cvm-compose-files, hash to the logged `file_sha256` there, and run every service from an image pinned by digest (no `build`, `extends`, `include` or interpolated image). GitHub also serves a fork's commit under that path, so a pass does not show that NEAR published the file. The rule does not read `command`, `entrypoint`, `volumes`, `privileged`, a `docker.sock` mount, or the image repository. Every `compose_manager_started` image must be nearaidev/compose-manager pinned by digest. Unknown actions fail. Allowed to fail by default for NEAR: most recorded logs fail it (see [NEAR compose-manager deployments](docs/attestation_gaps/near_compose_manager.md)). Other holders of dstack `GetQuote` in the TD (NEAR's inference proxies, and a third-party container through a GetQuote-only filter) can produce a log and a quote that pass `compose_manager_quote`. |
-
-### Tier 4: Gateway Attestation
-
-Verifies the TEE gateway itself, for providers that route through one:
-`nearcloud` (`cloud-api.near.ai`, Intel TDX), `tinfoil_v3_cloud`
-(`inference.tinfoil.sh`, AMD SEV-SNP), and the ACI/1 models of Venice, Phala
-Cloud, and NanoGPT (`private-ai-gateway`, Intel TDX). For `tinfoil_v3_cloud`,
-Venice ACI/1, and NanoGPT ACI/1, this tier carries the only CPU attestation
-there is — the machine serving inference exposes none, and the core `tee_*`
-factors state that. For Phala Cloud ACI/1, the gateway report carries no
-backend quote (so the core `tee_*` factors fail), while teep separately audits
-attested upstream sessions under `aci_session_verified` and
-`aci_session_host_attested`.
-
-| # | Factor | Description |
-|---|--------|-------------|
-| 44 | `gateway_nonce_match` | Gateway nonce matches the client nonce. Prevents replay attacks against the gateway. |
-| 45 | `gateway_tee_quote_present` | Gateway quote or report is present in the attestation response. |
-| 46 | `gateway_tee_quote_structure` | Gateway quote parses as valid QuoteV4 or SEV-SNP report. |
-| 47 | `gateway_tee_cert_chain` | Gateway certificate chain verifies against the Intel or AMD root CA. |
-| 48 | `gateway_tee_quote_signature` | Signature over the gateway quote body is valid. |
-| 49 | `gateway_tee_debug_disabled` | Gateway debug bit is 0 (production enclave). |
-| 50 | `gateway_tee_measurement` | Gateway measurements match the gateway policy allowlists. Allowed to fail by default for NEAR Cloud and for the ACI/1 routes of Venice, Phala Cloud and NanoGPT: the allowlist changes only with a teep release, so a gateway release fails this factor, and teep reports the failure. |
-| 51 | `gateway_tee_hardware_config` | Gateway RTMR[0] matches the hardware config allowlist. For an SEV-SNP gateway, the guest policy forbids debug, the migration agent and single-socket mode, allows SMT, and the firmware build and version meet the minimums. |
-| 52 | `gateway_tee_boot_config` | Gateway RTMR[1] and RTMR[2] match the boot config allowlists. Not applicable to an SEV-SNP gateway, whose launch measurement (`gateway_tee_measurement`) covers the boot. |
-| 53 | `gateway_tee_reportdata_binding` | Gateway REPORTDATA binding verified: `nearcloud` binds `sha256(signing_address ‖ tls_fingerprint)`; Venice and NanoGPT ACI/1 bind `keccak256(gateway signing key)` + nonce; Phala Cloud ACI/1 binds `sha256` of the ACI/1 statement over the keyset digest and nonce; Tinfoil binds the HPKE key and endorsed section hashes. |
-| 54 | `gateway_compose_binding` | Gateway TDX MRConfigID binds `sha256(app_compose)`: version 1 holds it, and version 3 holds the dstack launch document that contains it. The `app_compose` rules of `compose_binding` apply. When `gateway_compose_hash_allow` is set for the provider, the hash must also be in that list. When `gateway_compose_template_allow`, `gateway_launcher_digest_allow` and `gateway_min_commit` are set, the compose must also pass the [template rule](docs/measurement_allowlists.md#gateway-policy). With either policy set, an SEV-SNP gateway fails. Enforced for Venice, Phala Cloud, and NanoGPT ACI/1 — the gateway publishes its manifest with digest-pinned images. |
-| 55 | `gateway_cpu_id_registry` | Gateway CPU PPID verified against the Proof of Cloud registry. |
-| 56 | `gateway_event_log_integrity` | Gateway event log replayed; all 4 RTMRs match the gateway TDX quote. |
-| 57 | `gateway_tee_tcb_current` | Gateway TCB SVN meets minimum threshold (SEV-SNP; TDX defers to Intel PCS collateral). |
-| 58 | `gateway_tee_tcb_not_revoked` | Same check as `gateway_tee_tcb_current` for an SEV-SNP gateway; teep does not read the AMD CRL, so this factor does not test revocation. TDX defers to Intel PCS collateral. |
-
-These tables list the 58 configurable factors in `KnownFactors`. `teep help factors` lists a 59th non-waivable check, `evidence_verified`, which fails when fetched attestation evidence has no verifier and cannot be placed in `allow_fail`.
+In addition to the 61 configurable factors, `teep help factors` lists
+`evidence_verified` as entry 62. [Report construction](internal/attestation/report.go)
+adds this failure when required evidence lacks a verification result.
+For example, an encrypted canonical ACI route that requires v2.1 must
+have an authenticated v2.1 key. Allowing `aci_keyset_binding` to fail
+cannot supply that key or waive `evidence_verified`.
 
 ## Published Results: "Not yet handled by TEE Proof"
 
@@ -259,6 +216,12 @@ fails. The label is applied to a result when it is published from captures;
 teep prints factor results only.
 
 ## Supply-chain evidence and policy
+
+Each image policy needs a unique, nonempty repository name. Startup
+validation and lookup trim surrounding whitespace and ignore case.
+Use one entry with both tier flags if the same policy applies to the
+model and gateway. A provider with no supply chain surface must omit
+image and organization signer rules. Startup rejects unknown policy modes.
 
 Supply-chain checks establish different properties. An allowed repository name
 identifies a permitted component; it does not authenticate an image. For dstack compose evidence, [compose binding](internal/attestation/compose.go)
@@ -283,10 +246,36 @@ The [component policy and evaluators](internal/attestation/report.go) distinguis
   fingerprint adds an identity constraint; this category does not imply the same
   workflow/source identity checks as `FulcioSigned`.
 - `FulcioSigned`: check Fulcio certificate presence, configured OIDC issuer and
-  workflow identity, and allowed source repository, together with the applicable
+  workflow identity, and allowed source repository, together with the
   transparency checks. Some policy entries explicitly set `NoDSSE`, which omits
   the DSSE signature-error check. Such entries must not be described as providing
   that additional signature guarantee.
+
+For `sigstore_verification`, teep counts each repository and digest pair
+once. A direct match means that Rekor returned entries for the digest in
+the compose manifest. If that search returns no entries and the policy
+names a signer, teep can check a [containing image index](docs/providers/near/near_attestation.md#supply-chain-image-index-and-platform-manifest).
+An index match means the index lists the digest as its only Linux amd64
+image and the index entry meets the repository policy. Teep reports
+these matches separately and omits compose-only images from both counts.
+Neither count establishes a publisher signature.
+
+Teep requires a [Rekor search](internal/attestation/rekor.go) to return
+an array of identifiers. Each must contain 64 or 80 hexadecimal digits,
+as specified by [Rekor v1](https://github.com/sigstore/rekor/blob/v1.5.2/openapi.yaml#L49-L57).
+Only an empty array counts as a search with no matches. A malformed
+response fails the lookup before entry retrieval or image index discovery.
+
+An empty Rekor search and an HTTP error have distinct diagnostics.
+[Rekor](internal/attestation/rekor.go), [NRAS and JWKS](internal/attestation/nvidia.go)
+and [Proof of Cloud](internal/attestation/poc.go) use the same
+[response reader](internal/attestation/http_response.go). For a non-200
+response it retains the status code and omits the body. Proof of Cloud
+interprets HTTP 403 as an unregistered machine. Per-GPU NRAS error
+diagnostics can include a numeric error code. Teep omits upstream error
+messages and descriptions. The per-GPU claims are unverified diagnostics.
+If teep cannot verify index coverage, the report includes the cause. A
+failed lookup cannot establish that no matching index exists.
 
 Repository recognition, signer recognition, transparency, and attested measurement
 matching have separate outcomes. Read factor details and effective policy together:
@@ -303,10 +292,10 @@ Provider evidence determines the scope of these checks:
 | --- | --- |
 | NearDirect | Model-tier compose and component policy. See [policy](internal/provider/neardirect/policy.go) and [NEAR reference](docs/providers/near/near_attestation.md). |
 | NearCloud | Extends the model policy with gateway components. Model and gateway compose bindings remain separate even when digest retrievals are shared. See [policy](internal/provider/nearcloud/policy.go) and [NEAR reference](docs/providers/near/near_attestation.md). |
-| Venice | Includes `neardirect.SupplyChainPolicy()` for dstack evidence and `aci.GatewayImages()` (`ComposeBindingOnly`) for ACI/1 in [policy](internal/provider/venice/policy.go); ACI/1 responses attest only the gateway, not model-host software (see [ACI/1 trust boundaries](docs/attestation_gaps/aci_gateway.md)). |
+| Venice | Sealed chat uses the NEAR Cloud supply chain policy. The v1 policy includes `neardirect.SupplyChainPolicy()` for dstack evidence and `aci.GatewayImages()` (`ComposeBindingOnly`) for ACI/1 in [policy](internal/provider/venice/policy.go); ACI/1 responses attest only the gateway, not model-host software (see [ACI/1 trust boundaries](docs/attestation_gaps/aci_gateway.md)). |
 | Tinfoil | Signed release evidence and measurement matching use the Tinfoil pathway. Cloud authenticates the router (`tinfoil_v3_direct` is currently disabled). See [policy](internal/provider/tinfoil/policy.go) and [Tinfoil reference](docs/providers/tinfoil/tinfoil_support.md). |
 | NanoGPT | Uses `ComposeBindingOnly` for dStack model-tier images (tag-based references do not establish immutable image identity) and ACI/1 `private-ai-gateway` images (`aci.GatewayImages()`). See [policy](internal/provider/nanogpt/policy.go) and [NanoGPT reference](docs/providers/nanogpt/nanogpt_support.md). |
-| Chutes | Uses `NoSupplyChainPolicy()` in [proxy](internal/proxy/proxy.go) and [verify](internal/verify/factory.go), so teep performs no client-verified image provenance check for Chutes (see [sek8s evidence limitations](docs/attestation_gaps/sek8s_integrity.md)). |
+| Chutes | Uses `NoSupplyChainPolicy()` in [registry construction](internal/provider/registry/registry.go), so teep performs no client-verified image provenance check for Chutes (see [sek8s evidence limitations](docs/attestation_gaps/sek8s_integrity.md)). |
 | PhalaCloud | Uses `ComposeBindingOnly` for ACI/1 `private-ai-gateway` components (`aci.GatewayImages()`) with no model-tier images. See [policy](internal/provider/phalacloud/policy.go) and [Phala Cloud reference](docs/providers/phalacloud/phalacloud_support.md). |
 
 Provider construction requires a real policy or the explicit
@@ -318,9 +307,8 @@ configuration schema. Measurement allowlists are a separate trust input; see
 These checks supply admission results. Their reuse follows the
 [transport authorization contract](docs/transport/README.md), which separates
 HTTP/2 connection reuse from authorization lifetime and publishes authenticated
-identity, encryption key, and report together for migrated providers. Other
-providers retain their own runtime behavior until migrated. Proposed portable
-persistence and operator decisions are specified in the
+identity, encryption key, and report together for every provider. Proposed
+portable persistence and operator decisions are specified in the
 [cache plan](docs/plans/supply_chain_caching.md), not assumed to be implemented here.
 
 ## TOML Configuration
@@ -371,12 +359,12 @@ e2ee = true
 [providers.neardirect]
 base_url = "https://completions.near.ai"
 api_key_env = "NEARAI_API_KEY"
-e2ee = false
+e2ee = true
 
 [providers.nearcloud]
 base_url = "https://cloud-api.near.ai"
 api_key_env = "NEARAI_API_KEY"
-e2ee = false
+e2ee = true
 
 [providers.nanogpt]
 base_url = "https://nano-gpt.com/api"
@@ -388,6 +376,11 @@ base_url = "https://inference.tinfoil.sh"
 api_key_env = "TINFOIL_API_KEY"
 e2ee = true
 ```
+
+`neardirect` and `nearcloud` enable `e2ee` and enforce `e2ee_usable` by default;
+to opt into attested TLS-only mode instead, set `e2ee = false` and add
+`e2ee_usable` to that provider's `allow_fail` list (see
+[why teep refused my request](docs/api_support.md#why-teep-refused-my-request)).
 
 Set global `allow_fail` either at the top level or in `[policy]`.
 Teep rejects files that define it in both places, even if one list is empty.

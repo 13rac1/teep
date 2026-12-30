@@ -144,82 +144,57 @@ func TestSSEFieldDiagnosticsLimits(t *testing.T) {
 }
 
 // --------------------------------------------------------------------------
-// testE2EE early-exit paths
+// evidenceE2EEOutcome / probeUnpinned early-exit paths
 // --------------------------------------------------------------------------
 
-func TestTestE2EE_SkipNonE2EEProvider(t *testing.T) {
+func TestEvidenceE2EEOutcome_OfflineAndMissingKey(t *testing.T) {
 	raw := &attestation.RawAttestation{SigningKey: "04aabb"}
-	cp := &config.Provider{APIKey: "key"}
-	got := testE2EE(context.Background(), raw, &provider.Provider{Name: "neardirect", E2EETest: provider.E2EETestNone}, cp, "model", false)
-	if got != nil {
-		t.Errorf("testE2EE for a provider without an E2EE test request should return nil, got %+v", got)
-	}
+	t.Run("no signing key", func(t *testing.T) {
+		opts := withProvider(t, &Options{ProviderName: "venice", Provider: &config.Provider{APIKey: "key", BaseURL: "https://127.0.0.1:1"}, Offline: true})
+		if got := evidenceE2EEOutcome(opts, &attestation.RawAttestation{}); got != nil {
+			t.Errorf("evidenceE2EEOutcome with no signing key should return nil, got %+v", got)
+		}
+	})
+	t.Run("offline", func(t *testing.T) {
+		opts := withProvider(t, &Options{ProviderName: "venice", Provider: &config.Provider{APIKey: "key", BaseURL: "https://127.0.0.1:1"}, Offline: true})
+		got := evidenceE2EEOutcome(opts, raw)
+		if got == nil || got.Attempted || got.Detail == "" {
+			t.Fatalf("evidenceE2EEOutcome offline = %+v, want non-nil skipped result with Detail", got)
+		}
+	})
+	t.Run("no API key", func(t *testing.T) {
+		opts := withProvider(t, &Options{ProviderName: "venice", Provider: &config.Provider{APIKey: "", BaseURL: "https://127.0.0.1:1"}})
+		got := evidenceE2EEOutcome(opts, raw)
+		if got == nil || !got.NoAPIKey || got.APIKeyEnv != "VENICE_API_KEY" {
+			t.Fatalf("evidenceE2EEOutcome no API key = %+v, want NoAPIKey with VENICE_API_KEY", got)
+		}
+	})
 }
 
 // E2EE v2 encrypts only to the ACI/1 gateway key: a dstack response of
-// Phala Cloud or NanoGPT fails the E2EE test before any request is sent.
+// NanoGPT fails the E2EE probe before any request is sent.
 func TestTestE2EE_ACIv2RequiresACI1(t *testing.T) {
 	raw := &attestation.RawAttestation{BackendFormat: attestation.FormatDstack, SigningKey: "04" + strings.Repeat("ab", 64)}
-	cp := &config.Provider{APIKey: "key", BaseURL: "https://invalid.example"}
-	for _, name := range []string{"phalacloud", "nanogpt"} {
-		got := testE2EE(context.Background(), raw, testProvider(t, name, cp.BaseURL), cp, "model", false)
-		if got == nil || !got.Attempted || got.Err == nil || !strings.Contains(got.Err.Error(), "requires an ACI/1 attestation") {
-			t.Errorf("%s: testE2EE = %+v, want an ACI/1 requirement failure", name, got)
-		}
-	}
-}
-
-func TestTestE2EE_SkipNoSigningKey(t *testing.T) {
-	raw := &attestation.RawAttestation{SigningKey: ""}
-	cp := &config.Provider{APIKey: "key"}
-	got := testE2EE(context.Background(), raw, testProvider(t, "venice", "https://127.0.0.1:1"), cp, "model", false)
-	if got != nil {
-		t.Errorf("testE2EE with no signing key should return nil, got %+v", got)
-	}
-}
-
-func TestTestE2EE_SkipOffline(t *testing.T) {
-	raw := &attestation.RawAttestation{SigningKey: "04aabb"}
-	cp := &config.Provider{APIKey: "key"}
-	got := testE2EE(context.Background(), raw, testProvider(t, "venice", "https://127.0.0.1:1"), cp, "model", true)
-	if got == nil {
-		t.Fatal("testE2EE in offline mode should return non-nil result")
-	}
-	if got.Attempted {
-		t.Error("should not be Attempted in offline mode")
-	}
-	if got.Detail == "" {
-		t.Error("should have Detail explaining offline skip")
-	}
-}
-
-func TestTestE2EE_NoAPIKey(t *testing.T) {
-	raw := &attestation.RawAttestation{SigningKey: "04aabb"}
-	cp := &config.Provider{APIKey: ""}
-	got := testE2EE(context.Background(), raw, testProvider(t, "venice", "https://127.0.0.1:1"), cp, "model", false)
-	if got == nil {
-		t.Fatal("testE2EE with no API key should return non-nil result")
-	}
-	if !got.NoAPIKey {
-		t.Error("NoAPIKey should be true")
-	}
-	if got.APIKeyEnv != "VENICE_API_KEY" {
-		t.Errorf("APIKeyEnv = %q, want %q", got.APIKeyEnv, "VENICE_API_KEY")
+	opts := withProvider(t, &Options{ProviderName: "nanogpt", Provider: &config.Provider{APIKey: "key", BaseURL: "https://invalid.example"}, ModelName: "model"})
+	got := probeUnpinned(context.Background(), opts, opts.prov.StaticRoute, raw)
+	if got == nil || !got.Attempted || got.Err == nil || !strings.Contains(got.Err.Error(), "requires an ACI/1 attestation") {
+		t.Errorf("nanogpt: probeUnpinned = %+v, want an ACI/1 requirement failure", got)
 	}
 }
 
 // --------------------------------------------------------------------------
-// testE2EEChutes early-exit paths
+// Chutes probe early-exit paths
 // --------------------------------------------------------------------------
 
 func TestTestE2EEChutes_MissingInstanceID(t *testing.T) {
 	raw := &attestation.RawAttestation{
-		SigningKey: "dGVzdA==",
-		InstanceID: "",
-		E2ENonce:   "nonce-token",
+		BackendFormat: attestation.FormatChutes,
+		SigningKey:    "dGVzdA==",
+		InstanceID:    "",
+		E2ENonce:      "nonce-token",
 	}
-	cp := &config.Provider{APIKey: "key", BaseURL: "https://example.com"}
-	got := testE2EEChutes(context.Background(), raw, cp, "/v1/chat/completions", "model")
+	opts := withProvider(t, &Options{ProviderName: "chutes", Provider: &config.Provider{APIKey: "key", BaseURL: "https://example.com"}, ModelName: "model"})
+	got := probeUnpinned(context.Background(), opts, opts.prov.StaticRoute, raw)
 	if got == nil {
 		t.Fatal("expected non-nil result")
 	}
@@ -236,12 +211,13 @@ func TestTestE2EEChutes_MissingInstanceID(t *testing.T) {
 
 func TestTestE2EEChutes_MissingE2ENonce(t *testing.T) {
 	raw := &attestation.RawAttestation{
-		SigningKey: "dGVzdA==",
-		InstanceID: "inst-1",
-		E2ENonce:   "",
+		BackendFormat: attestation.FormatChutes,
+		SigningKey:    "dGVzdA==",
+		InstanceID:    "inst-1",
+		E2ENonce:      "",
 	}
-	cp := &config.Provider{APIKey: "key", BaseURL: "https://example.com"}
-	got := testE2EEChutes(context.Background(), raw, cp, "/v1/chat/completions", "model")
+	opts := withProvider(t, &Options{ProviderName: "chutes", Provider: &config.Provider{APIKey: "key", BaseURL: "https://example.com"}, ModelName: "model"})
+	got := probeUnpinned(context.Background(), opts, opts.prov.StaticRoute, raw)
 	if got == nil {
 		t.Fatal("expected non-nil result")
 	}
@@ -255,13 +231,14 @@ func TestTestE2EEChutes_MissingE2ENonce(t *testing.T) {
 
 func TestTestE2EEChutes_MissingChuteID(t *testing.T) {
 	raw := &attestation.RawAttestation{
-		SigningKey: "dGVzdA==",
-		InstanceID: "inst-1",
-		E2ENonce:   "nonce-token",
-		ChuteID:    "",
+		BackendFormat: attestation.FormatChutes,
+		SigningKey:    "dGVzdA==",
+		InstanceID:    "inst-1",
+		E2ENonce:      "nonce-token",
+		ChuteID:       "",
 	}
-	cp := &config.Provider{APIKey: "key", BaseURL: "https://example.com"}
-	got := testE2EEChutes(context.Background(), raw, cp, "/v1/chat/completions", "human-readable-model-name")
+	opts := withProvider(t, &Options{ProviderName: "chutes", Provider: &config.Provider{APIKey: "key", BaseURL: "https://example.com"}, ModelName: "human-readable-model-name"})
+	got := probeUnpinned(context.Background(), opts, opts.prov.StaticRoute, raw)
 	if got == nil {
 		t.Fatal("expected non-nil result")
 	}
@@ -271,6 +248,16 @@ func TestTestE2EEChutes_MissingChuteID(t *testing.T) {
 	if !strings.Contains(got.Err.Error(), "chute_id") {
 		t.Errorf("error should mention chute_id, got: %v", got.Err)
 	}
+}
+
+func doE2EEChutesStreamTest(req *http.Request, session *e2ee.ChutesSession, apiKey string) *attestation.E2EETestResult {
+	return doE2EEChutesStreamTestWithLogger(req, session, apiKey, slog.Default())
+}
+
+func doE2EEChutesStreamTestWithLogger(req *http.Request, session *e2ee.ChutesSession, apiKey string, logger *slog.Logger) *attestation.E2EETestResult {
+	return sendE2EEProbe(req, func(resp *http.Response) *attestation.E2EETestResult {
+		return verifyChutesProbe(resp, session, apiKey, logger)
+	})
 }
 
 // --------------------------------------------------------------------------
@@ -501,8 +488,8 @@ func TestDoE2EEChutesStreamTest_OmitsSensitiveData(t *testing.T) {
 		if result.Err == nil {
 			t.Fatal("expected error for non-JSON decrypted chunk")
 		}
-		if !strings.Contains(result.Err.Error(), "not valid JSON") {
-			t.Errorf("error should mention not valid JSON, got: %v", result.Err)
+		if !strings.Contains(result.Err.Error(), "invalid or incomplete Chutes SSE stream") {
+			t.Errorf("error should mention invalid or incomplete Chutes SSE stream, got: %v", result.Err)
 		}
 		if strings.Contains(result.Err.Error(), "secret-decrypted-model-output") {
 			t.Errorf("error must not echo decrypted plaintext, got: %v", result.Err)
@@ -668,6 +655,14 @@ func TestDoE2EEChutesStreamTest_HTTPError(t *testing.T) {
 }
 
 // --------------------------------------------------------------------------
+// doE2EEStreamTest sends an E2EE chat completions request and validates
+// that the SSE response contains properly encrypted content fields.
+func doE2EEStreamTest(req *http.Request, session e2ee.Decryptor, version string) *attestation.E2EETestResult {
+	return sendE2EEProbe(req, func(resp *http.Response) *attestation.E2EETestResult {
+		return verifyE2EEStreamResponse(resp, session, version, slog.Default())
+	})
+}
+
 // doE2EEStreamTest
 // --------------------------------------------------------------------------
 
@@ -858,11 +853,11 @@ func TestDoE2EEStreamTest_NestedOptionalFieldPlaintextAllowed(t *testing.T) {
 }
 
 // --------------------------------------------------------------------------
-// testE2EEVenice / testE2EENearCloud — error path (invalid signing key)
+// Standalone probes with invalid signing keys
 // --------------------------------------------------------------------------
 
 // TestDoE2EEStreamTest_RequiredPathArrivesAsArray verifies that
-// verifyDeltaLeafEncryption fails closed when a field the policy declares as
+// the probe fails closed when a field the policy declares as
 // an encrypted leaf (e.g. logprobs.content[].bytes) arrives as a JSON array
 // instead of an encrypted string.
 func TestDoE2EEStreamTest_RequiredPathArrivesAsArray(t *testing.T) {
@@ -932,7 +927,7 @@ func TestDoE2EEStreamTest_RequiredPathArrivesAsScalar(t *testing.T) {
 }
 
 // TestDoE2EEStreamTest_MultimodalContentPartsArray verifies that
-// verifyDeltaLeafEncryption accepts a multimodal content-parts array where the
+// the probe accepts a multimodal content-parts array where the
 // encrypted leaf is content[].text rather than the array container itself.
 func TestDoE2EEStreamTest_MultimodalContentPartsArray(t *testing.T) {
 	// Simulate a streaming response where content is a content-parts array and
@@ -967,7 +962,7 @@ func TestDoE2EEStreamTest_MultimodalContentPartsArray(t *testing.T) {
 }
 
 // TestDoE2EEStreamTest_ContentPartsArrayTextNotEncrypted verifies that
-// verifyDeltaLeafEncryption fails closed when content is an array but content[].text
+// the probe fails closed when content is an array but content[].text
 // is not marked as an encrypted field.
 func TestDoE2EEStreamTest_ContentPartsArrayTextNotEncrypted(t *testing.T) {
 	chunk := `{"choices":[{"delta":{"content":[{"type":"text","text":"plain-text"}]}}]}`
@@ -1000,8 +995,8 @@ func TestDoE2EEStreamTest_ContentPartsArrayTextNotEncrypted(t *testing.T) {
 
 func TestTestE2EEVenice_InvalidSigningKey(t *testing.T) {
 	raw := &attestation.RawAttestation{SigningKey: "not-a-valid-secp256k1-key"}
-	cp := &config.Provider{APIKey: "key", BaseURL: "http://localhost"}
-	got := testE2EE(context.Background(), raw, testProvider(t, "venice", "https://127.0.0.1:1"), cp, "test-model", false)
+	opts := withProvider(t, &Options{ProviderName: "venice", Provider: &config.Provider{APIKey: "key"}, ModelName: admissionRoutes()[0].Model})
+	got := probeUnpinned(t.Context(), opts, opts.prov.StaticRoute, raw)
 	if got == nil {
 		t.Fatal("expected non-nil result")
 	}
@@ -1038,7 +1033,7 @@ func TestStandaloneNearInvalidSigningKey(t *testing.T) {
 }
 
 // --------------------------------------------------------------------------
-// testE2EEVenice — HTTP error path with valid key
+// Venice HTTP error with a valid key
 // --------------------------------------------------------------------------
 
 func TestTestE2EEVenice_HTTPError(t *testing.T) {
@@ -1050,24 +1045,16 @@ func TestTestE2EEVenice_HTTPError(t *testing.T) {
 	}
 	defer session.Zero()
 
-	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		http.Error(w, "unauthorized", http.StatusUnauthorized)
-	}))
-	defer ts.Close()
-
-	raw := &attestation.RawAttestation{SigningKey: session.ClientPubKeyHex()}
-	cp := &config.Provider{APIKey: "key", BaseURL: ts.URL}
-	got := testE2EEVenice(context.Background(), raw, cp, "/api/v1/chat/completions", "test-model")
-	if got == nil {
-		t.Fatal("expected non-nil result")
-	}
-	if !got.Attempted {
-		t.Error("Attempted should be true")
-	}
-	if got.Err == nil {
-		t.Error("expected error from HTTP 401")
-	}
-	t.Logf("testE2EEVenice HTTP error: %v", got.Err)
+	testtls.RunWithFallbackRoot(t, func(t *testing.T, a *testtls.Authority) {
+		t.Helper()
+		ts := a.NewTLSServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { http.Error(w, "unauthorized", http.StatusUnauthorized) }))
+		raw := &attestation.RawAttestation{SigningKey: session.ClientPubKeyHex()}
+		opts := withProvider(t, &Options{ProviderName: "venice", Provider: &config.Provider{APIKey: "key", BaseURL: ts.URL}, ModelName: admissionRoutes()[0].Model})
+		got := probeUnpinned(t.Context(), opts, opts.prov.StaticRoute, raw)
+		if got == nil || !got.Attempted || got.Err == nil || got.Err.Error() != "HTTP 401" {
+			t.Fatal("expected sanitized HTTP 401")
+		}
+	})
 }
 
 // --------------------------------------------------------------------------
@@ -1100,7 +1087,7 @@ func TestStandaloneNearHTTPError(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		client, err := tlsct.NewSPKIPinnedHTTPClientWithTransport(0, tlsct.NewPooledTransport(), identity, true)
+		client, err := tlsct.NewSPKIPinnedHTTPClientWithTransport(0, tlsct.NewPooledTransport(), identity, tlsct.CTLive)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -1118,13 +1105,14 @@ func TestStandaloneNearHTTPError(t *testing.T) {
 
 func TestTestE2EEChutes_InvalidSigningKey(t *testing.T) {
 	raw := &attestation.RawAttestation{
-		SigningKey: "not-a-valid-mlkem-key",
-		InstanceID: "inst-1",
-		E2ENonce:   "nonce-token",
-		ChuteID:    "chute-uuid",
+		BackendFormat: attestation.FormatChutes,
+		SigningKey:    "not-a-valid-mlkem-key",
+		InstanceID:    "inst-1",
+		E2ENonce:      "nonce-token",
+		ChuteID:       "chute-uuid",
 	}
-	cp := &config.Provider{APIKey: "key", BaseURL: "https://example.com"}
-	got := testE2EEChutes(context.Background(), raw, cp, "/v1/chat/completions", "model")
+	opts := withProvider(t, &Options{ProviderName: "chutes", Provider: &config.Provider{APIKey: "key", BaseURL: "https://example.com"}, ModelName: "model"})
+	got := probeUnpinned(context.Background(), opts, opts.prov.StaticRoute, raw)
 	if got == nil {
 		t.Fatal("expected non-nil result")
 	}
@@ -1134,40 +1122,45 @@ func TestTestE2EEChutes_InvalidSigningKey(t *testing.T) {
 	if got.Err == nil {
 		t.Error("expected error for invalid signing key")
 	}
-	t.Logf("testE2EEChutes invalid key error: %v", got.Err)
+	t.Logf("chutes probe invalid key error: %v", got.Err)
 }
 
 func TestTestE2EEChutes_HTTPError(t *testing.T) {
-	// Generate a valid ML-KEM-768 key to get past EncryptChatRequestChutes.
 	dk, err := mlkem.GenerateKey768()
 	if err != nil {
 		t.Fatalf("GenerateKey768: %v", err)
 	}
 	serverPubB64 := base64.StdEncoding.EncodeToString(dk.EncapsulationKey().Bytes())
 
-	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		http.Error(w, "unauthorized", http.StatusUnauthorized)
-	}))
-	defer ts.Close()
+	testtls.RunWithFallbackRoot(t, func(t *testing.T, a *testtls.Authority) {
+		t.Helper()
+		ts := a.NewTLSServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path != "/e2e/invoke" {
+				t.Errorf("unexpected Chutes invoke path %q", r.URL.Path)
+			}
+			http.Error(w, "unauthorized", http.StatusUnauthorized)
+		}))
+		defer ts.Close()
 
-	raw := &attestation.RawAttestation{
-		SigningKey: serverPubB64,
-		InstanceID: "inst-1",
-		E2ENonce:   "nonce-token",
-		ChuteID:    "chute-uuid",
-	}
-	cp := &config.Provider{APIKey: "key", BaseURL: ts.URL}
-	got := testE2EEChutes(context.Background(), raw, cp, "/v1/chat/completions", "model")
-	if got == nil {
-		t.Fatal("expected non-nil result")
-	}
-	if !got.Attempted {
-		t.Error("Attempted should be true")
-	}
-	if got.Err == nil {
-		t.Error("expected error from HTTP 401")
-	}
-	t.Logf("testE2EEChutes HTTP error: %v", got.Err)
+		raw := &attestation.RawAttestation{
+			BackendFormat: attestation.FormatChutes,
+			SigningKey:    serverPubB64,
+			InstanceID:    "inst-1",
+			E2ENonce:      "nonce-token",
+			ChuteID:       "chute-uuid",
+		}
+		opts := withProvider(t, &Options{ProviderName: "chutes", Provider: &config.Provider{APIKey: "key", BaseURL: ts.URL}, ModelName: "model"})
+		got := probeUnpinned(context.Background(), opts, opts.prov.StaticRoute, raw)
+		if got == nil {
+			t.Fatal("expected non-nil result")
+		}
+		if !got.Attempted {
+			t.Error("Attempted should be true")
+		}
+		if got.Err == nil || got.Err.Error() != "HTTP 401" {
+			t.Errorf("expected HTTP 401, got: %v", got.Err)
+		}
+	})
 }
 
 // --------------------------------------------------------------------------
@@ -1206,17 +1199,16 @@ func encryptChunkForTest(t *testing.T, plaintext, key []byte) []byte {
 // testE2EE switch — chutes dispatch path (L52-53)
 // --------------------------------------------------------------------------
 
-// TestTestE2EE_ChutesDispatch exercises the "chutes" case in the testE2EE
-// switch by supplying a valid signing key and API key but no instance_id, so
-// testE2EEChutes returns an error immediately after being called.
+// TestTestE2EE_ChutesDispatch exercises Chutes probe dispatch through
+// PrepareInference with missing instance_id so encryption fails fast.
 func TestTestE2EE_ChutesDispatch(t *testing.T) {
-	t.Logf("testing chutes case in testE2EE switch (L52-53)")
 	raw := &attestation.RawAttestation{
-		SigningKey: "dGVzdA==",
-		InstanceID: "", // causes testE2EEChutes to fail fast
+		BackendFormat: attestation.FormatChutes,
+		SigningKey:    "dGVzdA==",
+		InstanceID:    "",
 	}
-	cp := &config.Provider{APIKey: "key", BaseURL: "https://example.com"}
-	got := testE2EE(context.Background(), raw, testProvider(t, "chutes", "https://127.0.0.1:1"), cp, "model", false)
+	opts := withProvider(t, &Options{ProviderName: "chutes", Provider: &config.Provider{APIKey: "key", BaseURL: "https://example.com"}, ModelName: "model"})
+	got := probeUnpinned(context.Background(), opts, opts.prov.StaticRoute, raw)
 	if got == nil {
 		t.Fatal("expected non-nil result from chutes dispatch")
 	}
@@ -1775,5 +1767,145 @@ func TestStandaloneEncryptedErrorAuthentication(t *testing.T) {
 	}
 	if err := standaloneInferenceError(resp, session, ""); !errors.Is(err, e2ee.ErrDecryptionFailed) {
 		t.Fatalf("authentication failure=%v", err)
+	}
+}
+
+func TestSingleEncryptedChatProbe(t *testing.T) {
+	s, err := e2ee.NewVeniceSession()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Zero()
+	ct, err := e2ee.EncryptVenice([]byte("answer"), s.ClientPubKey())
+	if err != nil {
+		t.Fatal(err)
+	}
+	first := fmt.Sprintf(`{"index":0,"delta":{"content":%q}}`, ct)
+	for _, body := range []string{
+		`{"choices":[` + first + `,{"index":1,"delta":{"content":"clear"}}]}`,
+		`{"choices":[` + first + `]}` + "\n\ndata: " + `{"choices":[{"index":1,"delta":{"role":"assistant"}}]}`,
+	} {
+		resp := &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader("data: " + body + "\n\ndata: [DONE]\n\n"))}
+		if outcome := verifyE2EEStreamResponse(resp, s, "venice", slog.Default()); outcome.Err == nil {
+			t.Error("probe confirmed unchecked choice")
+		}
+	}
+}
+
+func TestChatProbeNestedLogprobs(t *testing.T) {
+	session := &mockDecryptor{isEncryptedFn: func(v string) bool { return v == "enc" }, responsePolicyFn: func(path string, _ e2ee.EndpointType) bool {
+		return path == "content" || path == "logprobs.content[].token"
+	}}
+	for _, token := range []string{`"Token":"clear"`, `"token":"enc"`} {
+		input := "data: " + `{"choices":[{"delta":{"content":"enc"},"logprobs":{"content":[{` + token + `}]}}]}` + "\n\ndata: [DONE]\n\n"
+		resp := &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(input))}
+		var logs bytes.Buffer
+		result := verifyE2EEStreamResponse(resp, session, "nearcloud", slog.New(slog.NewTextHandler(&logs, nil)))
+		if (result.Err == nil) != strings.Contains(token, "enc") || strings.Contains(logs.String(), "did not verify encryption") {
+			t.Errorf("unexpected probe result: %v", result.Err)
+		}
+	}
+}
+
+func TestChutesProbeEventsAndCompletion(t *testing.T) {
+	session, err := e2ee.NewChutesSession()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer session.Zero()
+	raw, err := base64.StdEncoding.DecodeString(session.MLKEMClientPubKeyBase64())
+	if err != nil {
+		t.Fatal(err)
+	}
+	pk, err := mlkem.NewEncapsulationKey768(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	secret, ct := pk.Encapsulate()
+	defer clear(secret)
+	key := deriveStreamKeyForTest(t, secret, ct)
+	defer clear(key)
+	init := fmt.Sprintf(`"e2e_init":%q`, base64.StdEncoding.EncodeToString(ct))
+	chunk := fmt.Sprintf(`"e2e":%q`, base64.StdEncoding.EncodeToString(encryptChunkForTest(t, []byte(`{"choices":[]}`), key)))
+	for _, tc := range []struct {
+		name, inner, tail string
+		fail              bool
+	}{
+		{"clean EOF", "", "", false},
+		{"both", "data:[DONE]\n\n", "data: [DONE]\n\n", false},
+		{"outer error", "", "event: error\ndata: {\"usage\":{}}\n\ndata: [DONE]\n\n", true},
+		{"late error", "data: [DONE]\n\n", "data: [DONE]\n\ndata: {\"e2e_error\":\"private\"}\n", true},
+		{"nested split", "data: {\"delta\":|{}|}\n\n", "", false},
+		{"invalid split", "data: |{}|{}\n\n", "", true},
+		{"inner JSON error", "data: {\"error\":\"private\"}\n\n", "data: [DONE]\n\n", true},
+		{"inner tail", "data: [DONE]\n\ndata: {}\n", "", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var body strings.Builder
+			body.WriteString("data: {" + init + "}\n\n")
+			for _, part := range append([]string{"data: {}\n\n"}, strings.Split(tc.inner, "|")...) {
+				if part == "" {
+					continue
+				}
+				fmt.Fprintf(&body, "data: {\"e2e\":%q}\n\n", base64.StdEncoding.EncodeToString(encryptChunkForTest(t, []byte(part), key)))
+			}
+			resp := &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(body.String() + tc.tail))}
+			result := verifyChutesProbe(resp, session, "", slog.Default())
+			if (result.Err != nil) != tc.fail || tc.fail && (result.Detail != "" || strings.Contains(result.Err.Error(), "private")) {
+				t.Error("incorrect probe result")
+			}
+		})
+	}
+	for _, mixed := range []string{init, chunk, `"usage":{}`} {
+		body := "data: {" + init + "}\n\ndata: {" + chunk + "}\n\ndata: {" + mixed + ",\"e2e_error\":\"private\"}\n\ndata: [DONE]\n\n"
+		resp := &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(body))}
+		result := verifyChutesProbe(resp, session, "", slog.Default())
+		if result.Err == nil || !strings.Contains(result.Err.Error(), "parse SSE event") || strings.Contains(result.Err.Error(), "private") {
+			t.Error("probe accepted mixed event or exposed its contents")
+		}
+	}
+}
+
+func withE2EERecorder(ctx context.Context, wrap func(http.RoundTripper) http.RoundTripper) context.Context {
+	return context.WithValue(ctx, e2eeRecorderKey{}, wrap)
+}
+
+func sendE2EEProbe(req *http.Request, verify func(*http.Response) *attestation.E2EETestResult) *attestation.E2EETestResult {
+	client := e2eeTestClient(req.Context())
+	defer client.CloseIdleConnections()
+	req.GetBody = nil
+	resp, err := client.Do(req)
+	if err != nil {
+		return &attestation.E2EETestResult{Attempted: true, Err: fmt.Errorf("HTTP request: %w", err)}
+	}
+	defer func() {
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 1<<20))
+		resp.Body.Close()
+	}()
+
+	return verify(resp)
+}
+
+func TestCheckACIv2ResponseRejectsDuplicateContentType(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		headers []string
+		wantOK  bool
+	}{
+		{"single event-stream", []string{"text/event-stream; charset=utf-8"}, true},
+		{"missing content-type", nil, false},
+		{"duplicate matching", []string{"text/event-stream", "text/event-stream"}, false},
+		{"duplicate conflicting", []string{"text/event-stream", "application/json"}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			resp := &http.Response{
+				StatusCode: http.StatusOK,
+				Header:     http.Header{"Content-Type": tc.headers},
+			}
+			err := checkACIv2Response(resp, &attestation.RawAttestation{})
+			if (err == nil) != tc.wantOK {
+				t.Fatalf("checkACIv2Response(%v) err = %v, wantOK=%v", tc.headers, err, tc.wantOK)
+			}
+		})
 	}
 }

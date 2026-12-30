@@ -26,10 +26,10 @@ import (
 )
 
 // These unit scenarios isolate routing, real TLS authentication, and generation
-// ownership under the explicit offline policy (generated public-name certificates
-// have no public CT evidence). WebPKI and SPKI checks remain production checks.
-// Synthetic parser evidence is not a signed quote; the live eviction
-// and key-recovery tests separately require complete online admission.
+// ownership with CT disabled on the synthetic test pools (generated public-name
+// certificates have no public CT evidence). WebPKI and SPKI checks remain
+// production checks. Synthetic parser evidence is not a signed quote; the live
+// eviction and key-recovery tests separately require complete online admission.
 type directLifecycleFixture struct {
 	t                            *testing.T
 	server                       *Server
@@ -76,7 +76,7 @@ func lifecycleClient(address func() string) *http.Client {
 	base := tlsct.NewPooledTransport()
 	dial := base.DialContext
 	base.DialContext = func(ctx context.Context, network, _ string) (net.Conn, error) { return dial(ctx, network, address()) }
-	return tlsct.NewHTTPClientWithTransport(5*time.Second, base, false)
+	return tlsct.NewHTTPClientWithTransport(5*time.Second, base, tlsct.CTDisabled)
 }
 
 func (f *directLifecycleFixture) backend(authority *testtls.Authority) *httptest.Server {
@@ -144,11 +144,9 @@ func (f *directLifecycleFixture) acquire(ctx context.Context, model string) (*au
 
 func (f *directLifecycleFixture) installPool(value *authorization, beforeDial func(context.Context) error) *http.Client {
 	f.t.Helper()
-	client, err := f.server.pinnedClientForIdentity("neardirect", value.identity)
-	if err != nil {
-		f.t.Fatal(err)
-	}
-	base := f.server.pinnedUpstreams.entries[pinnedUpstreamKey{provider: "neardirect", authority: f.route.Authority()}].transport
+	// Synthetic testtls certs for public-style SNI names carry no real CT SCTs;
+	// install a CTDisabled SPKI-pinned pool matching lifecycleClient above.
+	base := newUpstreamTransport()
 	dial := base.DialContext
 	base.DialContext = func(ctx context.Context, network, _ string) (net.Conn, error) {
 		if beforeDial != nil {
@@ -158,11 +156,28 @@ func (f *directLifecycleFixture) installPool(value *authorization, beforeDial fu
 		}
 		return dial(ctx, network, f.selected.Load().Listener.Addr().String())
 	}
+	client, err := tlsct.NewSPKIPinnedHTTPClientWithTransport(0, base, value.identity, tlsct.CTDisabled)
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	key := pinnedUpstreamKey{provider: "neardirect", authority: value.identity.Authority()}
+	f.server.pinnedUpstreams.mu.Lock()
+	old := f.server.pinnedUpstreams.entries[key]
+	f.server.pinnedUpstreams.entries[key] = &pinnedUpstreamEntry{
+		identity:  value.identity,
+		client:    client,
+		transport: base,
+		lastUsed:  time.Now(),
+	}
+	f.server.pinnedUpstreams.mu.Unlock()
+	if old != nil {
+		old.transport.CloseIdleConnections()
+	}
 	return client
 }
 
 func (f *directLifecycleFixture) attempt(ctx context.Context, value *authorization) error {
-	prov := &provider.Provider{Name: "neardirect", AuthorizationKey: provider.AuthorizationKeyNearModel, ReportRoute: provider.ReportRouteEstablished, BaseURL: f.route.BaseURL(), StaticRoute: f.route, UsesTLSBinding: true}
+	prov := &provider.Provider{Name: "neardirect", AllowAuthorizedRetry: true, AuthorizationKey: provider.AuthorizationKeyNearModel, ReportRoute: provider.ReportRouteEstablished, BaseURL: f.route.BaseURL(), StaticRoute: f.route, UsesTLSBinding: true}
 	input := &authorizedRequest{provider: prov, route: f.route, key: value.key, body: []byte(`{}`), path: "/inference", endpoint: e2ee.EndpointChat, contentType: "application/json"}
 	result, err := f.server.authorizedRoundtrip(ctx, input)
 	if result.upstream != nil {

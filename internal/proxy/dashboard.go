@@ -143,11 +143,12 @@ type dashboardHTTP struct {
 }
 
 type dashModel struct {
-	Requests    int64  `json:"requests"`
-	Errors      int64  `json:"errors"`
-	VerifyMs    string `json:"verify_ms"`
-	TokPerSec   string `json:"tok_per_sec"`
-	LastRequest string `json:"last_request"`
+	ExchangeChecks map[string]exchangeCounts `json:"exchange_checks,omitempty"`
+	Requests       int64                     `json:"requests"`
+	Errors         int64                     `json:"errors"`
+	VerifyMs       string                    `json:"verify_ms"`
+	TokPerSec      string                    `json:"tok_per_sec"`
+	LastRequest    string                    `json:"last_request"`
 }
 
 func hitRateString(hits, misses int64) string {
@@ -196,12 +197,12 @@ func (s *Server) buildCacheStats(hits, misses int64) dashboardCache {
 
 	authorizations, signingKeys := s.authorizations.counts()
 	return dashboardCache{
-		Entries:         s.cache.Len() + authorizations,
+		Entries:         authorizations,
 		Negative:        s.negCache.Len(),
 		HitRate:         hitRateString(hits, misses),
 		Hits:            hits,
 		Misses:          misses,
-		SigningKeys:     s.signingKeyCache.Len() + signingKeys,
+		SigningKeys:     signingKeys,
 		ModelsCount:     modelsCount,
 		ModelsCachedAgo: modelsCachedAgo,
 	}
@@ -214,7 +215,7 @@ func (s *Server) buildDashboardData() dashboardData {
 		if p.E2EE {
 			e2eeStatus = "enabled"
 		}
-		covered, notCovered := e2eeCoverage(p)
+		covered, notCovered := e2eeCoverage(p, "")
 		providers[name] = dashboardProvider{
 			Upstream:          p.BaseURL,
 			E2EE:              e2eeStatus,
@@ -243,8 +244,8 @@ func (s *Server) buildDashboardData() dashboardData {
 			verifyStr = "—"
 		}
 		var tokStr string
-		if dur := m.lastTokDurMs.Load(); dur > 0 {
-			tps := float64(m.lastTokCount.Load()) / (float64(dur) / 1000)
+		if sample := m.lastThroughput.Load(); sample != nil && sample.durationMs > 0 {
+			tps := float64(sample.tokens) / (float64(sample.durationMs) / 1000)
 			tokStr = fmt.Sprintf("%.1f", tps)
 		} else {
 			tokStr = "—"
@@ -256,11 +257,12 @@ func (s *Server) buildDashboardData() dashboardData {
 			agoStr = "—"
 		}
 		models[k] = dashModel{
-			Requests:    reqs,
-			Errors:      errs,
-			VerifyMs:    verifyStr,
-			TokPerSec:   tokStr,
-			LastRequest: agoStr,
+			ExchangeChecks: m.exchange.snapshot(),
+			Requests:       reqs,
+			Errors:         errs,
+			VerifyMs:       verifyStr,
+			TokPerSec:      tokStr,
+			LastRequest:    agoStr,
 		}
 		if prov, _, ok := strings.Cut(k, "/"); ok {
 			r := provStats[prov]
@@ -363,42 +365,7 @@ func (s *Server) buildDashboardData() dashboardData {
 		})
 	}
 
-	// Negative cache: which provider+model pairs are currently blocked.
-	blockedEntries := s.negCache.Blocked()
-	var negBlocked []dashNegBlocked
-	if len(blockedEntries) > 0 {
-		negBlocked = make([]dashNegBlocked, 0, len(blockedEntries))
-		for _, b := range blockedEntries {
-			negBlocked = append(negBlocked, dashNegBlocked{
-				Provider:  b.Provider,
-				Model:     b.Model,
-				Remaining: time.Until(b.ExpiresAt).Truncate(time.Second).String(),
-			})
-		}
-	}
-	slices.SortFunc(negBlocked, func(a, b dashNegBlocked) int {
-		if c := cmp.Compare(a.Provider, b.Provider); c != 0 {
-			return c
-		}
-		return cmp.Compare(a.Model, b.Model)
-	})
-
-	// E2EE decryption failures: provider+model pairs with post-relay failures.
-	var e2eeFailures []dashE2EEFailure
-	s.e2eeFailed.Range(func(k, _ any) bool {
-		pk := k.(providerModelKey) //nolint:forcetypeassert // key type is always providerModelKey
-		e2eeFailures = append(e2eeFailures, dashE2EEFailure{
-			Provider: pk.provider,
-			Model:    pk.model,
-		})
-		return true
-	})
-	slices.SortFunc(e2eeFailures, func(a, b dashE2EEFailure) int {
-		if c := cmp.Compare(a.Provider, b.Provider); c != 0 {
-			return c
-		}
-		return cmp.Compare(a.Model, b.Model)
-	})
+	negBlocked, e2eeFailures := s.buildDashFailures()
 
 	return dashboardData{
 		ListenAddr:   s.cfg.ListenAddr,
@@ -425,6 +392,43 @@ func (s *Server) buildDashboardData() dashboardData {
 		NegBlocked:   negBlocked,
 		E2EEFailures: e2eeFailures,
 	}
+}
+
+func (s *Server) buildDashFailures() ([]dashNegBlocked, []dashE2EEFailure) {
+	blockedEntries := s.negCache.Blocked()
+	var negBlocked []dashNegBlocked
+	if len(blockedEntries) > 0 {
+		negBlocked = make([]dashNegBlocked, 0, len(blockedEntries))
+		for _, b := range blockedEntries {
+			negBlocked = append(negBlocked, dashNegBlocked{
+				Provider:  b.Provider,
+				Model:     b.Model,
+				Remaining: time.Until(b.ExpiresAt).Truncate(time.Second).String(),
+			})
+		}
+	}
+	slices.SortFunc(negBlocked, func(a, b dashNegBlocked) int {
+		if c := cmp.Compare(a.Provider, b.Provider); c != 0 {
+			return c
+		}
+		return cmp.Compare(a.Model, b.Model)
+	})
+
+	sticky := s.authorizations.stickyFailures()
+	e2eeFailures := make([]dashE2EEFailure, 0, len(sticky))
+	for _, k := range sticky {
+		e2eeFailures = append(e2eeFailures, dashE2EEFailure{
+			Provider: k.ProviderName(),
+			Model:    k.Model(),
+		})
+	}
+	slices.SortFunc(e2eeFailures, func(a, b dashE2EEFailure) int {
+		if c := cmp.Compare(a.Provider, b.Provider); c != 0 {
+			return c
+		}
+		return cmp.Compare(a.Model, b.Model)
+	})
+	return negBlocked, e2eeFailures
 }
 
 // v1HelpText is the plain text listing of available /v1 API endpoints.

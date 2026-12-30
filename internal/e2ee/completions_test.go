@@ -65,6 +65,8 @@ func TestEncryptCompletionsNearCloudRefuses(t *testing.T) {
 	pubHex, _ := ed25519KeyPairHex(t)
 	for _, body := range []string{
 		`{"model":"m","prompt":[1,2,3]}`,
+		`{"model":"m","prompt":[null]}`,
+		`{"model":"m","prompt":["hello",null]}`,
 		`{"model":"m","prompt":["hello",7]}`,
 		`{"model":"m","prompt":12}`,
 		`{"model":"m"}`,
@@ -90,6 +92,14 @@ func TestEncryptCompletionsNearCloudRefuses(t *testing.T) {
 		if !errors.Is(err, ErrCompletionsShape) || session != nil {
 			t.Errorf("%s: err %v, session %v; want ErrCompletionsShape and no session", body, err, session)
 		}
+	}
+	const sentinelKey = "client_secret_prompt_as_json_key"
+	_, session, err := EncryptCompletionsNearCloud([]byte(`{"model":"m","prompt":"hello","`+sentinelKey+`":1}`), testNearModelKey(t, pubHex))
+	if !errors.Is(err, ErrCompletionsShape) || session != nil {
+		t.Fatalf("unknown key err = %v, session = %v; want ErrCompletionsShape and no session", err, session)
+	}
+	if strings.Contains(err.Error(), sentinelKey) {
+		t.Errorf("unknown key error leaked client JSON key name: %v", err)
 	}
 	for _, body := range []string{
 		`{"model":"m","prompt":"hello","logprobs":null,"echo":false,"suffix":null,"return_token_ids":false,"prompt_logprobs":null}`,

@@ -130,3 +130,60 @@ func TestCloudUnknownNestedFields(t *testing.T) {
 		}
 	}
 }
+
+func TestCloudRejectsEmptyGatewayIntelQuote(t *testing.T) {
+	for _, quote := range []string{"", "   "} {
+		body := cloudFixture(t)
+		gateway := body["gateway_attestation"].(map[string]any)
+		gateway["intel_quote"] = quote
+		if _, _, err := nearcloud.ParseGatewayResponse(t.Context(), encodeCloudFixture(t, body), "m"); err == nil {
+			t.Fatalf("ParseGatewayResponse accepted empty/blank gateway intel_quote %q", quote)
+		}
+	}
+}
+
+func TestCloudGatewaySigningAlgoAndReportData(t *testing.T) {
+	t.Run("unsupported_signing_algo", func(t *testing.T) {
+		body := cloudFixture(t)
+		body["gateway_attestation"].(map[string]any)["signing_algo"] = "rsa"
+		if _, _, err := nearcloud.ParseGatewayResponse(t.Context(), encodeCloudFixture(t, body), "m"); err == nil {
+			t.Fatal("accepted unsupported gateway_attestation.signing_algo")
+		}
+	})
+	t.Run("mismatched_report_data", func(t *testing.T) {
+		body := cloudFixture(t)
+		gw := body["gateway_attestation"].(map[string]any)
+		gw["report_data"] = strings.Repeat("44", 64)
+		if _, _, err := nearcloud.ParseGatewayResponse(t.Context(), encodeCloudFixture(t, body), "m"); err == nil {
+			t.Fatal("accepted mismatched gateway_attestation.report_data")
+		}
+	})
+	t.Run("malformed_hex_and_lengths", func(t *testing.T) {
+		for _, tc := range []struct {
+			name, field, val string
+		}{
+			{"short_signing_address", "signing_address", "ab"},
+			{"non_hex_signing_address", "signing_address", strings.Repeat("zz", 32)},
+			{"short_tls_fingerprint", "tls_cert_fingerprint", "ab"},
+			{"short_nonce", "request_nonce", "ab"},
+			{"short_report_data", "report_data", "ab"},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				body := cloudFixture(t)
+				body["gateway_attestation"].(map[string]any)[tc.field] = tc.val
+				if _, _, err := nearcloud.ParseGatewayResponse(t.Context(), encodeCloudFixture(t, body), "m"); err == nil {
+					t.Fatalf("accepted invalid %s=%q", tc.field, tc.val)
+				}
+			})
+		}
+	})
+	t.Run("empty_tls_fingerprint_cannot_downgrade_to_non_tls_mode", func(t *testing.T) {
+		body := cloudFixture(t)
+		gw := body["gateway_attestation"].(map[string]any)
+		gw["tls_cert_fingerprint"] = ""
+		gw["report_data"] = testGatewayAddrHex + testNonceHex
+		if _, _, err := nearcloud.ParseGatewayResponse(t.Context(), encodeCloudFixture(t, body), "m"); err == nil {
+			t.Fatal("accepted empty tls_cert_fingerprint via non-TLS report_data formula")
+		}
+	})
+}

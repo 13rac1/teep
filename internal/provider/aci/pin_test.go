@@ -48,14 +48,19 @@ func TestPinSessionsRefuses(t *testing.T) {
 		{"uppercase id", `{"model":"m"}`, []string{strings.Repeat("AB", 32)}},
 		{"client pins sessions", `{"model":"m","provider":{"aci_session_ids":["x"]}}`, id},
 		{"client relaxes verification", `{"model":"m","provider":{"aci_verified":false}}`, id},
+		{"client secret in aci key", `{"model":"m","provider":{"aci_secret_marker_999":true}}`, id},
 		{"provider not an object", `{"model":"m","provider":"x"}`, id},
 		{"provider null", `{"model":"m","provider":null}`, id},
 		{"not an object", `["m"]`, id},
 		{"duplicate member", `{"model":"m","model":"n"}`, id},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if _, err := PinSessions([]byte(tc.body), tc.ids); err == nil {
+			_, err := PinSessions([]byte(tc.body), tc.ids)
+			if err == nil {
 				t.Fatal("request accepted")
+			}
+			if strings.Contains(err.Error(), "aci_secret_marker_999") {
+				t.Fatalf("error leaked client JSON key name: %v", err)
 			}
 		})
 	}

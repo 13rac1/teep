@@ -26,6 +26,7 @@ type verificationCapture struct {
 func (c *verificationCapture) beginEvidence(client *http.Client) {
 	c.freshEvidence = nil
 	c.sessions = nil
+	c.e2ee = nil
 	c.evidence = capture.WrapRecording(c.attestation)
 	client.Transport = c.evidence
 }

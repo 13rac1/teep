@@ -81,7 +81,7 @@ func TestVerifyRun_GatewayACI_Fixtures(t *testing.T) {
 				"gateway_compose_binding",
 				"gateway_event_log_integrity",
 			})
-			for _, name := range []string{"tee_quote_present", "tee_reportdata_binding", "aci_backend_named", "nonce_match", "gateway_nonce_match"} {
+			for _, name := range []string{"aci_keyset_binding", "aci_session_verified", "aci_session_host_attested", "tee_quote_present", "tee_reportdata_binding", "aci_backend_named", "nonce_match", "gateway_nonce_match"} {
 				f := findFactor(t, report, name)
 				if f.Status != attestation.Fail || f.Enforced {
 					t.Errorf("%s: status=%s enforced=%v, want an allowed Fail", name, f.Status, f.Enforced)
@@ -92,8 +92,8 @@ func TestVerifyRun_GatewayACI_Fixtures(t *testing.T) {
 			}
 			// The compatibility route binds the signing key, not the keyset digest:
 			// the report carries no digest, so responses are not checked against one.
-			if report.ACIKeysetDigest != "" {
-				t.Errorf("compatibility-route report carries keyset digest %q", report.ACIKeysetDigest)
+			if report.ACI != nil && report.ACI.KeysetDigest != "" {
+				t.Errorf("compatibility-route report carries keyset digest %q", report.ACI.KeysetDigest)
 			}
 		})
 	}
@@ -186,6 +186,7 @@ func TestVerifyRun_ConcurrentACIProviders(t *testing.T) {
 	envs = append(envs, venice)
 	baseURLs := make([]string, 0, 1+len(gatewayACIFixtures))
 	baseURLs = append(baseURLs, extractBaseURL(t, venice.entries))
+	veniceConfig, veniceProvider := veniceReplayConfig(t, baseURLs[0], false)
 	for _, fx := range gatewayACIFixtures {
 		env := loadFixture(t, fx.prefix)
 		envs = append(envs, env)
@@ -200,8 +201,12 @@ func TestVerifyRun_ConcurrentACIProviders(t *testing.T) {
 	start := make(chan struct{})
 	var wg sync.WaitGroup
 	for range 2 {
-		for i, env := range envs {
-			cfg, cp := buildVerifyRunConfig(env.manifest.Provider, baseURLs[i])
+		for i := range envs {
+			env := &envs[i]
+			cfg, cp := veniceConfig, veniceProvider
+			if i != 0 {
+				cfg, cp = buildVerifyRunConfig(env.manifest.Provider, baseURLs[i])
+			}
 			wg.Go(func() {
 				<-start
 				report, err := verify.Run(context.Background(), &verify.Options{
@@ -212,7 +217,7 @@ func TestVerifyRun_ConcurrentACIProviders(t *testing.T) {
 					Client:           &http.Client{Transport: capture.NewReplayTransport(env.entries)},
 					Nonce:            env.nonce,
 					CapturedE2EE:     fixtureE2EEResult(env.manifest.E2EE),
-					VerificationTime: fixtureVerificationTime(&env),
+					VerificationTime: fixtureVerificationTime(env),
 				})
 				results <- result{env.manifest.Provider, report, err}
 			})

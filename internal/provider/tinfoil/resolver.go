@@ -115,11 +115,11 @@ type DirectResolver struct {
 // NewDirectResolver returns a resolver that discovers backend enclave
 // domains from the Tinfoil router's proxy discovery endpoint.
 func NewDirectResolver(apiKey string, offline ...bool) *DirectResolver {
-	ctEnabled := len(offline) == 0 || !offline[0]
+	ctMode := tlsct.CTModeForOffline(len(offline) > 0 && offline[0])
 	return &DirectResolver{
 		proxyURL: defaultProxyURL,
 		apiKey:   apiKey,
-		client:   tlsct.NewHTTPClient(30*time.Second, ctEnabled),
+		client:   tlsct.NewHTTPClient(30*time.Second, ctMode),
 		mapping:  make(map[string]ModelMapping),
 	}
 }
@@ -271,12 +271,15 @@ func (r *DirectResolver) refresh(ctx context.Context) error {
 	}
 	provider.SetUserAgent(req)
 
-	resp, err := client.Do(req)
+	resp, err := tlsct.DoWithoutRedirects(client, req)
 	if err != nil {
 		return fmt.Errorf("GET %s: %w", r.proxyURL, err)
 	}
 	defer resp.Body.Close()
 
+	if tlsct.IsRedirectStatus(resp.StatusCode) {
+		return fmt.Errorf("HTTP %d redirect", resp.StatusCode)
+	}
 	if resp.StatusCode != http.StatusOK {
 		return fmt.Errorf("HTTP %d", resp.StatusCode)
 	}

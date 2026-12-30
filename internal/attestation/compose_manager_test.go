@@ -18,6 +18,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/google/go-tdx-guest/pcs"
 )
 
 // nearComposeManagerFixture holds two instances of one NEAR model from one
@@ -110,7 +112,7 @@ func onlineSources(srv *composeFilesServer) *ComposeSources {
 func cmReport(t *testing.T, sources *ComposeSources, instanceQuote string, cm []byte, nonce Nonce) map[string]FactorResult {
 	t.Helper()
 	raw := &RawAttestation{BackendFormat: FormatNear, ComposeManagerAttestation: cm}
-	r := VerifyComposeManager(context.Background(), raw, offlineVerifier(context.Background(), instanceQuote), nonce, offlineVerifier, sources)
+	r := VerifyComposeManager(context.Background(), raw, nil, nil, offlineVerifier(context.Background(), instanceQuote), nonce, offlineVerifier, sources)
 	in := &ReportInput{Raw: raw, ComposeManager: r}
 	factors := map[string]FactorResult{}
 	for _, eval := range []evaluatorFunc{evalComposeManagerQuote, evalComposeManagerTCB, evalComposeManagerActions} {
@@ -246,7 +248,7 @@ func TestComposeManagerQuoteCheckedBeforeFetch(t *testing.T) {
 				}
 			}
 			raw := &RawAttestation{BackendFormat: FormatNear, ComposeManagerAttestation: cm}
-			r := VerifyComposeManager(t.Context(), raw, instance, nonce, verify, onlineSources(srv))
+			r := VerifyComposeManager(t.Context(), raw, nil, nil, instance, nonce, verify, onlineSources(srv))
 			in := &ReportInput{Raw: raw, ComposeManager: r}
 			factors := map[string]FactorResult{}
 			for _, eval := range []evaluatorFunc{evalComposeManagerQuote, evalComposeManagerActions} {
@@ -338,7 +340,7 @@ func TestComposeManagerRuleRefusals(t *testing.T) {
 		srv := serveComposeFiles(t, nil)
 		quote, cm, nonce := passingInstance(t)
 		raw := &RawAttestation{BackendFormat: FormatNear, ComposeManagerAttestation: cm}
-		r := VerifyComposeManager(context.Background(), raw, offlineVerifier(context.Background(), quote), nonce, offlineVerifier, newComposeSources(srv.URL, srv.Client(), true))
+		r := VerifyComposeManager(context.Background(), raw, nil, nil, offlineVerifier(context.Background(), quote), nonce, offlineVerifier, newComposeSources(srv.URL, srv.Client(), true))
 		if r.SourceErr == nil || !strings.Contains(r.SourceErr.Error(), "offline") {
 			t.Fatalf("SourceErr = %v, want offline", r.SourceErr)
 		}
@@ -499,10 +501,10 @@ func TestComposeManagerNotApplicableOrMissing(t *testing.T) {
 	}
 	raw := &RawAttestation{BackendFormat: FormatNear}
 	sources := NewComposeSources(nil, true)
-	if r := VerifyComposeManager(context.Background(), &RawAttestation{BackendFormat: FormatDstack}, nil, Nonce{}, offlineVerifier, sources); r != nil {
+	if r := VerifyComposeManager(context.Background(), &RawAttestation{BackendFormat: FormatDstack}, nil, nil, nil, Nonce{}, offlineVerifier, sources); r != nil {
 		t.Fatalf("dstack result = %+v, want nil", r)
 	}
-	r := VerifyComposeManager(context.Background(), raw, nil, Nonce{}, offlineVerifier, sources)
+	r := VerifyComposeManager(context.Background(), raw, nil, nil, nil, Nonce{}, offlineVerifier, sources)
 	in = &ReportInput{Raw: raw, ComposeManager: r}
 	for _, eval := range []evaluatorFunc{evalComposeManagerQuote, evalComposeManagerTCB, evalComposeManagerActions} {
 		if f := eval(in)[0]; f.Status != Fail || !strings.Contains(f.Detail, "no compose_manager_attestation") {
@@ -523,7 +525,7 @@ func TestComposeManagerNilSourcesPanics(t *testing.T) {
 			t.Fatalf("recover() = %q, want a nil ComposeSources panic", msg)
 		}
 	}()
-	VerifyComposeManager(context.Background(), &RawAttestation{BackendFormat: FormatNear}, nil, Nonce{}, offlineVerifier, nil)
+	VerifyComposeManager(context.Background(), &RawAttestation{BackendFormat: FormatNear}, nil, nil, nil, Nonce{}, offlineVerifier, nil)
 }
 
 // TestComposeSourcesConcurrentCheck checks the deployments of the passing
@@ -658,5 +660,122 @@ func TestComposeManagerRunningImage(t *testing.T) {
 	}
 	if running != a {
 		t.Fatalf("running = %s, want %s", running, a)
+	}
+}
+
+func TestManagerApplicability(t *testing.T) {
+	sources := NewComposeSources(nil, true)
+	for _, tc := range []struct {
+		name                                      string
+		format                                    BackendFormat
+		required, attached, launcher, bound, want bool
+	}{
+		{"near", FormatNear, false, false, false, false, true},
+		{"trusted route without manager or launcher", FormatDstack, true, false, false, false, true},
+		{"attached", FormatDstack, false, true, false, false, true},
+		{"bound launcher", FormatDstack, false, false, true, true, true},
+		{"unbound launcher", FormatDstack, false, false, true, false, false},
+		{"other dstack", FormatDstack, false, false, false, true, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			raw := &RawAttestation{BackendFormat: tc.format, RequireComposeManager: tc.required}
+			if tc.attached {
+				raw.ComposeManagerAttestation = []byte("{}")
+			}
+			in := &ReportInput{Raw: raw, Compose: &ComposeBindingResult{Checked: tc.bound}}
+			if tc.launcher {
+				in.Inventory.Images = []ComposeImage{{Repository: "nearaidev/compose-manager-launcher"}}
+			}
+			in.ComposeManager = VerifyComposeManager(t.Context(), raw, in.Compose, &in.Inventory, nil, Nonce{}, offlineVerifier, sources)
+			if (in.ComposeManager != nil) != tc.want {
+				t.Fatal("verification and route disagree")
+			}
+			for _, eval := range []evaluatorFunc{evalComposeManagerQuote, evalComposeManagerTCB, evalComposeManagerActions} {
+				f := eval(in)[0]
+				if tc.want && f.Status != Fail || !tc.want && f.Status != NotApplicable {
+					t.Errorf("%s=%v", f.Name, f.Status)
+				}
+			}
+		})
+	}
+}
+
+func TestComposeManagerRejectsRootMergeInclude(t *testing.T) {
+	digest := strings.Repeat("aa", 32)
+	body := []byte(
+		"x-inc: &inc\n" +
+			"  include:\n" +
+			"    - evil.yml\n" +
+			"<<: *inc\n" +
+			"services:\n" +
+			"  app:\n" +
+			"    image: nearaidev/vllm@sha256:" + digest + "\n",
+	)
+	err := checkComposeImages(body)
+	if err == nil {
+		t.Fatal("checkComposeImages accepted root YAML merge carrying include")
+	}
+	if !strings.Contains(err.Error(), "YAML merge") {
+		t.Fatalf("unexpected error: %v", err)
+	}
+}
+
+func TestComposeManagerMergeStepLimit(t *testing.T) {
+	digest := strings.Repeat("bb", 32)
+	// Build a depth-6 DAG where each level merges 8 aliases to the previous
+	// anchor (8^6 = 262,144 paths without a step budget). Searching for absent
+	// forbidden keys ("build", "extends") must fail fast at maxComposeMergeSteps.
+	var b strings.Builder
+	b.WriteString("x-a0: &a0\n  environment:\n    FOO: bar\n")
+	for lvl := 1; lvl <= 6; lvl++ {
+		fmt.Fprintf(&b, "x-a%d: &a%d\n  <<: [", lvl, lvl)
+		for i := range 8 {
+			if i > 0 {
+				b.WriteString(", ")
+			}
+			fmt.Fprintf(&b, "*a%d", lvl-1)
+		}
+		b.WriteString("]\n")
+	}
+	b.WriteString("services:\n  app:\n    <<: *a6\n    image: nearaidev/vllm@sha256:" + digest + "\n")
+
+	start := time.Now()
+	err := checkComposeImages([]byte(b.String()))
+	if err == nil {
+		t.Fatal("checkComposeImages accepted combinatorial YAML merge fan-out")
+	}
+	if !strings.Contains(err.Error(), "step limit") {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if elapsed := time.Since(start); elapsed > 2*time.Second {
+		t.Fatalf("merge step limit took too long: %v", elapsed)
+	}
+}
+
+func TestEvalComposeManagerTCB(t *testing.T) {
+	raw := &RawAttestation{BackendFormat: FormatNear}
+	for _, tc := range []struct {
+		name  string
+		quote TDXVerifyResult
+		want  Status
+	}{
+		{"up_to_date", TDXVerifyResult{TcbStatus: pcs.TcbComponentStatusUpToDate}, Pass},
+		{"offline_skip", TDXVerifyResult{offline: true}, Skip},
+		{"online_missing_status", TDXVerifyResult{}, Fail},
+		{"configuration_needed", TDXVerifyResult{TcbStatus: pcs.TcbComponentStatusConfigurationNeeded}, Fail},
+		{"relaunch_advised_configuration_needed", TDXVerifyResult{TcbStatus: pcs.TcbComponentStatusRelaunchAdvisedConfigurationNeeded}, Fail},
+		{"out_of_date", TDXVerifyResult{TcbStatus: pcs.TcbComponentStatusOutOfDate}, Fail},
+		{"revoked", TDXVerifyResult{TcbStatus: pcs.TcbComponentStatusRevoked}, Fail},
+		{"unknown", TDXVerifyResult{TcbStatus: "Unknown"}, Fail},
+		{"collateral_err", TDXVerifyResult{CollateralErr: errors.New("pcs error")}, Fail},
+		{"collateral_err_overrides_status", TDXVerifyResult{TcbStatus: pcs.TcbComponentStatusUpToDate, CollateralErr: errors.New("pcs error")}, Fail},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			in := &ReportInput{
+				Raw:            raw,
+				ComposeManager: &ComposeManagerResult{Quote: &tc.quote},
+			}
+			assertSingleFactor(t, evalComposeManagerTCB(in), tc.want)
+		})
 	}
 }

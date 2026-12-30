@@ -121,6 +121,13 @@ func TestAuthorizedNearCallerCancelPromotion(t *testing.T) {
 							usable = factor.Status == attestation.Pass
 						}
 					}
+					var expectedCounts exchangeCounts
+					if tc.wantUsable {
+						expectedCounts.Passed = 1
+					}
+					if got := server.authorizedStats(&request).exchange.snapshot()[attestation.FactorE2EEUsable]; got != expectedCounts {
+						t.Errorf("canceled request checks = %+v, want %+v", got, expectedCounts)
+					}
 					if usable != tc.wantUsable {
 						t.Fatalf("e2ee_usable passed = %v, want %v", usable, tc.wantUsable)
 					}
@@ -190,6 +197,7 @@ func TestCallerCanceledOnly(t *testing.T) {
 		{"caller cancel", true, context.Canceled, true},
 		{"operation cancel", false, context.Canceled, false},
 		{"cancel and decryption failure", true, errors.Join(context.Canceled, e2ee.ErrDecryptionFailed), false},
+		{"cancel and deadline", true, errors.Join(context.Canceled, context.DeadlineExceeded), false},
 		{"deadline", true, context.DeadlineExceeded, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

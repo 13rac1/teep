@@ -296,7 +296,7 @@ func runTinfoilAPISurface(t *testing.T, providerName string, catalog tinfoilCata
 	t.Run("ChatE2EENonStreamWithTools", func(t *testing.T) {
 		resp := postTinfoilChatWithTools(t, e2eeURL, chatModel, false)
 		defer resp.Body.Close()
-		if !assertNonStreamToolCallLeaves(t, resp, providerName) {
+		if !assertNonStreamToolCallLeaves(t, resp, providerName, automaticTools) {
 			t.Fatal("expected at least one tool call in Tinfoil tools integration test")
 		}
 	})
@@ -375,7 +375,7 @@ func fetchTinfoilCatalog(t *testing.T, proxyURL, providerName string) tinfoilCat
 
 	if resp.StatusCode != http.StatusOK {
 		body, _ := io.ReadAll(resp.Body)
-		t.Fatalf("status = %d, want 200; body=%s", resp.StatusCode, body)
+		t.Fatalf("status = %d, want 200 (%s)", resp.StatusCode, diagnosticBodySnippet(body))
 	}
 
 	var result struct {
@@ -593,7 +593,7 @@ func assertChatShapeResponse(t *testing.T, resp *http.Response, stream bool) {
 	}
 	if resp.StatusCode != http.StatusOK {
 		body, _ := io.ReadAll(resp.Body)
-		t.Fatalf("status = %d, want 200; body=%s", resp.StatusCode, body)
+		t.Fatalf("status = %d, want 200 (%s)", resp.StatusCode, diagnosticBodySnippet(body))
 	}
 	body, err := io.ReadAll(resp.Body)
 	if err != nil {
@@ -608,10 +608,10 @@ func assertChatShapeResponse(t *testing.T, resp *http.Response, stream bool) {
 		} `json:"choices"`
 	}
 	if err := json.Unmarshal(body, &parsed); err != nil {
-		t.Fatalf("decode chat body: %v; body=%s", err, body)
+		t.Fatalf("decode chat body: %v (%s)", err, diagnosticBodySnippet(body))
 	}
 	if len(parsed.Choices) == 0 {
-		t.Fatalf("chat response has no choices: %s", body)
+		t.Fatalf("chat response has no choices (%s)", diagnosticBodySnippet(body))
 	}
 	t.Logf("chat response id=%q object=%q choices=%d", parsed.ID, parsed.Object, len(parsed.Choices))
 }
@@ -620,7 +620,7 @@ func assertChatShapeStreamResponse(t *testing.T, resp *http.Response) {
 	t.Helper()
 	if resp.StatusCode != http.StatusOK {
 		body, _ := io.ReadAll(resp.Body)
-		t.Fatalf("status = %d, want 200; body=%s", resp.StatusCode, body)
+		t.Fatalf("status = %d, want 200 (%s)", resp.StatusCode, diagnosticBodySnippet(body))
 	}
 	chunks := readSSEChunks(t, resp.Body)
 	if len(chunks) == 0 {
@@ -634,7 +634,7 @@ func assertChatShapeStreamResponse(t *testing.T, resp *http.Response) {
 			} `json:"choices"`
 		}
 		if err := json.Unmarshal([]byte(chunk), &parsed); err != nil {
-			t.Fatalf("decode chat SSE chunk: %v; chunk=%s", err, chunk)
+			t.Fatalf("decode chat SSE chunk: %v (%s)", err, diagnosticBodySnippet([]byte(chunk)))
 		}
 	}
 	t.Logf("chat stream chunks: %d", len(chunks))
@@ -648,7 +648,7 @@ func assertResponsesResponse(t *testing.T, resp *http.Response, stream bool) {
 	}
 	if resp.StatusCode != http.StatusOK {
 		body, _ := io.ReadAll(resp.Body)
-		t.Fatalf("status = %d, want 200; body=%s", resp.StatusCode, body)
+		t.Fatalf("status = %d, want 200 (%s)", resp.StatusCode, diagnosticBodySnippet(body))
 	}
 	body, err := io.ReadAll(resp.Body)
 	if err != nil {
@@ -656,10 +656,10 @@ func assertResponsesResponse(t *testing.T, resp *http.Response, stream bool) {
 	}
 	var parsed map[string]any
 	if err := json.Unmarshal(body, &parsed); err != nil {
-		t.Fatalf("decode responses body: %v; body=%s", err, body)
+		t.Fatalf("decode responses body: %v (%s)", err, diagnosticBodySnippet(body))
 	}
 	if parsed["id"] == "" && parsed["output"] == nil && parsed["output_text"] == nil {
-		t.Fatalf("responses body missing id/output fields: %s", body)
+		t.Fatalf("responses body missing id/output fields (%s)", diagnosticBodySnippet(body))
 	}
 	t.Logf("responses body: %s", diagnosticBodySnippet(body))
 }
@@ -668,7 +668,7 @@ func assertResponsesStreamResponse(t *testing.T, resp *http.Response) {
 	t.Helper()
 	if resp.StatusCode != http.StatusOK {
 		body, _ := io.ReadAll(resp.Body)
-		t.Fatalf("status = %d, want 200; body=%s", resp.StatusCode, body)
+		t.Fatalf("status = %d, want 200 (%s)", resp.StatusCode, diagnosticBodySnippet(body))
 	}
 	chunks := readSSEChunks(t, resp.Body)
 	if len(chunks) == 0 {
@@ -677,7 +677,7 @@ func assertResponsesStreamResponse(t *testing.T, resp *http.Response) {
 	for _, chunk := range chunks {
 		var parsed map[string]any
 		if err := json.Unmarshal([]byte(chunk), &parsed); err != nil {
-			t.Fatalf("decode responses SSE chunk: %v; chunk=%s", err, chunk)
+			t.Fatalf("decode responses SSE chunk: %v (%s)", err, diagnosticBodySnippet([]byte(chunk)))
 		}
 	}
 	t.Logf("responses stream chunks: %d", len(chunks))
@@ -687,7 +687,7 @@ func assertTinfoilEmbeddingsResponse(t *testing.T, resp *http.Response) {
 	t.Helper()
 	if resp.StatusCode != http.StatusOK {
 		body, _ := io.ReadAll(resp.Body)
-		t.Fatalf("status = %d, want 200; body=%s", resp.StatusCode, body)
+		t.Fatalf("status = %d, want 200 (%s)", resp.StatusCode, diagnosticBodySnippet(body))
 	}
 	body, err := io.ReadAll(resp.Body)
 	if err != nil {
@@ -703,7 +703,7 @@ func assertTinfoilEmbeddingsResponse(t *testing.T, resp *http.Response) {
 		Model string `json:"model"`
 	}
 	if err := json.Unmarshal(body, &parsed); err != nil {
-		t.Fatalf("decode embeddings body: %v; body=%s", err, body)
+		t.Fatalf("decode embeddings body: %v (%s)", err, diagnosticBodySnippet(body))
 	}
 	if len(parsed.Data) == 0 {
 		t.Fatal("embeddings response has no data")
@@ -718,7 +718,7 @@ func assertAudioHTTPResponse(t *testing.T, resp *http.Response) {
 	t.Helper()
 	if resp.StatusCode != http.StatusOK {
 		body, _ := io.ReadAll(resp.Body)
-		t.Fatalf("status = %d, want 200; body=%s", resp.StatusCode, body)
+		t.Fatalf("status = %d, want 200 (%s)", resp.StatusCode, diagnosticBodySnippet(body))
 	}
 	body, err := io.ReadAll(resp.Body)
 	if err != nil {
@@ -734,7 +734,7 @@ func assertAudioE2EEFailClosed(t *testing.T, resp *http.Response) {
 		t.Fatalf("read audio E2EE body: %v", err)
 	}
 	if resp.StatusCode != http.StatusForbidden {
-		t.Fatalf("status = %d, want 403; body=%s", resp.StatusCode, body)
+		t.Fatalf("status = %d, want 403 (%s)", resp.StatusCode, diagnosticBodySnippet(body))
 	}
 	if !strings.Contains(string(body), `"type":"e2ee_not_covered"`) || !strings.Contains(string(body), "does not cover /v1/audio/transcriptions") {
 		t.Fatalf("body = %q, want the e2ee_not_covered refusal", diagnosticBodySnippet(body))
@@ -745,7 +745,7 @@ func assertSpeechResponse(t *testing.T, resp *http.Response) {
 	t.Helper()
 	if resp.StatusCode != http.StatusOK {
 		body, _ := io.ReadAll(resp.Body)
-		t.Fatalf("status = %d, want 200; body=%s", resp.StatusCode, body)
+		t.Fatalf("status = %d, want 200 (%s)", resp.StatusCode, diagnosticBodySnippet(body))
 	}
 	media, _, err := mime.ParseMediaType(resp.Header.Get("Content-Type"))
 	if err != nil || !strings.HasPrefix(media, "audio/") {
@@ -781,7 +781,7 @@ func assertUnsupportedEndpoint(t *testing.T, endpointURL, body, want string) {
 		t.Fatalf("read unsupported endpoint body: %v", err)
 	}
 	if resp.StatusCode != http.StatusBadRequest {
-		t.Fatalf("status = %d, want 400; body=%s", resp.StatusCode, respBody)
+		t.Fatalf("status = %d, want 400 (%s)", resp.StatusCode, diagnosticBodySnippet(respBody))
 	}
 	if !strings.Contains(string(respBody), want) {
 		t.Fatalf("body = %q, want diagnostic containing %q", diagnosticBodySnippet(respBody), want)
@@ -844,7 +844,7 @@ func assertTinfoilReportCached(t *testing.T, proxyURL, providerName, reportModel
 
 	if reportResp.StatusCode != http.StatusOK {
 		body, _ := io.ReadAll(reportResp.Body)
-		t.Fatalf("cached report status = %d, want 200 for model %q; body=%s", reportResp.StatusCode, reportModel, body)
+		t.Fatalf("cached report status = %d, want 200 for model %q (%s)", reportResp.StatusCode, reportModel, diagnosticBodySnippet(body))
 	}
 }
 
@@ -915,7 +915,7 @@ func assertTinfoilAttestationReport(t *testing.T, cfg *config.Config, model, pro
 
 	if reportResp.StatusCode != http.StatusOK {
 		body, _ := io.ReadAll(reportResp.Body)
-		t.Fatalf("status = %d, want 200; body=%s", reportResp.StatusCode, body)
+		t.Fatalf("status = %d, want 200 (%s)", reportResp.StatusCode, diagnosticBodySnippet(body))
 	}
 
 	var report attestation.VerificationReport
@@ -963,7 +963,7 @@ func fetchTinfoilDirectReportDomains(t *testing.T, upstreamModel string) []strin
 		t.Fatalf("read Tinfoil proxy discovery: %v", err)
 	}
 	if resp.StatusCode != http.StatusOK {
-		t.Fatalf("Tinfoil proxy discovery status = %d, want 200; body=%s", resp.StatusCode, body)
+		t.Fatalf("Tinfoil proxy discovery status = %d, want 200 (%s)", resp.StatusCode, diagnosticBodySnippet(body))
 	}
 
 	var parsed struct {

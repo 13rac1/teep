@@ -13,42 +13,40 @@ select a valid subset of a malformed response.
 
 ### NearCloud model instances
 
-The gateway can list one model on several instances, one entry for each.
-On 2026-11-13 it listed `z-ai/glm-5.3-flash` on three instances and each
-`DeepSeek-V4.1-Flash-1017` model on two. The instances of one model hold
-the same signing key, so the request that teep encrypts to that key can be
-decrypted by every instance. The gateway, not teep, selects the instance.
+The gateway can list a model on several VMs. A VM can serve several
+models or register [multiple proxies for one model](../../attestation_gaps/near_gateway_integrity.md#multiple-inference-proxies-on-one-cvm).
+The same instance ID can therefore occur more than once within a model
+or across models. Each report of a selected model must pass the enforced
+checks, including reports that share an ID.
 
-Teep therefore verifies every instance of the requested model and allows
-the request only if every instance passes:
+Teep checks each group of entries with the same model name before
+selection. These rules also apply to [sealed Venice routes](../venice/venice_support.md#sealed-chat-through-near).
 
-- Each entry of the name must have its own `info.instance_id`: hex of at
-  most 32 bytes, equal to the payload of the entry's one RTMR3 dstack
-  runtime `instance-id` event. The event log replay of
-  `event_log_integrity` recomputes that event's digest from its payload, so
-  the id of an instance that passes the factor is bound to its quote. When
-  `event_log_integrity` is in `allow_fail`, a failure of that factor does not
-  block, and the id is not bound to the quote. Two
-  entries with the same instance id, an entry without one, or an id that
-  differs from the event fail.
+- If a name has multiple entries, each must have an `info.instance_id`.
+  It must decode from hex to 1–32 bytes and match the payload of the
+  entry's one RTMR3 dstack runtime `instance-id` event. The event log
+  replay of `event_log_integrity` recomputes the digest from the payload.
+  When that factor passes, the quote binds the ID. If policy allows
+  the factor to fail, a failure leaves this binding unverified.
 - All entries of the name must hold the same signing key, signing
   algorithm and `ohttp_key_config`. Different keys fail, because teep
   cannot tell which instance holds the key it encrypts to.
 - A name with more than 8 entries fails. Each entry costs one quote, NVIDIA
-  NRAS and Proof of Cloud check; the gateway evidence and each image digest
-  are checked once for all entries.
-- Teep runs the full model verification on each instance against the same
-  gateway evidence. It checks that gateway evidence once, and looks up each
-  image digest in Sigstore and Rekor once, for all instances of the model.
-  A factor passes only if it passes for every instance.
-  Each failed or skipped factor names an instance that did not pass it.
-  The report lists the instance ids under `instances`; the other metadata,
-  such as the compose hash, is the metadata of the first instance.
+  NRAS and Proof of Cloud check.
+- Teep verifies every model report against the shared gateway evidence (checked
+  once, sharing Sigstore searches across instances by repository and digest). A
+  factor passes only when every report passes; failed or skipped factors label
+  an instance ID from a failing report, while a subsequent E2EE probe checks
+  the route as a whole.
+- For multiple reports, `instances` lists the count and every report ID in
+  order (including repetitions, logged as `model_reports`), which does not
+  establish distinct VMs or endpoints. Other summary metadata (such as the
+  compose hash) comes from the first report.
 - The NRAS time window of the authorization is the intersection of the
   windows of all instances.
 
-Teep verifies every entry that the gateway lists. It cannot see a holder
-of the shared signing key that the gateway does not list.
+Teep cannot see a holder of the shared signing key that the gateway
+does not list.
 
 NearDirect reports one instance for each endpoint and does not change.
 
@@ -63,55 +61,48 @@ verification:
 - In both cases the report names the attested model under its header, and
   states whether one name contains the other.
 
-The shared fetch and parser response limit is 1 MiB. Model arrays are limited to 256 entries; each event
-log and compose-manager action array is limited to 10,000 entries. Missing
-required fields, null supported fields, duplicate object members (including
-equivalent escaped names), and invalid field types are errors. These structural
-errors cannot be permitted through `response_schema` allowances. Compose-manager
-service arrays also reject null elements. The parser also keeps the
-`compose_manager_attestation` member as served, and the compose-manager factors
-decode those bytes again: an unknown member, which `response_schema` reports,
-also fails `compose_manager_quote`, `compose_manager_tcb` and
-`compose_manager_actions`.
+The fetcher and parser accept up to 2 MiB for a NEAR Cloud response (covering
+up to 256 model entries plus the gateway report) and 1 MiB for an individual
+report or NEAR Direct response. Event logs and compose-manager action arrays
+are each bounded to 10,000 entries.
 
-The NearCloud `gateway_attestation.vpc` object is optional. When it is
-present, its members are required and its unknown members are returned like
-other unknown fields. Teep does not use its values in a factor or in the
-report.
+Missing required fields, null supported fields, duplicate object members
+(including equivalent escaped names), null compose-manager service elements,
+and invalid types fail closed regardless of `response_schema` allowances.
+Unknown members inside `compose_manager_attestation` are reported under
+`response_schema` and also fail `compose_manager_quote`, `compose_manager_tcb`,
+and `compose_manager_actions`.
 
-Typed nested decoders validate model reports, info, TCB information, event
-entries, gateway evidence, and supported auxiliary objects before assigning
-the decoded values. TCB information accepts an object or one JSON-string
-encoding of that object. Gateway event logs require one JSON-string encoding
-of an array. Duplicate-member checks also apply inside those decoded strings.
-Additional encoding layers are rejected.
+The NearCloud `gateway_attestation.vpc` object is optional; when present, its
+members are required and unknown members are reported without being used in
+factor evaluation.
+
+Typed nested decoders validate model reports, info, TCB information (object or
+single JSON-string encoding), gateway event logs (single JSON-string array
+encoding), gateway evidence, and auxiliary objects while rejecting extra
+encoding layers and duplicate members inside decoded strings.
 
 Unknown fields are returned with their paths for the caller's `response_schema`
-policy. Low-level parsers do not log or deduplicate these diagnostics. A
-member whose name differs from a supported member only in letter case is
-refused: encoding/json would let it set the supported field, so the document
-is ambiguous. Other unknown members are excluded before typed decoding. An
-explicit schema allowance can
-permit additions; it does not make them authenticated verification inputs.
+policy without logging inside low-level parsers. Case variants of supported
+field names are refused as ambiguous; other unknown members are excluded before
+typed decoding and never become authenticated verification inputs.
 
-Direct-report comparison includes the model identifier, signing algorithm,
-public key, signing address, TLS fingerprint, nonce, quote, NVIDIA payload,
-all supported info and TCB fields, and ordered event logs. Supported hex values
-are decoded and compared in constant time. Other evidence strings retain their
-exact content. Object member order and the supported TCB string encoding do
-not change equality. Comparison does not verify quote signatures or authenticate
-a public key; the [model-key binding check](../../../README_ADVANCED.md#near-ai-direct-tls-pinning)
+Direct-report comparison checks the model ID, signing algorithm, public key,
+signing address, TLS fingerprint, nonce, quote, NVIDIA payload, info and TCB
+fields, and ordered event logs (comparing hex fields in constant time while
+ignoring object member order and TCB string encoding). Comparison does not
+verify signatures or keys; the [model-key binding check](../../../README_ADVANCED.md#near-ai-direct-tls-pinning)
 remains required.
 
-The gateway has its own signing-address scheme and TLS identity. Its evidence
-is validated separately, not compared with a repeated model report. Auxiliary
-OHTTP and compose-manager objects have their own typed schemas; their presence
-does not authorize inference or replace the model and gateway checks. The
-compose-manager object is also verified by its own factors, described next.
-An optional per-model `ohttp_key_config` must be a string or null. If a model
-has multiple instances, their decoded key configurations must agree.
-An NVIDIA EAT can omit per-GPU nonces. Each nonce it supplies must match the
-client nonce. Teep also checks the nonce in each signed GPU report.
+Gateway evidence uses its own signing-address scheme and TLS identity and is
+validated separately from model reports. Auxiliary OHTTP and compose-manager
+objects have typed schemas and never authorize inference or replace model and
+gateway checks.
+
+Optional per-model `ohttp_key_config` must be a string or null, and decoded
+values must agree across multiple instances of a model. NVIDIA EAT payloads may
+omit per-GPU nonces, but any supplied nonce and every signed GPU report nonce
+must match the client nonce.
 
 Exact-name and null-field handling use the shared
 [strict object decoder](../../../internal/jsonstrict/object.go). It re-encodes
@@ -168,21 +159,17 @@ action log and a second TDX quote, whose REPORTDATA is
   most 128 distinct files, and a compose file must hold exactly one YAML
   document.
 
-`compose_manager_quote` and `compose_manager_tcb` are enforced.
-`compose_manager_actions` is reported and is in the default `allow_fail` list
-of `neardirect` and `nearcloud`, because most recorded logs fail it; see
-[NEAR compose-manager deployments](../../attestation_gaps/near_compose_manager.md).
-A configured `allow_fail` list without it enforces it. The rule has no list to maintain: a file at
-any commit that GitHub serves and that pins its images passes as soon as it
-is deployed. An
-accepted file is not fetched again by the same proxy or `teep verify` run,
-which keeps up to 4,096 accepted files and then forgets them all. The fetches
-of one report stop after 30 seconds. Offline, or with GitHub unreachable, a
-file not yet accepted fails, and
-`--offline` allows the factor to fail. The check covers every deployment
-the log reports, not only the one running: compose-manager runs every file
-under one Compose project by default, the log does not record the project,
-and anything it started in the TD had Docker access. Limits:
+`compose_manager_quote` and `compose_manager_tcb` are enforced;
+`compose_manager_actions` is allowed to fail by default on `neardirect` and
+`nearcloud` because most recorded logs fail it (see
+[NEAR compose-manager deployments](../../attestation_gaps/near_compose_manager.md)).
+Omitting it from `allow_fail` enforces it without requiring a static allowlist.
+
+Accepted files cache per process up to 4,096 entries (clearing when full), and
+fetches for one report time out after 30 seconds. Offline or unreachable GitHub
+fetches fail uncached files (`--offline` allows the factor to fail). The check
+covers every deployment in the log because compose-manager shares one Compose
+project with Docker access. Limits:
 
 - GitHub serves a commit of a fork of `nearai/cvm-compose-files` under the
   path of the repository. The fetch shows that the commit exists in the
@@ -236,19 +223,25 @@ dates, not the current state of every backend.
 NEAR's [supply-chain policy](../../../internal/provider/neardirect/policy.go)
 names the `build.yml` or `promote.yml` workflow of `nearai/compose-manager`
 on `refs/heads/master` for `nearaidev/compose-manager-launcher`.
-`sigstore_verification` looks up each image digest of the measured compose
-in Rekor. Separate factors check the provenance records that were retrieved.
-The [NEAR image provenance gap report](../../attestation_gaps/near_image_provenance.md)
-describes the DeepSeek lookup failure. The separate teep publisher-verification
-defect is tracked in [issue #164](https://github.com/13rac1/teep/issues/164).
 
-A container image index lists platform manifests and can also contain build
-attestation manifests. Even a single-platform build can produce an index.
-NEAR's launcher build workflow signs the index digest,
-and Rekor indexes the attestation under that digest. A compose can pin
-either digest. Teep finds a Rekor entry only for the digest that the
-attestation names, and Rekor has no lookup from a platform manifest to the
-index that lists it.
+Teep checks the hash of the original compose bytes, then the
+[image parser](../../../internal/attestation/compose_images.go) reads one YAML
+document from `docker_compose_file` and extracts `services.*.image`. It rejects
+duplicate keys, external includes, builds, inherited services, ambiguous
+references, tag-only digests, and more than 64 distinct repository-digest pairs
+(permitting `x-cvm-logging` anchors only for logging).
+
+Teep records each service's repository and tier and queries Rekor under
+`sigstore_verification` only for images whose policy requires provenance
+(skipping diagnostic lookups for `ComposeBindingOnly` images). Shared lookup
+bytes never let one repository's policy satisfy another. See the
+[NEAR image provenance gap report](../../attestation_gaps/near_image_provenance.md)
+and [issue #164](https://github.com/13rac1/teep/issues/164).
+
+A container image index lists platform manifests and optional build-attestation
+manifests. NEAR's launcher workflow signs the index digest, so Rekor indexes
+the attestation under the index digest rather than the child platform manifest;
+Rekor provides no reverse lookup from platform manifest to index.
 
 Example, checked on 2026-11-11:
 
@@ -309,41 +302,34 @@ All index lookups of one verification share a limit of 20 seconds
 Docker Hub therefore does not use up the time of the checks that follow,
 such as the Rekor provenance of the other images.
 
-Full authentication of the index needs its complete signed statement or
-bundle: its signature, certificate trust and workflow identity, its subject
-digest, and its transparency evidence. A Rekor search result alone is
-insufficient. Teep checks the index's record to the same standard as a
-directly pinned digest, so the
-[publisher-verification defect](#teep-publisher-verification-defect) applies
-to it as well. The lookup runs only when Rekor has no entry at all for the
-pinned digest; if anyone logs an entry for it, teep evaluates that entry
-directly and the signer factors fail. Only Docker Hub repositories with a namespace are looked up,
-and only for images whose policy names a signer. The search costs one tag
-listing per 100 tags, one anonymous token and one manifest pull per
-candidate. More than 10 candidates fail the lookup before the first pull. A
-registry or a Rekor that refuses or does not answer, for example with HTTP
-429, ends the lookup; teep goes on to the next candidate only when the
-registry has no such index or the index fails a check. When Rekor has
-several entries for an index and refuses one, teep still reads the others,
-and the index passes if one of them satisfies the policy. The HTTP client
-sends a request up to three times when the connection fails or the server
-answers with HTTP 5xx, so one lookup sends at most 30 manifest requests.
-Docker Hub counts a manifest GET against its pull rate limit,
-which for unauthenticated users is 100 pulls per 6 hours per IPv4 address
-or IPv6 /64 subnet
-([Docker Hub pull usage and limits](https://docs.docker.com/docker-hub/usage/pulls/),
-read on 2026-12-15). A repository with more than 20 pages of tags fails the lookup.
+Full authentication of an index requires its signed statement or bundle,
+certificate trust, workflow identity, subject digest, and transparency
+evidence; the [publisher-verification defect](#teep-publisher-verification-defect)
+applies to index records just as to direct pins. Index lookup runs only when
+Rekor returns zero entries for the pinned digest and only for namespaced Docker
+Hub repositories whose policy names a signer.
 
-Tags do not enumerate all stored indexes. A signed index can remain available
-by digest after its last tag moves, disappears, or is copied as a platform
-manifest. On 2026-11-12, Docker Hub still listed the example's signed index
-under `prod-20260702-8e07c35`, while `prod`, `latest`, and
-`staging-20260624-8e07c35` identified the child manifest. This establishes
-current discoverability for that image, not a retention guarantee or a
-history of tag pruning. NEAR's build workflow copies stamped staging tags
-without `--all`; its launcher promotion workflow uses `--all` to retain the
-index. See the gap report's
-[source evidence and limits](../../attestation_gaps/near_image_provenance.md#finding-the-containing-index-through-registry-tags).
+Lookup bounds and rate limits:
+
+- **Candidate and tag caps:** Teep reads at most 20 tag pages (100 tags per
+  page) and fails before the first pull if more than 10 candidate indexes
+  match.
+- **Retry and pull costs:** Each candidate takes one anonymous token and one
+  manifest pull (at most three HTTP attempts on connection/5xx errors, capped at
+  30 manifest requests per lookup), counting against Docker Hub's
+  unauthenticated limit of 100 pulls per 6 hours per IPv4 address or IPv6 /64
+  ([Docker Hub pull limits](https://docs.docker.com/docker-hub/usage/pulls/),
+  read 2026-12-15).
+- **Error handling:** Registry or Rekor refusals (such as HTTP 429) stop the
+  lookup immediately; teep advances to the next candidate only when an index is
+  absent or fails membership or policy checks, reading all Rekor entries for an
+  index when one entry fails.
+
+Tags do not enumerate all stored indexes, because a signed index can remain
+addressable by digest after tags move or are replaced by platform manifests.
+NEAR's build workflow copies stamped staging tags without `--all`, whereas its
+promotion workflow uses `--all` to retain the index (see
+[finding the containing index](../../attestation_gaps/near_image_provenance.md#finding-the-containing-index-through-registry-tags)).
 
 Discovery failure must block an enforced image check. It does not prove the
 image is malicious, and a missing tag does not make a forged signature valid.
@@ -373,32 +359,23 @@ Teep's `verifyDSSESignature` expects a complete envelope at
 path. `NoDSSE` ignores signature errors generally, including errors caused
 by incomplete records and invalid signatures.
 
-For retrieved records, teep checks Rekor log evidence and expected identity
-metadata extracted from the certificate.
-[Rekor verifies envelope signatures on submission](https://github.com/sigstore/rekor/blob/2c0ee5be82d2b88ddf94d456a6d92f35d20fa45f/pkg/types/dsse/v0.0.1/entry.go#L282-L300),
-but its signed log record is not a substitute for the missing client checks.
-The index lookup described above does not correct this defect: the Rekor
-record of an index gets the same checks as the record of a pinned digest.
-This can be corrected in teep by retrieving complete signed evidence,
-validating certificate trust and signing-time eligibility, and verifying the
-signature and subject digest. Rekor's record alone omits the payload needed
-for that last step. Removing `NoDSSE` without implementing this pathway would
-block the currently supported records. The code fix belongs to issue #164;
-it is not a provider boot-measurement limitation or a consequence of the
-DeepSeek image-reference change.
+For retrieved records, teep checks Rekor log evidence and certificate identity
+metadata. While [Rekor checks envelope signatures on submission](https://github.com/sigstore/rekor/blob/2c0ee5be82d2b88ddf94d456a6d92f35d20fa45f/pkg/types/dsse/v0.0.1/entry.go#L282-L300),
+its log record does not replace client-side Fulcio chain and subject-digest
+verification (for either direct pins or containing indexes).
+
+Closing [issue #164](https://github.com/13rac1/teep/issues/164) requires
+fetching complete signed bundles, verifying the Fulcio chain and signing-time
+validity, and checking the signature and subject digest before removing
+`NoDSSE`.
 
 ### Temporary default enforcement
 
-To accommodate the two reported DeepSeek deployments, whose image digest has
-no Rekor entry of its own and passes only through the index lookup above,
-`sigstore_verification` is in `NeardirectDefaultAllowFail` and
-`NearcloudDefaultAllowFail`: teep reports the failure, and it does not block
-requests. The exception applies to every model image for both providers
-and to gateway images for NearCloud, including models such as the captured
-GLM deployment that already pass the lookup. Its scope is broader than the
-reported DeepSeek launcher mismatch.
-Missing log entries and search errors can therefore leave other components
-without provenance verification too.
+To accommodate the DeepSeek launcher manifest pin, `sigstore_verification` is
+currently in `NeardirectDefaultAllowFail` and `NearcloudDefaultAllowFail`. This
+exception applies across all NEAR model images (and NearCloud gateway images),
+not only the DeepSeek launcher, while a missing record still fails the enforced
+signer checks for components requiring provenance.
 
 `tee_measurement` is in `NeardirectDefaultAllowFail` and
 `NearcloudDefaultAllowFail`, and `gateway_tee_measurement` is in
@@ -408,25 +385,19 @@ measurement that is not in teep's compiled allowlist, teep reports the failure
 and does not block requests until teep verifies allowlist updates without a
 release (see [dstack boot-measurement gap](../../attestation_gaps/dstack_integrity.md)).
 
-Both `serve` and `verify` fetch Rekor provenance only for digests whose
-search succeeded. `build_transparency_log` and signer-recognition factors
-evaluate that retrieved subset; a passing result does not establish
-coverage of a missing component. A deployment must still pass the other
-enforced factors. Compose binding and event-log integrity authenticate the
-supplied configuration, not the publisher of an image whose provenance
-was not verified. The
-[NEAR image provenance report](../../attestation_gaps/near_image_provenance.md#teep-status)
-records this policy exposure separately from the existing signature limitation
-and the [dstack boot-measurement gap](../../attestation_gaps/dstack_integrity.md).
+Both `serve` and `verify` fetch Rekor provenance only for digests whose search
+succeeded, and `build_transparency_log` plus both signer factors fail any
+missing record unless the policy is `ComposeBindingOnly`. Allowing
+`sigstore_verification` to fail never waives signer checks or treats a compose
+hash as publisher proof (see [NEAR image provenance](../../attestation_gaps/near_image_provenance.md#teep-status)).
 
 ## NearDirect backend selection
 
-Each provider instance establishes one route per model. For the default NEAR
-origins, it reads `/endpoints`, validates `/backends/count` for the canonical
-model authority, and selects a random unsigned 64-bit index below the healthy
-count. The resulting `model-iN.completions.near.ai` authority remains fixed for
-the resolver's lifetime. An index identifies a routing name, not a permanent
-physical machine. NEAR can map that name to another backend when its fleet changes.
+Each provider instance selects one fixed `model-iN.completions.near.ai`
+authority per model by reading `/endpoints`, validating `/backends/count`, and
+picking a random uint64 index below the healthy count. That index is a routing
+name rather than a permanent physical machine, so NEAR can remap it when its
+fleet changes.
 
 | Configured HTTPS origin | Initial metadata | Route |
 | --- | --- | --- |
@@ -436,35 +407,29 @@ physical machine. NEAR can map that name to another backend when its fleet chang
 | Any valid origin with a non-default port | None | Exact static authority |
 | Other valid HTTPS origin | None | Exact static authority |
 
-Indices use canonical decimal uint64 syntax. Invalid, overflowing, ambiguous,
-or excessively long names are rejected. An explicit index need not be below
-the current healthy count. Model identifiers must contain 1–256 bytes and no
-C0 or DEL control characters. Metadata cannot authenticate the selected backend:
-full evidence verification and the attested TLS handshake remain required.
+Indices use canonical decimal uint64 syntax (explicit indexes need not be below
+the current healthy count), and model IDs must be 1–256 bytes with no C0 or DEL
+control characters. Metadata never authenticates a backend: full attestation
+and the SPKI-pinned TLS handshake remain required.
 
-Endpoint and count snapshots last five minutes and serve only initial route
-selection. Established routes never refresh discovery, including after
-metadata expiry, an outage, authorization eviction, or failed TLS authentication.
-Each new full NearDirect verification owns a fresh attestation connection pool
-and closes it after the fetch. If an index now reaches another TLS identity,
-the failed handshake sends no inference bytes; the next request verifies the
-new backend on the same route. Other model selections and authorizations remain
-unchanged. See the [shared retry rules](../../transport/retries.md).
+Endpoint and count snapshots expire after 5 minutes and apply only to initial
+route selection; established routes never refresh discovery after expiry,
+outages, eviction, or TLS mismatches. Each full NearDirect verification owns a
+fresh attestation pool and closes it after fetching, so a remapped index fails
+without sending inference bytes and re-verifies on the same route without
+affecting other models (see [retry contracts](../../transport/retries.md)).
 
-Endpoint membership is checked before a route slot is reserved, including during
-cold discovery and refresh. Unknown models consume no selection slots.
-Shared selection lasts at most 60 seconds; metadata operations last at most
-30 seconds. Caller cancellation ends its wait without canceling other callers.
-The resolver retains at most 4096 established or pending selections, 4096 count
-records, and 16 active count fetches. Established routes are not evicted. Eligible
-completed count records can be evicted; pending fetches and the one-second delay
-after a metadata failure remain protected. Shutdown cancels and joins owned work.
+Endpoint membership is verified before reserving a selection slot (unknown
+models consume no slots). Shared selection runs up to 60 seconds, metadata
+calls up to 30 seconds, and caller cancellation never cancels shared work. The
+resolver retains up to 4,096 selections, 4,096 count records, and 16 active
+count fetches; established routes are never evicted, whereas idle completed
+count records can be evicted while pending fetches and failure delays stay
+protected.
 
-Invalid or unknown models return HTTP 400. Metadata retrieval, validation, and
-configured-model mismatches return 502. Capacity, protected failure delays, and
-metadata expiry before publication return 503 with `Retry-After: 1`. Cancellation
-and caller deadlines retain their existing HTTP classifications. These failures
-do not authorize a different backend or plaintext inference.
+Invalid or unknown models return HTTP 400, metadata errors return HTTP 502, and
+capacity or failure delays return HTTP 503 with `Retry-After: 1`. None of these
+failures authorize an alternate backend or plaintext fallback.
 
 Report requests read an established selection and cached authorization, or return
 404. An explicit authority selects only that exact cached scope. Report reads do
@@ -472,43 +437,37 @@ not fetch metadata or update selection recency.
 
 ## Standalone inference and captures
 
-The standalone verifier probes streaming chat only. It does not validate image,
-embedding, rerank, score, or audio inference. A failed chat probe remains a failed
-verification outcome, including for a model that supports only another endpoint,
-except for the models in [models the probe does not cover](#models-the-probe-does-not-cover).
-NEAR probes use the configured E2EE mode. Live proxy tests use online admission
-in both modes; TLS-only tests add only the documented `e2ee_usable` allowance. As in `serve`, TLS-only configuration
-requires `e2ee = false` and an explicit allowlist containing `e2ee_usable` in
-addition to the provider defaults. A configured `allow_fail` list replaces the
-default list; disabling
-encryption alone does not waive an enforced E2EE factor. TLS-only probes create no encryption
-session and record `tls_inference` separately from `e2ee_usable`. An unattempted,
-nonfailed probe remains visible as an unenforced `Skip`. Attempted probes and recorded failures
-remain enforced operational outcomes, outside `allow_fail`. Successful TLS-only
-chat does not establish E2EE success or independently prove gateway backend-key
-selection. Offline, missing-credential, and replay conditions do not start a live probe.
+The standalone verifier probes streaming chat only (skipping the five non-chat
+models in [models the probe does not cover](#models-the-probe-does-not-cover)).
+Probes use the configured E2EE mode; offline mode, missing credentials, and
+capture replay skip live probes.
 
-NEAR captures record the effective origin and E2EE boolean even when
-inference is skipped. For NearDirect, the origin is its normalized configured origin. For NearCloud,
-it is the fixed `https://cloud-api.near.ai` gateway; `base_url` does not select
-attestation, inference, or capture routing. Replay rejects a change to the
-effective origin or E2EE mode before verification.
-NearDirect captures also record a typed discovered, explicit-index, or static route.
-Replay validates the selected authority and exact index against the required captured
-metadata, then verifies the recorded attestation peer and signed evidence at that
-route. It performs no random selection or live inference. Missing selection metadata
-requires a new capture; a manifest cannot substitute for authenticated evidence.
+TLS-only configuration requires `e2ee = false` plus `e2ee_usable` in an
+explicit `allow_fail` list alongside the provider defaults. TLS-only probes
+create no encryption session and record an operational `tls_inference` outcome
+outside `allow_fail` (passing TLS-only chat never proves E2EE success or
+gateway backend-key affinity).
 
-Regression coverage includes [selection tests](../../../internal/provider/neardirect/selection_test.go),
+For [NearCloud sealed chat](../../api_support.md#nearcloud-sealed-chat),
+`verify` sends a streaming v4 probe, records `near_v4: true` in
+`manifest.json` during `--capture`, and validates on `--reverify` that the
+captured protocol, `e2ee = true` setting, absence of TLS-only outcomes, and
+`ed25519` key type match the configured route.
+
+Other NEAR captures record the effective origin (`cloud-api.near.ai` for
+NearCloud, normalized configured origin for NearDirect), the `e2ee` boolean,
+and (for NearDirect) the typed route and exact index. Replay fails closed if
+the configured origin or E2EE mode disagrees, and verifies recorded peer SPKI
+and signed evidence at that route without random selection or live inference.
+
+Regression coverage lives in
+[selection tests](../../../internal/provider/neardirect/selection_test.go),
 [metadata admission tests](../../../internal/provider/neardirect/metadata_capacity_test.go),
 [fresh fetch tests](../../../internal/provider/neardirect/transport_binding_test.go),
 [replay checks](../../../internal/verify/near_capture_test.go), and
-[TLS-only probe tests](../../../internal/verify/tls_probe_test.go). The probe validates
-every chunk and choice, including after valid text, while permitting null content,
-usage-only chunks with an empty choices array, and provider extensions. Only
-exactly named supported fields contribute to probe success; case-variant
-extensions cannot overwrite supported values. An explicit
-standalone attestation client factory is retained when the collateral client is omitted.
+[TLS-only probe tests](../../../internal/verify/tls_probe_test.go). The probe
+validates every chunk and choice strictly under exact field names while
+retaining explicit client factories when collateral clients are omitted.
 
 ### Models the probe does not cover
 
@@ -527,22 +486,17 @@ probed: the model serves <kind>; the verify probe sends a chat completion":
 | `openai/whisper-large-v3` | audio transcription |
 | `openai/privacy-filter` | an endpoint other than chat completions (unknown) |
 
-The skipped factor states that teep did not check it. It keeps its enforced
-mark and counts as skipped in the score, and it does not block, as for a run
-without a probe (offline or without an API key). Every other factor still
-applies. The report and the dashboard show encryption as available, not as
-used. A replay of a capture that holds a probe outcome keeps that outcome.
+The skipped factor keeps its enforced label without blocking (matching offline
+or unauthenticated runs), while every other factor still applies and capture
+replay preserves any recorded probe outcome.
 
-In `serve`, a real embeddings, reranking or image request confirms
-`e2ee_usable` for the first three models, as for any other model. Nothing
-confirms it for the other two: `serve` refuses audio transcription while E2EE
-is on (NearCloud has no audio route), and NEAR documents no endpoint for
-`openai/privacy-filter`. A model that is not in the list gets the chat
-probe, so a new model of another kind fails `e2ee_usable` and is reported. The
-list is `unprobedKinds` in
-[`internal/provider/nearroute/kinds.go`](../../../internal/provider/nearroute/kinds.go).
-The gap is recorded in
-[NEAR Model Endpoints: No Endpoint in the Model List](../../attestation_gaps/near_model_endpoints.md).
+In `serve`, live embeddings, reranking, or image requests confirm `e2ee_usable`
+for the first three models; the remaining two cannot confirm it while E2EE is
+enabled because audio is refused and `openai/privacy-filter` has no documented
+endpoint. Unlisted non-chat models receive the chat probe and fail
+`e2ee_usable` (see `unprobedKinds` in
+[`internal/provider/nearroute/kinds.go`](../../../internal/provider/nearroute/kinds.go)
+and [NEAR model endpoints](../../attestation_gaps/near_model_endpoints.md)).
 
 ## NearCloud model routing
 
@@ -551,32 +505,24 @@ requests select `provider=near`, with a fresh client nonce, Ed25519 signing,
 and TLS binding. Teep does not select a gateway backend index or accept a
 Chutes report as NEAR model evidence.
 
-Every supported inference request carries exactly one `X-Model-Pub-Key` header:
-the acquired authorization's 32-byte Ed25519 model key, encoded as 64 lowercase
-hexadecimal characters. The stateless preparer replaces inbound hints. E2EE
-requests use that same authorization for their fresh encryption session.
-Authorization admission retains the immutable validated model key and its
-X25519 conversion. Encryption and header preparation use that acquired value
-without repeating conversion for each request. TLS-only preparation uses its
-canonical encoding without creating an encryption session. Each encrypted
-request still creates fresh ephemeral session material. Key validation does
-not replace REPORTDATA authentication. Standalone admission retains the same
-value across connection retries and validates new material after key rejection.
-NearDirect does not send this gateway hint.
+Every NearCloud request carries one `X-Model-Pub-Key` header holding the
+authorization's 32-byte Ed25519 model key as 64 lowercase hex digits (the
+preparer overwrites inbound hints; NearDirect never sends this header).
+Authorization admission caches the validated model key and X25519 conversion so
+each encrypted request builds a fresh ephemeral session without re-converting,
+while TLS-only requests send the canonical hex key without creating a session.
 
 TLS-only NearCloud requests also require a valid model key and successful
-REPORTDATA binding before authorization publication or standalone inference.
-An allowance for the binding factor cannot authorize a substituted key. Retaining
-the routing key does not enable encryption or establish E2EE success.
+`REPORTDATA` binding before publication or standalone inference. An allowance
+for the binding factor never authorizes a substituted key, and retaining the
+routing key does not establish E2EE success.
 
-The header is a routing hint, not independent evidence of backend selection.
-Gateway deployment settings and endpoint implementations can ignore it. Teep
-does not claim non-chat backend affinity; E2EE responses must still authenticate.
-The gateway remains the TLS peer, and its SPKI must match the reported fingerprint.
-Attestation-authenticated gateway TLS also requires successful gateway REPORTDATA
-binding; `gateway_tee_reportdata_binding` is separately allowed to fail by default.
-A model-key replacement can reuse gateway connections whose transport identity
-remains valid.
+`X-Model-Pub-Key` is a routing hint rather than independent proof of backend
+selection, and gateway settings can ignore it. The gateway remains the attested
+TLS peer (its SPKI must match the reported fingerprint and its `REPORTDATA`
+binding must pass for TLS authentication, even though
+`gateway_tee_reportdata_binding` is allowed to fail by default). Model-key
+replacement can reuse gateway connections whose TLS identity stays valid.
 
 Only the exact documented chat HTTP 421 stale-key envelope invalidates the
 used authorization generation in both modes. E2EE permits one retry with newly
@@ -584,14 +530,11 @@ acquired authorization and fresh session material; TLS-only returns the rejectio
 without replay. A replacement already published by another request remains
 usable. See the [exact envelope and retry contract](../../transport/retries.md#nearcloud-stale-routing-key).
 
-Generic image errors, including 404 and 500, do not establish key retirement or
-rejection before inference. They cause no replay, authorization removal, or
-cooldown. Ordinary malformed bodies, read failures, and cancellation retain
-these rules; independent transport or response-authentication failures retain
-their own invalidation contracts. If a retired image key produces only generic
-errors, requests can fail until authorization is otherwise evicted or the
-process restarts. There is no automatic image key-retirement recovery or
-authorization TTL. The standalone chat probe does not validate image recovery.
+Generic image HTTP 404 or 500 errors, malformed bodies, read failures, and
+cancellation do not trigger replay, authorization invalidation, or cooldowns.
+If a retired image key returns only generic errors, requests fail until the
+authorization is evicted or teep restarts, because there is no automatic image
+key-retirement recovery or TTL.
 
 Coverage includes [routing header tests](../../../internal/provider/nearcloud/preparer_test.go),
 [admission tests](../../../internal/proxy/authorization_near_keys_test.go),

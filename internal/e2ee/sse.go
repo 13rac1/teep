@@ -61,6 +61,26 @@ func CheckSSEEvent(line string) error {
 	return nil
 }
 
+// CheckStreamLine applies the response framing rules before any line
+// reaches the client. ACI v2.1 authenticates JSON data events only.
+// Ignore comments and empty lines and reject all other SSE fields.
+func CheckStreamLine(line string, session Decryptor) (ignore bool, err error) {
+	if aci, ok := session.(*ACIv2Session); ok && aci.IsV21() {
+		if line == "" || strings.HasPrefix(line, ":") {
+			return true, nil
+		}
+		data, ok := SSEData(line)
+		if !ok {
+			return false, fmt.Errorf("%w: invalid ACI v2.1 event line", ErrDecryptionFailed)
+		}
+		if data == "[DONE]" {
+			return false, aci.v21.checkCompletedTools()
+		}
+		return false, nil
+	}
+	return false, CheckSSEEvent(line)
+}
+
 // CheckSSEEndMarker requires the NEAR chat completion marker. Other protocols
 // retain their own completion rules, including EHBP frame authentication.
 func CheckSSEEndMarker(session Decryptor, endpoint EndpointType, seen bool) error {
@@ -101,10 +121,31 @@ func FinishSSE(scanner *bufio.Scanner) error {
 // The caller must call the returned cleanup function (defer it) to return
 // the buffer to the pool.
 func NewSSEScanner(body io.Reader) (scanner *bufio.Scanner, cleanup func()) {
+	return newSSEScanner(body, -1)
+}
+
+// In bounded reassembly the last byte is an overflow check. A line
+// containing it can be truncated and must never reach the decryptor.
+func newSSEScanner(body io.Reader, remaining int64) (scanner *bufio.Scanner, cleanup func()) {
 	scanner = bufio.NewScanner(body)
 	first := true
 	scanner.Split(func(data []byte, atEOF bool) (int, []byte, error) {
-		advance, line := splitSSELine(data, atEOF)
+		// Scan calls split with atEOF=true after any non-EOF read error.
+		// Yield every complete newline-terminated line first so readers that
+		// return complete events alongside a read error still reach the
+		// decryptor, then stop with the read error instead of yielding an
+		// unterminated trailing fragment.
+		readErr := scanner.Err()
+		advance, line := splitSSELine(data, atEOF && readErr == nil)
+		if line == nil && atEOF && readErr != nil {
+			return 0, nil, readErr
+		}
+		if remaining >= 0 {
+			if int64(advance) > remaining {
+				return 0, nil, errors.New("SSE line exceeds reassembly budget")
+			}
+			remaining -= int64(advance)
+		}
 		if first && line != nil {
 			line = bytes.TrimPrefix(line, []byte("\uFEFF"))
 			first = false
@@ -122,10 +163,98 @@ func NewSSEScanner(body io.Reader) (scanner *bufio.Scanner, cleanup func()) {
 	}
 }
 
+// ScanSSE scans an SSE stream with a pooled 1 MiB buffer, applying
+// CheckStreamLine, [DONE] completion via FinishSSE, and scanner error checks.
+// When budget >= 0, total scanned bytes are bounded by budget.
+// handle is called for every non-ignored line other than [DONE].
+func ScanSSE(body io.Reader, budget int64, session Decryptor, handle func(line, data string, isData bool) error) (seenDone bool, err error) {
+	scanner, cleanup := newSSEScanner(body, budget)
+	defer cleanup()
+	for scanner.Scan() {
+		line := scanner.Text()
+		ignore, err := CheckStreamLine(line, session)
+		if err != nil {
+			return false, err
+		}
+		if ignore {
+			continue
+		}
+		data, isData := SSEData(line)
+		if isData && data == "[DONE]" {
+			if err := FinishSSE(scanner); err != nil {
+				return true, fmt.Errorf("SSE completion: %w", err)
+			}
+			return true, nil
+		}
+		if err := handle(line, data, isData); err != nil {
+			return false, err
+		}
+	}
+	if err := scanner.Err(); err != nil {
+		return false, err
+	}
+	return false, nil
+}
+
+// sseStreamWriter manages lazy SSE header emission and flushing across all
+// streaming E2EE relays.
+type sseStreamWriter struct {
+	w             http.ResponseWriter
+	flusher       http.Flusher
+	headerWritten bool
+}
+
+func newSSEStreamWriter(w http.ResponseWriter) (*sseStreamWriter, error) {
+	flusher, ok := w.(http.Flusher)
+	if !ok {
+		return nil, &relayError{fmt.Errorf("%w: streaming not supported", ErrRelayFailed), http.StatusInternalServerError, "streaming not supported"}
+	}
+	return &sseStreamWriter{w: w, flusher: flusher}, nil
+}
+
+func (sw *sseStreamWriter) writeHeaders() {
+	if sw.headerWritten {
+		return
+	}
+	sw.w.Header().Set("Content-Type", "text/event-stream")
+	sw.w.Header().Set("Cache-Control", "no-cache")
+	sw.w.Header().Set("X-Accel-Buffering", "no")
+	sw.w.WriteHeader(http.StatusOK)
+	sw.headerWritten = true
+}
+
+func (sw *sseStreamWriter) writeData(payload string) error {
+	sw.writeHeaders()
+	if _, err := fmt.Fprintf(sw.w, "data: %s\n\n", payload); err != nil {
+		return err
+	}
+	sw.flusher.Flush()
+	return nil
+}
+
+func (sw *sseStreamWriter) writeLine(line string) error {
+	sw.writeHeaders()
+	if _, err := fmt.Fprintf(sw.w, "%s\n", line); err != nil {
+		return err
+	}
+	sw.flusher.Flush()
+	return nil
+}
+
+func (sw *sseStreamWriter) writeDone() error {
+	if _, err := io.WriteString(sw.w, "data: [DONE]\n\n"); err != nil {
+		return err
+	}
+	sw.flusher.Flush()
+	return nil
+}
+
 // WriteSSEError writes an SSE error event and flushes. Used when streaming
 // has already started and we can't use http.Error.
 func WriteSSEError(w http.ResponseWriter, flusher http.Flusher, msg string) {
-	fmt.Fprintf(w, "event: error\ndata: {\"error\":{\"message\":%q,\"type\":\"decryption_error\"}}\n\n", msg)
+	// Separate the diagnostic from any unfinished event only after the
+	// caller has classified the failure and invalidated stale authorization.
+	fmt.Fprintf(w, "\n\nevent: error\ndata: {\"error\":{\"message\":%q,\"type\":\"decryption_error\"}}\n\n", msg)
 	flusher.Flush()
 }
 

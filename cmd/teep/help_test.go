@@ -9,6 +9,20 @@ import (
 	"github.com/13rac1/teep/internal/attestation"
 )
 
+func TestGatewayTCBHelp(t *testing.T) {
+	for _, tc := range []struct{ name, check string }{
+		{attestation.FactorGWTCBCurrent, "UpToDate"},
+		{attestation.FactorGWTCBNotRevoked, "PCK"},
+	} {
+		f, ok := findFactorByName(tc.name)
+		for _, term := range []string{"Intel PCS", tc.check, "SEV-SNP", "offline"} {
+			if !ok || !strings.Contains(f.Description, term) {
+				t.Errorf("%s omits %s", tc.name, term)
+			}
+		}
+	}
+}
+
 // Every allowlistable factor must be documented, in report order. The registry
 // may hold more: a factor kept out of KnownFactors so no allow_fail list can
 // reach it still blocks requests, so an operator must be able to look it up.
@@ -80,9 +94,27 @@ func TestFactorRegistryNamesMatchReport(t *testing.T) {
 }
 
 func TestFactorRegistryDescriptions(t *testing.T) {
+	allFactors := append(slices.Clone(attestation.KnownFactors), attestation.FactorEvidenceVerified)
+	for _, name := range allFactors {
+		if _, ok := findFactorByName(name); !ok {
+			t.Errorf("factorRegistry is missing %q", name)
+		}
+	}
+	invertedPrefixes := []string{"No ", "Cannot "}
+	invertedSubstrings := []string{"does not ", "did not "}
 	for i, f := range factorRegistry {
 		if f.Summary == "" {
 			t.Errorf("factor[%d] %q: Summary is empty", i, f.Name)
+		}
+		for _, prefix := range invertedPrefixes {
+			if strings.HasPrefix(f.Summary, prefix) {
+				t.Errorf("factor[%d] %q: Summary %q uses inverted failure phrasing", i, f.Name, f.Summary)
+			}
+		}
+		for _, sub := range invertedSubstrings {
+			if strings.Contains(f.Summary, sub) {
+				t.Errorf("factor[%d] %q: Summary %q uses inverted failure phrasing", i, f.Name, f.Summary)
+			}
 		}
 		if f.Description == "" {
 			t.Errorf("factor[%d] %q: Description is empty", i, f.Name)
@@ -321,5 +353,137 @@ func TestRunHelp_SelfCheck(t *testing.T) {
 	t.Logf("runHelp(self-check) output length: %d", len(out))
 	if !strings.Contains(out, "self-check") {
 		t.Error("runHelp(self-check) should print self-check help")
+	}
+}
+
+func TestComposeProvenanceHelp(t *testing.T) {
+	for _, name := range []string{attestation.FactorBuildTransparency, attestation.FactorSigstoreVerify} {
+		f, ok := findFactorByName(name)
+		if !ok || !strings.Contains(f.Description, "publisher signature") || !strings.Contains(f.Description, "Rekor") || strings.Contains(f.Description, "prove the components") {
+			t.Errorf("%s must describe the limits of Rekor evidence", name)
+		}
+	}
+}
+
+func TestCoreTCBHelp(t *testing.T) {
+	f, ok := findFactorByName(attestation.FactorTEETCBCurrent)
+	for _, term := range []string{"only UpToDate", "SWHardeningNeeded fails", "SEV-SNP"} {
+		if !ok || !strings.Contains(f.Description, term) {
+			t.Errorf("core TCB help omits %s", term)
+		}
+	}
+}
+
+// Keep README.md and README_ADVANCED.md aligned with cmd/teep/help.go as the
+// single canonical per-factor reference (`teep help factors`).
+func TestSharedFactorReference(t *testing.T) {
+	for _, path := range []string{"../../README.md", "../../README_ADVANCED.md"} {
+		doc, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		text := string(doc)
+		if !strings.Contains(text, "teep help factors") {
+			t.Errorf("%s does not direct readers to `teep help factors`", path)
+		}
+		for _, tier := range tierRegistry {
+			if !strings.Contains(text, tier.Label) {
+				t.Errorf("%s omits tier label %q", path, tier.Label)
+			}
+		}
+	}
+}
+
+func TestCPUGPUChainHelp(t *testing.T) {
+	f, ok := findFactorByName(attestation.FactorCPUGPUChain)
+	if !ok {
+		t.Fatal("missing CPU and GPU binding help")
+	}
+	for _, term := range []string{
+		"Tinfoil", "GPU evidence hash", "CPU REPORTDATA", "rejects all device evidence items",
+		"no supported route passes", attestation.FactorTEEReportData, attestation.FactorNvidiaClientNonce,
+		"proves neither a joint request nor that the CPU and GPU are on the same machine",
+	} {
+		if !strings.Contains(f.Description, term) {
+			t.Errorf("CPU and GPU binding help omits %q", term)
+		}
+	}
+	for _, term := range []string{"factors 1, 8, 14", "requested together", "RTMR"} {
+		if strings.Contains(f.Description, term) {
+			t.Errorf("CPU and GPU binding help retains %q", term)
+		}
+	}
+}
+
+func TestSharedGatewayHelp(t *testing.T) {
+	for name, terms := range map[string][]string{
+		attestation.FactorCMQuote:      {"Venice dstack", "NEAR", "nonce"},
+		attestation.FactorCMTCB:        {"Venice dstack", "NEAR", "UpToDate"},
+		attestation.FactorCMActions:    {"Venice v1 dstack enforces", "NearDirect, NearCloud and Venice sealed chat allow", "fork"},
+		attestation.FactorGWReportData: {"NEAR Cloud", "Venice sealed chat binds the gateway Ed25519 address", "Venice and NanoGPT ACI", "secp256k1", "Phala Cloud", "keyset digest", "Tinfoil Cloud", "HPKE"},
+		attestation.FactorNonceMatch:   {"Venice ACI enforces", "NanoGPT ACI and Phala Cloud allow"},
+		attestation.FactorGWNonceMatch: {"NEAR Cloud and Venice sealed chat check separate model and gateway echoes of one client nonce", "Venice ACI enforces", "NanoGPT ACI and Phala Cloud allow"},
+	} {
+		f, ok := findFactorByName(name)
+		for _, term := range terms {
+			if !ok || !strings.Contains(f.Description, term) {
+				t.Errorf("%s omits %s", name, term)
+			}
+		}
+	}
+	tiers := strings.Join(strings.Fields(captureStdout(t, printTiersHelp)), " ")
+	for _, term := range []string{"Venice, NanoGPT and Phala Cloud", "AMD SEV-SNP", "Gateway REPORTDATA binds the client nonce and route evidence"} {
+		if !strings.Contains(tiers, term) {
+			t.Errorf("tier help omits %s", term)
+		}
+	}
+}
+
+func TestQuotePlatformHelp(t *testing.T) {
+	for _, name := range []string{attestation.FactorTEEQuoteStructure, attestation.FactorGWQuoteStructure} {
+		f, ok := findFactorByName(name)
+		for _, term := range []string{"QuoteV4", "QuoteV5", "SEV-SNP"} {
+			if !ok || !strings.Contains(f.Description, term) {
+				t.Errorf("%s omits %s", name, term)
+			}
+		}
+	}
+}
+
+func TestACIKeyCustodyHelp(t *testing.T) {
+	f, ok := findFactorByName(attestation.FactorACIKeyCustody)
+	if !ok {
+		t.Fatal("missing aci_key_custody help")
+	}
+	for _, term := range []string{
+		"compatibility", "canonical v2", "canonical v2.1",
+		"unlisted root and measured application ID pair",
+		attestation.FactorACIKeysetBinding,
+		"Never waives expired, over-365-day, malformed, or invalid-signature keysets",
+	} {
+		if !strings.Contains(f.Description, term) {
+			t.Errorf("aci_key_custody help omits %q", term)
+		}
+	}
+}
+
+func TestNVSwitchBindingHelp(t *testing.T) {
+	f, ok := findFactorByName(attestation.FactorNVSwitchBinding)
+	if !ok {
+		t.Fatal("missing nvswitch_binding help")
+	}
+	for _, term := range []string{
+		"Passes when GPU evidence is bound in REPORTDATA",
+		"does not require NVSwitch",
+		"Fails when NVSwitch is expected",
+		"rejects all device evidence items",
+		"Not applicable",
+	} {
+		if !strings.Contains(f.Description, term) {
+			t.Errorf("nvswitch_binding help omits %q", term)
+		}
+	}
+	if strings.Contains(f.Description, "skips when the GPU topology does not use NVSwitch") {
+		t.Error("nvswitch_binding help retains inverted skip wording")
 	}
 }

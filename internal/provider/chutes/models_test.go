@@ -19,7 +19,7 @@ const testChutesModelsJSON = `{
 			"object": "model",
 			"created": 1749000000,
 			"owned_by": "sglang",
-			"chute_id": "aaaa-bbbb-cccc",
+			"chute_id": "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
 			"confidential_compute": true,
 			"quantization": "fp16",
 			"root": "deepseek-ai/DeepSeek-V3-0324",
@@ -40,7 +40,7 @@ const testChutesModelsJSON = `{
 			"object": "model",
 			"created": 1749000000,
 			"owned_by": "vllm",
-			"chute_id": "dddd-eeee-ffff",
+			"chute_id": "dddddddd-eeee-ffff-0000-111111111111",
 			"confidential_compute": false,
 			"quantization": "fp16",
 			"root": "meta-llama/Llama-3.3-70B-Instruct",
@@ -61,7 +61,7 @@ const testChutesModelsJSON = `{
 			"object": "model",
 			"created": 1749000000,
 			"owned_by": "vllm",
-			"chute_id": "1111-2222-3333",
+			"chute_id": "11111111-2222-3333-4444-555555555555",
 			"confidential_compute": true,
 			"quantization": "fp8",
 			"root": "Qwen/Qwen3-235B-A22B",
@@ -143,8 +143,8 @@ func TestModelLister_FiltersTEEModels(t *testing.T) {
 	if first.Pricing.Prompt != "0.0009" {
 		t.Errorf("pricing.prompt = %q, want %q", first.Pricing.Prompt, "0.0009")
 	}
-	if first.ChuteID != "aaaa-bbbb-cccc" {
-		t.Errorf("chute_id = %q, want %q", first.ChuteID, "aaaa-bbbb-cccc")
+	if first.ChuteID != "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee" {
+		t.Errorf("chute_id = %q, want %q", first.ChuteID, "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee")
 	}
 	if first.OwnedBy != "sglang" {
 		t.Errorf("owned_by = %q, want %q", first.OwnedBy, "sglang")
@@ -231,7 +231,7 @@ func TestModelLister_MalformedEntry(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write([]byte(`{"object":"list","data":[
-			{"id":"good-model","confidential_compute":true},
+			{"id":"good-model","chute_id":"0df3133d-c477-56d2-b4db-f2093bb150a1","confidential_compute":true},
 			"not-an-object"
 		]}`))
 	}))
@@ -262,4 +262,41 @@ func TestModelLister_CancelledContext(t *testing.T) {
 	if err == nil {
 		t.Fatal("expected error for cancelled context")
 	}
+}
+
+func TestModelLister_RejectsMalformedCatalogAndRedirect(t *testing.T) {
+	for name, body := range map[string]string{
+		"null data":     `{"object":"list","data":null}`,
+		"missing data":  `{"object":"list"}`,
+		"empty id":      `{"object":"list","data":[{"id":"","confidential_compute":true}]}`,
+		"padded id":     `{"object":"list","data":[{"id":" m1 ","confidential_compute":true}]}`,
+		"duplicate id":  `{"object":"list","data":[{"id":"m1","confidential_compute":true},{"id":"m1","confidential_compute":true}]}`,
+		"duplicate key": `{"object":"list","data":[{"id":"m1","id":"m2","confidential_compute":true}]}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				_, _ = w.Write([]byte(body))
+			}))
+			defer srv.Close()
+			if _, err := chutes.NewModelLister(srv.URL, "test-key", srv.Client()).ListModels(context.Background()); err == nil {
+				t.Fatalf("ListModels accepted malformed catalog %q", name)
+			}
+		})
+	}
+
+	t.Run("redirect without location leak", func(t *testing.T) {
+		const secretKey = "cpk-redirect-secret-key"
+		srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Location", "https://[::1]:bad/redirect?k="+secretKey)
+			w.WriteHeader(http.StatusFound)
+		}))
+		defer srv.Close()
+		_, err := chutes.NewModelLister(srv.URL, secretKey, srv.Client()).ListModels(context.Background())
+		if err == nil || !strings.Contains(err.Error(), "HTTP 302 redirect") {
+			t.Fatalf("err = %v, want HTTP 302 redirect", err)
+		}
+		if strings.Contains(err.Error(), secretKey) || strings.Contains(err.Error(), "[::1]:bad") {
+			t.Fatalf("err leaked redirect Location: %v", err)
+		}
+	})
 }

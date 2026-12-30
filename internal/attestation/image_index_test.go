@@ -50,6 +50,7 @@ type indexFixture struct {
 // registry and Rekor.
 func (f indexFixture) serve(t *testing.T) (*RekorClient, *RegistryClient) {
 	t.Helper()
+	pubPEM, buildVerified := newTestRekorSigner(t)
 	ts := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		switch r.URL.Path {
@@ -75,18 +76,22 @@ func (f indexFixture) serve(t *testing.T) (*RekorClient, *RegistryClient) {
 			}
 			_ = json.NewDecoder(r.Body).Decode(&body)
 			if f.verifier != "" && body.Hash == "sha256:"+f.indexDig {
-				_, _ = w.Write([]byte(`["entry"]`))
+				_ = json.NewEncoder(w).Encode([]string{testEntryID})
 				return
 			}
 			_, _ = w.Write([]byte(`[]`))
 		case "/api/v1/log/entries/retrieve":
-			_, _ = w.Write(buildMockEntryResponse("entry", buildMockDSSEBody(f.verifier)))
+			if f.verifier == "unsigned-rekor" {
+				_, _ = w.Write(buildMockEntryResponse(testEntryID, buildMockDSSEBody(realFulcioCertPEM)))
+				return
+			}
+			_, _ = w.Write(buildVerified(testEntryID, buildMockDSSEBody(f.verifier)))
 		default:
 			http.NotFound(w, r)
 		}
 	}))
 	t.Cleanup(ts.Close)
-	return NewRekorClientWithBase(ts.URL, ts.Client()), NewRegistryClientWithBase(ts.URL, ts.URL, ts.URL+"/token", ts.Client())
+	return NewRekorClientWithKey(ts.URL, pubPEM, ts.Client()), NewRegistryClientWithBase(ts.URL, ts.URL, ts.URL+"/token", ts.Client())
 }
 
 func digestOf(b []byte) string {
@@ -113,6 +118,7 @@ func TestResolveSignedIndexes(t *testing.T) {
 		{"index lists another linux/amd64 image with a variant", indexFixture{withVariant, digestOf(withVariant), realFulcioCertPEM}, "not only sha256:" + launcherManifest},
 		{"index bytes do not hash to the tag digest", indexFixture{good, strings.Repeat("ab", 32), realFulcioCertPEM}, "registry returned bytes with digest"},
 		{"index signed by another identity", indexFixture{good, digestOf(good), realPublicKeyPEM}, "expected Fulcio certificate but entry has raw key"},
+		{"index Rekor entry missing SET and inclusion proof", indexFixture{good, digestOf(good), "unsigned-rekor"}, "Rekor SET verification failed"},
 		{"index not in Rekor", indexFixture{good, digestOf(good), ""}, "no Rekor entries"},
 		{"tag names a digest shorter than 64 characters", indexFixture{good, "abc", realFulcioCertPEM}, "names the malformed digest"},
 		{"tag names a digest with upper-case characters", indexFixture{good, strings.ToUpper(digestOf(good)), realFulcioCertPEM}, "names the malformed digest"},
@@ -122,13 +128,13 @@ func TestResolveSignedIndexes(t *testing.T) {
 			memo := NewSupplyChainMemo()
 			digestToRepo := map[string]string{launcherManifest: launcherRepo}
 			results := memo.CheckSigstoreDigests(t.Context(), rc, []string{launcherManifest})
-			results = memo.ResolveSignedIndexes(t.Context(), rc, reg, results, digestToRepo, &launcherPolicy)
-			factors := evalSigstoreVerification(&ReportInput{Sigstore: results, DigestToRepo: digestToRepo, SupplyChainPolicy: &launcherPolicy})
+			results = memo.ResolveSignedIndexes(t.Context(), rc, reg, results, digestToRepo, nil, &launcherPolicy)
+			factors := evalSigstoreVerification(&ReportInput{Sigstore: results, Inventory: testInventory(digestToRepo), SupplyChainPolicy: &launcherPolicy})
 			if tc.wantErr != "" {
 				if results[0].OK || results[0].Err == nil || !strings.Contains(results[0].Err.Error(), tc.wantErr) {
 					t.Fatalf("result = %+v, want error containing %q", results[0], tc.wantErr)
 				}
-				if factors[0].Status != Fail {
+				if factors[0].Status != Fail || !strings.Contains(factors[0].Detail, "could not verify image index coverage") || !strings.Contains(factors[0].Detail, tc.wantErr) {
 					t.Fatalf("sigstore_verification = %+v, want Fail", factors[0])
 				}
 				return
@@ -136,10 +142,10 @@ func TestResolveSignedIndexes(t *testing.T) {
 			if !results[0].OK || results[0].Index != tc.fix.indexDig {
 				t.Fatalf("result = %+v, want OK through index %s", results[0], tc.fix.indexDig)
 			}
-			if factors[0].Status != Pass || !strings.Contains(factors[0].Detail, "through signed image index sha256:"+tc.fix.indexDig[:16]) {
+			if factors[0].Status != Pass || !strings.Contains(factors[0].Detail, "Direct Rekor matches: 0. Image index matches: 1") || !strings.Contains(factors[0].Detail, "through image index sha256:"+tc.fix.indexDig[:16]) {
 				t.Fatalf("sigstore_verification = %+v", factors[0])
 			}
-			rekor := memo.FetchRekorForResults(t.Context(), rc, results, digestToRepo, &launcherPolicy)
+			rekor := memo.FetchRekorForResults(t.Context(), rc, results, digestToRepo, nil, &launcherPolicy)
 			if len(rekor) != 1 || rekor[0].Digest != launcherManifest || rekor[0].SourceRepo != "nearai/compose-manager" {
 				t.Fatalf("rekor = %+v, want the index provenance under the pinned digest", rekor)
 			}
@@ -152,7 +158,7 @@ func TestResolveSignedIndexesNeedsSignerPolicy(t *testing.T) {
 	good := indexJSON(launcherManifest, "amd64")
 	rc, reg := indexFixture{good, digestOf(good), realFulcioCertPEM}.serve(t)
 	results := []SigstoreResult{{Digest: launcherManifest, Status: http.StatusNotFound}}
-	got := NewSupplyChainMemo().ResolveSignedIndexes(t.Context(), rc, reg, results, map[string]string{launcherManifest: "example/other"}, &launcherPolicy)
+	got := NewSupplyChainMemo().ResolveSignedIndexes(t.Context(), rc, reg, results, map[string]string{launcherManifest: "example/other"}, nil, &launcherPolicy)
 	if got[0].OK || got[0].Err != nil || got[0].Index != "" {
 		t.Fatalf("result = %+v, want the unchanged Rekor miss", got[0])
 	}
@@ -195,7 +201,7 @@ func TestResolveSignedIndexesMemoKeysByRepository(t *testing.T) {
 		t.Helper()
 		digestToRepo := map[string]string{launcherManifest: repo}
 		results := memo.CheckSigstoreDigests(t.Context(), rc, []string{launcherManifest})
-		return memo.ResolveSignedIndexes(t.Context(), rc, reg, results, digestToRepo, &policy)[0]
+		return memo.ResolveSignedIndexes(t.Context(), rc, reg, results, digestToRepo, nil, &policy)[0]
 	}
 	if r := resolve(launcherRepo); !r.OK || r.Index != digestOf(good) {
 		t.Fatalf("%s: result = %+v, want OK through the index", launcherRepo, r)
@@ -236,12 +242,12 @@ func stalledHub(t *testing.T) (rc *RekorClient, reg *RegistryClient, hubRequests
 			}
 			_ = json.NewDecoder(r.Body).Decode(&body)
 			if body.Hash == "sha256:"+directDigest {
-				_, _ = w.Write([]byte(`["entry"]`))
+				_ = json.NewEncoder(w).Encode([]string{testEntryID})
 				return
 			}
 			_, _ = w.Write([]byte(`[]`))
 		case "/api/v1/log/entries/retrieve":
-			_, _ = w.Write(buildMockEntryResponse("entry", buildMockDSSEBody(realFulcioCertPEM)))
+			_, _ = w.Write(buildMockEntryResponse(testEntryID, buildMockDSSEBody(realFulcioCertPEM)))
 		default:
 			hubRequests.Add(1)
 			<-r.Context().Done()
@@ -265,11 +271,14 @@ func TestResolveSignedIndexesLeavesTimeForOtherDigests(t *testing.T) {
 	memo := NewSupplyChainMemo()
 	digestToRepo := map[string]string{launcherManifest: launcherRepo, directDigest: launcherRepo}
 	results := memo.CheckSigstoreDigests(ctx, rc, []string{launcherManifest, directDigest})
-	results = memo.ResolveSignedIndexes(ctx, rc, reg, results, digestToRepo, &launcherPolicy)
+	results = memo.ResolveSignedIndexes(ctx, rc, reg, results, digestToRepo, nil, &launcherPolicy)
 	if r := results[0]; r.OK || r.Err == nil || !strings.Contains(r.Err.Error(), "reached their limit of 100ms") {
 		t.Fatalf("index lookup = %+v, want the lookup limit", r)
 	}
-	rekor := memo.FetchRekorForResults(ctx, rc, results, digestToRepo, &launcherPolicy)
+	if _, ok := errors.AsType[*lookupError](results[0].Err); !ok || strings.Contains(results[0].Err.Error(), "no signed image index") {
+		t.Errorf("lost lookup error or claimed absence: %v", results[0].Err)
+	}
+	rekor := memo.FetchRekorForResults(ctx, rc, results, digestToRepo, nil, &launcherPolicy)
 	if len(rekor) != 1 || rekor[0].Digest != directDigest || rekor[0].Err != nil {
 		t.Fatalf("rekor = %+v, want the provenance of the direct digest", rekor)
 	}
@@ -284,7 +293,7 @@ func TestResolveSignedIndexesSharesLimit(t *testing.T) {
 	memo := NewSupplyChainMemo()
 	for i, d := range []string{launcherManifest, otherManifest} {
 		results := []SigstoreResult{{Digest: d, Status: http.StatusNotFound}}
-		got := memo.ResolveSignedIndexes(ctx, rc, reg, results, map[string]string{d: launcherRepo}, &launcherPolicy)[0]
+		got := memo.ResolveSignedIndexes(ctx, rc, reg, results, map[string]string{d: launcherRepo}, nil, &launcherPolicy)[0]
 		if got.OK || got.Err == nil || !strings.Contains(got.Err.Error(), "reached their limit of 100ms") {
 			t.Fatalf("lookup %d = %+v, want the lookup limit", i, got)
 		}
@@ -516,8 +525,8 @@ func TestResolveSignedIndexesErrorText(t *testing.T) {
 			rc, reg := indexFixture{index, digestOf(index), realFulcioCertPEM}.serve(t)
 			digestToRepo := map[string]string{launcherManifest: launcherRepo}
 			results := []SigstoreResult{{Digest: launcherManifest, Status: http.StatusNotFound}}
-			results = NewSupplyChainMemo().ResolveSignedIndexes(t.Context(), rc, reg, results, digestToRepo, &launcherPolicy)
-			detail := evalSigstoreVerification(&ReportInput{Sigstore: results, DigestToRepo: digestToRepo, SupplyChainPolicy: &launcherPolicy})[0].Detail
+			results = NewSupplyChainMemo().ResolveSignedIndexes(t.Context(), rc, reg, results, digestToRepo, nil, &launcherPolicy)
+			detail := evalSigstoreVerification(&ReportInput{Sigstore: results, Inventory: testInventory(digestToRepo), SupplyChainPolicy: &launcherPolicy})[0].Detail
 			if !strings.Contains(detail, "unknown fields") || !strings.Contains(detail, tc.want) {
 				t.Errorf("detail = %.300q, want it to contain %q", detail, tc.want)
 			}
@@ -542,16 +551,19 @@ func TestResolveSignedIndexesStopsWhenRekorRefuses(t *testing.T) {
 					w.WriteHeader(http.StatusTooManyRequests)
 					return
 				}
-				_, _ = w.Write([]byte(`["entry"]`))
+				_ = json.NewEncoder(w).Encode([]string{testEntryID})
 			}))
 			defer ts.Close()
 			var hub candidateHub
 			reg := hub.serve(t, 3, http.StatusOK)
 			results := []SigstoreResult{{Digest: launcherManifest, Status: http.StatusNotFound}}
 			got := NewSupplyChainMemo().ResolveSignedIndexes(t.Context(), NewRekorClientWithBase(ts.URL, ts.Client()), reg,
-				results, map[string]string{launcherManifest: launcherRepo}, &launcherPolicy)[0]
+				results, map[string]string{launcherManifest: launcherRepo}, nil, &launcherPolicy)[0]
 			if got.OK || got.Err == nil || !strings.Contains(got.Err.Error(), "HTTP 429") {
 				t.Errorf("result = %+v, want the refusal of Rekor", got)
+			}
+			if got.Err == nil || !strings.Contains(got.Err.Error(), "could not verify image index coverage") || strings.Contains(got.Err.Error(), "no signed image index") {
+				t.Errorf("inaccurate lookup result: %v", got.Err)
 			}
 			if hub.pulls.Load() != 1 || requests.Load() != 1 {
 				t.Errorf("%d manifest pulls, %d refused Rekor requests; want 1 and 1", hub.pulls.Load(), requests.Load())
@@ -570,25 +582,26 @@ func TestResolveSignedIndexesRekorRefusesOneEntry(t *testing.T) {
 		{"second entry is malformed", "not PEM", "HTTP 429"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			pubPEM, buildVerified := newTestRekorSigner(t)
 			var refused atomic.Int32
 			ts := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				body, _ := io.ReadAll(r.Body)
 				switch {
 				case r.URL.Path == "/api/v1/index/retrieve":
-					_, _ = w.Write([]byte(`["first","second"]`))
-				case strings.Contains(string(body), "first"):
+					_ = json.NewEncoder(w).Encode([]string{testEntryID, otherEntryID})
+				case strings.Contains(string(body), testEntryID):
 					refused.Add(1)
 					w.WriteHeader(http.StatusTooManyRequests)
 				default:
-					_, _ = w.Write(buildMockEntryResponse("second", buildMockDSSEBody(tc.second)))
+					_, _ = w.Write(buildVerified(otherEntryID, buildMockDSSEBody(tc.second)))
 				}
 			}))
 			defer ts.Close()
 			var hub candidateHub
 			reg := hub.serve(t, 3, http.StatusOK)
 			results := []SigstoreResult{{Digest: launcherManifest, Status: http.StatusNotFound}}
-			got := NewSupplyChainMemo().ResolveSignedIndexes(t.Context(), NewRekorClientWithBase(ts.URL, ts.Client()), reg,
-				results, map[string]string{launcherManifest: launcherRepo}, &launcherPolicy)[0]
+			got := NewSupplyChainMemo().ResolveSignedIndexes(t.Context(), NewRekorClientWithKey(ts.URL, pubPEM, ts.Client()), reg,
+				results, map[string]string{launcherManifest: launcherRepo}, nil, &launcherPolicy)[0]
 			if tc.wantErr == "" && !got.OK || tc.wantErr != "" && (got.OK || got.Err == nil || !strings.Contains(got.Err.Error(), tc.wantErr)) {
 				t.Errorf("result = %+v, want error %q", got, tc.wantErr)
 			}
@@ -628,5 +641,132 @@ func TestFindIndexStopsWhenContextEnds(t *testing.T) {
 	}
 	if hub.pulls.Load() != 1 || late.Load() != 0 {
 		t.Errorf("%d manifest pulls, %d requests after the context ended; want 1 and 0", hub.pulls.Load(), late.Load())
+	}
+}
+
+func TestRekorPolicyMatchWithoutPublisherSignature(t *testing.T) {
+	rule := launcherPolicy.Images[0]
+	in := &ReportInput{Rekor: []RekorProvenance{{
+		Digest: launcherManifest, HasCert: true, OIDCIssuer: rule.OIDCIssuer, SubjectURI: rule.OIDCIdentities[0], SourceRepo: rule.SourceRepos[0],
+		SETVerified: true, InclusionVerified: true, SignatureErr: errors.New("no verified DSSE signature"),
+	}}, Inventory: testInventory(map[string]string{launcherManifest: launcherRepo})}
+	f := rekorProvenanceResult(in, &launcherPolicy)
+	if f.Status != Pass || !strings.Contains(f.Detail, "Fulcio certificate claims") || strings.Contains(f.Detail, "verified by Fulcio") {
+		t.Errorf("provenance detail = %+v", f)
+	}
+}
+
+func TestSigstoreCoverageByRepository(t *testing.T) {
+	model := ComposeDigests{Images: []ComposeImage{
+		{Repository: launcherRepo, Digest: launcherManifest},
+		{Repository: "other/launcher", Digest: launcherManifest},
+		{Repository: "other/service", Digest: directDigest},
+		{Repository: "other/service", Digest: directDigest},
+		{Repository: "other/config", Digest: otherManifest},
+	}}
+	other := launcherPolicy.Images[0]
+	other.Repo = "other/launcher"
+	policy := &SupplyChainPolicy{Images: []ImageProvenance{
+		launcherPolicy.Images[0], other, {Repo: "other/config", ModelTier: true, Provenance: ComposeBindingOnly},
+	}}
+	inv := ComposeComponents(&model, &ComposeDigests{}, policy)
+	index := digestOf(indexJSON(launcherManifest, "amd64"))
+	results, _ := inv.LookUp(func(batch ImageBatch) ([]SigstoreResult, []RekorProvenance) {
+		var out []SigstoreResult
+		for _, d := range batch.Digests {
+			r := SigstoreResult{Digest: d, OK: true}
+			switch batch.Repositories[d] {
+			case "other/config":
+				t.Fatal("requested a compose-only lookup")
+			case launcherRepo, "other/launcher":
+				r.Index = index
+				r.IndexProvenance = &RekorProvenance{Digest: index}
+			}
+			out = append(out, r)
+		}
+		return out, nil
+	})
+	in := &ReportInput{Sigstore: results, Inventory: inv, SupplyChainPolicy: policy}
+	f := evalSigstoreVerification(in)[0]
+	if f.Status != Pass || !strings.Contains(f.Detail, "Direct Rekor matches: 1. Image index matches: 2") ||
+		strings.Count(f.Detail, "through image index sha256:"+index[:16]) != 2 ||
+		!strings.Contains(f.Detail, "compose-only images") || strings.Contains(f.Detail, "found in Sigstore") {
+		t.Errorf("unexpected coverage: %+v", f)
+	}
+}
+
+func TestSigstoreLookupFailureDetail(t *testing.T) {
+	for _, tc := range []struct {
+		status       int
+		want, reject string
+	}{
+		{http.StatusOK, "Rekor returned no entries", "HTTP 404"},
+		{http.StatusNotFound, "HTTP 404", "Rekor returned no entries"},
+	} {
+		ts := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(tc.status)
+			_, _ = w.Write([]byte("[]"))
+		}))
+		rc := NewRekorClientWithBase(ts.URL, ts.Client())
+		results := rc.CheckSigstoreDigests(t.Context(), []string{directDigest})
+		ts.Close()
+		f := evalSigstoreVerification(&ReportInput{Sigstore: results})[0]
+		if f.Status != Fail || !strings.Contains(f.Detail, tc.want) || strings.Contains(f.Detail, tc.reject) {
+			t.Errorf("HTTP %d: %+v", tc.status, f)
+		}
+	}
+}
+
+func TestRekorSearchIdentifiers(t *testing.T) {
+	valid := strings.Repeat("Af", 32)
+	for _, tc := range []struct {
+		name, response string
+		want           int
+	}{
+		{"empty", "[]", 0},
+		{"both lengths", fmt.Sprintf(`[%q,%q]`, valid, valid+valid[:16]), 2},
+		{"null", "null", -1},
+		{"null entry", "[null]", -1},
+		{"empty entry", `[""]`, -1},
+		{"short", fmt.Sprintf(`[%q]`, valid[:62]), -1},
+		{"wrong length", fmt.Sprintf(`[%q]`, valid+"ab"), -1},
+		{"invalid hex", fmt.Sprintf(`[%q]`, valid[:63]+"g"), -1},
+		{"mixed", fmt.Sprintf(`[%q,null]`, valid), -1},
+		{"wrong type", "[123]", -1},
+		{"trailing value", "[] []", -1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var other atomic.Int32
+			ts := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path != "/api/v1/index/retrieve" {
+					other.Add(1)
+					w.WriteHeader(http.StatusBadRequest)
+					return
+				}
+				_, _ = io.WriteString(w, tc.response)
+			}))
+			defer ts.Close()
+			rc := NewRekorClientWithBase(ts.URL, ts.Client())
+			ids, err := rc.fetchRekorUUIDs(t.Context(), launcherManifest)
+			if tc.want >= 0 {
+				if err != nil || len(ids) != tc.want || (tc.want > 0 && (ids[0] != valid || ids[1] != valid+valid[:16])) {
+					t.Fatalf("unexpected identifiers: %v, %v", ids, err)
+				}
+				return
+			}
+			if err == nil || ids != nil || strings.Contains(err.Error(), valid) {
+				t.Error("accepted or exposed malformed search results")
+			}
+			memo := NewSupplyChainMemo()
+			results := memo.CheckSigstoreDigests(t.Context(), rc, []string{launcherManifest})
+			reg := NewRegistryClientWithBase(ts.URL, ts.URL, ts.URL+"/token", ts.Client())
+			repos := map[string]string{launcherManifest: launcherRepo}
+			results = memo.ResolveSignedIndexes(t.Context(), rc, reg, results, repos, nil, &launcherPolicy)
+			f := evalSigstoreVerification(&ReportInput{Sigstore: results, Inventory: testInventory(repos), SupplyChainPolicy: &launcherPolicy})[0]
+			prov := rc.FetchRekorProvenance(t.Context(), launcherManifest)
+			if f.Status != Fail || results[0].Err == nil || prov.Err == nil || other.Load() != 0 {
+				t.Error("invalid search permitted coverage, index lookup or entry retrieval")
+			}
+		})
 	}
 }

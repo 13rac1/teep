@@ -30,12 +30,20 @@ func TestEvidenceBounds(t *testing.T) {
 			t.Fatalf("event count %d: %v", count, err)
 		}
 	}
-	for _, body := range []string{"null", "[null]", "[" + strings.Repeat(" ", MaxEvidenceBytes) + "]"} {
+	for _, body := range []string{"null", "[null]"} {
 		var events EventLog
 		var models Models
 		if events.UnmarshalJSON([]byte(body)) == nil || models.UnmarshalJSON([]byte(body)) == nil {
 			t.Fatal("accepted invalid or oversized array")
 		}
+	}
+	var events EventLog
+	if err := events.UnmarshalJSON([]byte("[" + strings.Repeat(" ", MaxEvidenceBytes) + "]")); err == nil {
+		t.Fatal("accepted oversized event log")
+	}
+	var models Models
+	if err := models.UnmarshalJSON([]byte("[" + strings.Repeat(" ", MaxGatewayBytes-1) + "]")); err == nil || !strings.Contains(err.Error(), "expected bounded array") {
+		t.Fatalf("model array limit: %v", err)
 	}
 }
 
@@ -88,7 +96,7 @@ func TestModelEquality(t *testing.T) {
 	if !equalText("same", "same") || equalText("same", "Same") || equalText("same", "same-longer") {
 		t.Fatal("text comparison")
 	}
-	base := Model{Fields: ModelFields{ModelName: "model", SigningPublicKey: "ab", SigningAddress: "ab", RequestNonce: "cd", TLSCertFingerprint: "ef"}}
+	base := Model{Fields: ModelFields{ModelEvidence: ModelEvidence{ModelName: "model", SigningPublicKey: "ab", SigningAddress: "ab", RequestNonce: "cd"}, TLSCertFingerprint: "ef"}}
 	if !base.Equal(&base) {
 		t.Fatal("identical model differs")
 	}

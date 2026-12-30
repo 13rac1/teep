@@ -48,7 +48,7 @@ func TestOutboundClientsRejectRedirects(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		pinned, err := tlsct.NewSPKIPinnedHTTPClientWithTransport(time.Second, tlsct.NewPooledTransport(), identity, true)
+		pinned, err := tlsct.NewSPKIPinnedHTTPClientWithTransport(time.Second, tlsct.NewPooledTransport(), identity, tlsct.CTLive)
 		if err != nil {
 			t.Fatal(err)
 		}

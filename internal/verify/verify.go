@@ -3,24 +3,23 @@ package verify
 import (
 	"context"
 	"crypto/subtle"
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
 	"os"
+	"slices"
 	"strings"
 	"time"
 	"unicode/utf8"
 
 	"github.com/13rac1/teep/internal/attestation"
+	"github.com/13rac1/teep/internal/attestpipeline"
 	"github.com/13rac1/teep/internal/capture"
 	"github.com/13rac1/teep/internal/config"
 	"github.com/13rac1/teep/internal/defaults"
 	"github.com/13rac1/teep/internal/e2ee"
 	"github.com/13rac1/teep/internal/provider"
-	"github.com/13rac1/teep/internal/provider/aci"
-	"github.com/13rac1/teep/internal/provider/phalacloud"
 	"github.com/13rac1/teep/internal/provider/registry"
 	"github.com/13rac1/teep/internal/provider/tinfoil"
 	"github.com/13rac1/teep/internal/tlsct"
@@ -45,18 +44,38 @@ type Options struct {
 	// during replay. Zero means use the verifier's live wall clock. It must
 	// not affect context deadlines, HTTP timeouts, cache TTLs, or timing logs.
 	VerificationTime time.Time
+	// Logger receives verification diagnostics when non-nil; nil uses slog.Default().
+	Logger *slog.Logger
 
 	capture     *verificationCapture
 	nearConfig  *capture.NearConfig
 	nearRoute   *capture.NearRoute
 	replayRoute provider.ResolvedRoute
 	replay      bool
+	now         func() time.Time
 	// prov is the provider as teep serve constructs it. Run sets it; the
 	// verification reads its fields in place of the provider name. Its
 	// Attester never attests and starts no route resolution:
 	// initializeClients only asks which clients it accepts, and each
 	// evidence attempt constructs and stops its own attester (runEvidence).
 	prov *provider.Provider
+}
+
+func (o *Options) currentTime() time.Time {
+	if o != nil && o.now != nil {
+		return o.now()
+	}
+	if o != nil && !o.VerificationTime.IsZero() {
+		return o.VerificationTime
+	}
+	return time.Now()
+}
+
+func (o *Options) log() *slog.Logger {
+	if o != nil && o.Logger != nil {
+		return o.Logger
+	}
+	return slog.Default()
 }
 
 // newProvider constructs the provider with registry.New, as teep serve does,
@@ -75,7 +94,7 @@ func (o *Options) newProvider() (*provider.Provider, error) {
 	if err != nil {
 		return nil, fmt.Errorf("provider %q: %w", o.ProviderName, err)
 	}
-	return p, nil
+	return registry.ForModel(p, o.Config, o.ModelName), nil
 }
 
 // CfgLoader loads config and provider for the named provider.
@@ -84,13 +103,18 @@ type CfgLoader func(providerName string) (*config.Config, *config.Provider, erro
 // Run loads the attester, fetches attestation, verifies TDX/NVIDIA/PoC,
 // runs E2EE test, builds and returns the report.
 //
-// When opts.CaptureDir is non-empty, route discovery and the final attestation
-// attempt are recorded and saved there. The E2EE self-test uses its own
-// transport and is not captured. When opts.Client is non-nil, it replaces the default attestation
-// client (used for replay). When opts.Nonce is non-zero, it replaces the
-// generated nonce.
+// When opts.CaptureDir is non-empty, Run saves route discovery and the
+// final attestation attempt, including the recorded E2EE probe if present.
+// A non-nil opts.Client replaces the default attestation client for replay.
+// A non-zero opts.Nonce replaces the generated nonce.
 func Run(ctx context.Context, opts *Options) (report *attestation.VerificationReport, retErr error) {
 	local := *opts
+	if opts.Provider != nil {
+		snapshot := *opts.Provider
+		snapshot.NearV4Models = slices.Clone(snapshot.NearV4Models)
+		snapshot.Routes = slices.Clone(snapshot.Routes)
+		local.Provider = &snapshot
+	}
 	if opts.CapturedE2EE != nil {
 		value := *opts.CapturedE2EE
 		local.CapturedE2EE = &value
@@ -102,6 +126,27 @@ func Run(ctx context.Context, opts *Options) (report *attestation.VerificationRe
 	var err error
 	if local.prov, err = local.newProvider(); err != nil {
 		return nil, err
+	}
+	if local.prov.UsesNearV4(local.ModelName) {
+		if !local.Provider.E2EE {
+			return nil, errors.New("NEAR v4 verification requires e2ee")
+		}
+		if local.CapturedTLSInference != nil {
+			return nil, errors.New("NEAR v4 verification cannot carry TLS-only inference outcome")
+		}
+		if local.CapturedE2EE != nil {
+			if local.CapturedE2EE.Attempted && local.CapturedE2EE.KeyType != "ed25519" {
+				return nil, fmt.Errorf("NEAR v4 capture recorded incompatible E2EE key_type %q", local.CapturedE2EE.KeyType)
+			}
+			if !local.CapturedE2EE.Attempted && local.CapturedE2EE.KeyType != "" && local.CapturedE2EE.KeyType != "ed25519" {
+				return nil, fmt.Errorf("NEAR v4 capture recorded incompatible E2EE key_type %q", local.CapturedE2EE.KeyType)
+			}
+		}
+	}
+	if local.prov.ValidateModel != nil {
+		if err := local.prov.ValidateModel(local.ModelName); err != nil {
+			return nil, err
+		}
 	}
 	if local.prov.AuthorizationKey == provider.AuthorizationKeyNearModel {
 		local.nearConfig, err = nearCaptureConfig(local.prov, local.Provider)
@@ -134,11 +179,7 @@ func Run(ctx context.Context, opts *Options) (report *attestation.VerificationRe
 		}()
 	}
 	route := local.replayRoute
-	if local.prov.UsesTLSBinding {
-		result, retErr = runTLSVerification(ctx, &local, &route)
-	} else {
-		result, retErr = runEvidence(ctx, &local, &route)
-	}
+	result, retErr = runVerification(ctx, &local, &route)
 	return result.report, retErr
 }
 
@@ -148,6 +189,7 @@ type verificationOutcome struct {
 	raw          *attestation.RawAttestation
 	e2ee         *attestation.E2EETestResult
 	tlsInference *attestation.TLSInferenceResult
+	admission    *attestation.AdmissionTime
 }
 
 func runEvidence(ctx context.Context, opts *Options, route *provider.ResolvedRoute) (out verificationOutcome, retErr error) {
@@ -179,18 +221,16 @@ func runEvidence(ctx context.Context, opts *Options, route *provider.ResolvedRou
 	}
 	sevVerifier := attestation.NewSEVVerifier(opts.Offline, sevGetter)
 
-	if err := configureAttestationClient(attester, opts, client); err != nil {
+	if err := configureAttestationClient(ctx, attester, opts, client); err != nil {
 		return verificationOutcome{}, err
 	}
 	if setter, ok := attester.(interface{ SetMetadataClient(*http.Client) }); ok {
 		setter.SetMetadataClient(opts.MetadataClient)
 	}
 
-	if opts.prov.UsesTLSBinding {
-		attester, err = standaloneAttesterForRoute(ctx, opts, attester, route)
-		if err != nil {
-			return verificationOutcome{}, err
-		}
+	attester, err = standaloneAttesterForRoute(ctx, opts, attester, route)
+	if err != nil {
+		return verificationOutcome{}, err
 	}
 
 	if opts.capture != nil {
@@ -204,183 +244,46 @@ func runEvidence(ctx context.Context, opts *Options, route *provider.ResolvedRou
 		return verificationOutcome{}, fmt.Errorf("fetch attestation: %w", err)
 	}
 
-	ev := evidenceVerifier{opts: opts, nonce: nonce, client: client, tdx: verifier, sev: sevVerifier,
-		supplyChain: attestation.NewSupplyChainMemo(), composeSources: attestation.NewComposeSources(client, opts.Offline),
-		gatewaySources: attestation.NewGatewaySources(ctx.Done(), client, opts.Offline)}
-	report, nrasResult := ev.report(ctx, raw, func() *attestation.E2EETestResult {
-		e2eeResult = evidenceE2EEOutcome(ctx, opts, raw)
-		if e2eeResult != nil && e2eeResult.KeyType == "" {
-			e2eeResult.KeyType = raw.E2EEKeyType()
-		}
-		return e2eeResult
+	e2eeResult = evidenceE2EEOutcome(opts, raw)
+	if e2eeResult != nil && e2eeResult.KeyType == "" {
+		e2eeResult.KeyType = raw.E2EEKeyType()
+	}
+	pipeline := &attestpipeline.Verifier{
+		Config:             opts.Config,
+		Offline:            opts.Offline,
+		VerificationTime:   opts.VerificationTime,
+		TDX:                verifier,
+		SEVFor:             func(*provider.Provider) attestation.SEVVerifier { return sevVerifier },
+		NVIDIA:             opts.NVIDIAVerifier,
+		AttestClient:       client,
+		ComposeSources:     attestation.NewComposeSources(client, opts.Offline),
+		GatewaySources:     attestation.NewGatewaySources(ctx.Done(), client, opts.Offline),
+		NewTinfoilSigstore: sigstoreVerifierFor(opts),
+	}
+	res, err := pipeline.Verify(ctx, &attestpipeline.InstanceRequest{
+		Provider:       opts.prov,
+		Model:          opts.ModelName,
+		Raw:            raw,
+		Nonce:          nonce,
+		E2EETest:       e2eeResult,
+		E2EEConfigured: opts.deferEncryptionCheck(),
 	})
-	admission := attestation.NVIDIAAdmission(nrasResult)
-	report, admission, err = ev.mergeReplicas(ctx, raw, report, admission, e2eeResult)
 	if err != nil {
 		return verificationOutcome{}, err
 	}
+	report, admission := res.Report, res.Admission
 
-	if opts.prov.UsesTLSBinding && !report.Blocked() {
-		admissionNow := opts.VerificationTime
-		if admissionNow.IsZero() {
-			admissionNow = time.Now()
-		}
+	admissionNow := opts.VerificationTime
+	if admissionNow.IsZero() {
+		admissionNow = time.Now()
+	}
+	if !report.Blocked() && (opts.usesAuthorization() || opts.pendingKeyProbe()) {
 		if err := admission.Check(admissionNow); err != nil {
 			slog.WarnContext(ctx, "attestation admission failed", "provider", opts.ProviderName, "model", opts.ModelName, "err", err)
 			return verificationOutcome{}, err
 		}
 	}
-	return verificationOutcome{report: report, raw: raw, e2ee: e2eeResult}, nil
-}
-
-// evidenceVerifier verifies the evidence of the instances of one model. The
-// instances share the gateway evidence and the image digests, so the gateway
-// checks run once and each digest is looked up once.
-type evidenceVerifier struct {
-	opts           *Options
-	nonce          attestation.Nonce
-	client         *http.Client
-	tdx            attestation.TDXVerifier
-	sev            attestation.SEVVerifier
-	gateway        attestation.GatewayMemo
-	supplyChain    *attestation.SupplyChainMemo
-	composeSources *attestation.ComposeSources
-	// gatewaySources applies the gateway compose rule.
-	gatewaySources *attestation.GatewaySources
-}
-
-// mergeReplicas verifies every other instance of the model in raw and merges
-// each report into report, so that a factor passes only if it passes for
-// every instance. The instances share the signing key, so the E2EE result of
-// the first instance applies to each.
-func (ev *evidenceVerifier) mergeReplicas(ctx context.Context, raw *attestation.RawAttestation, report *attestation.VerificationReport,
-	admission attestation.AdmissionTime, e2eeResult *attestation.E2EETestResult,
-) (*attestation.VerificationReport, attestation.AdmissionTime, error) {
-	if len(raw.Replicas) == 0 {
-		return report, admission, nil
-	}
-	report.LabelInstance(raw.ModelInstanceID)
-	ids := []string{raw.ModelInstanceID}
-	for _, replica := range raw.Replicas {
-		other, nrasResult := ev.report(ctx, replica, func() *attestation.E2EETestResult { return e2eeResult })
-		if err := report.MergeReplica(replica.ModelInstanceID, other); err != nil {
-			return nil, attestation.AdmissionTime{}, fmt.Errorf("instance reports differ: %w", err)
-		}
-		admission = admission.Intersect(attestation.NVIDIAAdmission(nrasResult))
-		ids = append(ids, replica.ModelInstanceID)
-	}
-	report.SetInstances(ids)
-	return report, admission, nil
-}
-
-// report verifies the evidence of one instance and builds its report. It
-// calls e2eeProbe for the E2EE result after the supply chain checks, so the
-// probe request follows the supply chain requests in a capture.
-func (ev *evidenceVerifier) report(ctx context.Context, raw *attestation.RawAttestation,
-	e2eeProbe func() *attestation.E2EETestResult,
-) (*attestation.VerificationReport, *attestation.NvidiaVerifyResult) {
-	prov := ev.opts.prov
-	tdxResult := verifyTDX(ctx, raw, ev.nonce, prov.ReportDataVerifier, ev.tdx)
-	sevResult := verifySEV(ctx, raw, ev.nonce, prov.ReportDataVerifier, ev.sev)
-	gatewaySEVResult := verifyGatewaySEV(ctx, raw, ev.nonce, prov.ReportDataVerifier, ev.sev)
-	nv := ev.opts.NVIDIAVerifier
-	if nv == nil {
-		nv = attestation.DefaultNVIDIAVerifier()
-	}
-	nvidiaResult, nrasResult := verifyNVIDIA(ctx, raw, ev.nonce, ev.client, ev.opts.Offline, nv, nrasJWTParserOptions(ev.opts.VerificationTime)...)
-	pocResult := checkPoC(ctx, raw.IntelQuote, ev.client, ev.opts.Offline, ev.opts.VerificationTime)
-
-	// Model compose evidence (requires a parsed TDX quote).
-	var composeResult *attestation.ComposeBindingResult
-	var modelCD attestation.ComposeDigests
-	if raw.AppCompose != "" && tdxResult != nil && tdxResult.ParseErr == nil {
-		composeResult = &attestation.ComposeBindingResult{Checked: true}
-		composeResult.Err = attestation.VerifyComposeBinding(raw.AppCompose, tdxResult.MRConfigID)
-		if composeResult.Err == nil {
-			slog.Info("compose binding verified", "mr_config_id", hex.EncodeToString(tdxResult.MRConfigID[:min(33, len(tdxResult.MRConfigID))]))
-			modelCD = attestation.ExtractComposeDigests(raw.AppCompose)
-		} else {
-			slog.Warn("compose binding failed", "err", composeResult.Err)
-		}
-	}
-
-	// Gateway verification for providers that populate GatewayIntelQuote.
-	gw := ev.gateway.Get(raw, func() attestation.GatewayResults {
-		var g attestation.GatewayResults
-		g.TDX, g.Compose, g.PoC = verifyGatewayTDX(ctx, raw, ev.nonce, ev.client, ev.opts.Offline, ev.tdx,
-			prov.GatewayReportDataVerifier, ev.opts.VerificationTime)
-		return g
-	})
-	gatewayTDX, gatewayCompose, gatewayPoCResult := gw.TDX, gw.Compose, gw.PoC
-	var gatewayCD attestation.ComposeDigests
-	if gatewayCompose != nil && gatewayCompose.Err == nil {
-		gatewayCD = attestation.ExtractComposeDigests(raw.GatewayAppCompose)
-	}
-
-	allDigests, digestToRepo := attestation.MergeComposeDigests(modelCD, gatewayCD)
-	// registry.New validated the policy.
-	scPolicy := prov.SupplyChainPolicy
-	sigstoreResults, rekorResults := checkSigstore(ctx, allDigests, digestToRepo, scPolicy, ev.client, ev.opts.Offline, ev.supplyChain)
-
-	e2eeResult := e2eeProbe()
-
-	mergedPolicy, mergedGWPolicy := prov.MeasurementPolicy, prov.GatewayMeasurementPolicy
-	gatewaySource := ev.gatewaySources.Check(ctx, raw.GatewayAppCompose, gatewayTDX, gatewayCompose, mergedGWPolicy)
-
-	scSEV := attestation.SupplyChainSEVResult(sevResult, gatewaySEVResult)
-	tinfoilSC := verifyTinfoilSupplyChain(ctx, raw, tdxResult, scSEV, prov.RouterEvidence, ev.opts.ModelName, mergedPolicy, ev.opts.Offline, ev.client, sigstoreVerifierFor(ev.opts))
-	aciSessions := auditACISessions(ctx, prov, raw, phalacloud.SessionAuditor{TDX: ev.tdx, Offline: ev.opts.Offline})
-
-	report := attestation.BuildReport(&attestation.ReportInput{
-		Provider:               ev.opts.ProviderName,
-		Model:                  ev.opts.ModelName,
-		Raw:                    raw,
-		Nonce:                  ev.nonce,
-		AllowFail:              config.MergedAllowFail(ev.opts.ProviderName, raw.BackendFormat, ev.opts.Config, ev.opts.Offline),
-		Policy:                 mergedPolicy,
-		GatewayPolicy:          mergedGWPolicy,
-		SupplyChainPolicy:      scPolicy,
-		TDX:                    tdxResult,
-		SEV:                    sevResult,
-		Nvidia:                 nvidiaResult,
-		NvidiaNRAS:             nrasResult,
-		PoC:                    pocResult,
-		Compose:                composeResult,
-		ComposeManager:         attestation.VerifyComposeManager(ctx, raw, tdxResult, ev.nonce, ev.tdx, ev.composeSources),
-		ImageRepos:             modelCD.Repos,
-		GatewayImageRepos:      gatewayCD.Repos,
-		DigestToRepo:           digestToRepo,
-		Sigstore:               sigstoreResults,
-		Rekor:                  rekorResults,
-		GatewayTDX:             gatewayTDX,
-		GatewaySEV:             gatewaySEVResult,
-		GatewayPoC:             gatewayPoCResult,
-		GatewayNonceHex:        raw.GatewayNonceHex,
-		GatewayNonce:           ev.nonce,
-		GatewayCompose:         gatewayCompose,
-		GatewaySource:          gatewaySource,
-		GatewayEventLog:        raw.GatewayEventLog,
-		TinfoilSC:              tinfoilSC,
-		ACIKeyset:              aci.VerifyKeyset(raw, ev.opts.VerificationTime, aci.GatewayPins()),
-		ACISessions:            aciSessions,
-		E2EETest:               e2eeResult,
-		E2EEConfigured:         prov.UsesTLSBinding && ev.opts.Provider.E2EE,
-		Inapplicable:           prov.Inapplicable,
-		ProviderUsesTLSBinding: prov.UsesTLSBinding,
-		E2EEKeyBoundByGateway:  prov.GatewayBindsE2EEKey(raw.BackendFormat),
-	})
-
-	return report, nrasResult
-}
-
-// auditACISessions audits the attested sessions of a canonical ACI/1 report
-// of a provider with ACI/1 sessions. It returns nil for every other provider
-// and format.
-func auditACISessions(ctx context.Context, prov *provider.Provider, raw *attestation.RawAttestation, auditor phalacloud.SessionAuditor) *attestation.ACISessionResult {
-	if !prov.ACISessions || !raw.ACICanonicalReport {
-		return nil
-	}
-	return phalacloud.AuditSessions(ctx, auditor, raw)
+	return verificationOutcome{report: report, raw: raw, e2ee: e2eeResult, admission: &admission}, nil
 }
 
 // ReplayResult is the result of a verification that Replay ran on a capture.
@@ -390,6 +293,12 @@ type ReplayResult struct {
 	// Text is the formatted report, or the error text that a capture of the
 	// same outcome stores in place of a report.
 	Text string
+	// ComparisonText is the formatted report compared against the saved
+	// report.txt during capture self-check and --reverify. It equals Text
+	// except on canonical ACI captures where replay intentionally downgrades
+	// non-replayable live probe factors (e2ee_usable, aci_receipt_verified,
+	// aci_request_transformation_verified).
+	ComparisonText string
 	// CapturedAt is the time of the capture, and VerificationTime the time
 	// that the replay uses for the validity checks that take one.
 	CapturedAt       time.Time
@@ -426,6 +335,9 @@ func Replay(ctx context.Context, captureDir string, cfgLoader CfgLoader) (*Repla
 	if err != nil {
 		return nil, err
 	}
+	if err := validateNearV4Replay(&manifest, replayProv, cp); err != nil {
+		return nil, err
+	}
 	replayRoute, err := validateNearReplay(&manifest, replayProv, cp, entries)
 	if err != nil {
 		return nil, err
@@ -458,9 +370,14 @@ func Replay(ctx context.Context, captureDir string, cfgLoader CfgLoader) (*Repla
 	})
 	if err != nil {
 		result.Text = errorText(err)
+		result.ComparisonText = result.Text
 		return result, fmt.Errorf("replay verification: %w", err)
 	}
 	result.Report, result.Text = report, FormatReport(report)
+	result.ComparisonText = result.Text
+	if manifest.E2EE != nil && report.ACI != nil && !report.ACI.Compatibility {
+		result.ComparisonText = FormatReport(report.ProjectCapturedProbe(liveE2EEResultFromOutcome(manifest.E2EE)))
+	}
 	return result, nil
 }
 
@@ -514,6 +431,7 @@ func saveCapture(
 		TLSInference: tlsInferenceToCapture(opts.CapturedTLSInference),
 		NearConfig:   opts.nearConfig,
 		NearRoute:    opts.nearRoute,
+		NearV4:       opts.prov.UsesNearV4(opts.ModelName),
 		Provider:     opts.ProviderName,
 		Model:        opts.ModelName,
 		NonceHex:     nonce.Hex(),
@@ -554,7 +472,7 @@ func verifyCapture(ctx context.Context, captureDir, originalReport string, cfgLo
 	if err != nil {
 		return fmt.Errorf("verify capture: %w", err)
 	}
-	if err := CompareReports(originalReport, result.Text); err != nil {
+	if err := CompareReports(originalReport, result.ComparisonText); err != nil {
 		return err
 	}
 	slog.Info("capture verified", "dir", captureDir)
@@ -739,15 +657,15 @@ func nonceIsZero(nonce attestation.Nonce) bool {
 // sessionClientFactory returns the session clients of a Phala Cloud
 // verification. A live client is pinned to the report's TLS key before it
 // sends, and a capture records its exchanges. A run that replays a capture
-// (as runTLSVerification decides: replay, or a captured E2EE outcome)
+// (as runVerification decides: replay, or a captured E2EE outcome)
 // answers from the capture through client, and the attester checks the
 // recorded TLS key of each response.
-func sessionClientFactory(opts *Options, client *http.Client) func(tlsct.TransportIdentity) (*http.Client, error) {
+func sessionClientFactory(ctx context.Context, opts *Options, client *http.Client) func(tlsct.TransportIdentity) (*http.Client, error) {
 	return func(identity tlsct.TransportIdentity) (*http.Client, error) {
 		if opts.replay || opts.CapturedE2EE != nil {
 			return client, nil
 		}
-		pinned, err := tlsct.NewSPKIPinnedHTTPClientWithTransport(config.AttestationTimeout, tlsct.NewPooledTransport(), identity, !opts.Offline)
+		pinned, err := tlsct.NewSPKIPinnedProbeClient(ctx, config.AttestationTimeout, identity, tlsct.CTModeForOffline(opts.Offline))
 		if err != nil {
 			return nil, err
 		}
@@ -758,7 +676,7 @@ func sessionClientFactory(opts *Options, client *http.Client) func(tlsct.Transpo
 	}
 }
 
-func configureAttestationClient(attester provider.Attester, opts *Options, client *http.Client) error {
+func configureAttestationClient(ctx context.Context, attester provider.Attester, opts *Options, client *http.Client) error {
 	// Inject shared client into attester for capture/replay.
 	type clientSetter interface{ SetClient(*http.Client) }
 	if cs, ok := attester.(clientSetter); ok {
@@ -768,7 +686,7 @@ func configureAttestationClient(attester provider.Attester, opts *Options, clien
 	if setter, ok := attester.(interface {
 		SetSessionClientFactory(func(tlsct.TransportIdentity) (*http.Client, error))
 	}); ok {
-		setter.SetSessionClientFactory(sessionClientFactory(opts, client))
+		setter.SetSessionClientFactory(sessionClientFactory(ctx, opts, client))
 	}
 
 	if setter, ok := attester.(interface{ SetClientFactory(func() *http.Client) }); ok {
@@ -786,20 +704,50 @@ func configureAttestationClient(attester provider.Attester, opts *Options, clien
 	return nil
 }
 
-func evidenceE2EEOutcome(ctx context.Context, opts *Options, raw *attestation.RawAttestation) *attestation.E2EETestResult {
+func evidenceE2EEOutcome(opts *Options, raw *attestation.RawAttestation) *attestation.E2EETestResult {
 	if opts.CapturedE2EE != nil {
+		// A capture cannot authenticate a v2.1 response again. Keep
+		// recorded failures, but never credit a recorded success to the
+		// selected suite or its receipt.
+		if raw != nil && raw.ACICanonicalReport && !raw.ACIV2Permitted {
+			recorded := *opts.CapturedE2EE
+			if recorded.Err == nil {
+				recorded.Attempted = false
+				recorded.Detail = "replay cannot establish an authenticated ACI v2.1 exchange"
+			}
+			if recorded.Receipt != nil && recorded.Receipt.Err == nil {
+				recorded.RecordedTransformationFailure = recorded.RecordedTransformationFailure || !recorded.Receipt.TransformationVerified
+				recorded.Receipt = nil
+			}
+			if recorded.Receipt == nil {
+				recorded.NoReceiptCheck = "replay cannot verify the ACI v2.1 receipt"
+			}
+			return &recorded
+		}
 		return opts.CapturedE2EE
 	}
-	if !nearTLSOnly(opts) && (!opts.prov.UsesTLSBinding || opts.Offline || opts.Provider.APIKey == "") {
-		if opts.capture != nil {
-			ctx = withE2EERecorder(ctx, opts.capture.recordE2EE)
+	// Pinned probes restore their own deferred results. A missing key-only
+	// probe must remain unverified.
+	if opts.replay && !opts.prov.UsesTLSBinding {
+		// A capture without a signing key has no probe result to restore.
+		if raw.SigningKey == "" {
+			return nil
 		}
-		result := testE2EE(ctx, raw, opts.prov, opts.Provider, opts.ModelName, opts.Offline)
-		// testE2EE sends no probe offline, so there is no receipt to check.
-		if opts.Offline && raw != nil && raw.ACICanonicalReport && result != nil && result.Receipt == nil {
-			result.NoReceiptCheck = "not checked: teep verify --offline sends no probe"
+		return &attestation.E2EETestResult{Detail: "replay has no recorded E2EE probe"}
+	}
+	if !nearTLSOnly(opts) && (opts.Offline || opts.Provider.APIKey == "") {
+		if raw.SigningKey == "" {
+			return nil
 		}
-		return result
+		if opts.Offline {
+			result := &attestation.E2EETestResult{Detail: "offline mode; E2EE test skipped"}
+			if raw.ACICanonicalReport {
+				result.NoReceiptCheck = "not checked: teep verify --offline sends no probe"
+			}
+			return result
+		}
+		envVar, _ := ProviderEnvVar(opts.prov.Name)
+		return &attestation.E2EETestResult{NoAPIKey: true, APIKeyEnv: envVar}
 	}
 	return nil
 }

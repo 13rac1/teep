@@ -84,6 +84,17 @@ func TestNearRecordedSelectionValidation(t *testing.T) {
 			t.Fatalf("accepted missing entry %d", i)
 		}
 	}
+	for _, badQuery := range []string{
+		"domain=model.completions.near.ai&%ZZ",
+		"domain=model.completions.near.ai;extra=1",
+		"domain=model.completions.near.ai&domain=model.completions.near.ai",
+	} {
+		tampered := append([]capture.RecordedEntry{}, entries...)
+		tampered[1].URL = "https://completions.near.ai/backends/count?" + badQuery
+		if _, err := validateNearReplay(makeManifest(), nearTestProvider(t, "neardirect", cp), cp, tampered); err == nil {
+			t.Fatalf("accepted malformed count query %q", badQuery)
+		}
+	}
 }
 
 // nearTestProvider constructs the named NEAR provider from cp, as Run does.

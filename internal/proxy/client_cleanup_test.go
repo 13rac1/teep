@@ -38,7 +38,7 @@ func TestServerCloseProviderConnections(t *testing.T) {
 		})
 		server, err := New(&config.Config{Providers: map[string]*config.Provider{
 			"tinfoil_v3_cloud": {Name: "tinfoil_v3_cloud", BaseURL: upstream.URL},
-			"venice":           {Name: "venice", BaseURL: upstream.URL},
+			"venice":           {Name: "venice", Routes: localRoutes(), BaseURL: upstream.URL},
 		}})
 		if err != nil {
 			t.Fatal(err)

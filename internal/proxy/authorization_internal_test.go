@@ -273,8 +273,12 @@ func TestAuthorizationAgeAndEviction(t *testing.T) {
 func TestAuthorizationBlockedReportNotCached(t *testing.T) {
 	store := newAuthorizationStore(1, 1, time.Second)
 	defer store.close()
-	key, _ := testAuthorizationCandidate(t, "model")
-	blocked := &attestation.VerificationReport{Factors: []attestation.FactorResult{{Status: attestation.Fail, Enforced: true}}}
+	key, candidate := testAuthorizationCandidate(t, "model")
+	blocked := candidate.report.Clone()
+	blocked.Factors = []attestation.FactorResult{{Name: attestation.FactorGWComposeBinding, Status: attestation.Fail, Enforced: true}}
+	if value, err := newAuthorization(key, blocked, "", false, false, testKeyPolicy(key.ProviderName())); err == nil || value != nil {
+		t.Fatal("gateway refusal became authorization")
+	}
 	value, report, err := store.load(context.Background(), key, nil, nil, func(context.Context) (authorizationVerification, error) {
 		return authorizationVerification{blocked: blocked}, nil
 	})
@@ -418,5 +422,27 @@ func TestAuthorizationVerificationPanicFailsWaiters(t *testing.T) {
 	// The panic released its operation and admission slot.
 	if value := loadTestAuthorization(t, store, key, candidate); value == nil {
 		t.Fatal("store did not publish after a panicked verification")
+	}
+}
+
+func TestAuthorizationRequiresACISuite(t *testing.T) {
+	prov := testCapabilityProvider("phalacloud")
+	route, err := provider.NewResolvedRoute("https://tee.redpill.ai", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	key, err := route.AuthorizationKey(prov, "model")
+	if err != nil {
+		t.Fatal(err)
+	}
+	report := &attestation.VerificationReport{Provider: prov.Name, Model: "model", TLSAuthority: route.Authority(), TLSKeyFP: strings.Repeat("ab", 32), BackendFormat: attestation.FormatACI1, Factors: []attestation.FactorResult{{Name: attestation.FactorTEEReportData, Status: attestation.Pass}}}
+	for _, force := range []bool{true, false} {
+		got, err := newAuthorization(key, report, aciv2test.New(t).PubKeyHex(), true, force, keyPolicyOf(prov))
+		if err == nil || got != nil {
+			t.Error("encrypted authorization without eligible ACI suite")
+		}
+	}
+	if _, err := newAuthorization(key, report, "", false, false, keyPolicyOf(prov)); err != nil {
+		t.Fatalf("explicit TLS only: %v", err)
 	}
 }

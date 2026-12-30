@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 	"os"
+	"path/filepath"
 	"testing"
 
 	"github.com/13rac1/teep/internal/capture"
@@ -22,12 +23,72 @@ func buildVerifyRunConfig(providerName, baseURL string) (*config.Config, *config
 	return &config.Config{Providers: map[string]*config.Provider{providerName: cp}}, cp
 }
 
+// veniceReplayConfig loads the normal TOML defaults without live credentials.
+func veniceReplayConfig(t *testing.T, baseURL string, disabled bool) (*config.Config, *config.Provider) {
+	t.Helper()
+	return loadVenicePolicy(t, baseURL, disabled, true)
+}
+
+func loadVenicePolicy(t *testing.T, baseURL string, disabled, historical bool) (*config.Config, *config.Provider) {
+	t.Helper()
+	for _, name := range []string{"TEEP_API_KEY", "TEEP_ALLOWED_HOSTS"} {
+		t.Setenv(name, "")
+		if err := os.Unsetenv(name); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, name := range []string{"VENICE_API_KEY", "NEARAI_API_KEY", "NANOGPT_API_KEY", "PHALA_API_KEY", "CHUTES_API_KEY", "TINFOIL_API_KEY", "TEEP_LISTEN_ADDR", "TEEP_MAX_CONNS"} {
+		t.Setenv(name, "")
+	}
+	path := filepath.Join(t.TempDir(), "config.toml")
+	data := "[providers.venice]\n"
+	if disabled {
+		data += "e2ee = false\n"
+	}
+	if historical {
+		data += `[[providers.venice.routes]]
+model="e2ee-qwen3-8-27b"
+upstream_model="Qwen/Qwen3.8-27B"
+protocol="v1"
+format="dstack"
+[[providers.venice.routes]]
+model="e2ee-glm-5-3-p"
+upstream_model="z-ai/glm-5.3"
+protocol="v1"
+format="aci/1"
+`
+	}
+	if err := os.WriteFile(path, []byte(data), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("TEEP_CONFIG", path)
+	cfg, err := config.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cp := cfg.Providers["venice"]
+	if cp == nil || cp.BaseURL != baseURL || cp.APIKey != "" || cp.E2EE == disabled {
+		t.Fatal("unexpected Venice replay configuration")
+	}
+	return cfg, cp
+}
+
+func TestVeniceReplayLocalEnvironment(t *testing.T) {
+	t.Setenv("TEEP_API_KEY", "")
+	t.Setenv("TEEP_ALLOWED_HOSTS", "")
+	cfg, _ := veniceReplayConfig(t, "https://api.venice.ai", false)
+	if cfg.APIKey != "" {
+		t.Error("unexpected local key")
+	}
+}
+
 func TestVerifyRun_Venice_Fixture(t *testing.T) {
 	env := loadFixture(t, "venice_dstack")
+	addLauncherIndex(t, &env)
 	baseURL := extractBaseURL(t, env.entries)
 	t.Logf("base URL: %s", baseURL)
 
-	cfg, cp := buildVerifyRunConfig(env.manifest.Provider, baseURL)
+	cfg, cp := veniceReplayConfig(t, baseURL, false)
 
 	report, err := verify.Run(context.Background(), &verify.Options{
 		Config:                   cfg,
@@ -46,7 +107,7 @@ func TestVerifyRun_Venice_Fixture(t *testing.T) {
 		t.Fatalf("verify.Run: %v", err)
 	}
 	logReportScore(t, report)
-	assertNoEnforcedFailures(t, report)
+	assertMissingActions(t, report)
 
 	assertMustPass(t, report, []string{"nonce_match", "tee_quote_present", "signing_key_present"})
 
@@ -67,7 +128,7 @@ func TestVerifyRun_NearDirect_Fixture(t *testing.T) {
 	}
 	report := result.Report
 	logReportScore(t, report)
-	assertNoEnforcedFailures(t, report)
+	assertMissingLauncher(t, report)
 
 	assertMustPass(t, report, []string{"nonce_match", "tee_quote_present"})
 	assertComposeManager(t, report)
@@ -87,7 +148,7 @@ func TestVerifyReplay_Venice_Fixture(t *testing.T) {
 	baseURL := extractBaseURL(t, entries)
 
 	cfgLoader := func(providerName string) (*config.Config, *config.Provider, error) {
-		cfg, cp := buildVerifyRunConfig(providerName, baseURL)
+		cfg, cp := veniceReplayConfig(t, baseURL, false)
 		return cfg, cp, nil
 	}
 
@@ -103,15 +164,16 @@ func TestVerifyReplay_Venice_Fixture(t *testing.T) {
 		t.Error("expected non-empty report text")
 	}
 	logReportScore(t, report)
-	assertNoEnforcedFailures(t, report)
+	assertMissingLauncher(t, report)
 
 	assertMustPass(t, report, []string{"nonce_match", "tee_quote_present"})
 }
 
 func TestVerifyRun_WithCapture_Venice(t *testing.T) {
 	env := loadFixture(t, "venice_dstack")
+	addLauncherIndex(t, &env)
 	baseURL := extractBaseURL(t, env.entries)
-	cfg, cp := buildVerifyRunConfig(env.manifest.Provider, baseURL)
+	cfg, cp := veniceReplayConfig(t, baseURL, false)
 
 	captureDir := t.TempDir()
 
@@ -136,7 +198,7 @@ func TestVerifyRun_WithCapture_Venice(t *testing.T) {
 		t.Fatal("expected non-nil report")
 	}
 	logReportScore(t, report)
-	assertNoEnforcedFailures(t, report)
+	assertMissingActions(t, report)
 
 	dirs, readErr := os.ReadDir(captureDir)
 	if readErr != nil {

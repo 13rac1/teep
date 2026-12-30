@@ -32,11 +32,10 @@ func TestEvalSigstoreVerification_AllowlistedNonRekor(t *testing.T) {
 		Raw:               raw,
 		SupplyChainPolicy: neardirect.SupplyChainPolicy(),
 		Sigstore:          sig,
-		DigestToRepo:      map[string]string{neardirectDigest: "nearaidev/compose-manager", certbotDigest: "certbot/dns-cloudflare"},
-		ImageRepos:        []string{"nearaidev/compose-manager", "certbot/dns-cloudflare"},
+		Inventory:         testInventory(map[string]string{neardirectDigest: "nearaidev/compose-manager", certbotDigest: "certbot/dns-cloudflare"}),
 	}), attestation.Pass)
-	if !strings.Contains(f.Detail, "compose-pinned") {
-		t.Errorf("detail should mention compose-pinned: %s", f.Detail)
+	if !strings.Contains(f.Detail, "1 covered by compose policy only") || strings.Contains(f.Detail, "not Sigstore-signed") {
+		t.Errorf("expected a compose policy exception without a claim about signing: %s", f.Detail)
 	}
 }
 
@@ -55,21 +54,22 @@ func TestEvalBuildTransparencyLog(t *testing.T) {
 			OK:     true, Status: 200,
 		}}
 		rekor := []attestation.RekorProvenance{{
-			Digest:        sig[0].Digest,
-			HasCert:       true,
-			SubjectURI:    "https://github.com/nearai/compose-manager/.github/workflows/build.yml@refs/heads/master",
-			OIDCIssuer:    "https://token.actions.githubusercontent.com",
-			SourceRepo:    "nearai/compose-manager",
-			SourceRepoURL: "https://github.com/nearai/compose-manager",
-			SourceCommit:  "0123456789abcdef",
-			RunnerEnv:     "github-hosted",
+			Digest:            sig[0].Digest,
+			HasCert:           true,
+			SubjectURI:        "https://github.com/nearai/compose-manager/.github/workflows/build.yml@refs/heads/master",
+			OIDCIssuer:        "https://token.actions.githubusercontent.com",
+			SourceRepo:        "nearai/compose-manager",
+			SourceRepoURL:     "https://github.com/nearai/compose-manager",
+			SourceCommit:      "0123456789abcdef",
+			RunnerEnv:         "github-hosted",
+			SETVerified:       true,
+			InclusionVerified: true,
 		}}
 		attestation.AssertSingleFactorForTest(t, attestation.EvalBuildTransparencyLogForTest(&attestation.ReportInput{
 			Provider:          "neardirect",
 			Raw:               raw,
 			SupplyChainPolicy: neardirect.SupplyChainPolicy(),
-			ImageRepos:        []string{"nearaidev/compose-manager"},
-			DigestToRepo:      map[string]string{sig[0].Digest: "nearaidev/compose-manager"},
+			Inventory:         testInventory(map[string]string{sig[0].Digest: "nearaidev/compose-manager"}),
 			Sigstore:          sig,
 			Rekor:             rekor,
 		}), attestation.Pass)
@@ -81,7 +81,7 @@ func TestEvalBuildTransparencyLog(t *testing.T) {
 			Provider:          "neardirect",
 			Raw:               raw,
 			SupplyChainPolicy: neardirect.SupplyChainPolicy(),
-			ImageRepos:        []string{"ghcr.io/attacker/router"},
+			Inventory:         testModelInventory([]string{"ghcr.io/attacker/router"}),
 		}), attestation.Fail)
 		if !strings.Contains(f.Detail, "not recognized") {
 			t.Errorf("detail should mention component recognition: %s", f.Detail)
@@ -95,22 +95,24 @@ func TestEvalBuildTransparencyLog(t *testing.T) {
 			OK:     true, Status: 200,
 		}}
 		rekor := []attestation.RekorProvenance{{
-			Digest:        sig[0].Digest,
-			HasCert:       true,
-			SubjectURI:    "https://github.com/nearai/compose-manager/.github/workflows/build.yml@refs/heads/master",
-			OIDCIssuer:    "https://token.actions.githubusercontent.com",
-			SourceRepo:    "nearai/compose-manager",
-			SourceRepoURL: "https://github.com/nearai/compose-manager",
-			SourceCommit:  "0123456789abcdef",
-			RunnerEnv:     "github-hosted",
+			Digest:            sig[0].Digest,
+			HasCert:           true,
+			SubjectURI:        "https://github.com/nearai/compose-manager/.github/workflows/build.yml@refs/heads/master",
+			OIDCIssuer:        "https://token.actions.githubusercontent.com",
+			SourceRepo:        "nearai/compose-manager",
+			SourceRepoURL:     "https://github.com/nearai/compose-manager",
+			SourceCommit:      "0123456789abcdef",
+			RunnerEnv:         "github-hosted",
+			SETVerified:       true,
+			InclusionVerified: true,
 		}}
+		inv := testInventory(map[string]string{sig[0].Digest: "nearaidev/compose-manager"})
+		inv.Images = append(inv.Images, attestation.ComposeImage{Repository: "nearaidev/dstack-vpc-client", Digest: sig[0].Digest, Gateway: true})
 		attestation.AssertSingleFactorForTest(t, attestation.EvalBuildTransparencyLogForTest(&attestation.ReportInput{
 			Provider:          "nearcloud",
 			Raw:               raw,
 			SupplyChainPolicy: nearcloud.SupplyChainPolicy(),
-			ImageRepos:        []string{"nearaidev/compose-manager"},
-			GatewayImageRepos: []string{"nearaidev/dstack-vpc-client"},
-			DigestToRepo:      map[string]string{sig[0].Digest: "nearaidev/compose-manager"},
+			Inventory:         inv,
 			Sigstore:          sig,
 			Rekor:             rekor,
 		}), attestation.Pass)
@@ -122,7 +124,7 @@ func TestEvalBuildTransparencyLog(t *testing.T) {
 			Provider:          "neardirect",
 			Raw:               raw,
 			SupplyChainPolicy: nearcloud.SupplyChainPolicy(), // has dstack-vpc-client as gateway-only
-			ImageRepos:        []string{"nearaidev/dstack-vpc-client"},
+			Inventory:         testModelInventory([]string{"nearaidev/dstack-vpc-client"}),
 		}), attestation.Fail)
 		if !strings.Contains(strings.ToLower(f.Detail), "model component") {
 			t.Errorf("detail should mention model policy rejection: %s", f.Detail)
@@ -136,19 +138,20 @@ func TestEvalBuildTransparencyLog(t *testing.T) {
 			OK:     true, Status: 200,
 		}}
 		rekor := []attestation.RekorProvenance{{
-			Digest:        sig[0].Digest,
-			HasCert:       true,
-			SubjectURI:    "https://github.com/nearai/compose-manager/.github/workflows/build.yml@refs/heads/master",
-			OIDCIssuer:    "https://token.actions.githubusercontent.com",
-			SourceRepo:    "attacker/router",
-			SourceRepoURL: "https://github.com/attacker/router",
+			Digest:            sig[0].Digest,
+			HasCert:           true,
+			SubjectURI:        "https://github.com/nearai/compose-manager/.github/workflows/build.yml@refs/heads/master",
+			OIDCIssuer:        "https://token.actions.githubusercontent.com",
+			SourceRepo:        "attacker/router",
+			SourceRepoURL:     "https://github.com/attacker/router",
+			SETVerified:       true,
+			InclusionVerified: true,
 		}}
 		f := attestation.AssertSingleFactorForTest(t, attestation.EvalComponentSignatureRecognitionForTest(&attestation.ReportInput{
 			Provider:          "neardirect",
 			Raw:               raw,
 			SupplyChainPolicy: neardirect.SupplyChainPolicy(),
-			ImageRepos:        []string{"nearaidev/compose-manager"},
-			DigestToRepo:      map[string]string{sig[0].Digest: "nearaidev/compose-manager"},
+			Inventory:         testInventory(map[string]string{sig[0].Digest: "nearaidev/compose-manager"}),
 			Sigstore:          sig,
 			Rekor:             rekor,
 		}), attestation.Fail)
@@ -164,21 +167,22 @@ func TestEvalBuildTransparencyLog(t *testing.T) {
 			OK:     true, Status: 200,
 		}}
 		rekor := []attestation.RekorProvenance{{
-			Digest:        sig[0].Digest,
-			HasCert:       true,
-			SubjectURI:    "https://github.com/attacker/evil-repo/.github/workflows/evil.yml@refs/heads/main",
-			OIDCIssuer:    "https://token.actions.githubusercontent.com",
-			SourceRepo:    "nearai/compose-manager",
-			SourceRepoURL: "https://github.com/nearai/compose-manager",
-			SourceCommit:  "0123456789abcdef",
-			RunnerEnv:     "github-hosted",
+			Digest:            sig[0].Digest,
+			HasCert:           true,
+			SubjectURI:        "https://github.com/attacker/evil-repo/.github/workflows/evil.yml@refs/heads/main",
+			OIDCIssuer:        "https://token.actions.githubusercontent.com",
+			SourceRepo:        "nearai/compose-manager",
+			SourceRepoURL:     "https://github.com/nearai/compose-manager",
+			SourceCommit:      "0123456789abcdef",
+			RunnerEnv:         "github-hosted",
+			SETVerified:       true,
+			InclusionVerified: true,
 		}}
 		f := attestation.AssertSingleFactorForTest(t, attestation.EvalComponentSignatureRecognitionForTest(&attestation.ReportInput{
 			Provider:          "neardirect",
 			Raw:               raw,
 			SupplyChainPolicy: neardirect.SupplyChainPolicy(),
-			ImageRepos:        []string{"nearaidev/compose-manager"},
-			DigestToRepo:      map[string]string{sig[0].Digest: "nearaidev/compose-manager"},
+			Inventory:         testInventory(map[string]string{sig[0].Digest: "nearaidev/compose-manager"}),
 			Sigstore:          sig,
 			Rekor:             rekor,
 		}), attestation.Fail)
@@ -197,30 +201,33 @@ func TestEvalBuildTransparencyLog(t *testing.T) {
 		}
 		rekor := []attestation.RekorProvenance{
 			{
-				Digest:        composeManagerDigest,
-				HasCert:       true,
-				SubjectURI:    "https://github.com/nearai/compose-manager/.github/workflows/build.yml@refs/heads/master",
-				OIDCIssuer:    "https://token.actions.githubusercontent.com",
-				SourceRepo:    "nearai/compose-manager",
-				SourceRepoURL: "https://github.com/nearai/compose-manager",
-				SourceCommit:  "0123456789abcdef",
-				RunnerEnv:     "github-hosted",
+				Digest:            composeManagerDigest,
+				HasCert:           true,
+				SubjectURI:        "https://github.com/nearai/compose-manager/.github/workflows/build.yml@refs/heads/master",
+				OIDCIssuer:        "https://token.actions.githubusercontent.com",
+				SourceRepo:        "nearai/compose-manager",
+				SourceRepoURL:     "https://github.com/nearai/compose-manager",
+				SourceCommit:      "0123456789abcdef",
+				RunnerEnv:         "github-hosted",
+				SETVerified:       true,
+				InclusionVerified: true,
 			},
 			{
-				Digest:         datadogDigest,
-				HasCert:        false,
-				KeyFingerprint: "0000000000000000000000000000000000000000000000000000000000000000",
+				Digest:            datadogDigest,
+				HasCert:           false,
+				KeyFingerprint:    "0000000000000000000000000000000000000000000000000000000000000000",
+				SETVerified:       true,
+				InclusionVerified: true,
 			},
 		}
 		f := attestation.AssertSingleFactorForTest(t, attestation.EvalComponentSignatureRecognitionForTest(&attestation.ReportInput{
 			Provider:          "neardirect",
 			Raw:               raw,
 			SupplyChainPolicy: neardirect.SupplyChainPolicy(),
-			ImageRepos:        []string{"nearaidev/compose-manager", "datadog/agent"},
-			DigestToRepo: map[string]string{
+			Inventory: testInventory(map[string]string{
 				composeManagerDigest: "nearaidev/compose-manager",
 				datadogDigest:        "datadog/agent",
-			},
+			}),
 			Sigstore: sig,
 			Rekor:    rekor,
 		}), attestation.Fail)
@@ -239,14 +246,16 @@ func TestEvalBuildTransparencyLog(t *testing.T) {
 		}
 		rekor := []attestation.RekorProvenance{
 			{
-				Digest:        composeManagerDigest,
-				HasCert:       true,
-				SubjectURI:    "https://github.com/nearai/compose-manager/.github/workflows/build.yml@refs/heads/master",
-				OIDCIssuer:    "https://token.actions.githubusercontent.com",
-				SourceRepo:    "nearai/compose-manager",
-				SourceRepoURL: "https://github.com/nearai/compose-manager",
-				SourceCommit:  "0123456789abcdef",
-				RunnerEnv:     "github-hosted",
+				Digest:            composeManagerDigest,
+				HasCert:           true,
+				SubjectURI:        "https://github.com/nearai/compose-manager/.github/workflows/build.yml@refs/heads/master",
+				OIDCIssuer:        "https://token.actions.githubusercontent.com",
+				SourceRepo:        "nearai/compose-manager",
+				SourceRepoURL:     "https://github.com/nearai/compose-manager",
+				SourceCommit:      "0123456789abcdef",
+				RunnerEnv:         "github-hosted",
+				SETVerified:       true,
+				InclusionVerified: true,
 			},
 			{
 				Digest:            datadogDigest,
@@ -260,11 +269,10 @@ func TestEvalBuildTransparencyLog(t *testing.T) {
 			Provider:          "neardirect",
 			Raw:               raw,
 			SupplyChainPolicy: neardirect.SupplyChainPolicy(),
-			ImageRepos:        []string{"nearaidev/compose-manager", "datadog/agent"},
-			DigestToRepo: map[string]string{
+			Inventory: testInventory(map[string]string{
 				composeManagerDigest: "nearaidev/compose-manager",
 				datadogDigest:        "datadog/agent",
-			},
+			}),
 			Sigstore: sig,
 			Rekor:    rekor,
 		}), attestation.Pass)
@@ -280,14 +288,16 @@ func TestEvalBuildTransparencyLog(t *testing.T) {
 		}
 		rekor := []attestation.RekorProvenance{
 			{
-				Digest:        composeManagerDigest,
-				HasCert:       true,
-				SubjectURI:    "https://github.com/nearai/compose-manager/.github/workflows/build.yml@refs/heads/master",
-				OIDCIssuer:    "https://token.actions.githubusercontent.com",
-				SourceRepo:    "nearai/compose-manager",
-				SourceRepoURL: "https://github.com/nearai/compose-manager",
-				SourceCommit:  "0123456789abcdef",
-				RunnerEnv:     "github-hosted",
+				Digest:            composeManagerDigest,
+				HasCert:           true,
+				SubjectURI:        "https://github.com/nearai/compose-manager/.github/workflows/build.yml@refs/heads/master",
+				OIDCIssuer:        "https://token.actions.githubusercontent.com",
+				SourceRepo:        "nearai/compose-manager",
+				SourceRepoURL:     "https://github.com/nearai/compose-manager",
+				SourceCommit:      "0123456789abcdef",
+				RunnerEnv:         "github-hosted",
+				SETVerified:       true,
+				InclusionVerified: true,
 			},
 			{
 				// Sigstore entry without SET/inclusion verification must fail.
@@ -300,11 +310,10 @@ func TestEvalBuildTransparencyLog(t *testing.T) {
 			Provider:          "neardirect",
 			Raw:               raw,
 			SupplyChainPolicy: neardirect.SupplyChainPolicy(),
-			ImageRepos:        []string{"nearaidev/compose-manager", "datadog/agent"},
-			DigestToRepo: map[string]string{
+			Inventory: testInventory(map[string]string{
 				composeManagerDigest: "nearaidev/compose-manager",
 				datadogDigest:        "datadog/agent",
-			},
+			}),
 			Sigstore: sig,
 			Rekor:    rekor,
 		}), attestation.Fail)
@@ -330,21 +339,22 @@ func TestSupplyChainComponentRecognitionFactors(t *testing.T) {
 	digest := "abcd1234abcd1234abcd1234abcd1234abcd1234abcd1234abcd1234abcd1234"
 	renamedRepo := "nearaidev/renamed-compose-manager"
 	rekor := []attestation.RekorProvenance{{
-		Digest:        digest,
-		HasCert:       true,
-		SubjectURI:    "https://github.com/nearai/compose-manager/.github/workflows/build.yml@refs/heads/master",
-		OIDCIssuer:    "https://token.actions.githubusercontent.com",
-		SourceRepo:    "nearai/compose-manager",
-		SourceRepoURL: "https://github.com/nearai/compose-manager",
-		SourceCommit:  "0123456789abcdef",
-		RunnerEnv:     "github-hosted",
+		Digest:            digest,
+		HasCert:           true,
+		SubjectURI:        "https://github.com/nearai/compose-manager/.github/workflows/build.yml@refs/heads/master",
+		OIDCIssuer:        "https://token.actions.githubusercontent.com",
+		SourceRepo:        "nearai/compose-manager",
+		SourceRepoURL:     "https://github.com/nearai/compose-manager",
+		SourceCommit:      "0123456789abcdef",
+		RunnerEnv:         "github-hosted",
+		SETVerified:       true,
+		InclusionVerified: true,
 	}}
 	in := &attestation.ReportInput{
 		Provider:          "neardirect",
 		Raw:               raw,
 		SupplyChainPolicy: neardirect.SupplyChainPolicy(),
-		ImageRepos:        []string{renamedRepo},
-		DigestToRepo:      map[string]string{digest: renamedRepo},
+		Inventory:         testInventory(map[string]string{digest: renamedRepo}),
 		Rekor:             rekor,
 	}
 
@@ -363,8 +373,7 @@ func TestSupplyChainSignatureRecognitionFailsWithoutComponentRepoMapping(t *test
 		Provider:          "neardirect",
 		Raw:               raw,
 		SupplyChainPolicy: neardirect.SupplyChainPolicy(),
-		ImageRepos:        []string{"nearaidev/renamed-compose-manager"},
-		DigestToRepo:      map[string]string{},
+		Inventory:         testInventory(map[string]string{}),
 		Rekor: []attestation.RekorProvenance{{
 			Digest:        digest,
 			HasCert:       true,
@@ -398,8 +407,7 @@ func TestSupplyChainOpenTelemetrySignerRecognition(t *testing.T) {
 		Provider:          "neardirect",
 		Raw:               raw,
 		SupplyChainPolicy: neardirect.SupplyChainPolicy(),
-		ImageRepos:        []string{"otel/opentelemetry-collector-contrib"},
-		DigestToRepo:      map[string]string{digest: "otel/opentelemetry-collector-contrib"},
+		Inventory:         testInventory(map[string]string{digest: "otel/opentelemetry-collector-contrib"}),
 		Rekor: []attestation.RekorProvenance{{
 			Digest:            digest,
 			HasCert:           false,
@@ -414,54 +422,90 @@ func TestSupplyChainOpenTelemetrySignerRecognition(t *testing.T) {
 	attestation.AssertSingleFactorForTest(t, attestation.EvalProviderSignerRecognitionForTest(in), attestation.Pass)
 	attestation.AssertSingleFactorForTest(t, attestation.EvalComponentSignatureRecognitionForTest(in), attestation.Pass)
 
+	modelDigest := "1111123411111234111112341111123411111234111112341111123411111234"
+	modelRekor := attestation.RekorProvenance{
+		Digest:            modelDigest,
+		HasCert:           true,
+		SubjectURI:        "https://github.com/nearai/compose-manager/.github/workflows/build.yml@refs/heads/master",
+		OIDCIssuer:        neardirect.GithubOIDC,
+		SourceRepo:        "nearai/compose-manager",
+		SourceRepoURL:     "https://github.com/nearai/compose-manager",
+		SourceCommit:      "0123456789abcdef",
+		RunnerEnv:         "github-hosted",
+		SETVerified:       true,
+		InclusionVerified: true,
+	}
+	nearcloudInv := testDualTierInventory(
+		map[string]string{modelDigest: "nearaidev/compose-manager"},
+		map[string]string{digest: "otel/opentelemetry-collector-contrib"},
+	)
 	in.Provider = "nearcloud"
 	in.SupplyChainPolicy = nearcloud.SupplyChainPolicy()
-	in.GatewayImageRepos = []string{"otel/opentelemetry-collector-contrib"}
+	in.Inventory = nearcloudInv
+	in.Rekor = []attestation.RekorProvenance{
+		modelRekor,
+		{
+			Digest:            digest,
+			HasCert:           false,
+			KeyFingerprint:    otelKeyFingerprint,
+			SETVerified:       true,
+			InclusionVerified: true,
+		},
+	}
 	attestation.AssertSingleFactorForTest(t, attestation.EvalProviderSignerRecognitionForTest(in), attestation.Pass)
 	attestation.AssertSingleFactorForTest(t, attestation.EvalComponentSignatureRecognitionForTest(in), attestation.Pass)
 
 	// Keyless Fulcio OIDC signing via GitHub Actions release tag workflow.
-	in.Rekor = []attestation.RekorProvenance{{
-		Digest:            digest,
-		HasCert:           true,
-		OIDCIssuer:        neardirect.GithubOIDC,
-		SubjectURI:        "https://github.com/open-telemetry/opentelemetry-collector-releases/.github/workflows/base-release.yaml@refs/tags/v0.165.0",
-		SourceRepo:        "open-telemetry/opentelemetry-collector-releases",
-		KeyFingerprint:    "f379ce1dd4188541000000000000000000000000000000000000000000000000",
-		SETVerified:       true,
-		InclusionVerified: true,
-	}}
+	in.Rekor = []attestation.RekorProvenance{
+		modelRekor,
+		{
+			Digest:            digest,
+			HasCert:           true,
+			OIDCIssuer:        neardirect.GithubOIDC,
+			SubjectURI:        "https://github.com/open-telemetry/opentelemetry-collector-releases/.github/workflows/base-release.yaml@refs/tags/v0.165.0",
+			SourceRepo:        "open-telemetry/opentelemetry-collector-releases",
+			KeyFingerprint:    "f379ce1dd4188541000000000000000000000000000000000000000000000000",
+			SETVerified:       true,
+			InclusionVerified: true,
+		},
+	}
 	attestation.AssertSingleFactorForTest(t, attestation.EvalBuildTransparencyLogForTest(in), attestation.Pass)
 	attestation.AssertSingleFactorForTest(t, attestation.EvalProviderSignerRecognitionForTest(in), attestation.Pass)
 	attestation.AssertSingleFactorForTest(t, attestation.EvalComponentSignatureRecognitionForTest(in), attestation.Pass)
 
 	// Negative: Fulcio cert from a branch (not a release tag) must fail closed.
-	in.Rekor[0].SubjectURI = "https://github.com/open-telemetry/opentelemetry-collector-releases/.github/workflows/base-release.yaml@refs/heads/main"
+	in.Rekor[1].SubjectURI = "https://github.com/open-telemetry/opentelemetry-collector-releases/.github/workflows/base-release.yaml@refs/heads/main"
 	attestation.AssertSingleFactorForTest(t, attestation.EvalBuildTransparencyLogForTest(in), attestation.Fail)
 	attestation.AssertSingleFactorForTest(t, attestation.EvalProviderSignerRecognitionForTest(in), attestation.Fail)
 	attestation.AssertSingleFactorForTest(t, attestation.EvalComponentSignatureRecognitionForTest(in), attestation.Fail)
 
 	// Negative: raw key with unrecognized fingerprint must fail closed.
-	in.Rekor = []attestation.RekorProvenance{{
-		Digest:            digest,
-		HasCert:           false,
-		KeyFingerprint:    "0000000000000000000000000000000000000000000000000000000000000000",
-		SETVerified:       true,
-		InclusionVerified: true,
-	}}
+	in.Rekor = []attestation.RekorProvenance{
+		modelRekor,
+		{
+			Digest:            digest,
+			HasCert:           false,
+			KeyFingerprint:    "0000000000000000000000000000000000000000000000000000000000000000",
+			SETVerified:       true,
+			InclusionVerified: true,
+		},
+	}
 	attestation.AssertSingleFactorForTest(t, attestation.EvalBuildTransparencyLogForTest(in), attestation.Fail)
 	attestation.AssertSingleFactorForTest(t, attestation.EvalProviderSignerRecognitionForTest(in), attestation.Fail)
 	attestation.AssertSingleFactorForTest(t, attestation.EvalComponentSignatureRecognitionForTest(in), attestation.Fail)
 
 	// Negative: non-Fulcio X.509 cert must fail closed even if KeyFingerprint matches.
-	in.Rekor = []attestation.RekorProvenance{{
-		Digest:            digest,
-		HasCert:           false,
-		HasNonFulcioCert:  true,
-		KeyFingerprint:    otelKeyFingerprint,
-		SETVerified:       true,
-		InclusionVerified: true,
-	}}
+	in.Rekor = []attestation.RekorProvenance{
+		modelRekor,
+		{
+			Digest:            digest,
+			HasCert:           false,
+			HasNonFulcioCert:  true,
+			KeyFingerprint:    otelKeyFingerprint,
+			SETVerified:       true,
+			InclusionVerified: true,
+		},
+	}
 	attestation.AssertSingleFactorForTest(t, attestation.EvalBuildTransparencyLogForTest(in), attestation.Fail)
 	attestation.AssertSingleFactorForTest(t, attestation.EvalProviderSignerRecognitionForTest(in), attestation.Fail)
 	attestation.AssertSingleFactorForTest(t, attestation.EvalComponentSignatureRecognitionForTest(in), attestation.Fail)
@@ -472,24 +516,137 @@ func TestSupplyChainNearcloudAlpineSignerRecognition(t *testing.T) {
 	sigKey := attestation.ValidSigningKeyForTest(t)
 	raw := attestation.BuildMinimalRawForTest(nonce, sigKey)
 	digest := "aaaa1234aaaa1234aaaa1234aaaa1234aaaa1234aaaa1234aaaa1234aaaa1234"
+	modelDigest := "bbbb1234bbbb1234bbbb1234bbbb1234bbbb1234bbbb1234bbbb1234bbbb1234"
+	inv := testDualTierInventory(
+		map[string]string{modelDigest: "nearaidev/compose-manager"},
+		map[string]string{digest: "alpine"},
+	)
 	in := &attestation.ReportInput{
 		Provider:          "nearcloud",
 		Raw:               raw,
 		SupplyChainPolicy: nearcloud.SupplyChainPolicy(),
-		GatewayImageRepos: []string{"alpine"},
-		DigestToRepo:      map[string]string{digest: "alpine"},
-		Rekor: []attestation.RekorProvenance{{
-			Digest:            digest,
-			HasCert:           true,
-			SignatureVerified: true,
-			OIDCIssuer:        neardirect.GithubOIDC,
-			SubjectURI:        "https://github.com/docker/github-builder-experimental/.github/workflows/bake.yml@refs/heads/build-distributed",
-			SourceRepo:        "docker/github-builder-experimental",
-		}},
+		Inventory:         inv,
+		Rekor: []attestation.RekorProvenance{
+			{
+				Digest:            modelDigest,
+				HasCert:           true,
+				SubjectURI:        "https://github.com/nearai/compose-manager/.github/workflows/build.yml@refs/heads/master",
+				OIDCIssuer:        neardirect.GithubOIDC,
+				SourceRepo:        "nearai/compose-manager",
+				SourceRepoURL:     "https://github.com/nearai/compose-manager",
+				SourceCommit:      "0123456789abcdef",
+				RunnerEnv:         "github-hosted",
+				SETVerified:       true,
+				InclusionVerified: true,
+			},
+			{
+				Digest:            digest,
+				HasCert:           true,
+				SignatureVerified: true,
+				OIDCIssuer:        neardirect.GithubOIDC,
+				SubjectURI:        "https://github.com/docker/github-builder-experimental/.github/workflows/bake.yml@refs/heads/build-distributed",
+				SourceRepo:        "docker/github-builder-experimental",
+				SETVerified:       true,
+				InclusionVerified: true,
+			},
+		},
 	}
 
 	attestation.AssertSingleFactorForTest(t, attestation.EvalProviderSignerRecognitionForTest(in), attestation.Pass)
 	attestation.AssertSingleFactorForTest(t, attestation.EvalComponentSignatureRecognitionForTest(in), attestation.Pass)
+}
+
+func TestSupplyChainRejectsUnverifiedRekorProofWhenTransparencyAllowed(t *testing.T) {
+	nonce := attestation.NewNonce()
+	sigKey := attestation.ValidSigningKeyForTest(t)
+	raw := attestation.BuildMinimalRawForTest(nonce, sigKey)
+	digest := "abcd1234abcd1234abcd1234abcd1234abcd1234abcd1234abcd1234abcd1234"
+	const otelKeyFingerprint = "a8bd282038915eaf2ca9ac7d4cc2605ce6e7ae8aed5b19b06370e285f8a9d72e"
+
+	cases := []struct {
+		name  string
+		repo  string
+		rekor attestation.RekorProvenance
+	}{
+		{
+			name: "fulcio_unverified_set",
+			repo: "nearaidev/compose-manager",
+			rekor: attestation.RekorProvenance{
+				Digest:            digest,
+				HasCert:           true,
+				SubjectURI:        "https://github.com/nearai/compose-manager/.github/workflows/build.yml@refs/heads/master",
+				OIDCIssuer:        "https://token.actions.githubusercontent.com",
+				SourceRepo:        "nearai/compose-manager",
+				SourceRepoURL:     "https://github.com/nearai/compose-manager",
+				SourceCommit:      "0123456789abcdef",
+				RunnerEnv:         "github-hosted",
+				SETVerified:       false,
+				InclusionVerified: true,
+			},
+		},
+		{
+			name: "fulcio_failed_inclusion",
+			repo: "nearaidev/compose-manager",
+			rekor: attestation.RekorProvenance{
+				Digest:            digest,
+				HasCert:           true,
+				SubjectURI:        "https://github.com/nearai/compose-manager/.github/workflows/build.yml@refs/heads/master",
+				OIDCIssuer:        "https://token.actions.githubusercontent.com",
+				SourceRepo:        "nearai/compose-manager",
+				SourceRepoURL:     "https://github.com/nearai/compose-manager",
+				SourceCommit:      "0123456789abcdef",
+				RunnerEnv:         "github-hosted",
+				SETVerified:       true,
+				InclusionVerified: false,
+				InclusionErr:      errors.New("bad merkle proof"),
+			},
+		},
+		{
+			name: "raw_key_failed_set",
+			repo: "otel/opentelemetry-collector-contrib",
+			rekor: attestation.RekorProvenance{
+				Digest:            digest,
+				HasCert:           false,
+				KeyFingerprint:    otelKeyFingerprint,
+				SETVerified:       false,
+				SETErr:            errors.New("bad SET signature"),
+				InclusionVerified: true,
+			},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			in := &attestation.ReportInput{
+				Provider:          "neardirect",
+				Raw:               raw,
+				SupplyChainPolicy: neardirect.SupplyChainPolicy(),
+				Inventory:         testInventory(map[string]string{digest: tc.repo}),
+				Sigstore:          []attestation.SigstoreResult{{Digest: digest, OK: true, Status: 200}},
+				Rekor:             []attestation.RekorProvenance{tc.rekor},
+				AllowFail:         []string{attestation.FactorBuildTransparency},
+			}
+			attestation.AssertSingleFactorForTest(t, attestation.EvalBuildTransparencyLogForTest(in), attestation.Fail)
+			attestation.AssertSingleFactorForTest(t, attestation.EvalProviderSignerRecognitionForTest(in), attestation.Fail)
+			attestation.AssertSingleFactorForTest(t, attestation.EvalComponentSignatureRecognitionForTest(in), attestation.Fail)
+
+			report := attestation.BuildReport(in)
+			for _, factorName := range []string{attestation.FactorProviderSigner, attestation.FactorComponentSignature} {
+				found := false
+				for _, f := range report.Factors {
+					if f.Name == factorName {
+						found = true
+						if f.Status != attestation.Fail || !f.Enforced {
+							t.Errorf("%s = status:%v enforced:%v, want enforced Fail", factorName, f.Status, f.Enforced)
+						}
+					}
+				}
+				if !found {
+					t.Errorf("factor %s missing from report", factorName)
+				}
+			}
+		})
+	}
 }
 
 func TestSupplyChainComponentRecognitionNanoGPTComposeOnly(t *testing.T) {
@@ -499,7 +656,7 @@ func TestSupplyChainComponentRecognitionNanoGPTComposeOnly(t *testing.T) {
 		Provider:          "nanogpt",
 		Raw:               raw,
 		SupplyChainPolicy: nanogpt.SupplyChainPolicy(),
-		ImageRepos:        []string{"alpine"},
+		Inventory:         testModelInventory([]string{"alpine"}),
 	}
 
 	attestation.AssertSingleFactorForTest(t, attestation.EvalBuildTransparencyLogForTest(in), attestation.NotApplicable)
@@ -790,8 +947,7 @@ func TestSupplyChainPolicy_NilPolicyWithDataFailsClosed(t *testing.T) {
 		Provider:          "testprovider",
 		Raw:               raw,
 		SupplyChainPolicy: nil, // accidentally omitted, as in commit 766cb3f
-		ImageRepos:        []string{"myrepo/model"},
-		DigestToRepo:      map[string]string{digest: "myrepo/model"},
+		Inventory:         testInventory(map[string]string{digest: "myrepo/model"}),
 		Rekor: []attestation.RekorProvenance{{
 			Digest:  digest,
 			HasCert: true,
@@ -845,7 +1001,7 @@ func TestSupplyChainPolicy_SentinelIsNotApplicable(t *testing.T) {
 		Provider:          "chutes",
 		Raw:               raw,
 		SupplyChainPolicy: attestation.NoSupplyChainPolicy(),
-		ImageRepos:        []string{"myrepo/model"}, // even with data present
+		Inventory:         testModelInventory([]string{"myrepo/model"}), // even with data present
 	}
 
 	for name, factors := range map[string][]attestation.FactorResult{
@@ -975,8 +1131,7 @@ func TestBuildReport_MissingPolicyBlocksRequest(t *testing.T) {
 		Nonce:             nonce,
 		AllowFail:         attestation.DefaultAllowFail,
 		SupplyChainPolicy: nil, // accidentally omitted, as in commit 766cb3f
-		ImageRepos:        []string{"myrepo/model"},
-		DigestToRepo:      map[string]string{digest: "myrepo/model"},
+		Inventory:         testInventory(map[string]string{digest: "myrepo/model"}),
 		Rekor: []attestation.RekorProvenance{{
 			Digest:  digest,
 			HasCert: true,
@@ -1076,5 +1231,86 @@ func TestHasRTMRPolicy_WithPolicy(t *testing.T) {
 	}
 	if p.HasRTMRPolicy(1) {
 		t.Error("HasRTMRPolicy(1) = true, want false (no policy for RTMR1)")
+	}
+}
+
+// A successful lookup of the first image cannot authenticate a second image
+// whose lookup failed, even if the policy permits the lookup failure.
+func TestSignerChecksRequireEveryDigest(t *testing.T) {
+	first, second := strings.Repeat("a", 64), strings.Repeat("b", 64)
+	const repo = "otel/opentelemetry-collector-contrib"
+	in := &attestation.ReportInput{
+		Provider: "neardirect", Raw: attestation.BuildMinimalRawForTest(attestation.NewNonce(), attestation.ValidSigningKeyForTest(t)),
+		SupplyChainPolicy: neardirect.SupplyChainPolicy(),
+		Inventory:         testInventory(map[string]string{first: repo, second: repo}),
+		Rekor:             []attestation.RekorProvenance{{Digest: first, KeyFingerprint: "a8bd282038915eaf2ca9ac7d4cc2605ce6e7ae8aed5b19b06370e285f8a9d72e", SETVerified: true, InclusionVerified: true}},
+	}
+	attestation.AssertSingleFactorForTest(t, attestation.EvalProviderSignerRecognitionForTest(in), attestation.Fail)
+	attestation.AssertSingleFactorForTest(t, attestation.EvalComponentSignatureRecognitionForTest(in), attestation.Fail)
+	attestation.AssertSingleFactorForTest(t, attestation.EvalBuildTransparencyLogForTest(in), attestation.Fail)
+	other := in.Rekor[0]
+	other.Digest = second
+	in.Rekor = append(in.Rekor, other)
+	attestation.AssertSingleFactorForTest(t, attestation.EvalProviderSignerRecognitionForTest(in), attestation.Pass)
+	attestation.AssertSingleFactorForTest(t, attestation.EvalComponentSignatureRecognitionForTest(in), attestation.Pass)
+}
+
+func testInventory(repos map[string]string) attestation.ComposeInventory {
+	inv := attestation.ComposeInventory{Batches: []attestation.ImageBatch{{Repositories: repos}}}
+	for digest, repo := range repos {
+		inv.Images = append(inv.Images, attestation.ComposeImage{Repository: repo, Digest: digest})
+	}
+	return inv
+}
+
+func testDualTierInventory(modelRepos, gwRepos map[string]string) attestation.ComposeInventory {
+	repos := make(map[string]string, len(modelRepos)+len(gwRepos))
+	gateways := make(map[string]bool, len(gwRepos))
+	inv := attestation.ComposeInventory{Batches: []attestation.ImageBatch{{Repositories: repos, Gateways: gateways}}}
+	for digest, repo := range modelRepos {
+		repos[digest] = repo
+		inv.Images = append(inv.Images, attestation.ComposeImage{Repository: repo, Digest: digest})
+	}
+	for digest, repo := range gwRepos {
+		repos[digest] = repo
+		gateways[digest] = true
+		inv.Images = append(inv.Images, attestation.ComposeImage{Repository: repo, Digest: digest, Gateway: true})
+	}
+	return inv
+}
+
+func testModelInventory(model []string) attestation.ComposeInventory {
+	var inv attestation.ComposeInventory
+	for _, repo := range model {
+		inv.Images = append(inv.Images, attestation.ComposeImage{Repository: repo})
+	}
+	return inv
+}
+
+func TestSupplyChainRepositoryUniqueness(t *testing.T) {
+	model := attestation.ImageProvenance{Repo: "ghcr.io/example/service", ModelTier: true}
+	gateway := attestation.ImageProvenance{Repo: " GHCR.IO/Example/Service ", GatewayTier: true, Provenance: attestation.ComposeBindingOnly}
+	for _, images := range [][]attestation.ImageProvenance{{model, gateway}, {gateway, model}, {{Repo: "  "}}} {
+		p := &attestation.SupplyChainPolicy{Images: images}
+		if err := p.Validate(); err == nil {
+			t.Error("accepted ambiguous or empty repository")
+		}
+	}
+	model.GatewayTier = true
+	p := &attestation.SupplyChainPolicy{Images: []attestation.ImageProvenance{model}}
+	if err := p.Validate(); err != nil || p.Lookup(gateway.Repo) != &p.Images[0] {
+		t.Fatal("single policy for both tiers must resolve consistently")
+	}
+}
+
+func TestNoSupplyChainPolicyRejectsDeclarations(t *testing.T) {
+	for _, p := range []*attestation.SupplyChainPolicy{
+		{Mode: attestation.NoSupplyChainSurface, Images: []attestation.ImageProvenance{{Repo: "example/service"}}},
+		{Mode: attestation.NoSupplyChainSurface, OrgSigner: &attestation.OrgSignerPolicy{}},
+		{Mode: 255, Images: []attestation.ImageProvenance{{Repo: "example/service"}}},
+	} {
+		if err := p.Validate(); err == nil {
+			t.Error("invalid supply chain mode or conflicting declaration accepted")
+		}
 	}
 }

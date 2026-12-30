@@ -60,6 +60,10 @@ func receiptFixture(t *testing.T) (*Receipt, *ReceiptCheck) {
 	if err != nil || requestHash == nil {
 		t.Fatalf("restored request hash: %v, %v", requestHash, err)
 	}
+	forwardedHash, err := ForwardedRequestHash([]byte(restored))
+	if err != nil || forwardedHash == nil {
+		t.Fatalf("expected pin removal digest: %v", err)
+	}
 	var pinned []string
 	var b struct {
 		Provider struct {
@@ -86,7 +90,7 @@ func receiptFixture(t *testing.T) (*Receipt, *ReceiptCheck) {
 	return r, &ReceiptCheck{
 		Keys: raw.ACIReceiptKeys, KeysetDigest: raw.ACIWorkloadKeysetDigest, NotAfter: raw.ACIKeysetNotAfter,
 		Endpoint: "/v1/chat/completions", Method: "POST", Model: "qwen/qwen3.8-27b",
-		ResponseHash: sha256.Sum256(response), RequestHash: requestHash, Sessions: sessions,
+		ResponseHash: sha256.Sum256(response), RequestHash: requestHash, ForwardedHash: forwardedHash, Sessions: sessions,
 	}
 }
 
@@ -140,7 +144,7 @@ func TestVerifyReceiptRefuses(t *testing.T) {
 		{"unknown key", func(r *Receipt, _ *ReceiptCheck) { r.KeyID = "other" }, "no receipt key"},
 		{"other keyset", func(_ *Receipt, c *ReceiptCheck) { c.KeysetDigest = "sha256:" + strings.Repeat("ab", 32) }, "another workload keyset"},
 		{"other model", func(_ *Receipt, c *ReceiptCheck) { c.Model = "other" }, "model"},
-		{"other endpoint", func(_ *Receipt, c *ReceiptCheck) { c.Endpoint = "/v1/completions" }, "not POST"},
+		{"other endpoint", func(_ *Receipt, c *ReceiptCheck) { c.Endpoint = "/v1/completions" }, "method or endpoint mismatch"},
 		{"other response", func(_ *Receipt, c *ReceiptCheck) { c.ResponseHash[0] ^= 1 }, "response.returned"},
 		{"other request", func(_ *Receipt, c *ReceiptCheck) { c.RequestHash[0] ^= 1 }, "request.received"},
 		{"session not pinned", func(_ *Receipt, c *ReceiptCheck) { c.Sessions = withoutCited(c.Sessions) }, "no required, verified"},

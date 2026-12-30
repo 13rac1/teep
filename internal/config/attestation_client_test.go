@@ -1,10 +1,14 @@
 package config
 
 import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"io"
 	"net/http"
 	"net/http/httptrace"
+	"net/url"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -136,6 +140,72 @@ func TestAttestationFactoryReservesFreshCapacity(t *testing.T) {
 		}
 		if _, err := factoryRequest(t, excess, server.URL); err != nil {
 			t.Fatalf("fresh permit not released: %v", err)
+		}
+	})
+}
+
+func TestAttestationFactorySPKIPinnedFreshClient(t *testing.T) {
+	testtls.RunWithFallbackRoot(t, func(t *testing.T, authority *testtls.Authority) {
+		t.Helper()
+		server := authority.NewTLSServer(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = io.WriteString(w, "ok") }))
+		u, err := url.Parse(server.URL)
+		if err != nil {
+			t.Fatal(err)
+		}
+		fp := sha256.Sum256(server.Certificate().RawSubjectPublicKeyInfo)
+		identity, err := tlsct.NewTransportIdentity(u.Host, hex.EncodeToString(fp[:]))
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		var counted atomic.Int32
+		factory := NewAttestationClientFactory(true, tlsct.NewAttestationSocketBudget(2), func(base http.RoundTripper) http.RoundTripper {
+			return tlsct.WrapCounting(base, func() { counted.Add(1) }, nil)
+		})
+
+		pooled := factory.NewClient()
+		t.Cleanup(pooled.CloseIdleConnections)
+		pinned1, err := factory.NewSPKIPinnedFreshClient(t.Context(), identity)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(pinned1.CloseIdleConnections)
+		pinned2, err := factory.NewSPKIPinnedFreshClient(t.Context(), identity)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(pinned2.CloseIdleConnections)
+
+		if _, err := factoryRequest(t, pooled, server.URL); err != nil {
+			t.Fatal(err)
+		}
+		// Uses reserved fresh slot while pooled holds slot 1.
+		if _, err := factoryRequest(t, pinned1, server.URL); err != nil {
+			t.Fatalf("pinned fresh client failed to use reserved slot: %v", err)
+		}
+		// Aggregate limit (2) is full; pinned2 must fail with ErrConnectionCapacity.
+		if _, err := factoryRequest(t, pinned2, server.URL); !errors.Is(err, tlsct.ErrConnectionCapacity) {
+			t.Fatalf("second pinned fresh client err = %v, want ErrConnectionCapacity", err)
+		}
+		if counted.Load() != 3 {
+			t.Fatalf("counted requests = %d, want 3", counted.Load())
+		}
+		// Closing pinned1 releases its permit for pinned2.
+		pinned1.CloseIdleConnections()
+		if _, err := factoryRequest(t, pinned2, server.URL); err != nil {
+			t.Fatalf("pinned2 after release: %v", err)
+		}
+
+		// Canceled parent context stops dials on new pinned fresh clients.
+		canceledCtx, cancel := context.WithCancel(t.Context())
+		cancel()
+		canceledClient, err := factory.NewSPKIPinnedFreshClient(canceledCtx, identity)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(canceledClient.CloseIdleConnections)
+		if _, err := factoryRequest(t, canceledClient, server.URL); !errors.Is(err, context.Canceled) {
+			t.Fatalf("canceled pinned fresh client err = %v, want context.Canceled", err)
 		}
 	})
 }

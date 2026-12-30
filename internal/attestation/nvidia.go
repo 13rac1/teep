@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"log/slog"
 	"net/http"
 	"sort"
@@ -101,7 +100,7 @@ type NRASGPUDiag struct {
 	NonceMatch    bool
 	SecBoot       bool
 	DbgStat       string // "disabled" or "enabled"
-	ErrorDetails  string // x-nvidia-error-details (set on failure)
+	ErrorDetails  string // Local diagnosis, optionally with a numeric NRAS code
 }
 
 // nvidiaClaims extends jwt.RegisteredClaims with NVIDIA-specific fields.
@@ -186,26 +185,13 @@ func (v *NVIDIAVerifier) VerifyNRAS(ctx context.Context, eatPayload string, clie
 	}
 	defer resp.Body.Close()
 
-	if resp.StatusCode != http.StatusOK {
-		return &NvidiaVerifyResult{
-			Format:    "JWT",
-			ClaimsErr: fmt.Errorf("NRAS returned HTTP %d", resp.StatusCode),
-		}
-	}
-
 	const maxNRASResponseBytes = 1 << 20 // 1 MiB max
-	body, err := io.ReadAll(io.LimitReader(resp.Body, maxNRASResponseBytes+1))
+	body, err := ReadResponse(resp, maxNRASResponseBytes)
 	if err != nil {
-		return &NvidiaVerifyResult{
-			Format:       "JWT",
-			SignatureErr: fmt.Errorf("read NRAS response: %w", err),
+		if _, ok := errors.AsType[attestationStatusError](err); ok {
+			return &NvidiaVerifyResult{Format: "JWT", ClaimsErr: fmt.Errorf("NRAS returned %w", err)}
 		}
-	}
-	if len(body) > maxNRASResponseBytes {
-		return &NvidiaVerifyResult{
-			Format:       "JWT",
-			SignatureErr: fmt.Errorf("NRAS response exceeds %d bytes", maxNRASResponseBytes),
-		}
+		return &NvidiaVerifyResult{Format: "JWT", SignatureErr: fmt.Errorf("NRAS: %w", err)}
 	}
 
 	jwtStr := strings.TrimSpace(string(body))
@@ -216,10 +202,7 @@ func (v *NVIDIAVerifier) VerifyNRAS(ctx context.Context, eatPayload string, clie
 		}
 	}
 
-	slog.DebugContext(ctx, "NRAS response", "status", resp.StatusCode,
-		"content_type", resp.Header.Get("Content-Type"),
-		"body_len", len(jwtStr),
-		"body_prefix", truncate(jwtStr, 200))
+	slog.DebugContext(ctx, "NRAS response", "body_len", len(jwtStr))
 
 	// NRAS v3 returns [["JWT","<overall>"], {"GPU-0":"<jwt>", ...}].
 	overallJWT, perGPU, err := extractNRASJWT(ctx, jwtStr)
@@ -293,16 +276,10 @@ func (v *NVIDIAVerifier) fetchAndCacheJWKS(ctx context.Context, jwksURL string, 
 		return nil, fmt.Errorf("fetch JWKS from %s: %w", jwksURL, err)
 	}
 	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("JWKS %s returned HTTP %d", jwksURL, resp.StatusCode)
-	}
 	const maxJWKSResponseBytes = 1 << 20
-	body, err := io.ReadAll(io.LimitReader(resp.Body, maxJWKSResponseBytes+1))
+	body, err := ReadResponse(resp, maxJWKSResponseBytes)
 	if err != nil {
-		return nil, fmt.Errorf("read JWKS response: %w", err)
-	}
-	if len(body) > maxJWKSResponseBytes {
-		return nil, fmt.Errorf("JWKS response from %s exceeds %d bytes", jwksURL, maxJWKSResponseBytes)
+		return nil, fmt.Errorf("JWKS %s: %w", jwksURL, err)
 	}
 	kf, err := keyfunc.NewJWKSetJSON(body)
 	if err != nil {
@@ -391,6 +368,7 @@ func (v *NVIDIAVerifier) verifyNVIDIAJWT(ctx context.Context, jwtPayload, jwksUR
 			token, err = jwt.ParseWithClaims(jwtPayload, claims, kf2.Keyfunc, parserOpts...)
 		} else {
 			slog.DebugContext(ctx, "JWKS re-fetch after key rotation failed", "url", jwksURL, "err", err2)
+			err = errors.Join(err, fmt.Errorf("JWKS re-fetch: %w", err2))
 		}
 	}
 
@@ -452,25 +430,19 @@ func VerifyNVIDIAPayload(ctx context.Context, payload string, expectedNonce Nonc
 		return &NvidiaVerifyResult{SignatureErr: errors.New("empty NVIDIA payload")}
 	}
 
-	prefix := payload
-	if len(prefix) > 200 {
-		prefix = prefix[:200]
-	}
-	slog.DebugContext(ctx, "NVIDIA payload received", "length", len(payload), "prefix", prefix)
+	slog.DebugContext(ctx, "NVIDIA payload received", "length", len(payload))
 
 	if payload[0] != '{' {
 		return &NvidiaVerifyResult{
-			SignatureErr: fmt.Errorf("NVIDIA payload is not EAT JSON (starts with %q)", payload[:min(10, len(payload))]),
+			SignatureErr: errors.New("NVIDIA payload is not EAT JSON"),
 		}
 	}
 
 	return verifyNVIDIAEAT(ctx, payload, expectedNonce)
 }
 
-// extractGPUDiags decodes per-GPU JWT payloads (without signature verification)
-// and extracts diagnostic claims. The per-GPU JWTs share the same JWKS as the
-// overall JWT and their digests are checked via the submods claim, so
-// re-verifying signatures is unnecessary.
+// extractGPUDiags reads unverified per-GPU claims for diagnostics only.
+// Only the overall JWT contributes to verification.
 func extractGPUDiags(ctx context.Context, perGPU map[string]string) []NRASGPUDiag {
 	if len(perGPU) == 0 {
 		return nil
@@ -492,8 +464,7 @@ func extractGPUDiags(ctx context.Context, perGPU map[string]string) []NRASGPUDia
 			diags = append(diags, NRASGPUDiag{GPUID: id, MeasRes: fmt.Sprintf("decode error: %v", err)})
 			continue
 		}
-		slog.DebugContext(ctx, "per-GPU JWT decoded", "gpu", id, "claim_count", len(claims),
-			"measres", claims["measres"], "error_details", claims["x-nvidia-error-details"])
+		slog.DebugContext(ctx, "per-GPU JWT decoded", "claim_count", len(claims))
 		diags = append(diags, NRASGPUDiag{
 			GPUID:         id,
 			MeasRes:       jsonString(claims, "measres"),
@@ -551,22 +522,19 @@ func jsonBool(m map[string]any, key string) bool {
 	return b
 }
 
-// nvidiaErrorMessage extracts the message from x-nvidia-error-details, which is
-// a nested object like {"code":4010, "message":"NONCE_NOT_MATCHING", ...}.
+// nvidiaErrorMessage reports only codes that decode to integers in the
+// safe float64 range. Other fields can contain arbitrary error text.
 func nvidiaErrorMessage(claims map[string]any) string {
-	v, ok := claims["x-nvidia-error-details"]
-	if !ok {
+	value, present := claims["x-nvidia-error-details"]
+	if !present {
 		return ""
 	}
-	m, ok := v.(map[string]any)
-	if !ok {
-		return fmt.Sprintf("%v", v)
+	details, _ := value.(map[string]any)
+	code, ok := details["code"].(float64)
+	if ok && code >= 0 && code < 1<<53 && code == float64(uint64(code)) {
+		return fmt.Sprintf("GPU error code %d", uint64(code))
 	}
-	msg := jsonString(m, "message")
-	if msg == "" {
-		msg = jsonString(m, "description")
-	}
-	return msg
+	return "GPU error"
 }
 
 // wrapJSONValue embeds a single validated JSON value inside an object member
@@ -591,13 +559,13 @@ func wrapJSONValue(raw []byte) []byte {
 func extractNRASJWT(ctx context.Context, body string) (overallJWT string, perGPU map[string]string, err error) {
 	raw := []byte(body)
 	if !json.Valid(raw) {
-		return "", nil, fmt.Errorf("NRAS response is not valid JSON (prefix: %q)", truncate(body, 100))
+		return "", nil, errors.New("NRAS response is not valid JSON")
 	}
 	var doc struct {
 		V []json.RawMessage `json:"v"`
 	}
 	if _, _, err := jsonstrict.Unmarshal(wrapJSONValue(raw), &doc); err != nil {
-		return "", nil, fmt.Errorf("NRAS response is not a JSON array: %w (prefix: %q)", err, truncate(body, 100))
+		return "", nil, errors.New("NRAS response is not a JSON array")
 	}
 	if len(doc.V) == 0 {
 		return "", nil, fmt.Errorf("no JWT entry found in NRAS response (%d elements)", len(doc.V))
@@ -672,12 +640,4 @@ func parseNRASGPUMapElement(index int, raw []byte) (map[string]string, error) {
 		}
 	}
 	return gpuObj.V, nil
-}
-
-// truncate returns s truncated to maxLen characters with "..." appended if truncated.
-func truncate(s string, maxLen int) string {
-	if len(s) <= maxLen {
-		return s
-	}
-	return s[:maxLen] + "..."
 }

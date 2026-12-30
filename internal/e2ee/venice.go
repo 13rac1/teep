@@ -48,6 +48,15 @@ func (s *VeniceSession) ClientPubKeyHex() string { return s.publicKeyHex }
 // ModelKeyHex returns the model's attested public key as 130 hex chars.
 func (s *VeniceSession) ModelKeyHex() string { return s.modelKeyHex }
 
+// Headers returns the Venice E2EE request headers for this session.
+func (s *VeniceSession) Headers() map[string]string {
+	return map[string]string{
+		"X-Venice-Tee-Client-Pub-Key": s.ClientPubKeyHex(),
+		"X-Venice-Tee-Model-Pub-Key":  s.ModelKeyHex(),
+		"X-Venice-Tee-Signing-Algo":   "ecdsa",
+	}
+}
+
 // SetModelKey parses and validates the enclave's secp256k1 public key from the
 // attestation response. The key must be 130 hex chars, start with "04"
 // (uncompressed), and be a valid point on the secp256k1 curve.

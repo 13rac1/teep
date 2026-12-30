@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -11,8 +12,8 @@ import (
 	"time"
 )
 
-// handleChutesInit decodes the e2e_init event and derives the stream key.
-func handleChutesInit(initB64 json.RawMessage, session *ChutesSession) ([]byte, error) {
+// DecryptChutesInitEvent decodes the e2e_init event and derives the stream key.
+func DecryptChutesInitEvent(initB64 json.RawMessage, session *ChutesSession) ([]byte, error) {
 	var b64 string
 	if err := json.Unmarshal(initB64, &b64); err != nil {
 		return nil, fmt.Errorf("parse e2e_init string: %w", err)
@@ -24,8 +25,8 @@ func handleChutesInit(initB64 json.RawMessage, session *ChutesSession) ([]byte, 
 	return streamKey, nil
 }
 
-// handleChutesChunk decodes and decrypts a single e2e chunk.
-func handleChutesChunk(encB64 json.RawMessage, streamKey []byte) ([]byte, error) {
+// DecryptChutesChunkEvent decodes and decrypts a single e2e chunk.
+func DecryptChutesChunkEvent(encB64 json.RawMessage, streamKey []byte) ([]byte, error) {
 	var b64 string
 	if err := json.Unmarshal(encB64, &b64); err != nil {
 		return nil, fmt.Errorf("parse e2e chunk string: %w", err)
@@ -36,7 +37,7 @@ func handleChutesChunk(encB64 json.RawMessage, streamKey []byte) ([]byte, error)
 	}
 	plaintext, err := DecryptStreamChunkChutes(encrypted, streamKey)
 	if err != nil {
-		return nil, fmt.Errorf("decrypt chunk: %w", err)
+		return nil, fmt.Errorf("decrypt e2e chunk: %w", err)
 	}
 	return plaintext, nil
 }
@@ -51,7 +52,7 @@ func handleChutesChunk(encB64 json.RawMessage, streamKey []byte) ([]byte, error)
 // write an HTTP error response, allowing callers to retry with a different
 // instance. log receives the relay's diagnostics; it must not be nil.
 func RelayStreamChutes(ctx context.Context, log *slog.Logger, w http.ResponseWriter, body io.Reader, session *ChutesSession) (StreamStats, error) {
-	return relayStreamChutes(ctx, log, w, body, session, handleChutesInit)
+	return relayStreamChutes(ctx, log, w, body, session, DecryptChutesInitEvent)
 }
 
 // relayStreamChutes is the unexported implementation of RelayStreamChutes;
@@ -64,76 +65,47 @@ func relayStreamChutes(
 	session *ChutesSession,
 	initKey func(json.RawMessage, *ChutesSession) ([]byte, error),
 ) (StreamStats, error) {
-	flusher, ok := w.(http.Flusher)
-	if !ok {
-		http.Error(w, "streaming not supported", http.StatusInternalServerError)
-		return StreamStats{}, fmt.Errorf("%w: streaming not supported", ErrRelayFailed)
+	sw, err := newSSEStreamWriter(w)
+	if err != nil {
+		return StreamStats{}, err
 	}
-
-	scanner, cleanup := NewSSEScanner(body)
-	defer cleanup()
 
 	var streamKey []byte
 	defer func() { clear(streamKey) }()
 	var stats StreamStats
 	var firstChunk time.Time
-	headerWritten := false
 
-	for scanner.Scan() {
-		line := scanner.Text()
-
-		data, isData := SSEData(line)
-		if !isData {
-			continue
-		}
-		if data == "[DONE]" {
-			stats.EndMarkerSeen = true
-			if headerWritten {
-				fmt.Fprintf(w, "data: [DONE]\n\n")
-				flusher.Flush()
-			}
-			return stats, nil
-		}
-
-		// Chutes SSE events are JSON objects with "e2e_init", "e2e", "usage",
-		// or "e2e_error" keys in the data field.
-		var event map[string]json.RawMessage
-		if err := json.Unmarshal([]byte(data), &event); err != nil {
+	decode := func(data string) ([]byte, error) {
+		event, unknown, err := ParseChutesEvent(data)
+		if err != nil {
 			log.ErrorContext(ctx, "chutes stream: parse event JSON", "err", err, "data_len", len(data))
-			if headerWritten {
-				WriteSSEError(w, flusher, "chutes stream: unparseable event")
+			if errors.Is(err, errChutesUsageSchema) {
+				return nil, err
 			}
-			return stats, fmt.Errorf("%w: parse event: %w", ErrDecryptionFailed, err)
+			failure := fmt.Errorf("%w: parse event: %w", ErrDecryptionFailed, err)
+			return nil, failure
 		}
 
-		if initB64, ok := event["e2e_init"]; ok {
+		if len(unknown) > 0 {
+			log.DebugContext(ctx, "Chutes stream extension fields", "count", len(unknown))
+		}
+		if initB64 := event.Init; initB64 != nil {
 			clear(streamKey)
-			var err error
 			streamKey, err = initKey(initB64, session)
 			if err != nil {
 				log.ErrorContext(ctx, "chutes stream: init failed", "err", err)
-				return stats, fmt.Errorf("%w: init: %w", ErrDecryptionFailed, err)
+				return nil, fmt.Errorf("%w: init: %w", ErrDecryptionFailed, err)
 			}
-		} else if encB64, ok := event["e2e"]; ok {
+		} else if encB64 := event.Chunk; encB64 != nil {
 			if streamKey == nil {
 				log.ErrorContext(ctx, "chutes stream: e2e event before e2e_init")
-				return stats, fmt.Errorf("%w: e2e event before e2e_init", ErrDecryptionFailed)
+				return nil, fmt.Errorf("%w: e2e event before e2e_init", ErrDecryptionFailed)
 			}
-			plaintext, err := handleChutesChunk(encB64, streamKey)
+			plaintext, err := DecryptChutesChunkEvent(encB64, streamKey)
 			if err != nil {
 				log.ErrorContext(ctx, "chutes stream: chunk failed", "err", err)
-				if headerWritten {
-					WriteSSEError(w, flusher, "chutes stream decryption failed")
-				}
-				return stats, fmt.Errorf("%w: chunk: %w", ErrDecryptionFailed, err)
-			}
-
-			if !headerWritten {
-				w.Header().Set("Content-Type", "text/event-stream")
-				w.Header().Set("Cache-Control", "no-cache")
-				w.Header().Set("X-Accel-Buffering", "no")
-				w.WriteHeader(http.StatusOK)
-				headerWritten = true
+				failure := fmt.Errorf("%w: chunk: %w", ErrDecryptionFailed, err)
+				return nil, failure
 			}
 
 			now := time.Now()
@@ -145,28 +117,64 @@ func relayStreamChutes(
 			stats.Duration = now.Sub(firstChunk)
 			notifyChunk(ctx, len(plaintext))
 
-			w.Write(plaintext)
-			flusher.Flush()
-		} else if usageRaw, ok := event["usage"]; ok {
-			// Parse completion_tokens from usage event.
-			var u struct {
-				CompletionTokens int `json:"completion_tokens"`
+			return plaintext, nil
+		} else if event.Usage != nil {
+			if event.Tokens > 0 {
+				stats.Tokens = event.Tokens
 			}
-			if json.Unmarshal(usageRaw, &u) == nil && u.CompletionTokens > 0 {
-				stats.Tokens = u.CompletionTokens
-			}
-		} else if errMsg, ok := event["e2e_error"]; ok {
+		} else if errMsg := event.ServerError; errMsg != nil {
 			// The e2e_error value is an upstream error message, which is
 			// inference content: log only its length.
 			log.ErrorContext(ctx, "chutes stream: server-side E2E error", "error_bytes", len(errMsg))
-			if headerWritten {
-				WriteSSEError(w, flusher, "chutes server-side E2E error")
+			failure := fmt.Errorf("%w: server-side E2E error", ErrDecryptionFailed)
+			return nil, failure
+		}
+		return nil, nil
+	}
+	openEvent := false
+	seen, err := ReadChutesStream(body, decode, func(line string) error {
+		if !sw.headerWritten {
+			if line == "" {
+				return nil
 			}
-			return stats, fmt.Errorf("%w: server-side E2E error", ErrDecryptionFailed)
+			sw.writeHeaders()
+		}
+		if _, err := fmt.Fprintln(w, line); err != nil {
+			return errors.New("write Chutes stream")
+		}
+		openEvent = line != ""
+		if !openEvent {
+			sw.flusher.Flush()
+		}
+		return nil
+	})
+	stats.EndMarkerSeen = seen
+	if err == nil && streamKey == nil {
+		err = errors.New("chutes stream ended without e2e_init")
+	}
+	// A generated marker or error must start a separate SSE event.
+	if openEvent && err == nil {
+		if _, writeErr := fmt.Fprintln(w); writeErr != nil {
+			err = errors.New("write Chutes separator")
 		}
 	}
-	if err := scanner.Err(); err != nil {
-		return stats, fmt.Errorf("%w: %w", ErrRelayFailed, err)
+	if err != nil {
+		if !errors.Is(err, ErrDecryptionFailed) {
+			err = fmt.Errorf("%w: %w", ErrRelayFailed, err)
+			if !sw.headerWritten {
+				return stats, &relayError{err, http.StatusBadGateway, "Chutes stream failed"}
+			}
+		}
+		if sw.headerWritten {
+			return stats, &relayError{err, 0, "Chutes stream failed"}
+		}
+		return stats, err
+	}
+	if seen && stats.Chunks > 0 {
+		sw.writeHeaders()
+		if err := sw.writeDone(); err != nil {
+			return stats, fmt.Errorf("%w: write Chutes end marker", ErrRelayFailed)
+		}
 	}
 	return stats, nil
 }
@@ -182,13 +190,11 @@ func RelayNonStreamChutes(ctx context.Context, w http.ResponseWriter, body io.Re
 	blob, err := io.ReadAll(io.LimitReader(body, maxChutesBlobBytes+1))
 	if err != nil {
 		slog.ErrorContext(ctx, "chutes E2EE non-stream read failed", "err", err)
-		http.Error(w, "response read failed", http.StatusBadGateway)
-		return StreamStats{}, fmt.Errorf("%w: read response blob: %w", ErrRelayFailed, err)
+		return StreamStats{}, &relayError{fmt.Errorf("%w: read response blob: %w", ErrRelayFailed, err), http.StatusBadGateway, "response read failed"}
 	}
 	if len(blob) > maxChutesBlobBytes {
 		slog.ErrorContext(ctx, "chutes E2EE non-stream response exceeds limit", "max_bytes", maxChutesBlobBytes)
-		http.Error(w, "response too large", http.StatusBadGateway)
-		return StreamStats{}, fmt.Errorf("%w: response blob exceeds %d bytes", ErrRelayFailed, maxChutesBlobBytes)
+		return StreamStats{}, &relayError{fmt.Errorf("%w: response blob exceeds %d bytes", ErrRelayFailed, maxChutesBlobBytes), http.StatusBadGateway, "response too large"}
 	}
 	result, err := session.DecryptResponseBlobChutes(blob)
 	if err != nil {

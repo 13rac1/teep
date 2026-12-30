@@ -2,14 +2,19 @@ package aci_test
 
 import (
 	"context"
+	"crypto/subtle"
 	"encoding/json"
+	"maps"
 	"os"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/13rac1/teep/internal/attestation"
+	"github.com/13rac1/teep/internal/e2ee"
+	"github.com/13rac1/teep/internal/provider"
 	"github.com/13rac1/teep/internal/provider/aci"
+	"github.com/13rac1/teep/internal/provider/phalacloud"
 )
 
 // The canonical report test vector is the body of a live request to
@@ -90,6 +95,12 @@ func TestParseCanonicalRefusesMalformedReports(t *testing.T) {
 			keys := keysetMap(top)["e2ee_public_keys"].([]any)
 			keysetMap(top)["e2ee_public_keys"] = append(keys, keys[0])
 		}, "more than one"},
+		{"empty first secp256k1 key", func(top map[string]any) {
+			keys := keysetMap(top)["e2ee_public_keys"].([]any)
+			first := maps.Clone(keys[0].(map[string]any))
+			first["public_key"] = ""
+			keysetMap(top)["e2ee_public_keys"] = append([]any{first}, keys...)
+		}, "more than one"},
 		{"empty quote", func(top map[string]any) {
 			attestationMap(top)["evidence"].(map[string]any)["quote"] = ""
 		}, "quote is empty"},
@@ -145,6 +156,17 @@ func TestStatementReportDataVerifier(t *testing.T) {
 	if _, err := v.VerifyReportData(quote.ReportData, tampered, nonce); err == nil || !strings.Contains(err.Error(), "is not the digest of the keyset") {
 		t.Errorf("changed keyset: err = %v", err)
 	}
+	zeroEchoes, err := aci.ParseCanonical(ctx, mutateCanonical(t, func(top map[string]any) {
+		att := top["attestation"].(map[string]any)
+		att["report_data"] = strings.Repeat("00", 32)
+		att["evidence"].(map[string]any)["quote_report_data"] = strings.Repeat("00", 64)
+	}), "phalacloud")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := v.VerifyReportData(quote.ReportData, zeroEchoes, nonce); err == nil || !strings.Contains(err.Error(), "quote_report_data") {
+		t.Errorf("zeroed echoes contradicting signed quote: err = %v, want quote_report_data mismatch", err)
+	}
 	gateway, err := aci.Parse(ctx, func() []byte {
 		b, err := os.ReadFile("testdata/gateway_variant.json")
 		if err != nil {
@@ -194,8 +216,11 @@ func TestBuildReportCanonicalBody(t *testing.T) {
 		ACIKeyset:             aci.VerifyKeyset(raw, at, aci.GatewayPins()),
 		E2EEKeyBoundByGateway: true,
 	})
-	if report.ACIKeysetDigest != raw.ACIWorkloadKeysetDigest {
-		t.Errorf("report keyset digest %q, want %q", report.ACIKeysetDigest, raw.ACIWorkloadKeysetDigest)
+	if report.ACI == nil || !report.ACI.V2Permitted || !raw.ACIV2Permitted {
+		t.Error("the authenticated v2-only keyset must remain eligible")
+	}
+	if report.ACI == nil || report.ACI.KeysetDigest != raw.ACIWorkloadKeysetDigest {
+		t.Errorf("report keyset digest %q, want %q", report.ACI.KeysetDigest, raw.ACIWorkloadKeysetDigest)
 	}
 	for _, tc := range []struct {
 		name     string
@@ -206,6 +231,7 @@ func TestBuildReportCanonicalBody(t *testing.T) {
 		{attestation.FactorNonceMatch, attestation.Fail, false, "no echoed nonce; freshness rests on gateway_tee_reportdata_binding"},
 		{attestation.FactorGWNonceMatch, attestation.Fail, false, "no echoed nonce"},
 		{attestation.FactorGWReportData, attestation.Pass, true, "binds the keyset digest"},
+		{attestation.FactorACIKeysetBinding, attestation.Pass, true, "binds the workload keyset digest and client nonce"},
 		{attestation.FactorACIKeyCustody, attestation.Pass, true, "e2ee key custody chain verified"},
 		{attestation.FactorNvidiaSignature, attestation.Fail, false, ""},
 	} {
@@ -223,6 +249,9 @@ func TestBuildReportCanonicalBody(t *testing.T) {
 			t.Errorf("factor %s missing from the report", tc.name)
 		}
 	}
+	if !t.Failed() {
+		checkCanonicalEncryption(t, raw, report)
+	}
 	// The report carries no GPU evidence: the GPU nonce factor does not pass
 	// and is not enforced.
 	for _, f := range report.Factors {
@@ -232,10 +261,40 @@ func TestBuildReportCanonicalBody(t *testing.T) {
 	}
 }
 
+func checkCanonicalEncryption(t *testing.T, raw *attestation.RawAttestation, report *attestation.VerificationReport) {
+	t.Helper()
+	body := []byte(`{"model":"qwen/qwen3.8-27b","messages":[{"role":"user","content":"test"}]}`)
+	if err := report.ValidateACISuite(); err != nil {
+		t.Fatal(err)
+	}
+	route, err := provider.NewResolvedRoute("https://tee.redpill.ai", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	prov := &provider.Provider{E2EE: true, ACISessions: true, Encryptor: aci.NewE2EE(), Preparer: phalacloud.NewPreparer("test")}
+	req, encrypted, err := provider.PrepareInference(t.Context(), prov, route, &provider.InferenceInput{
+		Body: body, SigningKey: raw.SigningKey, BackendFormat: report.BackendFormat,
+		ACIV2Permitted: report.ACI.V2Permitted, ACIV21Key: report.ACI.V21Key, ACIV21KeyID: report.ACI.V21KeyID,
+		Path: "/v1/chat/completions", ContentType: "application/json", Endpoint: e2ee.EndpointChat,
+		ACISessionIDs: []string{strings.Repeat("1", 64)},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer req.Body.Close()
+	defer encrypted.Session.Zero()
+	if req.Header.Get("X-E2ee-Version") != "2" || subtle.ConstantTimeCompare([]byte(req.Header.Get("X-Model-Pub-Key")), []byte(raw.SigningKey)) != 1 {
+		t.Error("v2 headers do not select the authenticated key")
+	}
+	if len(req.Header.Values("X-E2ee-Request-Key")) != 0 || provider.ReceiptRequestHash(&encrypted) == nil || encrypted.ACIForwardedHash == nil {
+		t.Error("v2 request carried a v2.1 header or lacked receipt hashes")
+	}
+}
+
 // A missing X-ACI-Keyset-Digest is an error; a different one is reported,
 // not an error, because a response in flight continues (ACI/1 §5.2).
 func TestCheckServedKeysetDigest(t *testing.T) {
-	report := &attestation.VerificationReport{ACIKeysetDigest: "sha256:aa"}
+	report := &attestation.VerificationReport{ACI: &attestation.ACIReportState{KeysetDigest: "sha256:aa"}}
 	for _, tc := range []struct {
 		served  string
 		differs bool
@@ -256,5 +315,124 @@ func TestCheckServedKeysetDigest(t *testing.T) {
 	}
 	if differs, err := attestation.CheckServedKeysetDigest(nil, &attestation.VerificationReport{}); differs || err != nil {
 		t.Errorf("report without a canonical digest: differs=%v err=%v", differs, err)
+	}
+}
+
+func TestCanonicalSuiteSelection(t *testing.T) {
+	for _, tc := range []struct {
+		name, algo string
+		allowed    bool
+	}{
+		{"unsigned v2.1 advertisement", "", true},
+		{"shared key ID and v2 only advertisement", "x25519-aes-256-gcm-hkdf-sha256-v2.1", false},
+		{"unknown suite", "unknown", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			body := mutateCanonical(t, func(top map[string]any) {
+				caps := top["service_capabilities"].(map[string]any)
+				if tc.algo == "" {
+					caps["supported_e2ee_versions"] = []string{"2.1"}
+					return
+				}
+				caps["supported_e2ee_versions"] = []string{"2"}
+				ks := keysetMap(top)
+				keys := ks["e2ee_public_keys"].([]any)
+				extra := maps.Clone(keys[1].(map[string]any))
+				extra["algo"] = tc.algo
+				ks["e2ee_public_keys"] = append([]any{extra}, keys...)
+			})
+			raw, err := aci.ParseCanonical(t.Context(), body, "phalacloud")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if raw.ACIV2Permitted != tc.allowed {
+				t.Error("suite selection ignored the canonical keys")
+			}
+		})
+	}
+}
+
+// Select the normalized public key for encryption, while the keyset
+// digest still covers the exact field value supplied in the report.
+func TestCanonicalV21KeyEncoding(t *testing.T) {
+	var original string
+	body := mutateCanonical(t, func(top map[string]any) {
+		ks := keysetMap(top)
+		keys := ks["e2ee_public_keys"].([]any)
+		v21 := maps.Clone(keys[1].(map[string]any))
+		original = v21["public_key"].(string)
+		v21["algo"] = e2ee.ACIv21Algo
+		v21["public_key"] = "0x" + strings.ToUpper(original)
+		ks["e2ee_public_keys"] = append(keys, v21)
+	})
+	raw, err := aci.ParseCanonical(t.Context(), body, "phalacloud")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if raw.ACIV2Permitted || subtle.ConstantTimeCompare([]byte(raw.ACIV21Key), []byte(original)) != 1 {
+		t.Fatal("incorrect suite or X25519 key normalization")
+	}
+	at, err := time.Parse(time.RFC3339, canonicalTime)
+	if err != nil {
+		t.Fatal(err)
+	}
+	result := aci.VerifyKeyset(raw, at, aci.GatewayPins())
+	if result.Err != nil || result.KeysetDigestMatch || !result.CustodyChainValid {
+		t.Fatal("key encoding changed the custody decision or hid the changed keyset")
+	}
+}
+
+func TestCanonicalOHTTPGuards(t *testing.T) {
+	body, err := os.ReadFile("testdata/canonical_ohttp.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := aci.ParseCanonical(t.Context(), body, "phalacloud")
+	if err != nil {
+		t.Fatalf("ParseCanonical(canonical_ohttp): %v", err)
+	}
+	if raw.ACIV2Permitted || raw.ACIV21KeyID == "" {
+		t.Fatalf("expected v2.1 key selection alongside OHTTP, got v2=%v keyID=%q", raw.ACIV2Permitted, raw.ACIV21KeyID)
+	}
+	at, err := time.Parse(time.RFC3339Nano, "2026-12-25T22:38:53.563843Z")
+	if err != nil {
+		t.Fatal(err)
+	}
+	result := aci.VerifyKeyset(raw, at, aci.GatewayPins())
+	if result.Err != nil || !result.CustodyChainValid || !result.KeysetDigestMatch || !result.KeysetNotExpired {
+		t.Fatalf("VerifyKeyset(canonical_ohttp): %+v", result)
+	}
+
+	mutateOHTTP := func(change func(keys []any) []any) []byte {
+		var top map[string]any
+		if err := json.Unmarshal(body, &top); err != nil {
+			t.Fatal(err)
+		}
+		ks := keysetMap(top)
+		ks["e2ee_public_keys"] = change(ks["e2ee_public_keys"].([]any))
+		out, err := json.Marshal(top)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return out
+	}
+
+	// OHTTP without a separate v2.1 chat key must fail closed.
+	withoutV21 := mutateOHTTP(func(keys []any) []any {
+		return []any{keys[0], keys[3]}
+	})
+	if _, err := aci.ParseCanonical(t.Context(), withoutV21, "phalacloud"); err == nil || !strings.Contains(err.Error(), "separate v2.1") {
+		t.Errorf("OHTTP without v2.1 err = %v, want separate v2.1 refusal", err)
+	}
+
+	// OHTTP key colliding with the selected v2.1 key_id must fail closed.
+	collidingID := mutateOHTTP(func(keys []any) []any {
+		v21 := keys[2].(map[string]any)
+		ohttp := maps.Clone(keys[3].(map[string]any))
+		ohttp["key_id"] = v21["key_id"]
+		return []any{keys[0], keys[1], keys[2], ohttp}
+	})
+	if _, err := aci.ParseCanonical(t.Context(), collidingID, "phalacloud"); err == nil || !strings.Contains(err.Error(), "conflicting v2.1 key ID") {
+		t.Errorf("OHTTP colliding key_id err = %v, want conflicting v2.1 key ID", err)
 	}
 }

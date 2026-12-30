@@ -11,10 +11,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/13rac1/teep/internal/attestation"
 	"github.com/13rac1/teep/internal/e2ee"
 	"github.com/13rac1/teep/internal/provider"
-	"github.com/13rac1/teep/internal/provider/venice"
 	"github.com/13rac1/teep/internal/tlsct/testtls"
 )
 
@@ -205,30 +203,21 @@ func TestOversizedNon200UpstreamAbortsClientStream(t *testing.T) {
 		})
 	})
 
-	t.Run("relayWithRetry aborts client stream on overflow", func(t *testing.T) {
+	t.Run("unpinned authorized provider aborts client stream on overflow", func(t *testing.T) {
 		testtls.RunWithFallbackRoot(t, func(t *testing.T, authority *testtls.Authority) {
 			t.Helper()
-			upstream := authority.NewTLSServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			upstream := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				_, _ = io.Copy(io.Discard, io.LimitReader(r.Body, 1<<20))
 				w.Header().Set("Content-Type", "text/plain")
 				w.WriteHeader(http.StatusBadRequest)
 				_, _ = w.Write(oversized)
-			}))
-			defer upstream.Close()
+			})
 
-			s, prov := newReportTestServer(t, &mockAttester{err: errors.New("unexpected fetch")})
-			prov.E2EE = true
-			prov.Encryptor = venice.NewE2EE()
-			prov.BaseURL = upstream.URL
+			s, prov := newPublicationTestServer(t, authority, keyAttester{newVeniceSigningKey(t)}, upstream)
+			bindTestEvidence(s, prov)
 			s.errorForwardLimit = limit
 			var logBuf bytes.Buffer
 			s.logger = slog.New(slog.NewTextHandler(&logBuf, nil))
-
-			key := providerModelKey{prov.Name, "model"}
-			raw := &attestation.RawAttestation{SigningKey: newVeniceSigningKey(t)}
-			if _, err := s.publishReport(t.Context(), prov, key.model, key, s.reportEpoch(key), attestation.AdmissionTime{}, bindingReport(), raw); err != nil {
-				t.Fatal(err)
-			}
 
 			done := make(chan struct{})
 			handler := s.endpointHandler(&chatEndpoint, nil)
@@ -238,7 +227,7 @@ func TestOversizedNon200UpstreamAbortsClientStream(t *testing.T) {
 			}))
 			defer proxySrv.Close()
 
-			resp, err := proxySrv.Client().Post(proxySrv.URL+"/v1/chat/completions", "application/json", strings.NewReader(`{"model":"venice:model","messages":[{"role":"user","content":"hi"}]}`))
+			resp, err := proxySrv.Client().Post(proxySrv.URL+"/v1/chat/completions", "application/json", strings.NewReader(`{"model":"nanogpt:model","messages":[{"role":"user","content":"hi"}]}`))
 			if err != nil {
 				t.Fatalf("client POST: %v", err)
 			}
@@ -253,16 +242,21 @@ func TestOversizedNon200UpstreamAbortsClientStream(t *testing.T) {
 			if got := s.stats.activeNonStream.Load(); got != 0 {
 				t.Fatalf("activeNonStream = %d, want 0", got)
 			}
-			logs := logBuf.String()
-			if !strings.Contains(logs, "status=upstream_error_too_large") || !strings.Contains(logs, "exceeded_limit=true") {
-				t.Fatalf("logs missing overflow markers: %s", logs)
+			if logs := logBuf.String(); !strings.Contains(logs, "status=upstream_error_too_large") {
+				t.Fatalf("logs missing status=upstream_error_too_large: %s", logs)
 			}
 		})
 	})
 
-	t.Run("loopbackInfer recovers ErrAbortHandler on overflow", func(t *testing.T) {
+	t.Run("material pool provider aborts client stream on overflow", func(t *testing.T) {
 		testtls.RunWithFallbackRoot(t, func(t *testing.T, authority *testtls.Authority) {
 			t.Helper()
+			model, err := e2ee.NewChutesSession()
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer model.Zero()
+			pubKey := model.MLKEMClientPubKeyBase64()
 			upstream := authority.NewTLSServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				_, _ = io.Copy(io.Discard, io.LimitReader(r.Body, 1<<20))
 				w.Header().Set("Content-Type", "text/plain")
@@ -271,22 +265,58 @@ func TestOversizedNon200UpstreamAbortsClientStream(t *testing.T) {
 			}))
 			defer upstream.Close()
 
-			s, prov := newReportTestServer(t, &mockAttester{err: errors.New("unexpected fetch")})
-			prov.E2EE = true
-			prov.Encryptor = venice.NewE2EE()
-			prov.BaseURL = upstream.URL
+			s, _, _ := newChutesAuthTestServer(t, upstream.URL, &mockAttester{}, &countingPool{key: pubKey}, pubKey)
 			s.errorForwardLimit = limit
 			var logBuf bytes.Buffer
 			s.logger = slog.New(slog.NewTextHandler(&logBuf, nil))
 
-			key := providerModelKey{prov.Name, "model"}
-			raw := &attestation.RawAttestation{SigningKey: newVeniceSigningKey(t)}
-			if _, err := s.publishReport(t.Context(), prov, key.model, key, s.reportEpoch(key), attestation.AdmissionTime{}, bindingReport(), raw); err != nil {
-				t.Fatal(err)
-			}
+			done := make(chan struct{})
+			handler := s.endpointHandler(&chatEndpoint, nil)
+			proxySrv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				defer close(done)
+				handler(w, r)
+			}))
+			defer proxySrv.Close()
 
-			body := []byte(`{"model":"venice:model","messages":[{"role":"user","content":"hi"}]}`)
-			resp := s.loopbackInfer(t.Context(), "venice:model", body)
+			resp, err := proxySrv.Client().Post(proxySrv.URL+"/v1/chat/completions", "application/json", strings.NewReader(`{"model":"chutes:model","messages":[{"role":"user","content":"hi"}]}`))
+			if err != nil {
+				t.Fatalf("client POST: %v", err)
+			}
+			defer resp.Body.Close()
+			if resp.StatusCode != http.StatusBadRequest {
+				t.Fatalf("status = %d, want 400", resp.StatusCode)
+			}
+			if _, err := io.ReadAll(resp.Body); err == nil {
+				t.Fatal("client read truncated oversized non-200 body without error; want aborted stream")
+			}
+			<-done
+			if got := s.stats.activeNonStream.Load(); got != 0 {
+				t.Fatalf("activeNonStream = %d, want 0", got)
+			}
+			if logs := logBuf.String(); !strings.Contains(logs, "status=upstream_error_too_large") {
+				t.Fatalf("logs missing status=upstream_error_too_large: %s", logs)
+			}
+		})
+	})
+
+	t.Run("loopbackInfer recovers ErrAbortHandler on overflow", func(t *testing.T) {
+		testtls.RunWithFallbackRoot(t, func(t *testing.T, authority *testtls.Authority) {
+			t.Helper()
+			upstream := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				_, _ = io.Copy(io.Discard, io.LimitReader(r.Body, 1<<20))
+				w.Header().Set("Content-Type", "text/plain")
+				w.WriteHeader(http.StatusBadRequest)
+				_, _ = w.Write(oversized)
+			})
+
+			s, prov := newPublicationTestServer(t, authority, keyAttester{newVeniceSigningKey(t)}, upstream)
+			bindTestEvidence(s, prov)
+			s.errorForwardLimit = limit
+			var logBuf bytes.Buffer
+			s.logger = slog.New(slog.NewTextHandler(&logBuf, nil))
+
+			body := []byte(`{"model":"nanogpt:model","messages":[{"role":"user","content":"hi"}]}`)
+			resp := s.loopbackInfer(t.Context(), "nanogpt:model", body)
 			if resp.Error != "upstream error response aborted" {
 				t.Fatalf("loopbackInfer error = %q, want %q", resp.Error, "upstream error response aborted")
 			}

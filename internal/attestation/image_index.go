@@ -7,7 +7,6 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
-	"io"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -301,20 +300,10 @@ func (c *RegistryClient) get(ctx context.Context, u, token, accept string) ([]by
 		return nil, err
 	}
 	defer resp.Body.Close()
-	body, err := io.ReadAll(io.LimitReader(resp.Body, maxRegistryBody+1))
-	if err != nil {
-		return nil, fmt.Errorf("read response: %w", err)
-	}
-	if len(body) > maxRegistryBody {
-		return nil, fmt.Errorf("response exceeds %d bytes", maxRegistryBody)
-	}
 	if resp.StatusCode == http.StatusNotFound {
 		return nil, errNotFound
 	}
-	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("HTTP %d", resp.StatusCode)
-	}
-	return body, nil
+	return ReadResponse(resp, maxRegistryBody)
 }
 
 // serviceError is the failure of a service to answer a request, as opposed to

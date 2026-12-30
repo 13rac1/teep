@@ -1029,3 +1029,55 @@ func TestCaptureTransports_RejectOversizeBodies(t *testing.T) {
 		}
 	})
 }
+
+func TestSaveLoadPreservesBodyErr(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	m := &Manifest{
+		CapturedAt: time.Date(2026, 12, 28, 12, 0, 0, 0, time.UTC),
+		Provider:   "venice",
+		Model:      "test-model",
+		NonceHex:   "0123456789abcdef",
+	}
+	entries := []RecordedEntry{
+		{
+			Method:  http.MethodGet,
+			URL:     "https://example.test/v1/stream",
+			Status:  http.StatusOK,
+			Headers: http.Header{"Content-Type": {"text/event-stream"}},
+			Body:    []byte("data: partial"),
+			BodyErr: "unexpected EOF mid-stream",
+		},
+	}
+	subdir, err := Save(dir, m, "report\n", entries)
+	if err != nil {
+		t.Fatalf("Save: %v", err)
+	}
+	_, loaded, err := Load(subdir)
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if len(loaded) != 1 {
+		t.Fatalf("loaded entries = %d, want 1", len(loaded))
+	}
+	if loaded[0].BodyErr != entries[0].BodyErr {
+		t.Fatalf("loaded BodyErr = %q, want %q", loaded[0].BodyErr, entries[0].BodyErr)
+	}
+	rt := NewReplayTransport(loaded)
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, entries[0].URL, http.NoBody)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp, err := rt.RoundTrip(req)
+	if err != nil {
+		t.Fatalf("RoundTrip: %v", err)
+	}
+	defer resp.Body.Close()
+	body, readErr := io.ReadAll(resp.Body)
+	if !bytes.Equal(body, entries[0].Body) {
+		t.Errorf("replayed body = %q, want %q", body, entries[0].Body)
+	}
+	if readErr == nil || !strings.Contains(readErr.Error(), entries[0].BodyErr) {
+		t.Fatalf("replayed read error = %v, want %q", readErr, entries[0].BodyErr)
+	}
+}

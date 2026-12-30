@@ -309,14 +309,14 @@ function postureFor(atts, anyReq) {
   } else if (e2ee === verified) {
     cls = "is-sealed";
     head = verified + " enclave" + (verified>1?"s":"") + " verified";
-    sub = "All enforced factors passed · requests end-to-end encrypted.";
+    sub = "Cached attestations confirm prior end-to-end encryption.";
   } else {
     cls = "is-sealed";
     head = verified + " enclave" + (verified>1?"s":"") + " verified";
     // e2ee_usable is deferred: it stays Skip until the first encrypted
     // request, so "all enforced factors passed" is not yet known here.
-    sub = e2ee > 0 ? e2ee + " end-to-end encrypted · " + (verified - e2ee) + " without end-to-end encryption."
-                   : "No enforced factor failed.";
+    sub = e2ee > 0 ? e2ee + " end-to-end encrypted · " + (verified - e2ee) + " without confirmed end-to-end encryption."
+                   : "No enforced attestation check failed.";
   }
   return { cls: cls, head: head, sub: sub, frac: frac, verified: verified, blocked: blocked, e2ee: e2ee, pass: pass, scored: scored };
 }
@@ -366,11 +366,11 @@ function renderEnclaves(d) {
     if (a.blocked) {
       sub = "Blocked — " + esc((a.blocked_factors || []).join(", ") || "enforced factor failed");
     } else if (a.e2ee === "usable") {
-      sub = "All enforced factors passed · end-to-end encrypted";
+      sub = "Cached attestation · end-to-end encryption confirmed";
     } else if (a.e2ee === "capable") {
-      sub = "No enforced factor failed · encryption available";
+      sub = "No enforced attestation check failed · encryption available";
     } else {
-      sub = "No enforced factor failed";
+      sub = "No enforced attestation check failed";
     }
     // Every card carries its own score, in the same terms as the Factors
     // passed tile. Without it a card says "end-to-end encrypted" and nothing
@@ -522,9 +522,19 @@ function renderWarnings(d) {
   var neg = d.neg_blocked || [];
   var e2ee = d.e2ee_failures || [];
   var sec = el("warnings-section");
-  if (neg.length === 0 && e2ee.length === 0) { sec.hidden = true; return; }
-  sec.hidden = false;
   var h = "";
+  var models = d.models || {};
+  Object.keys(models).sort().forEach(function(model) {
+    var checks = models[model].exchange_checks || {};
+    Object.keys(checks).sort().forEach(function(factor) {
+      var c = checks[factor];
+      if (!c.allowed_failures && !c.enforced_failures) return;
+      h += '<div class="row" style="color:var(--alert)"><span>' + esc(model) + ' · ' + esc(factor) +
+        '</span><span>Failures since startup · ' + esc(c.allowed_failures) + ' allowed · ' +
+        esc(c.enforced_failures) + ' enforced</span></div>';
+    });
+  });
+  sec.hidden = !h && neg.length === 0 && e2ee.length === 0;
   for (var i = 0; i < neg.length; i++) {
     h += '<div class="row" style="color:var(--alert)"><span>Blocked: ' +
       esc(neg[i].provider) + '/' + esc(neg[i].model) +

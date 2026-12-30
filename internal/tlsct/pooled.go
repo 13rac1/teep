@@ -2,6 +2,7 @@ package tlsct
 
 import (
 	"context"
+	"errors"
 	"net"
 	"net/http"
 	"sync"
@@ -49,11 +50,53 @@ func newConnectionBudgets(timeout time.Duration) *connectionBudgets {
 // holds no socket permit when it returns. Call it only after the last request
 // through the pool, or at process shutdown: it also closes the sockets of
 // active requests. The pool is not usable after cleanup; each later dial fails.
-func NewHTTPClientWithBudget(timeout time.Duration, budget *SocketBudget, ctEnabled bool) *http.Client {
+func NewHTTPClientWithBudget(timeout time.Duration, budget *SocketBudget, mode CTMode) *http.Client {
 	pool := newBudgetedPool(budget)
-	client := NewHTTPClientWithTransport(timeout, pool.Transport, ctEnabled)
+	client := NewHTTPClientWithTransport(timeout, pool.Transport, mode)
 	client.Transport = pool
 	return client
+}
+
+// NewProbeClient owns one probe. Cancellation stops new dials. The caller
+// must close the pool after the response, even if the request failed.
+func NewProbeClient(ctx context.Context, timeout time.Duration) *http.Client {
+	pool := newPoolForContext(ctx, NewSocketBudget(MaxConnectionsPerHost))
+	client := NewHTTPClientWithTransport(timeout, pool.Transport, CTLive)
+	client.Transport = WrapLogging(pool)
+	return client
+}
+
+// NewSPKIPinnedHTTPClientWithBudget creates an SPKI-pinned HTTP client whose
+// pool consumes the supplied SocketBudget and cancels in-flight dials when
+// ctx ends. CloseIdleConnections cancels dials and closes every open socket
+// immediately (including canceled HTTP/2 streams).
+func NewSPKIPinnedHTTPClientWithBudget(
+	ctx context.Context,
+	timeout time.Duration,
+	budget *SocketBudget,
+	identity TransportIdentity,
+	mode ...CTMode,
+) (*http.Client, error) {
+	pool := newPoolForContext(ctx, budget)
+	client, err := NewSPKIPinnedHTTPClientWithTransport(timeout, pool.Transport, identity, mode...)
+	if err != nil {
+		pool.CloseIdleConnections()
+		return nil, err
+	}
+	client.Transport = WrapLogging(pool)
+	return client, nil
+}
+
+// NewSPKIPinnedProbeClient owns one SPKI-pinned standalone probe or session
+// audit client. Cancellation stops new dials, and CloseIdleConnections closes
+// every open socket immediately (including canceled HTTP/2 streams).
+func NewSPKIPinnedProbeClient(
+	ctx context.Context,
+	timeout time.Duration,
+	identity TransportIdentity,
+	mode ...CTMode,
+) (*http.Client, error) {
+	return NewSPKIPinnedHTTPClientWithBudget(ctx, timeout, NewSocketBudget(MaxConnectionsPerHost), identity, mode...)
 }
 
 // budgetedPool records the sockets of a transport that consumes a shared
@@ -66,13 +109,25 @@ type budgetedPool struct {
 	dialing sync.RWMutex
 	// sockets holds each open *poolSocket of the pool.
 	sockets sync.Map
-	// stop ends each dial in progress and each later dial. Cleanup calls it.
-	stop context.CancelFunc
+	// done closes when the pool is stopped via CloseIdleConnections or parent
+	// context cancellation.
+	done      chan struct{}
+	stopOnce  sync.Once
+	unbind    func() bool
+	parentErr func() error
 }
 
-// newBudgetedPool returns a pool whose Transport the caller configures before
-// the first request.
 func newBudgetedPool(budget *SocketBudget) *budgetedPool {
+	return newBasePool(budget)
+}
+
+func newPoolForContext(parent context.Context, budget *SocketBudget) *budgetedPool {
+	pool := newBasePool(budget)
+	pool.bindParent(parent)
+	return pool
+}
+
+func newBasePool(budget *SocketBudget) *budgetedPool {
 	if budget == nil {
 		panic("socket budget is required")
 	}
@@ -84,21 +139,31 @@ func newBudgetedPool(budget *SocketBudget) *budgetedPool {
 		// fails immediately in shared physical-socket admission.
 		transport.MaxConnsPerHost = min(budget.limit, budget.pooledLimit)
 	}
-	stopped, stop := context.WithCancel(context.Background())
-	pool := &budgetedPool{Transport: transport, stop: stop}
+	pool := &budgetedPool{Transport: transport, done: make(chan struct{})}
 	transport.DialContext = func(ctx context.Context, network, address string) (net.Conn, error) {
 		pool.dialing.RLock()
 		defer pool.dialing.RUnlock()
 		// A dial that starts after cleanup fails here, before it takes a
-		// permit. AfterFunc cancels the dial context on another goroutine.
-		if err := stopped.Err(); err != nil {
+		// permit. Closing pool.done cancels any in-flight dial.
+		if err := pool.stopErr(); err != nil {
 			return nil, err
 		}
-		ctx, cancel := context.WithCancel(ctx)
+		dialCtx, cancel := context.WithCancel(ctx)
 		defer cancel()
-		defer context.AfterFunc(stopped, cancel)()
-		conn, err := budget.budgets.dialWithShare(ctx, network, address, budget.limit, budget.pooledLimit)
+		dialDone := make(chan struct{})
+		defer close(dialDone)
+		go func() {
+			select {
+			case <-pool.done:
+				cancel()
+			case <-dialDone:
+			}
+		}()
+		conn, err := budget.budgets.dialWithShare(dialCtx, network, address, budget.limit, budget.pooledLimit)
 		if err != nil {
+			if stopErr := pool.stopErr(); stopErr != nil && errors.Is(err, context.Canceled) {
+				return nil, stopErr
+			}
 			return nil, err
 		}
 		socket := &poolSocket{Conn: conn, pool: pool}
@@ -113,6 +178,9 @@ func newBudgetedPool(budget *SocketBudget) *budgetedPool {
 // every socket of the pool. A socket permit is released when its dial fails or
 // its socket closes.
 func (p *budgetedPool) CloseIdleConnections() {
+	if p.unbind != nil {
+		p.unbind()
+	}
 	p.stop()
 	p.Transport.CloseIdleConnections()
 	p.dialing.Lock()
@@ -123,6 +191,38 @@ func (p *budgetedPool) CloseIdleConnections() {
 		}
 		return true
 	})
+}
+
+func (p *budgetedPool) bindParent(parent context.Context) {
+	if parent == nil {
+		return
+	}
+	p.parentErr = parent.Err
+	if parent.Err() != nil {
+		p.stop()
+		return
+	}
+	p.unbind = context.AfterFunc(parent, p.stop)
+}
+
+func (p *budgetedPool) stop() {
+	p.stopOnce.Do(func() {
+		close(p.done)
+	})
+}
+
+func (p *budgetedPool) stopErr() error {
+	select {
+	case <-p.done:
+		if p.parentErr != nil {
+			if err := p.parentErr(); err != nil {
+				return err
+			}
+		}
+		return context.Canceled
+	default:
+		return nil
+	}
 }
 
 // poolSocket removes itself from its pool when it closes.

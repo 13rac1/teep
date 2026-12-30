@@ -440,3 +440,32 @@ func TestPromptCacheKeyFromContext(t *testing.T) {
 		t.Errorf("set context: got %q, want my-key", got)
 	}
 }
+
+func TestDirectResolver_RejectsRedirectWithoutLeakingLocation(t *testing.T) {
+	const secretKey = "tinfoil-secret-api-key-sentinel"
+	malformedLocation := "https://[::1]:bad/redirect?token=" + secretKey + "\t%zz"
+
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Location", malformedLocation)
+		w.WriteHeader(http.StatusFound)
+	}))
+	defer srv.Close()
+
+	resolver := &DirectResolver{
+		proxyURL: srv.URL,
+		apiKey:   secretKey,
+		client:   srv.Client(),
+		mapping:  make(map[string]ModelMapping),
+	}
+
+	_, err := resolver.Resolve(context.Background(), "gemma4-31b")
+	if err == nil {
+		t.Fatal("expected error on 302 redirect")
+	}
+	if !strings.Contains(err.Error(), "HTTP 302 redirect") {
+		t.Errorf("error = %q, want HTTP 302 redirect", err.Error())
+	}
+	if strings.Contains(err.Error(), secretKey) || strings.Contains(err.Error(), "[::1]:bad") {
+		t.Errorf("error leaked raw Location header or secret: %q", err.Error())
+	}
+}

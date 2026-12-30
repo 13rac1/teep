@@ -2,6 +2,7 @@ package chutes
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -11,8 +12,11 @@ import (
 
 	"github.com/13rac1/teep/internal/jsonstrict"
 	"github.com/13rac1/teep/internal/provider"
+	"github.com/13rac1/teep/internal/tlsct"
 	"golang.org/x/sync/singleflight"
 )
+
+const noncePoolRefreshTimeout = 30 * time.Second
 
 // modelResolver abstracts model name → chute UUID resolution for testing.
 type modelResolver interface {
@@ -36,6 +40,7 @@ type NoncePool struct {
 	refresh  singleflight.Group        // per-chute refresh dedup
 	pools    map[string]*chutePool     // keyed by chute UUID
 	failures map[string]map[string]int // chute UUID → instance ID → failure count
+	epochs   map[string]uint64         // per-chute invalidation generation
 }
 
 // chutePool holds cached instances and their remaining nonces for one chute.
@@ -67,6 +72,7 @@ func NewNoncePool(baseURL, apiKey string, resolver modelResolver, client *http.C
 		resolver: resolver,
 		pools:    make(map[string]*chutePool),
 		failures: make(map[string]map[string]int),
+		epochs:   make(map[string]uint64),
 	}
 }
 
@@ -80,18 +86,32 @@ func (p *NoncePool) Take(ctx context.Context, model string) (*provider.E2EEMater
 		return nil, fmt.Errorf("nonce pool: resolve model: %w", err)
 	}
 
-	// Fast path: try to take from cache.
-	if m := p.take(ctx, chuteID); m != nil {
+	// Fast path and flight registration under p.mu so startEpoch is captured
+	// atomically with singleflight registration (same lock order as Invalidate:
+	// p.mu -> singleflight.Group mutex).
+	p.mu.Lock()
+	if m := p.takeLocked(ctx, chuteID); m != nil {
+		p.mu.Unlock()
 		return m, nil
 	}
-
-	// Slow path: use singleflight keyed by chuteID so unrelated chutes
-	// can refresh in parallel while preventing thundering herd per chute.
-	_, err, _ = p.refresh.Do(chuteID, func() (any, error) {
-		return nil, p.doRefresh(ctx, chuteID)
-	})
-	if err != nil {
+	if err := ctx.Err(); err != nil {
+		p.mu.Unlock()
 		return nil, err
+	}
+	startEpoch := p.epochs[chuteID]
+	ch := p.refresh.DoChan(chuteID, func() (any, error) {
+		refreshCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), noncePoolRefreshTimeout)
+		defer cancel()
+		return nil, p.doRefresh(refreshCtx, chuteID, startEpoch)
+	})
+	p.mu.Unlock()
+	select {
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	case res := <-ch:
+		if res.Err != nil {
+			return nil, res.Err
+		}
 	}
 
 	if m := p.take(ctx, chuteID); m != nil {
@@ -111,12 +131,16 @@ func (p *NoncePool) MarkFailed(chuteID, instanceID string) {
 	p.failures[chuteID][instanceID]++
 }
 
-// Invalidate discards cached nonces for a chute, forcing a refresh on next Take.
+// Invalidate discards cached nonces for a chute, forgets any in-flight
+// refresh so new callers start a fresh fetch, and advances the chute's
+// invalidation generation so stale in-flight snapshots are discarded.
 func (p *NoncePool) Invalidate(chuteID string) {
 	p.mu.Lock()
-	defer p.mu.Unlock()
+	p.epochs[chuteID]++
 	delete(p.pools, chuteID)
 	delete(p.failures, chuteID)
+	p.refresh.Forget(chuteID)
+	p.mu.Unlock()
 }
 
 // FetchE2EEMaterial implements provider.E2EEMaterialFetcher.
@@ -132,7 +156,10 @@ func (p *NoncePool) CloseIdleConnections() { p.client.CloseIdleConnections() }
 func (p *NoncePool) take(ctx context.Context, chuteID string) *provider.E2EEMaterial {
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	return p.takeLocked(ctx, chuteID)
+}
 
+func (p *NoncePool) takeLocked(ctx context.Context, chuteID string) *provider.E2EEMaterial {
 	pool, ok := p.pools[chuteID]
 	if !ok || time.Now().After(pool.expiresAt) {
 		delete(p.pools, chuteID)
@@ -178,8 +205,9 @@ func (p *NoncePool) take(ctx context.Context, chuteID string) *provider.E2EEMate
 	}
 }
 
-// doRefresh fetches /e2e/instances/{chute} and populates the pool.
-func (p *NoncePool) doRefresh(ctx context.Context, chuteID string) error {
+// doRefresh fetches /e2e/instances/{chute} and populates the pool unless the
+// chute was invalidated after startEpoch was captured during registration.
+func (p *NoncePool) doRefresh(ctx context.Context, chuteID string, startEpoch uint64) error {
 	instancesURL, err := url.Parse(p.baseURL + instancesPath + url.PathEscape(chuteID))
 	if err != nil {
 		return fmt.Errorf("nonce pool: parse instances URL: %w", err)
@@ -188,6 +216,9 @@ func (p *NoncePool) doRefresh(ctx context.Context, chuteID string) error {
 	slog.DebugContext(ctx, "nonce pool: fetching fresh instances", "chute_id", chuteID)
 	body, err := provider.FetchAttestationJSON(ctx, p.client, instancesURL.String(), p.apiKey, maxBodySize)
 	if err != nil {
+		if errors.Is(err, tlsct.ErrConnectionCapacity) {
+			return fmt.Errorf("nonce pool: fetch instances for chute %s failed: %w", chuteID, tlsct.ErrConnectionCapacity)
+		}
 		// Do not propagate the underlying error because it may include a
 		// truncated HTTP response body containing single-use nonce material.
 		return fmt.Errorf("nonce pool: fetch instances for chute %s failed", chuteID)
@@ -255,6 +286,11 @@ func (p *NoncePool) doRefresh(ctx context.Context, chuteID string) error {
 	)
 
 	p.mu.Lock()
+	if p.epochs[chuteID] != startEpoch {
+		p.mu.Unlock()
+		slog.DebugContext(ctx, "nonce pool: discarding stale refresh after invalidation", "chute_id", chuteID)
+		return nil
+	}
 	p.pools[chuteID] = pool
 	p.mu.Unlock()
 

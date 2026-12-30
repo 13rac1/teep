@@ -1,4 +1,4 @@
-.PHONY: coverage coverage-full coverage-merge-children help build build-debug self-check test test-live test-fuzz integration integration-venice integration-neardirect integration-nearcloud integration-nanogpt integration-phalacloud integration-chutes integration-tinfoil integration-tinfoil-direct integration-neardirect-fixture integration-venice-fixture integration-nearcloud-fixture integration-chutes-fixture integration-tinfoil-fixture integration-tinfoil-direct-fixture vet teeplint lint check clean reports report-venice report-neardirect report-nearcloud report-nanogpt report-phalacloud report-chutes report-tinfoil report-tinfoil-direct e2e-venice
+.PHONY: coverage coverage-full coverage-merge-children help build build-debug self-check test test-live test-fuzz integration integration-venice integration-neardirect integration-nearcloud integration-nanogpt integration-phalacloud integration-chutes integration-tinfoil integration-tinfoil-direct integration-neardirect-fixture integration-venice-fixture integration-nearcloud-fixture integration-chutes-fixture integration-tinfoil-fixture integration-tinfoil-direct-fixture vet teeplint lint check clean reports report-venice report-venice-aci report-neardirect report-nearcloud report-nanogpt report-phalacloud report-chutes report-tinfoil report-tinfoil-direct e2e-venice
 
 VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
 COMMIT  ?= $(shell git rev-parse HEAD 2>/dev/null || echo unknown)
@@ -58,8 +58,9 @@ test-live: ## Run live network tests (dials external hosts, requires internet)
 # integration-tinfoil-direct and report-tinfoil-direct are not in the aggregate targets: tinfoil_v3_direct is disabled.
 integration: integration-concurrent-providers integration-tinfoil integration-neardirect integration-nearcloud integration-venice integration-chutes integration-phalacloud integration-nanogpt integration-tinfoil-fixture integration-tinfoil-direct-fixture integration-neardirect-fixture integration-nearcloud-fixture integration-venice-fixture integration-chutes-fixture ## Run all integration tests
 
-integration-venice: ## Run Venice integration tests (requires VENICE_API_KEY)
-	TEEP_TESTS_LOAD_DOTENV=1 go test -count=1 -v -race -timeout 300s -run TestIntegration_Venice ./internal/proxy/
+VENICE_E2EE_MODEL ?= e2ee-glm-5-3-flash
+integration-venice: ## Run Venice integration tests with VENICE_API_KEY and VENICE_E2EE_MODEL
+	TEEP_TESTS_LOAD_DOTENV=1 VENICE_E2EE_MODEL=$(VENICE_E2EE_MODEL) go test -count=1 -v -race -timeout 300s -run TestIntegration_Venice ./internal/proxy/
 
 integration-neardirect: ## Run NEAR Direct integration tests (requires NEARAI_API_KEY)
 	TEEP_TESTS_LOAD_DOTENV=1 go test -count=1 -v -race -timeout 600s -run TestIntegration_NearDirect ./internal/proxy/
@@ -78,12 +79,15 @@ integration-chutes: ## Run Chutes integration tests (requires CHUTES_API_KEY)
 
 integration-neardirect-fixture: ## Run NEAR Direct fixture integration test (no API key needed)
 	go test -v -race -timeout 60s -run TestIntegration_NearDirect_Fixture ./internal/integration/
+	go test -v -race -timeout 60s -run TestLauncherIndexCoverage/neardirect_near ./internal/integration/
 
-integration-venice-fixture: ## Run Venice fixture integration test (no API key needed)
-	go test -v -race -timeout 60s -run TestIntegration_Venice_Fixture ./internal/integration/
+integration-venice-fixture: ## Run Venice fixture integration tests (no API key needed)
+	go test -v -race -timeout 60s -run 'Test(Integration|VerifyRun|VerifyReplay)_.*Venice|TestVenice' ./internal/integration/
+	go test -v -race -timeout 60s -run TestLauncherIndexCoverage/venice_dstack ./internal/integration/
 
 integration-nearcloud-fixture: ## Run NearCloud fixture integration test (no API key needed)
 	go test -v -race -timeout 60s -run TestIntegration_NearCloud_Fixture ./internal/integration/
+	go test -v -race -timeout 60s -run TestLauncherIndexCoverage/nearcloud_gateway ./internal/integration/
 
 integration-chutes-fixture: ## Run Chutes fixture integration test (no API key needed)
 	go test -v -race -timeout 60s -run TestIntegration_Chutes_Fixture ./internal/integration/
@@ -128,11 +132,11 @@ check: lint test ## Run lint + test
 
 reports: report-tinfoil report-neardirect report-nearcloud report-venice report-venice-aci report-chutes report-phalacloud report-nanogpt ## Run all attestation reports
 
-report-venice: build ## Verify Venice dstack attestation (requires VENICE_API_KEY)
-	./teep verify venice --model e2ee-qwen3-5-122b-a10b --log-level debug --capture /tmp/teep-attestation-venice
+report-venice: build ## Verify Venice near-v4 attestation (requires VENICE_API_KEY)
+	./teep verify venice --model e2ee-glm-5-3-flash --log-level debug --capture /tmp/teep-attestation-venice
 
 report-venice-aci: build ## Verify Venice ACI/1 attestation (requires VENICE_API_KEY)
-	./teep verify venice --model e2ee-glm-5-2-p --log-level debug --capture /tmp/teep-attestation-venice-aci
+	./teep verify venice --model e2ee-glm-5-3-p --log-level debug --capture /tmp/teep-attestation-venice-aci
 
 report-neardirect: build ## Verify NEAR Direct attestation (requires NEARAI_API_KEY)
 	./teep verify neardirect --model z-ai/glm-5.3-flash --log-level debug --capture /tmp/teep-attestation-neardirect
@@ -141,13 +145,13 @@ report-nearcloud: build ## Verify NearCloud gateway attestation (requires NEARAI
 	./teep verify nearcloud --model z-ai/glm-5.3-flash --log-level debug --capture /tmp/teep-attestation-nearcloud
 
 report-nanogpt: build ## Verify NanoGPT attestation (requires NANOGPT_API_KEY)
-	./teep verify nanogpt --model TEE/gemma-3-27b-it --log-level debug --capture /tmp/teep-attestation-nanogpt
+	./teep verify nanogpt --model TEE/gemma-4-31b-it --log-level debug --capture /tmp/teep-attestation-nanogpt
 
 report-phalacloud: build ## Verify Phala Cloud attestation (requires PHALA_API_KEY)
-	./teep verify phalacloud --model phala/deepseek-v3.2 --log-level debug --capture /tmp/teep-attestation-phalacloud
+	./teep verify phalacloud --model qwen/qwen4-35b-a3b --log-level debug --capture /tmp/teep-attestation-phalacloud
 
 report-chutes: build ## Verify Chutes attestation (requires CHUTES_API_KEY)
-	./teep verify chutes --model zai-org/GLM-5-TEE --log-level debug --capture /tmp/teep-attestation-chutes
+	./teep verify chutes --model deepseek-ai/DeepSeek-V4.1-Flash-1214-TEE --log-level debug --capture /tmp/teep-attestation-chutes
 
 report-tinfoil: build ## Verify Tinfoil cloud attestation (requires TINFOIL_API_KEY)
 	./teep verify tinfoil_v3_cloud --model llama3-3-70b --log-level debug --capture /tmp/teep-attestation-tinfoil

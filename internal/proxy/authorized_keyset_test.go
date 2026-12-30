@@ -5,6 +5,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/13rac1/teep/internal/attestation"
 	"github.com/13rac1/teep/internal/provider"
 )
 
@@ -16,7 +17,7 @@ func TestCheckAuthorizedKeyset(t *testing.T) {
 	server := &Server{authorizations: newAuthorizationStore(10, 2, time.Second)}
 	defer server.authorizations.close()
 	key, candidate := testAuthorizationCandidate(t, "model")
-	candidate.report.ACIKeysetDigest = "sha256:aa"
+	candidate.report.ACI = &attestation.ACIReportState{KeysetDigest: "sha256:aa"}
 	input := &authorizedRequest{provider: &provider.Provider{Name: key.ProviderName()}, key: key}
 	header := func(digest string) http.Header {
 		h := http.Header{}

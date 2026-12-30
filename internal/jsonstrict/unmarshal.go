@@ -130,18 +130,18 @@ func dottedPath(path string) string {
 	return b.String()
 }
 
+// MaxWarnFieldPaths and MaxWarnFieldPathBytes bound field paths emitted by
+// UnmarshalWarn and caller-owned unknown-field loggers so malformed or huge
+// JSON objects cannot flood logs while callers still receive the full slices.
 const (
-	// maxWarnFieldPaths and maxWarnFieldPathBytes bound field paths emitted by
-	// UnmarshalWarn so malformed or huge JSON objects cannot flood logs while
-	// callers still receive the full unknown and missing slices.
-	maxWarnFieldPaths     = 64
-	maxWarnFieldPathBytes = 256
+	MaxWarnFieldPaths     = 64
+	MaxWarnFieldPathBytes = 256
 )
 
 func boundWarnFields(fields []string) (kept []string, omitted int) {
-	kept = make([]string, 0, min(len(fields), maxWarnFieldPaths))
+	kept = make([]string, 0, min(len(fields), MaxWarnFieldPaths))
 	for _, f := range fields {
-		if len(f) > maxWarnFieldPathBytes || len(kept) >= maxWarnFieldPaths {
+		if len(f) > MaxWarnFieldPathBytes || len(kept) >= MaxWarnFieldPaths {
 			omitted++
 			continue
 		}

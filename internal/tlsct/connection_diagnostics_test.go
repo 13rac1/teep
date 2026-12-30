@@ -24,7 +24,7 @@ func TestFailedHandshakeHasNoAssignedConnection(t *testing.T) {
 		var wg sync.WaitGroup
 		for range 8 {
 			ts := authority.NewTLSServer(t, http.HandlerFunc(func(http.ResponseWriter, *http.Request) { t.Error("mismatched peer received request") }))
-			client, err := NewSPKIPinnedHTTPClientWithTransport(0, NewPooledTransport(), pinnedTestIdentity(t, ts.URL, hexFingerprint([32]byte{1})), false)
+			client, err := NewSPKIPinnedHTTPClientWithTransport(0, NewPooledTransport(), pinnedTestIdentity(t, ts.URL, hexFingerprint([32]byte{1})), CTDisabled)
 			if err != nil {
 				t.Fatal(err)
 			}
