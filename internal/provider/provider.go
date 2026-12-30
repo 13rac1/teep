@@ -314,6 +314,12 @@ type Provider struct {
 	// identity must be present in the verification report.
 	UsesTLSBinding bool
 
+	// RequiresGatewayAttestation states that every attestation response from
+	// this provider must carry a verified gateway TDX or SEV-SNP quote.
+	// BuildReport fails closed via evidence_verified if both gateway results
+	// are absent.
+	RequiresGatewayAttestation bool
+
 	// SupplyChainPolicy defines the allowed container image repos for this
 	// provider. Never nil on a constructed Provider: set a real policy, or
 	// attestation.NoSupplyChainPolicy() for a provider with no supply chain

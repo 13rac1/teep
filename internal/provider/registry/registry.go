@@ -149,6 +149,7 @@ func New(
 		p.GatewayReportDataVerifier = nearcloud.GatewayReportDataVerifier{}
 		p.SupplyChainPolicy = nearcloud.SupplyChainPolicy()
 		p.UsesTLSBinding = true
+		p.RequiresGatewayAttestation = true
 		p.SkipSigningKeyCache = false
 		p.SEVCertsFromProvider = false
 		p.BaseURL = "https://" + nearcloud.GatewayHost()
@@ -290,6 +291,7 @@ func New(
 		p.ResponsesPath = "/v1/responses"
 		p.SpeechPath = "/v1/audio/speech"
 		p.UsesTLSBinding = true
+		p.RequiresGatewayAttestation = true
 		p.SkipSigningKeyCache = false
 		p.Attester = tinfoil.NewAttester(cp.BaseURL, cp.APIKey, offline)
 		p.Preparer = tinfoil.NewPreparer(cp.APIKey)

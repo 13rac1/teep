@@ -5699,6 +5699,24 @@ func TestVeniceSigstoreVerificationAllowed(t *testing.T) {
 	}
 }
 
+func TestBuildReport_RequireGatewayAttestationBlocksMissingGateway(t *testing.T) {
+	report := BuildReport(&ReportInput{
+		Provider:                  "nearcloud",
+		Model:                     "test-model",
+		Raw:                       &RawAttestation{BackendFormat: FormatNear},
+		Nonce:                     NewNonce(),
+		AllowFail:                 KnownFactors,
+		RequireGatewayAttestation: true,
+	})
+	if !report.Blocked() {
+		t.Fatal("report with RequireGatewayAttestation and no gateway result was not blocked")
+	}
+	f := findFactor(t, report, FactorEvidenceVerified)
+	if f.Status != Fail || !f.Enforced || !strings.Contains(f.Detail, "gateway_attestation_quote") {
+		t.Fatalf("evidence_verified = %+v, want enforced Fail mentioning gateway_attestation_quote", f)
+	}
+}
+
 func testInventory(repos map[string]string) ComposeInventory {
 	return ComposeInventory{Batches: []ImageBatch{{Repositories: repos}}}
 }

@@ -1213,6 +1213,10 @@ type ReportInput struct {
 	// TLSFingerprint is empty (instead of skipping for E2EE providers).
 	ProviderUsesTLSBinding bool
 
+	// RequireGatewayAttestation declares that this route requires a verified
+	// gateway TDX or SEV-SNP result regardless of BackendFormat.
+	RequireGatewayAttestation bool
+
 	// E2EEKeyBoundByGateway declares that the gateway REPORTDATA covers the
 	// key clients encrypt to, so ReportDataBindingPassed reads the gateway
 	// factor. Set it only for a provider whose E2EE key comes from the
@@ -1447,6 +1451,9 @@ func unverifiedEvidence(in *ReportInput) []string {
 	// ACI/1 — independent of the parser's own empty-quote rejection.
 	if in.Raw.BackendFormat == FormatACI1 && in.GatewayTDX == nil {
 		missing = append(missing, "aci_gateway_quote")
+	}
+	if in.RequireGatewayAttestation && in.GatewayTDX == nil && in.GatewaySEV == nil {
+		missing = append(missing, "gateway_attestation_quote")
 	}
 	return missing
 }
