@@ -533,22 +533,13 @@ func (rc *RekorClient) fetchRekorUUIDs(ctx context.Context, digest string) ([]st
 		return nil, err
 	}
 
-	// jsonstrict decodes structs. Require one complete value before
-	// wrapping the search array so extra input cannot add members.
-	if !json.Valid(body) {
-		return nil, errors.New("invalid Rekor search response")
-	}
-	var result struct {
-		IDs []string `json:"ids"`
-	}
-	doc := append([]byte(`{"ids":`), body...)
-	doc = append(doc, '}')
-	if _, _, err := jsonstrict.Unmarshal(doc, &result); err != nil || result.IDs == nil {
+	ids, err := jsonstrict.UnmarshalArray[string](body)
+	if err != nil {
 		return nil, errors.New("expected a Rekor identifier array")
 	}
 	// Rekor v1 searchIndex permits UUIDs and entry IDs with a tree ID.
 	// Validate the entire list before any entry can supply coverage.
-	for _, id := range result.IDs {
+	for _, id := range ids {
 		if len(id) != 64 && len(id) != 80 {
 			return nil, errors.New("invalid Rekor identifier length")
 		}
@@ -556,7 +547,7 @@ func (rc *RekorClient) fetchRekorUUIDs(ctx context.Context, digest string) ([]st
 			return nil, errors.New("invalid hexadecimal Rekor identifier")
 		}
 	}
-	return result.IDs, nil
+	return ids, nil
 }
 
 // fetchRekorEntry calls POST /api/v1/log/entries/retrieve to fetch a log entry

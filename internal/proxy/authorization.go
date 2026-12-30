@@ -232,7 +232,7 @@ func (s *authorizationStore) lookupLocked(key provider.AuthorizationKey) (author
 		s.log().Info("authorization ended at the ACI/1 keyset not_after",
 			slog.String("provider", key.ProviderName()), slog.String("model", key.Model()),
 			slog.String("authority", key.Authority()), slog.Uint64("authorization_generation", uint64(record.value.generation)),
-			slog.Int64("keyset_not_after", record.value.report.ACIKeysetNotAfter))
+			slog.Int64("keyset_not_after", aciNotAfter(record.value.report)))
 		return authorizationRecord{}, false
 	}
 	record.lastUsed = now
@@ -395,10 +395,10 @@ func (s *authorizationStore) publishValue(key provider.AuthorizationKey, op *aut
 		return nil, err
 	}
 	if candidate.report.ACIKeysetExpired(s.now()) {
-		if candidate.report.ACIKeysetNotAfter <= 0 {
+		if aciNotAfter(candidate.report) <= 0 {
 			return nil, errors.New("the ACI/1 keyset has no valid not_after")
 		}
-		return nil, fmt.Errorf("the ACI/1 keyset not_after %d passed before publication", candidate.report.ACIKeysetNotAfter)
+		return nil, fmt.Errorf("the ACI/1 keyset not_after %d passed before publication", aciNotAfter(candidate.report))
 	}
 	if s.nextGeneration == ^authorizationGeneration(0) {
 		panic("authorization generation exhausted")
@@ -507,4 +507,11 @@ func (s *authorizationStore) counts() (entries, signingKeys int) {
 		}
 	}
 	return entries, signingKeys
+}
+
+func aciNotAfter(r *attestation.VerificationReport) int64 {
+	if r == nil || r.ACI == nil {
+		return 0
+	}
+	return r.ACI.KeysetNotAfter
 }

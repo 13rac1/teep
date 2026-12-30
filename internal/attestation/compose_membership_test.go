@@ -68,7 +68,7 @@ func TestComposeLiteralDefaults(t *testing.T) {
 	for _, name := range []string{"COMPOSE_MANAGER_IMAGE", "OTELCOL_MANAGEMENT_IMAGE"} {
 		t.Setenv(name, "wrong/image")
 		got := ExtractComposeDigests(composeDocument(t, "services:\n  svc:\n    image: ${"+name+":-registry.test:5000/team/app:release@sha256:"+strings.Repeat("b", 64)+"}"))
-		if got.Err != nil || len(got.Images) != 1 || got.Images[0].DefaultVariable != name || got.Images[0].Repository != "registry.test:5000/team/app" {
+		if got.Err != nil || len(got.Images) != 1 || got.Images[0].Repository != "registry.test:5000/team/app" {
 			t.Errorf("literal default %s: %v", name, got.Err)
 		}
 	}
@@ -107,7 +107,7 @@ func TestComposeImageLookups(t *testing.T) {
 		results := memo.CheckSigstoreDigests(t.Context(), rc, b.Digests)
 		return results, memo.FetchRekorForResults(t.Context(), rc, results, b.Repositories, b.Gateways, policy)
 	})
-	if strings.Join(checked, ",") != "first,second" || len(sig) != 2 || hits[digest] != 1 {
+	if strings.Join(checked, ",") != "first,second,first" || len(sig) != 3 || hits[digest] != 1 {
 		t.Fatalf("repositories=%v, results=%d searches=%d", checked, len(sig), hits[digest])
 	}
 	in := &ReportInput{Inventory: inventory, SupplyChainPolicy: policy, Rekor: []RekorProvenance{{Digest: digest}}}
@@ -118,7 +118,7 @@ func TestComposeImageLookups(t *testing.T) {
 	if !strings.Contains(missingSigner(in), "second") {
 		t.Fatal("the first repository satisfied the second")
 	}
-	in.Rekor = append(in.Rekor, RekorProvenance{Digest: digest, batch: 1})
+	in.Rekor = append(in.Rekor, RekorProvenance{Digest: digest, batch: 1}, RekorProvenance{Digest: digest, batch: 2})
 	if missingSigner(in) != "" {
 		t.Fatal("unexpected extra signer requirement")
 	}

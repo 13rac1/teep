@@ -324,7 +324,7 @@ func (s *Server) checkAuthorizedKeyset(ctx context.Context, input *authorizedReq
 
 func (s *Server) prepareAuthorizedRequest(ctx context.Context, input *authorizedRequest, value *authorization) (*upstreamResult, error) {
 	req, encrypted, err := provider.PrepareInference(ctx, input.provider, input.route, &provider.InferenceInput{
-		Body: input.body, SigningKey: value.signingKey, BackendFormat: value.report.BackendFormat, ACISessionIDs: value.report.ACISessionIDs, ModelKey: value.modelKey, Path: input.path, ContentType: input.contentType, Stream: input.stream, Endpoint: input.endpoint,
+		Body: input.body, SigningKey: value.signingKey, BackendFormat: value.report.BackendFormat, ACISessionIDs: aciSessionIDs(value.report), ModelKey: value.modelKey, Path: input.path, ContentType: input.contentType, Stream: input.stream, Endpoint: input.endpoint,
 	})
 	if err != nil {
 		return nil, err
@@ -703,3 +703,10 @@ func (w *upstreamHeaderWriter) Flush() {
 }
 
 func (w *upstreamHeaderWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
+
+func aciSessionIDs(r *attestation.VerificationReport) []string {
+	if r == nil || r.ACI == nil {
+		return nil
+	}
+	return r.ACI.SessionIDs
+}

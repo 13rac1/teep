@@ -83,7 +83,7 @@ func TestVerifyRun_PhalaCloudCanonical_Fixture(t *testing.T) {
 			t.Errorf("%s: status=%s enforced=%v, want an allowed failure", name, f.Status, f.Enforced)
 		}
 	}
-	if report.ACIKeysetDigest == "" {
+	if report.ACI == nil || report.ACI.KeysetDigest == "" {
 		t.Error("report carries no verified keyset digest")
 	}
 	// The pinned path admits an authorization only with a transport identity
@@ -117,7 +117,7 @@ func assertPinnedSessions(t *testing.T, env *fixtureEnv, report *attestation.Ver
 	if f := findFactor(t, report, "aci_session_verified"); f.Status != attestation.Pass || !f.Enforced {
 		t.Errorf("aci_session_verified: status %s, enforced %v; want an enforced pass", f.Status, f.Enforced)
 	}
-	if got, want := strings.Join(report.ACISessionIDs, ","), strings.Join(fixtureSessionIDs, ","); got != want {
+	if got, want := strings.Join(report.ACI.SessionIDs, ","), strings.Join(fixtureSessionIDs, ","); got != want {
 		t.Errorf("pinned sessions %s, want %s", got, want)
 	}
 	var chat *capture.RecordedEntry

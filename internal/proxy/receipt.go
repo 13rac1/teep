@@ -251,9 +251,9 @@ func (s *Server) verifyResponseReceipt(ctx context.Context, input *authorizedReq
 		return s.receiptFailed(ctx, input, result, "receipt_fetch_failed", err, delivered || tlsct.IsOriginTrustFailure(err))
 	}
 	check := &aci.ReceiptCheck{
-		Keys: value.report.ACIReceiptKeys, KeysetDigest: value.report.ACIKeysetDigest, NotAfter: value.report.ACIKeysetNotAfter,
+		Keys: value.report.ACI.ReceiptKeys, KeysetDigest: value.report.ACI.KeysetDigest, NotAfter: value.report.ACI.KeysetNotAfter,
 		Endpoint: input.path, Method: http.MethodPost, Model: input.model,
-		ResponseHash: responseHash, RequestHash: result.upstream.RequestHash, Sessions: value.report.ACIPinnedSessions,
+		ResponseHash: responseHash, RequestHash: result.upstream.RequestHash, Sessions: value.report.ACI.PinnedSessions,
 	}
 	if err := aci.VerifyReceipt(receipt, check); err != nil {
 		if errors.Is(err, aci.ErrReceiptRouteMismatch) {

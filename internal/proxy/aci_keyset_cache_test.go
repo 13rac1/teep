@@ -27,7 +27,7 @@ func TestCurrentSigningKeyEndsAtKeysetNotAfter(t *testing.T) {
 			s, prov := newReportTestServer(t, &mockAttester{})
 			report := bindingReport()
 			report.BackendFormat = tc.format
-			report.ACIKeysetNotAfter = tc.notAfter
+			report.ACI = &attestation.ACIReportState{KeysetNotAfter: tc.notAfter}
 			key := providerModelKey{prov.Name, "model"}
 			s.reportMu.Lock()
 			s.storeReportLocked(key, report)

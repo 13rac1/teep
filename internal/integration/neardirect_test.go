@@ -133,7 +133,6 @@ func TestIntegration_NearDirect_Fixture(t *testing.T) {
 		PoC:               pocResult,
 		Compose:           composeResult,
 		ComposeManager:    composeManager,
-		ImageRepos:        modelCD.Repos,
 		Inventory:         inventory,
 		Sigstore:          sigstoreResults,
 		Rekor:             rekorResults,

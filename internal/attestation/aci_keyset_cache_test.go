@@ -17,11 +17,11 @@ func TestCacheEndsACIReportAtKeysetNotAfter(t *testing.T) {
 	}{
 		{"no keyset (dstack)", &VerificationReport{BackendFormat: FormatDstack}, true},
 		{"no keyset, no format", &VerificationReport{}, true},
-		{"ACI/1 before not_after", &VerificationReport{BackendFormat: FormatACI1, ACIKeysetNotAfter: now.Add(time.Minute).Unix()}, true},
-		{"ACI/1 at not_after", &VerificationReport{BackendFormat: FormatACI1, ACIKeysetNotAfter: now.Unix()}, false},
-		{"ACI/1 after not_after", &VerificationReport{BackendFormat: FormatACI1, ACIKeysetNotAfter: now.Add(-time.Minute).Unix()}, false},
+		{"ACI/1 before not_after", &VerificationReport{BackendFormat: FormatACI1, ACI: &ACIReportState{KeysetNotAfter: now.Add(time.Minute).Unix()}}, true},
+		{"ACI/1 at not_after", &VerificationReport{BackendFormat: FormatACI1, ACI: &ACIReportState{KeysetNotAfter: now.Unix()}}, false},
+		{"ACI/1 after not_after", &VerificationReport{BackendFormat: FormatACI1, ACI: &ACIReportState{KeysetNotAfter: now.Add(-time.Minute).Unix()}}, false},
 		{"ACI/1 without not_after", &VerificationReport{BackendFormat: FormatACI1}, false},
-		{"ACI/1 with a negative not_after", &VerificationReport{BackendFormat: FormatACI1, ACIKeysetNotAfter: -1}, false},
+		{"ACI/1 with a negative not_after", &VerificationReport{BackendFormat: FormatACI1, ACI: &ACIReportState{KeysetNotAfter: -1}}, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			c := NewCache(time.Hour)
@@ -39,7 +39,7 @@ func TestCacheKeysetNotAfterAtChosenTime(t *testing.T) {
 	at := time.Unix(1_800_000_000, 0)
 	c := NewCache(time.Hour)
 	c.now = func() time.Time { return at }
-	c.Put("venice", "m", &VerificationReport{BackendFormat: FormatACI1, ACIKeysetNotAfter: at.Unix() + 60})
+	c.Put("venice", "m", &VerificationReport{BackendFormat: FormatACI1, ACI: &ACIReportState{KeysetNotAfter: at.Unix() + 60}})
 	at = at.Add(59 * time.Second)
 	if _, ok := c.Get("venice", "m"); !ok {
 		t.Fatal("miss one second before not_after")
@@ -53,7 +53,7 @@ func TestCacheKeysetNotAfterAtChosenTime(t *testing.T) {
 // ACIKeysetExpired is the one rule for every cache: before not_after the
 // keyset is usable, from not_after on it is not.
 func TestACIKeysetExpiredBoundary(t *testing.T) {
-	r := &VerificationReport{BackendFormat: FormatACI1, ACIKeysetNotAfter: 1_800_000_000}
+	r := &VerificationReport{BackendFormat: FormatACI1, ACI: &ACIReportState{KeysetNotAfter: 1_800_000_000}}
 	if r.ACIKeysetExpired(time.Unix(1_800_000_000-1, 0)) {
 		t.Error("expired one second before not_after")
 	}
@@ -74,7 +74,7 @@ func TestBuildReportCarriesACIKeysetNotAfter(t *testing.T) {
 	raw.BackendFormat = FormatACI1
 	raw.ACIKeysetNotAfter = 1_800_000_000
 	report := BuildReport(&ReportInput{Provider: "venice", Model: "m", Raw: raw, Nonce: nonce, AllowFail: ACIDefaultAllowFail})
-	if report.ACIKeysetNotAfter != 1_800_000_000 {
-		t.Fatalf("ACIKeysetNotAfter = %d", report.ACIKeysetNotAfter)
+	if report.ACI == nil || report.ACI.KeysetNotAfter != 1_800_000_000 {
+		t.Fatalf("ACI.KeysetNotAfter = %+v", report.ACI)
 	}
 }

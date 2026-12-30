@@ -105,7 +105,6 @@ func TestIntegration_Venice_Fixture(t *testing.T) {
 		NvidiaNRAS:        nrasResult,
 		PoC:               pocResult,
 		Compose:           composeResult,
-		ImageRepos:        modelCD.Repos,
 		Inventory:         inventory,
 		Sigstore:          sigstoreResults,
 		Rekor:             rekorResults,

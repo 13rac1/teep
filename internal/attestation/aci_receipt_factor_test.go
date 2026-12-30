@@ -114,3 +114,75 @@ func TestMarkACIReceipt(t *testing.T) {
 		t.Error("MarkACIReceipt changed a factor that does not apply")
 	}
 }
+
+func TestACITransformationPolicy(t *testing.T) {
+	const name = FactorACIRequestTransformationVerified
+	if !slices.Contains(PhalaCloudACIDefaultAllowFail, name) || slices.Contains(ACIDefaultAllowFail, name) {
+		t.Fatal("the exception must be specific to Phala Cloud")
+	}
+	if f := evalACITransformation(&ReportInput{Raw: &RawAttestation{}})[0]; f.Status != NotApplicable {
+		t.Fatal("compatibility evidence cannot establish a transformation")
+	}
+	for _, enforced := range []bool{false, true} {
+		for _, verified := range []bool{false, true} {
+			nonce := NewNonce()
+			raw := buildMinimalRaw(nonce, validSigningKey(t))
+			raw.ACICanonicalReport = true
+			policy := PhalaCloudACIDefaultAllowFail
+			if enforced {
+				policy = nil
+			}
+			in := &ReportInput{Provider: "phalacloud", Model: "m", Raw: raw, Nonce: nonce, AllowFail: policy}
+			report := BuildReport(in)
+			f := findFactor(t, report, name)
+			if !f.Deferred || f.Status != Skip || f.Enforced != enforced {
+				t.Fatalf("initial factor %+v", f)
+			}
+			result := &E2EETestResult{Attempted: true, Receipt: &ACIReceiptResult{TransformationVerified: verified}}
+			before := report.EnforcedFailed
+			report.MarkACIReceipt(result, "")
+			in.E2EETest = result
+			for _, r := range []*VerificationReport{report, BuildReport(in)} {
+				want := Fail
+				if verified {
+					want = Pass
+				}
+				if f := findFactor(t, r, name); f.Status != want || f.Enforced != enforced || f.Deferred {
+					t.Errorf("transformation %+v", f)
+				}
+				if findFactor(t, r, FactorACIReceiptVerified).Status != Pass {
+					t.Error("transformation changed receipt verdict")
+				}
+			}
+			if enforced && !verified {
+				before++
+			}
+			if report.EnforcedFailed != before {
+				t.Error("wrong enforced failure count")
+			}
+		}
+	}
+}
+
+func TestACICompatibilityResponseEvidence(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		probe *E2EETestResult
+		want  Status
+	}{
+		{"no activity", nil, Skip},
+		{"no key", &E2EETestResult{NoAPIKey: true}, Skip},
+		{"interrupted", &E2EETestResult{Attempted: true, Err: errors.New("interrupted")}, Skip},
+		{"completed", &E2EETestResult{Attempted: true}, Fail},
+		{"recorded receipt cannot prove compatibility exchange", &E2EETestResult{Attempted: true, Receipt: &ACIReceiptResult{TransformationVerified: true}}, Fail},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			in := &ReportInput{Raw: &RawAttestation{BackendFormat: FormatACI1}, E2EETest: tc.probe}
+			for _, f := range []FactorResult{evalACIReceiptVerified(in)[0], evalACITransformation(in)[0]} {
+				if f.Status != tc.want || f.Deferred {
+					t.Errorf("%s = %v deferred %v", f.Name, f.Status, f.Deferred)
+				}
+			}
+		})
+	}
+}

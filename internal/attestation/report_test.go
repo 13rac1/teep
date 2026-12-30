@@ -124,14 +124,14 @@ func allExcept(exclude ...string) []string {
 // BuildReport-level tests (cross-cutting concerns)
 // ---------------------------------------------------------------------------
 
-// TestBuildReportFactorCount ensures exactly 43 factors are produced.
+// TestBuildReportFactorCount ensures exactly 46 factors are produced.
 func TestBuildReportFactorCount(t *testing.T) {
 	nonce := NewNonce()
 	raw := buildMinimalRaw(nonce, validSigningKey(t))
 	report := BuildReport(&ReportInput{Provider: "venice", Model: "test-model", Raw: raw, Nonce: nonce, AllowFail: DefaultAllowFail})
 
-	if len(report.Factors) != 43 {
-		t.Errorf("factor count: got %d, want 43", len(report.Factors))
+	if len(report.Factors) != 46 {
+		t.Errorf("factor count: got %d, want 46", len(report.Factors))
 	}
 }
 
@@ -205,8 +205,8 @@ func TestBuildReportInapplicableOverride(t *testing.T) {
 
 	// NotApplicable factors must not appear in the score denominator.
 	scoreDenom := report.Passed + report.Failed + report.Skipped
-	if report.NotApplicableCount != 16 {
-		t.Errorf("NotApplicableCount: got %d, want 16", report.NotApplicableCount)
+	if report.NotApplicableCount != 19 {
+		t.Errorf("NotApplicableCount: got %d, want 19", report.NotApplicableCount)
 	}
 	if scoreDenom+report.NotApplicableCount != len(report.Factors) {
 		t.Errorf("score denominator (%d) + N/A (%d) != total factors (%d)",
@@ -1912,11 +1912,10 @@ func TestEvalSigstoreVerification(t *testing.T) {
 		unknownDigest := "0000111122223333444455556666777788889999aaaabbbbccccddddeeeeffff"
 		sig := []SigstoreResult{{Digest: unknownDigest, OK: false, Status: 404}}
 		assertSingleFactor(t, evalSigstoreVerification(&ReportInput{
-			Provider:   "neardirect",
-			Raw:        raw,
-			Sigstore:   sig,
-			Inventory:  testInventory(map[string]string{unknownDigest: "attacker/evil-image"}),
-			ImageRepos: []string{"attacker/evil-image"},
+			Provider:  "neardirect",
+			Raw:       raw,
+			Sigstore:  sig,
+			Inventory: testInventory(map[string]string{unknownDigest: "attacker/evil-image"}),
 		}), Fail)
 	})
 
@@ -2894,15 +2893,15 @@ func TestBuildReportGatewayFactorCount(t *testing.T) {
 		GatewayNonce:    gatewayNonce,
 	})
 
-	// Base 37 + 15 gateway factors = 52
+	// Base 46 + 15 gateway factors = 61
 	// Gateway factors: gateway_nonce_match, gateway_tee_quote_present,
 	// gateway_tee_quote_structure, gateway_tee_cert_chain, gateway_tee_quote_signature,
 	// gateway_tee_debug_disabled, gateway_tee_measurement, gateway_tee_hardware_config,
 	// gateway_tee_boot_config, gateway_tee_reportdata_binding,
 	// gateway_compose_binding, gateway_cpu_id_registry, gateway_event_log_integrity,
 	// gateway_tee_tcb_current, gateway_tee_tcb_not_revoked
-	if len(report.Factors) != 58 {
-		t.Errorf("factor count with gateway: got %d, want 58", len(report.Factors))
+	if len(report.Factors) != 61 {
+		t.Errorf("factor count with gateway: got %d, want 61", len(report.Factors))
 		for _, f := range report.Factors {
 			t.Logf("  [%s] %s: %s", f.Status, f.Name, f.Detail)
 		}
@@ -3697,11 +3696,11 @@ func TestBuildTransparencyNoRekor_NoRekorFail(t *testing.T) {
 // ---------------------------------------------------------------------------
 
 func TestCheckComponentRepoPolicy_NoComponentRepos(t *testing.T) {
-	// len(in.ImageRepos) == 0 means no compose component repos were extracted.
+	// Empty Inventory means no compose component repos were extracted.
 	scPolicy := &SupplyChainPolicy{
 		Images: []ImageProvenance{{Repo: "myrepo/img", ModelTier: true}},
 	}
-	in := &ReportInput{Raw: &RawAttestation{}, ImageRepos: nil}
+	in := &ReportInput{Raw: &RawAttestation{}}
 	result, done := checkComponentRepoPolicy(in, scPolicy)
 	if !done {
 		t.Error("expected done=true when no component repos")
@@ -3713,7 +3712,7 @@ func TestCheckComponentRepoPolicy_NoComponentRepos(t *testing.T) {
 
 func TestCheckComponentRepoPolicy_GatewayPolicyNoGatewayRepos(t *testing.T) {
 	// Policy has gateway components, the report carries gateway evidence,
-	// but GatewayImageRepos is empty → fail.
+	// but no gateway component repos were extracted → fail.
 	scPolicy := &SupplyChainPolicy{
 		Images: []ImageProvenance{
 			{Repo: "myrepo/model", ModelTier: true},
@@ -3721,10 +3720,9 @@ func TestCheckComponentRepoPolicy_GatewayPolicyNoGatewayRepos(t *testing.T) {
 		},
 	}
 	in := &ReportInput{
-		Raw:               &RawAttestation{},
-		GatewayTDX:        &TDXVerifyResult{},
-		ImageRepos:        []string{"myrepo/model"},
-		GatewayImageRepos: nil, // no gateway component repos
+		Raw:        &RawAttestation{},
+		GatewayTDX: &TDXVerifyResult{},
+		Inventory:  testTierInventory([]string{"myrepo/model"}, nil),
 	}
 	result, done := checkComponentRepoPolicy(in, scPolicy)
 	if !done {
@@ -3747,9 +3745,8 @@ func TestCheckComponentRepoPolicy_GatewayPolicyNoGatewayEvidence(t *testing.T) {
 		},
 	}
 	in := &ReportInput{
-		Raw:               &RawAttestation{},
-		ImageRepos:        []string{"myrepo/model"},
-		GatewayImageRepos: nil,
+		Raw:       &RawAttestation{},
+		Inventory: testTierInventory([]string{"myrepo/model"}, nil),
 	}
 	if result, done := checkComponentRepoPolicy(in, scPolicy); done {
 		t.Errorf("expected no policy violation without gateway evidence, got %+v", result)
@@ -3765,9 +3762,8 @@ func TestCheckComponentRepoPolicy_GatewayRepoNotInPolicy(t *testing.T) {
 		},
 	}
 	in := &ReportInput{
-		Raw:               &RawAttestation{},
-		ImageRepos:        []string{"myrepo/model"},
-		GatewayImageRepos: []string{"attacker/evil-gateway"},
+		Raw:       &RawAttestation{},
+		Inventory: testTierInventory([]string{"myrepo/model"}, []string{"attacker/evil-gateway"}),
 	}
 	result, done := checkComponentRepoPolicy(in, scPolicy)
 	if !done {
@@ -3786,10 +3782,9 @@ func TestCheckComponentRepoPolicy_UnexpectedGatewayRepos(t *testing.T) {
 		},
 	}
 	in := &ReportInput{
-		Raw:               &RawAttestation{},
-		Provider:          "testprovider",
-		ImageRepos:        []string{"myrepo/model"},
-		GatewayImageRepos: []string{"unexpected/gateway"},
+		Raw:       &RawAttestation{},
+		Provider:  "testprovider",
+		Inventory: testTierInventory([]string{"myrepo/model"}, []string{"unexpected/gateway"}),
 	}
 	result, done := checkComponentRepoPolicy(in, scPolicy)
 	if !done {
@@ -3808,8 +3803,8 @@ func TestCheckComponentRepoPolicy_AllPass(t *testing.T) {
 		},
 	}
 	in := &ReportInput{
-		Raw:        &RawAttestation{},
-		ImageRepos: []string{"myrepo/model"},
+		Raw:       &RawAttestation{},
+		Inventory: testTierInventory([]string{"myrepo/model"}, nil),
 	}
 	_, done := checkComponentRepoPolicy(in, scPolicy)
 	if done {
@@ -5718,5 +5713,20 @@ func TestBuildReport_RequireGatewayAttestationBlocksMissingGateway(t *testing.T)
 }
 
 func testInventory(repos map[string]string) ComposeInventory {
-	return ComposeInventory{Batches: []ImageBatch{{Repositories: repos}}}
+	inv := ComposeInventory{Batches: []ImageBatch{{Repositories: repos}}}
+	for digest, repo := range repos {
+		inv.Images = append(inv.Images, ComposeImage{Repository: repo, Digest: digest})
+	}
+	return inv
+}
+
+func testTierInventory(model, gateway []string) ComposeInventory {
+	var inv ComposeInventory
+	for _, repo := range model {
+		inv.Images = append(inv.Images, ComposeImage{Repository: repo})
+	}
+	for _, repo := range gateway {
+		inv.Images = append(inv.Images, ComposeImage{Repository: repo, Gateway: true})
+	}
+	return inv
 }

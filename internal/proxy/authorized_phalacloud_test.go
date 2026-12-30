@@ -591,11 +591,14 @@ func testAuthorizedPhalaCloud(t *testing.T, authority *testtls.Authority, tc *ph
 		t.Fatal(err)
 	}
 	report := &attestation.VerificationReport{
-		Provider: prov.Name, Model: "model", BackendFormat: attestation.FormatACI1, ACIKeysetDigest: testKeysetA,
-		ACISessionIDs:     []string{authorizedSessionID},
-		ACIPinnedSessions: []attestation.ACIPinnedSession{{ID: authorizedSessionID, EstablishedAt: authorizedSessionExpires - 3600, ExpiresAt: authorizedSessionExpires}},
-		ACIReceiptKeys:    []attestation.ACIReceiptKey{{KeyID: aciv2test.ReceiptKeyID, Algo: "ed25519", PublicKey: gw.ReceiptPublicKeyHex()}},
-		ACIKeysetNotAfter: authorizedSessionExpires + 3600,
+		Provider: prov.Name, Model: "model", BackendFormat: attestation.FormatACI1,
+		ACI: &attestation.ACIReportState{
+			KeysetDigest:   testKeysetA,
+			SessionIDs:     []string{authorizedSessionID},
+			PinnedSessions: []attestation.ACIPinnedSession{{ID: authorizedSessionID, EstablishedAt: authorizedSessionExpires - 3600, ExpiresAt: authorizedSessionExpires}},
+			ReceiptKeys:    []attestation.ACIReceiptKey{{KeyID: aciv2test.ReceiptKeyID, Algo: "ed25519", PublicKey: gw.ReceiptPublicKeyHex()}},
+			KeysetNotAfter: authorizedSessionExpires + 3600,
+		},
 		TLSAuthority:      route.Authority(), TLSKeyFP: hex.EncodeToString(fingerprint[:]),
 		Factors: []attestation.FactorResult{{Name: attestation.FactorTEEReportData, Status: attestation.Pass}, {Name: attestation.FactorE2EEUsable, Status: attestation.Skip}},
 	}

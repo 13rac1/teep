@@ -86,8 +86,10 @@ func TestPinnedProbeClosesHTTP2SocketOnCancel(t *testing.T) {
 			notAfter := time.Now().Add(time.Hour).Unix()
 			report := &attestation.VerificationReport{
 				BackendFormat:     attestation.FormatACI1,
-				ACIKeysetNotAfter: notAfter,
-				ACIPinnedSessions: []attestation.ACIPinnedSession{{ID: pinnedSessionID, EstablishedAt: notAfter - 7200, ExpiresAt: notAfter}},
+				ACI: &attestation.ACIReportState{
+					KeysetNotAfter: notAfter,
+					PinnedSessions: []attestation.ACIPinnedSession{{ID: pinnedSessionID, EstablishedAt: notAfter - 7200, ExpiresAt: notAfter}},
+				},
 				TLSAuthority:      route.Authority(),
 				TLSKeyFP:          hex.EncodeToString(fp[:]),
 				Factors: []attestation.FactorResult{
@@ -104,7 +106,7 @@ func TestPinnedProbeClosesHTTP2SocketOnCancel(t *testing.T) {
 				t.Fatal(err)
 			}
 			raw := &attestation.RawAttestation{BackendFormat: attestation.FormatACI1, SigningKey: gw.PubKeyHex(), ACIKeysetNotAfter: notAfter}
-			_, _, _ = testStandaloneInference(ctx, opts, route, raw, e2ee.NearModelKey{}, report.ACIPinnedSessions, client)
+			_, _, _ = testStandaloneInference(ctx, opts, route, raw, e2ee.NearModelKey{}, report.ACI.PinnedSessions, client)
 			client.CloseIdleConnections()
 			select {
 			case <-closed:

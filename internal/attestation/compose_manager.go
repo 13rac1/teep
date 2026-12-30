@@ -9,16 +9,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
-	"maps"
 	"net/http"
 	"regexp"
 	"slices"
 	"strings"
 	"sync"
 	"time"
-
-	"go.yaml.in/yaml/v3"
 
 	"github.com/13rac1/teep/internal/jsonstrict"
 )
@@ -82,18 +78,35 @@ type ComposeManagerResult struct {
 	SourceErr   error
 }
 
-// VerifyComposeManager verifies the compose_manager_attestation of a NEAR
+func requiresManager(raw *RawAttestation, binding *ComposeBindingResult, inventory *ComposeInventory) bool {
+	if raw == nil {
+		return false
+	}
+	if raw.BackendFormat == FormatNear || raw.RequireComposeManager || len(raw.ComposeManagerAttestation) > 0 {
+		return true
+	}
+	if binding == nil || !binding.Checked || binding.Err != nil || inventory == nil {
+		return false
+	}
+	for _, img := range inventory.Images {
+		if !img.Gateway && img.Repository == "nearaidev/compose-manager-launcher" {
+			return true
+		}
+	}
+	return false
+}
+
+// VerifyComposeManager verifies the compose_manager_attestation of a
 // model entry: the quote with verify, the measurements of instance (the
 // verified quote of the entry), and REPORTDATA = sha256(canonical actions)
 // || nonce. Only when composeManagerQuoteErr finds no failure does it check
 // what the log runs against the rule of sources, so an unverified log
-// causes no request to GitHub. It returns nil for every other backend
-// format. sources is required: a nil sources panics.
-func VerifyComposeManager(ctx context.Context, raw *RawAttestation, instance *TDXVerifyResult, nonce Nonce, verify TDXVerifier, sources *ComposeSources) *ComposeManagerResult {
+// causes no request to GitHub. It returns nil when no manager check applies. sources is required: a nil sources panics.
+func VerifyComposeManager(ctx context.Context, raw *RawAttestation, binding *ComposeBindingResult, inventory *ComposeInventory, instance *TDXVerifyResult, nonce Nonce, verify TDXVerifier, sources *ComposeSources) *ComposeManagerResult {
 	if sources == nil {
 		panic("attestation.VerifyComposeManager: nil ComposeSources")
 	}
-	if raw.BackendFormat != FormatNear {
+	if !requiresManager(raw, binding, inventory) {
 		return nil
 	}
 	log, err := parseComposeManager(raw.ComposeManagerAttestation)
@@ -141,14 +154,10 @@ func parseComposeManager(data []byte) (composeManagerLog, error) {
 	if len(unknown) != 0 {
 		return composeManagerLog{}, fmt.Errorf("compose_manager_attestation has unknown members %v", unknown)
 	}
-	var list struct {
-		Items []json.RawMessage `json:"items"`
-	}
-	wrapped := append(append([]byte(`{"items":`), ev.Actions...), '}')
-	if _, _, err := jsonstrict.Unmarshal(wrapped, &list); err != nil || list.Items == nil {
+	items, err := jsonstrict.RawArray(ev.Actions)
+	if err != nil {
 		return composeManagerLog{}, errors.New("compose_manager_attestation.actions: expected an array")
 	}
-	items := list.Items
 	if len(items) > maxComposeManagerActions {
 		return composeManagerLog{}, fmt.Errorf("compose_manager_attestation.actions: %d entries, more than %d", len(items), maxComposeManagerActions)
 	}
@@ -294,10 +303,6 @@ const maxAcceptedComposeFiles = 4096
 // composeManagerImageRE matches the compose-manager image the measured
 // launcher may run: its repository, pinned by digest.
 var composeManagerImageRE = regexp.MustCompile(`^nearaidev/compose-manager@sha256:[0-9a-f]{64}$`)
-
-// composeImageRE matches an image reference pinned by digest, with an
-// optional tag and no interpolation.
-var composeImageRE = regexp.MustCompile(`^[^\s$@]+@sha256:[0-9a-f]{64}$`)
 
 var (
 	hex40RE = regexp.MustCompile(`^[0-9a-f]{40}$`)
@@ -446,15 +451,9 @@ func (c *ComposeSources) checkSource(ctx context.Context, d ComposeDeployment) e
 		return err
 	}
 	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("GET %s: HTTP %d", url, resp.StatusCode)
-	}
-	body, err := io.ReadAll(io.LimitReader(resp.Body, maxComposeFileBytes+1))
+	body, err := ReadResponse(resp, maxComposeFileBytes)
 	if err != nil {
-		return err
-	}
-	if len(body) > maxComposeFileBytes {
-		return fmt.Errorf("GET %s: more than %d bytes", url, maxComposeFileBytes)
+		return fmt.Errorf("GET %s: %w", url, err)
 	}
 	want, err := hex.DecodeString(d.FileSHA256)
 	if err != nil {
@@ -467,40 +466,11 @@ func (c *ComposeSources) checkSource(ctx context.Context, d ComposeDeployment) e
 }
 
 // checkComposeImages requires every service of a compose file to run an image
-// pinned by digest, so the file names what runs. It refuses a build (the
-// image would be whatever the build produces), extends and include (another
-// file decides), interpolation in an image (unlogged env decides), and a
-// second YAML document, which yaml.Unmarshal would not read.
+// pinned by digest, reusing the strict yaml.Node parser from compose_images.go.
 func checkComposeImages(data []byte) error {
-	var doc struct {
-		Include  any                       `yaml:"include"`
-		Services map[string]map[string]any `yaml:"services"`
-	}
-	dec := yaml.NewDecoder(bytes.NewReader(data))
-	if err := dec.Decode(&doc); err != nil {
-		return fmt.Errorf("compose file: %w", err)
-	}
-	var next yaml.Node
-	if err := dec.Decode(&next); !errors.Is(err, io.EOF) {
-		return errors.New("compose file has more than one YAML document")
-	}
-	if doc.Include != nil {
-		return errors.New("compose file uses include")
-	}
-	if len(doc.Services) == 0 {
-		return errors.New("compose file has no services")
-	}
-	for _, name := range slices.Sorted(maps.Keys(doc.Services)) {
-		svc := doc.Services[name]
-		for _, k := range []string{"build", "extends"} {
-			if _, ok := svc[k]; ok {
-				return fmt.Errorf("service %s uses %s", name, k)
-			}
-		}
-		img, _ := svc["image"].(string)
-		if !composeImageRE.MatchString(img) {
-			return fmt.Errorf("service %s image %q is not pinned by digest", name, svc["image"])
-		}
-	}
-	return nil
+	_, _, err := parseComposeYAML(string(data), composeYAMLOptions{
+		allowAnchors:  true,
+		requireDigest: true,
+	})
+	return err
 }

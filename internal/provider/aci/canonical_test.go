@@ -212,8 +212,8 @@ func TestBuildReportCanonicalBody(t *testing.T) {
 		ACIKeyset:             aci.VerifyKeyset(raw, at, aci.GatewayPins()),
 		E2EEKeyBoundByGateway: true,
 	})
-	if report.ACIKeysetDigest != raw.ACIWorkloadKeysetDigest {
-		t.Errorf("report keyset digest %q, want %q", report.ACIKeysetDigest, raw.ACIWorkloadKeysetDigest)
+	if report.ACI == nil || report.ACI.KeysetDigest != raw.ACIWorkloadKeysetDigest {
+		t.Errorf("report keyset digest %+v, want %q", report.ACI, raw.ACIWorkloadKeysetDigest)
 	}
 	for _, tc := range []struct {
 		name     string
@@ -253,7 +253,7 @@ func TestBuildReportCanonicalBody(t *testing.T) {
 // A missing X-ACI-Keyset-Digest is an error; a different one is reported,
 // not an error, because a response in flight continues (ACI/1 §5.2).
 func TestCheckServedKeysetDigest(t *testing.T) {
-	report := &attestation.VerificationReport{ACIKeysetDigest: "sha256:aa"}
+	report := &attestation.VerificationReport{ACI: &attestation.ACIReportState{KeysetDigest: "sha256:aa"}}
 	for _, tc := range []struct {
 		served  string
 		differs bool

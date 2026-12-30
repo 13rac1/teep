@@ -150,8 +150,6 @@ func TestIntegration_NearCloud_Fixture(t *testing.T) {
 		PoC:               pocResult,
 		Compose:           composeResult,
 		ComposeManager:    composeManager,
-		ImageRepos:        modelCD.Repos,
-		GatewayImageRepos: gatewayCD.Repos,
 		Inventory:         inventory,
 		Sigstore:          sigstoreResults,
 		Rekor:             rekorResults,

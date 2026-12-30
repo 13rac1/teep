@@ -140,7 +140,7 @@ func checkACIv2Response(resp *http.Response, raw *attestation.RawAttestation) er
 		return fmt.Errorf("HTTP %d", resp.StatusCode)
 	}
 	if raw.ACICanonicalReport {
-		verified := &attestation.VerificationReport{ACIKeysetDigest: raw.ACIWorkloadKeysetDigest}
+		verified := &attestation.VerificationReport{ACI: &attestation.ACIReportState{KeysetDigest: raw.ACIWorkloadKeysetDigest}}
 		differs, err := attestation.CheckServedKeysetDigest(resp.Header, verified)
 		if err != nil {
 			return err

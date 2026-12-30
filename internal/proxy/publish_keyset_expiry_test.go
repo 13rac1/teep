@@ -29,7 +29,7 @@ func TestPublishReportRefusesExpiredKeyset(t *testing.T) {
 			s, prov := newReportTestServer(t, newHeldReportAttester(nil))
 			s.authorizations.now = func() time.Time { return now }
 			key := providerModelKey{prov.Name, "model"}
-			report := &attestation.VerificationReport{BackendFormat: attestation.FormatACI1, ACIKeysetNotAfter: tc.notAfter}
+			report := &attestation.VerificationReport{BackendFormat: attestation.FormatACI1, ACI: &attestation.ACIReportState{KeysetNotAfter: tc.notAfter}}
 			if tc.blocked {
 				report.Factors = []attestation.FactorResult{{Name: attestation.FactorTEEQuotePresent, Status: attestation.Fail, Enforced: true}}
 			}

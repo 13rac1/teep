@@ -258,5 +258,5 @@ func verifyComposeManagerBytes(t *testing.T, raw *attestation.RawAttestation) *a
 	noQuote := func(context.Context, string) *attestation.TDXVerifyResult {
 		return &attestation.TDXVerifyResult{ParseErr: errors.New("no quote")}
 	}
-	return attestation.VerifyComposeManager(t.Context(), raw, nil, attestation.Nonce{}, noQuote, attestation.NewComposeSources(nil, true))
+	return attestation.VerifyComposeManager(t.Context(), raw, nil, nil, nil, attestation.Nonce{}, noQuote, attestation.NewComposeSources(nil, true))
 }

@@ -248,6 +248,11 @@ type RawAttestation struct {
 	// it defines no echoed nonce or model, and its quote binds the workload
 	// keyset digest through the ACI/1 §3.2 statement.
 	ACICanonicalReport bool `json:"-"`
+	// ACIV2Permitted records suite selection from the canonical keyset.
+	// The gateway quote must still authenticate the keyset before use.
+	ACIV2Permitted bool   `json:"-"`
+	ACIV21Key      string `json:"-"`
+	ACIV21KeyID    string `json:"-"`
 	// ACIWorkloadKeyset and ACIKeyCustody hold the parsed ACI/1 structs of
 	// the aci package (opaque `any` here because concrete types would create
 	// an attestation → aci import cycle; aci.VerifyKeyset type-asserts them
@@ -275,6 +280,9 @@ type RawAttestation struct {
 	GatewayEventLog       []EventLogEntry `json:"-"`
 	GatewaySigningAddress string          `json:"-"`
 	GatewayTLSFingerprint string          `json:"-"`
+
+	// RequireComposeManager comes from the local route, never the response.
+	RequireComposeManager bool `json:"-"`
 
 	// ComposeManagerAttestation is the compose_manager_attestation member
 	// of a NEAR model entry as served, empty when absent. VerifyComposeManager

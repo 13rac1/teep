@@ -40,7 +40,7 @@ func TestAuthorizationEndsAtKeysetNotAfter(t *testing.T) {
 	notAfter := now.Add(time.Hour).Unix()
 	key, candidate := testAuthorizationCandidate(t, "valid")
 	candidate.report.BackendFormat = attestation.FormatACI1
-	candidate.report.ACIKeysetNotAfter = notAfter
+	candidate.report.ACI = &attestation.ACIReportState{KeysetNotAfter: notAfter}
 	first := loadTestAuthorization(t, store, key, candidate)
 
 	setNow(time.Unix(notAfter-1, 0))
@@ -51,7 +51,7 @@ func TestAuthorizationEndsAtKeysetNotAfter(t *testing.T) {
 	setNow(time.Unix(notAfter, 0))
 	_, renewed := testAuthorizationCandidate(t, "valid")
 	renewed.report.BackendFormat = attestation.FormatACI1
-	renewed.report.ACIKeysetNotAfter = notAfter + 3600
+	renewed.report.ACI = &attestation.ACIReportState{KeysetNotAfter: notAfter + 3600}
 	var verifications atomic.Int32
 	var wg sync.WaitGroup
 	for range 16 {
@@ -95,7 +95,7 @@ func TestAuthorizationRefusesExpiredKeysetAtPublication(t *testing.T) {
 			store.now = func() time.Time { return now }
 			key, candidate := testAuthorizationCandidate(t, "valid")
 			candidate.report.BackendFormat = attestation.FormatACI1
-			candidate.report.ACIKeysetNotAfter = tc.notAfter
+			candidate.report.ACI = &attestation.ACIReportState{KeysetNotAfter: tc.notAfter}
 			_, _, err := store.load(t.Context(), key, nil, nil, func(context.Context) (authorizationVerification, error) {
 				return authorizationVerification{candidate: candidate}, nil
 			})
@@ -124,7 +124,7 @@ func TestSnapshotsLeaveOutExpiredKeyset(t *testing.T) {
 	notAfter := now.Add(time.Hour).Unix()
 	key, candidate := testAuthorizationCandidate(t, "valid")
 	candidate.report.BackendFormat = attestation.FormatACI1
-	candidate.report.ACIKeysetNotAfter = notAfter
+	candidate.report.ACI = &attestation.ACIReportState{KeysetNotAfter: notAfter}
 	loadTestAuthorization(t, store, key, candidate)
 
 	mu.Lock()

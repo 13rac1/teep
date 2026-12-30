@@ -269,7 +269,7 @@ func TestDirectComposeManagerBytesReachVerification(t *testing.T) {
 			if len(raw.ComposeManagerAttestation) == 0 {
 				t.Fatal("parser did not carry compose_manager_attestation")
 			}
-			r := attestation.VerifyComposeManager(t.Context(), raw, nil, attestation.Nonce{}, noQuote, attestation.NewComposeSources(nil, true))
+			r := attestation.VerifyComposeManager(t.Context(), raw, nil, nil, nil, attestation.Nonce{}, noQuote, attestation.NewComposeSources(nil, true))
 			if (r.Err == nil) != (tc.err == "") || (r.Err != nil && !strings.Contains(r.Err.Error(), tc.err)) {
 				t.Fatalf("err = %v, want %q", r.Err, tc.err)
 			}

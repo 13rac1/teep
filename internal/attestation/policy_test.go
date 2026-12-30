@@ -33,7 +33,6 @@ func TestEvalSigstoreVerification_AllowlistedNonRekor(t *testing.T) {
 		SupplyChainPolicy: neardirect.SupplyChainPolicy(),
 		Sigstore:          sig,
 		Inventory:         testInventory(map[string]string{neardirectDigest: "nearaidev/compose-manager", certbotDigest: "certbot/dns-cloudflare"}),
-		ImageRepos:        []string{"nearaidev/compose-manager", "certbot/dns-cloudflare"},
 	}), attestation.Pass)
 	if !strings.Contains(f.Detail, "1 covered by compose policy only") || strings.Contains(f.Detail, "not Sigstore-signed") {
 		t.Errorf("expected a compose policy exception without a claim about signing: %s", f.Detail)
@@ -68,7 +67,6 @@ func TestEvalBuildTransparencyLog(t *testing.T) {
 			Provider:          "neardirect",
 			Raw:               raw,
 			SupplyChainPolicy: neardirect.SupplyChainPolicy(),
-			ImageRepos:        []string{"nearaidev/compose-manager"},
 			Inventory:         testInventory(map[string]string{sig[0].Digest: "nearaidev/compose-manager"}),
 			Sigstore:          sig,
 			Rekor:             rekor,
@@ -81,7 +79,7 @@ func TestEvalBuildTransparencyLog(t *testing.T) {
 			Provider:          "neardirect",
 			Raw:               raw,
 			SupplyChainPolicy: neardirect.SupplyChainPolicy(),
-			ImageRepos:        []string{"ghcr.io/attacker/router"},
+			Inventory:         testModelInventory([]string{"ghcr.io/attacker/router"}),
 		}), attestation.Fail)
 		if !strings.Contains(f.Detail, "not recognized") {
 			t.Errorf("detail should mention component recognition: %s", f.Detail)
@@ -104,13 +102,13 @@ func TestEvalBuildTransparencyLog(t *testing.T) {
 			SourceCommit:  "0123456789abcdef",
 			RunnerEnv:     "github-hosted",
 		}}
+		inv := testInventory(map[string]string{sig[0].Digest: "nearaidev/compose-manager"})
+		inv.Images = append(inv.Images, attestation.ComposeImage{Repository: "nearaidev/dstack-vpc-client", Digest: sig[0].Digest, Gateway: true})
 		attestation.AssertSingleFactorForTest(t, attestation.EvalBuildTransparencyLogForTest(&attestation.ReportInput{
 			Provider:          "nearcloud",
 			Raw:               raw,
 			SupplyChainPolicy: nearcloud.SupplyChainPolicy(),
-			ImageRepos:        []string{"nearaidev/compose-manager"},
-			GatewayImageRepos: []string{"nearaidev/dstack-vpc-client"},
-			Inventory:         testInventory(map[string]string{sig[0].Digest: "nearaidev/compose-manager"}),
+			Inventory:         inv,
 			Sigstore:          sig,
 			Rekor:             rekor,
 		}), attestation.Pass)
@@ -122,7 +120,7 @@ func TestEvalBuildTransparencyLog(t *testing.T) {
 			Provider:          "neardirect",
 			Raw:               raw,
 			SupplyChainPolicy: nearcloud.SupplyChainPolicy(), // has dstack-vpc-client as gateway-only
-			ImageRepos:        []string{"nearaidev/dstack-vpc-client"},
+			Inventory:         testModelInventory([]string{"nearaidev/dstack-vpc-client"}),
 		}), attestation.Fail)
 		if !strings.Contains(strings.ToLower(f.Detail), "model component") {
 			t.Errorf("detail should mention model policy rejection: %s", f.Detail)
@@ -147,7 +145,6 @@ func TestEvalBuildTransparencyLog(t *testing.T) {
 			Provider:          "neardirect",
 			Raw:               raw,
 			SupplyChainPolicy: neardirect.SupplyChainPolicy(),
-			ImageRepos:        []string{"nearaidev/compose-manager"},
 			Inventory:         testInventory(map[string]string{sig[0].Digest: "nearaidev/compose-manager"}),
 			Sigstore:          sig,
 			Rekor:             rekor,
@@ -177,7 +174,6 @@ func TestEvalBuildTransparencyLog(t *testing.T) {
 			Provider:          "neardirect",
 			Raw:               raw,
 			SupplyChainPolicy: neardirect.SupplyChainPolicy(),
-			ImageRepos:        []string{"nearaidev/compose-manager"},
 			Inventory:         testInventory(map[string]string{sig[0].Digest: "nearaidev/compose-manager"}),
 			Sigstore:          sig,
 			Rekor:             rekor,
@@ -216,7 +212,6 @@ func TestEvalBuildTransparencyLog(t *testing.T) {
 			Provider:          "neardirect",
 			Raw:               raw,
 			SupplyChainPolicy: neardirect.SupplyChainPolicy(),
-			ImageRepos:        []string{"nearaidev/compose-manager", "datadog/agent"},
 			Inventory: testInventory(map[string]string{
 				composeManagerDigest: "nearaidev/compose-manager",
 				datadogDigest:        "datadog/agent",
@@ -260,7 +255,6 @@ func TestEvalBuildTransparencyLog(t *testing.T) {
 			Provider:          "neardirect",
 			Raw:               raw,
 			SupplyChainPolicy: neardirect.SupplyChainPolicy(),
-			ImageRepos:        []string{"nearaidev/compose-manager", "datadog/agent"},
 			Inventory: testInventory(map[string]string{
 				composeManagerDigest: "nearaidev/compose-manager",
 				datadogDigest:        "datadog/agent",
@@ -300,7 +294,6 @@ func TestEvalBuildTransparencyLog(t *testing.T) {
 			Provider:          "neardirect",
 			Raw:               raw,
 			SupplyChainPolicy: neardirect.SupplyChainPolicy(),
-			ImageRepos:        []string{"nearaidev/compose-manager", "datadog/agent"},
 			Inventory: testInventory(map[string]string{
 				composeManagerDigest: "nearaidev/compose-manager",
 				datadogDigest:        "datadog/agent",
@@ -343,7 +336,6 @@ func TestSupplyChainComponentRecognitionFactors(t *testing.T) {
 		Provider:          "neardirect",
 		Raw:               raw,
 		SupplyChainPolicy: neardirect.SupplyChainPolicy(),
-		ImageRepos:        []string{renamedRepo},
 		Inventory:         testInventory(map[string]string{digest: renamedRepo}),
 		Rekor:             rekor,
 	}
@@ -363,7 +355,6 @@ func TestSupplyChainSignatureRecognitionFailsWithoutComponentRepoMapping(t *test
 		Provider:          "neardirect",
 		Raw:               raw,
 		SupplyChainPolicy: neardirect.SupplyChainPolicy(),
-		ImageRepos:        []string{"nearaidev/renamed-compose-manager"},
 		Inventory:         testInventory(map[string]string{}),
 		Rekor: []attestation.RekorProvenance{{
 			Digest:        digest,
@@ -398,7 +389,6 @@ func TestSupplyChainOpenTelemetrySignerRecognition(t *testing.T) {
 		Provider:          "neardirect",
 		Raw:               raw,
 		SupplyChainPolicy: neardirect.SupplyChainPolicy(),
-		ImageRepos:        []string{"otel/opentelemetry-collector-contrib"},
 		Inventory:         testInventory(map[string]string{digest: "otel/opentelemetry-collector-contrib"}),
 		Rekor: []attestation.RekorProvenance{{
 			Digest:            digest,
@@ -416,7 +406,7 @@ func TestSupplyChainOpenTelemetrySignerRecognition(t *testing.T) {
 
 	in.Provider = "nearcloud"
 	in.SupplyChainPolicy = nearcloud.SupplyChainPolicy()
-	in.GatewayImageRepos = []string{"otel/opentelemetry-collector-contrib"}
+	in.Inventory = testGatewayInventory(map[string]string{digest: "otel/opentelemetry-collector-contrib"})
 	attestation.AssertSingleFactorForTest(t, attestation.EvalProviderSignerRecognitionForTest(in), attestation.Pass)
 	attestation.AssertSingleFactorForTest(t, attestation.EvalComponentSignatureRecognitionForTest(in), attestation.Pass)
 
@@ -476,7 +466,6 @@ func TestSupplyChainNearcloudAlpineSignerRecognition(t *testing.T) {
 		Provider:          "nearcloud",
 		Raw:               raw,
 		SupplyChainPolicy: nearcloud.SupplyChainPolicy(),
-		GatewayImageRepos: []string{"alpine"},
 		Inventory:         testGatewayInventory(map[string]string{digest: "alpine"}),
 		Rekor: []attestation.RekorProvenance{{
 			Digest:            digest,
@@ -499,7 +488,7 @@ func TestSupplyChainComponentRecognitionNanoGPTComposeOnly(t *testing.T) {
 		Provider:          "nanogpt",
 		Raw:               raw,
 		SupplyChainPolicy: nanogpt.SupplyChainPolicy(),
-		ImageRepos:        []string{"alpine"},
+		Inventory:         testModelInventory([]string{"alpine"}),
 	}
 
 	attestation.AssertSingleFactorForTest(t, attestation.EvalBuildTransparencyLogForTest(in), attestation.NotApplicable)
@@ -790,7 +779,6 @@ func TestSupplyChainPolicy_NilPolicyWithDataFailsClosed(t *testing.T) {
 		Provider:          "testprovider",
 		Raw:               raw,
 		SupplyChainPolicy: nil, // accidentally omitted, as in commit 766cb3f
-		ImageRepos:        []string{"myrepo/model"},
 		Inventory:         testInventory(map[string]string{digest: "myrepo/model"}),
 		Rekor: []attestation.RekorProvenance{{
 			Digest:  digest,
@@ -845,7 +833,7 @@ func TestSupplyChainPolicy_SentinelIsNotApplicable(t *testing.T) {
 		Provider:          "chutes",
 		Raw:               raw,
 		SupplyChainPolicy: attestation.NoSupplyChainPolicy(),
-		ImageRepos:        []string{"myrepo/model"}, // even with data present
+		Inventory:         testModelInventory([]string{"myrepo/model"}), // even with data present
 	}
 
 	for name, factors := range map[string][]attestation.FactorResult{
@@ -975,7 +963,6 @@ func TestBuildReport_MissingPolicyBlocksRequest(t *testing.T) {
 		Nonce:             nonce,
 		AllowFail:         attestation.DefaultAllowFail,
 		SupplyChainPolicy: nil, // accidentally omitted, as in commit 766cb3f
-		ImageRepos:        []string{"myrepo/model"},
 		Inventory:         testInventory(map[string]string{digest: "myrepo/model"}),
 		Rekor: []attestation.RekorProvenance{{
 			Digest:  digest,
@@ -1086,9 +1073,9 @@ func TestSignerChecksRequireEveryDigest(t *testing.T) {
 	const repo = "otel/opentelemetry-collector-contrib"
 	in := &attestation.ReportInput{
 		Provider: "neardirect", Raw: attestation.BuildMinimalRawForTest(attestation.NewNonce(), attestation.ValidSigningKeyForTest(t)),
-		SupplyChainPolicy: neardirect.SupplyChainPolicy(), ImageRepos: []string{repo},
-		Inventory: testInventory(map[string]string{first: repo, second: repo}),
-		Rekor:     []attestation.RekorProvenance{{Digest: first, KeyFingerprint: "a8bd282038915eaf2ca9ac7d4cc2605ce6e7ae8aed5b19b06370e285f8a9d72e", SETVerified: true, InclusionVerified: true}},
+		SupplyChainPolicy: neardirect.SupplyChainPolicy(),
+		Inventory:         testInventory(map[string]string{first: repo, second: repo}),
+		Rekor:             []attestation.RekorProvenance{{Digest: first, KeyFingerprint: "a8bd282038915eaf2ca9ac7d4cc2605ce6e7ae8aed5b19b06370e285f8a9d72e", SETVerified: true, InclusionVerified: true}},
 	}
 	attestation.AssertSingleFactorForTest(t, attestation.EvalProviderSignerRecognitionForTest(in), attestation.Fail)
 	attestation.AssertSingleFactorForTest(t, attestation.EvalComponentSignatureRecognitionForTest(in), attestation.Fail)
@@ -1101,15 +1088,29 @@ func TestSignerChecksRequireEveryDigest(t *testing.T) {
 }
 
 func testInventory(repos map[string]string) attestation.ComposeInventory {
-	return attestation.ComposeInventory{Batches: []attestation.ImageBatch{{Repositories: repos}}}
+	inv := attestation.ComposeInventory{Batches: []attestation.ImageBatch{{Repositories: repos}}}
+	for digest, repo := range repos {
+		inv.Images = append(inv.Images, attestation.ComposeImage{Repository: repo, Digest: digest})
+	}
+	return inv
 }
 
 func testGatewayInventory(repos map[string]string) attestation.ComposeInventory {
 	gateways := make(map[string]bool, len(repos))
-	for d := range repos {
-		gateways[d] = true
+	inv := attestation.ComposeInventory{Batches: []attestation.ImageBatch{{Repositories: repos, Gateways: gateways}}}
+	for digest, repo := range repos {
+		gateways[digest] = true
+		inv.Images = append(inv.Images, attestation.ComposeImage{Repository: repo, Digest: digest, Gateway: true})
 	}
-	return attestation.ComposeInventory{Batches: []attestation.ImageBatch{{Repositories: repos, Gateways: gateways}}}
+	return inv
+}
+
+func testModelInventory(model []string) attestation.ComposeInventory {
+	var inv attestation.ComposeInventory
+	for _, repo := range model {
+		inv.Images = append(inv.Images, attestation.ComposeImage{Repository: repo})
+	}
+	return inv
 }
 
 func TestSupplyChainRepositoryUniqueness(t *testing.T) {

@@ -341,6 +341,29 @@ var factorRegistry = []factorInfo{
 			"it does not check the receipt again. Enforced. Not applicable " +
 			"for other formats.",
 	},
+	{
+		Name:    attestation.FactorACIRequestTransformationVerified,
+		Tier:    2,
+		Summary: "Signed receipt confirms the forwarded request body",
+		Description: "For a signed ACI receipt, teep compares the final request hash with the body after removing session constraints. " +
+			"Other rewrites and unknown serialization fail this check. Phala Cloud allows this failure by default. " +
+			"Phala Cloud still requires forwarding evidence and a pinned session. Venice and NanoGPT allow this failure on ACI compatibility routes.",
+	},
+	{
+		Name:    attestation.FactorACIX25519Derivation,
+		Tier:    2,
+		Summary: "KMS proves derivation of the ACI X25519 key",
+		Description: "The canonical ACI quote binds the X25519 key. The KMS signs a secp256k1 counterpart. " +
+			"The signatures do not prove that both keys derive from the same secret. Phala Cloud allows this finding by default.",
+	},
+	{
+		Name:    attestation.FactorACIKeysetBinding,
+		Tier:    2,
+		Summary: "Gateway quote binds the complete ACI keyset",
+		Description: "The canonical ACI/1 gateway quote must bind the digest of the complete workload keyset and the client nonce. " +
+			"Venice and NanoGPT compatibility quotes cover the secp256k1 address and nonce only. Both providers allow this failure by default on ACI routes. " +
+			"Allowing it cannot authorize an X25519 key.",
+	},
 	// Tier 3: Supply Chain & Channel Integrity
 	{
 		Name:    attestation.FactorTLSKeyBinding,

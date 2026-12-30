@@ -302,7 +302,7 @@ func verifyComposeManager(t *testing.T, env *fixtureEnv, raw *attestation.RawAtt
 	verify := func(ctx context.Context, quote string) *attestation.TDXVerifyResult {
 		return attestation.VerifyTDXQuoteOnline(ctx, quote, attestation.NewCollateralGetter(env.client), fixtureVerificationTime(env))
 	}
-	r := attestation.VerifyComposeManager(t.Context(), raw, tdx, env.nonce, verify, attestation.NewComposeSources(env.client, true))
+	r := attestation.VerifyComposeManager(t.Context(), raw, nil, nil, tdx, env.nonce, verify, attestation.NewComposeSources(env.client, true))
 	if r == nil || r.Err != nil {
 		t.Fatalf("compose-manager attestation: %+v", r)
 	}

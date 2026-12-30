@@ -36,7 +36,7 @@ func publishFormatReport(t *testing.T, s *Server, prov string, format attestatio
 	report.BackendFormat = format
 	if format == attestation.FormatACI1 {
 		// An ACI/1 report is usable only before its keyset not_after.
-		report.ACIKeysetNotAfter = time.Now().Add(time.Hour).Unix()
+		report.ACI = &attestation.ACIReportState{KeysetNotAfter: time.Now().Add(time.Hour).Unix()}
 	}
 	key := providerModelKey{prov, "model"}
 	s.reportMu.Lock()

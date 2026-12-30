@@ -115,7 +115,11 @@ func runTLSVerification(ctx context.Context, opts *Options, route *provider.Reso
 			identity = selected
 		}
 		var retry bool
-		probe, canRetry, probeErr := testStandaloneInference(attemptCtx, opts, *route, current.raw, current.modelKey, current.report.ACIPinnedSessions, client)
+		var pinned []attestation.ACIPinnedSession
+		if current.report.ACI != nil {
+			pinned = current.report.ACI.PinnedSessions
+		}
+		probe, canRetry, probeErr := testStandaloneInference(attemptCtx, opts, *route, current.raw, current.modelKey, pinned, client)
 		retry, err = canRetry, probeErr
 		if probe != nil {
 			current.e2ee = probe.e2ee
