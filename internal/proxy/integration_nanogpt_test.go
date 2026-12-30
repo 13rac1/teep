@@ -34,17 +34,17 @@ func nanogptIntegrationModel() string {
 		}
 		return "nanogpt:" + m
 	}
-	return "nanogpt:TEE/gemma-3-27b-it"
+	return "nanogpt:TEE/gemma-4-31b-it"
 }
 
 func TestNanogptIntegrationModel_PrefixHandling(t *testing.T) {
-	t.Setenv("NANOGPT_MODEL", "TEE/gemma-3-27b-it")
-	if got, want := nanogptIntegrationModel(), "nanogpt:TEE/gemma-3-27b-it"; got != want {
+	t.Setenv("NANOGPT_MODEL", "TEE/gemma-4-31b-it")
+	if got, want := nanogptIntegrationModel(), "nanogpt:TEE/gemma-4-31b-it"; got != want {
 		t.Fatalf("nanogptIntegrationModel() = %q, want %q", got, want)
 	}
 
-	t.Setenv("NANOGPT_MODEL", "nanogpt:TEE/gemma-3-27b-it")
-	if got, want := nanogptIntegrationModel(), "nanogpt:TEE/gemma-3-27b-it"; got != want {
+	t.Setenv("NANOGPT_MODEL", "nanogpt:TEE/gemma-4-31b-it")
+	if got, want := nanogptIntegrationModel(), "nanogpt:TEE/gemma-4-31b-it"; got != want {
 		t.Fatalf("nanogptIntegrationModel() = %q, want %q", got, want)
 	}
 

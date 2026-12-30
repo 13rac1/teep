@@ -3,6 +3,7 @@ package proxy_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -17,6 +18,7 @@ import (
 	"github.com/13rac1/teep/internal/attestation"
 	"github.com/13rac1/teep/internal/config"
 	"github.com/13rac1/teep/internal/e2ee"
+	"github.com/13rac1/teep/internal/jsonstrict"
 	"github.com/13rac1/teep/internal/tlsct"
 )
 
@@ -99,7 +101,7 @@ func integrationPost(t *testing.T, url, contentType string, body io.Reader) (*ht
 // with integrationClient's 5-minute timeout as an additional upper bound.
 func postChatIntegration(t *testing.T, proxyURL, model string, stream bool) *http.Response {
 	t.Helper()
-	body := fmt.Sprintf(`{"model":%q,"messages":[{"role":"user","content":%q}],"stream":%v,"max_tokens":64}`, model, integrationPrompt, stream)
+	body := chatBodyForIntegration(model, stream)
 	resp, err := integrationPostJSON(t, proxyURL+"/v1/chat/completions", body)
 	if err != nil {
 		t.Fatal("POST chat failed")
@@ -112,7 +114,7 @@ func postChatIntegration(t *testing.T, proxyURL, model string, stream bool) *htt
 // handling tool_calls, audio.data, and function_call fields in responses.
 func postChatWithTools(t *testing.T, proxyURL, model string, stream bool) *http.Response {
 	t.Helper()
-	body := fmt.Sprintf(`{"model":%q,"messages":[{"role":"user","content":%q}],"stream":%v,"max_tokens":128,"tool_choice":{"type":"function","function":{"name":"get_weather"}},"tools":[{"type":"function","function":{"name":"get_weather","description":"Get the weather","parameters":{"type":"object","properties":{"location":{"type":"string"}},"required":["location"]}}}]}`, model, integrationToolPrompt, stream)
+	body := toolChatBody(model, stream)
 	resp, err := integrationPostJSON(t, proxyURL+"/v1/chat/completions", body)
 	if err != nil {
 		t.Fatal("POST chat with tools failed")
@@ -208,6 +210,9 @@ func TestIntegrationConfigsUseServeAllowFailPolicy(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			cfg := tt.build(t)
+			if tt.name == "phalacloud" && (cfg.Offline || !cfg.Providers[tt.providerName].E2EE) {
+				t.Fatal("Phala Cloud integration must exercise online encrypted chat")
+			}
 			if cfg.AllowFail != nil || cfg.GlobalAllowFailDefined {
 				t.Fatalf("integration config must not set global allow_fail")
 			}
@@ -215,8 +220,8 @@ func TestIntegrationConfigsUseServeAllowFailPolicy(t *testing.T) {
 			if !tlsOnlyNear && len(cfg.ProviderAllowFail) != 0 {
 				t.Fatal("integration config must not override provider allow_fail")
 			}
-			if (tt.providerName == "neardirect" || tt.providerName == "nearcloud") && cfg.Offline {
-				t.Fatal("positive NEAR integration requires online admission")
+			if (tt.providerName == "neardirect" || tt.providerName == "nearcloud" || tt.providerName == "venice") && cfg.Offline {
+				t.Fatal("positive integration requires online admission")
 			}
 			if providerCfg := cfg.Providers[tt.providerName]; providerCfg == nil {
 				t.Fatalf("missing provider %q", tt.providerName)
@@ -469,8 +474,13 @@ func assertToolCallLeavesPlaintext(t *testing.T, provider string, calls []integr
 	if len(calls) == 0 {
 		t.Fatalf("%s: expected at least one tool call", provider)
 	}
+	seen := make(map[string]bool, len(calls))
 	for ordinal, tc := range calls {
-		if tc.ID == "" {
+		if seen[tc.ID] {
+			t.Fatalf("%s: tool_call[%d] repeats a call ID", provider, ordinal)
+		}
+		seen[tc.ID] = true
+		if strings.TrimSpace(tc.ID) == "" {
 			t.Fatalf("%s: tool_call[%d].id is empty", provider, ordinal)
 		}
 		if tc.Type != "function" {
@@ -491,12 +501,14 @@ func assertToolCallLeavesPlaintext(t *testing.T, provider string, calls []integr
 		if tc.Name != "get_weather" {
 			t.Fatalf("%s: tool_call[%d].unexpected function name", provider, ordinal)
 		}
-		var args map[string]any
-		if err := json.Unmarshal([]byte(tc.Arguments), &args); err != nil {
+		var args struct {
+			Location string `json:"location"`
+		}
+		if _, _, err := jsonstrict.Unmarshal([]byte(tc.Arguments), &args); err != nil {
 			t.Fatalf("%s: tool_call[%d].function.arguments not valid JSON", provider, ordinal)
 		}
-		if _, ok := args["location"]; !ok {
-			t.Fatalf("%s: tool_call[%d].function.arguments missing location key", provider, ordinal)
+		if strings.TrimSpace(args.Location) == "" {
+			t.Fatalf("%s: tool_call[%d].function.arguments requires a nonempty location string", provider, ordinal)
 		}
 	}
 }
@@ -516,12 +528,10 @@ func decodeNonStreamToolCallLeaves(body []byte) ([]integrationToolCallLeaf, erro
 			} `json:"message"`
 		} `json:"choices"`
 	}
-	if err := json.Unmarshal(body, &parsed); err != nil {
-		return nil, err
+	if _, _, err := jsonstrict.Unmarshal(body, &parsed); err != nil || len(parsed.Choices) != 1 {
+		return nil, errors.New("invalid tool response")
 	}
-	if len(parsed.Choices) == 0 {
-		return nil, nil
-	}
+
 	out := make([]integrationToolCallLeaf, 0, len(parsed.Choices[0].Message.ToolCalls))
 	for i, tc := range parsed.Choices[0].Message.ToolCalls {
 		out = append(out, integrationToolCallLeaf{
@@ -543,6 +553,7 @@ func decodeStreamToolCallLeaves(chunks []string) ([]integrationToolCallLeaf, err
 		Arguments strings.Builder
 	}
 	partials := map[int]*partialToolCall{}
+	ids := map[string]int{}
 
 	for _, chunk := range chunks {
 		var parsed struct {
@@ -560,26 +571,30 @@ func decodeStreamToolCallLeaves(chunks []string) ([]integrationToolCallLeaf, err
 				} `json:"delta"`
 			} `json:"choices"`
 		}
-		if err := json.Unmarshal([]byte(chunk), &parsed); err != nil {
-			return nil, fmt.Errorf("decode stream chunk: %w", err)
+		if _, _, err := jsonstrict.Unmarshal([]byte(chunk), &parsed); err != nil || len(parsed.Choices) != 1 {
+			return nil, errors.New("invalid tool chunk")
 		}
-		if len(parsed.Choices) == 0 {
-			continue
-		}
-		for j, tc := range parsed.Choices[0].Delta.ToolCalls {
-			idx := j
-			if tc.Index != nil {
-				idx = *tc.Index
+		for _, tc := range parsed.Choices[0].Delta.ToolCalls {
+			if tc.Index == nil || *tc.Index < 0 {
+				return nil, errors.New("invalid tool index")
 			}
+			idx := *tc.Index
 			p, ok := partials[idx]
 			if !ok {
 				p = &partialToolCall{}
 				partials[idx] = p
 			}
 			if tc.ID != "" {
+				if prev, seen := ids[tc.ID]; seen && prev != idx || p.ID != "" && p.ID != tc.ID {
+					return nil, errors.New("conflicting tool IDs")
+				}
+				ids[tc.ID] = idx
 				p.ID = tc.ID
 			}
 			if tc.Type != "" {
+				if p.Type != "" && p.Type != tc.Type {
+					return nil, errors.New("conflicting tool types")
+				}
 				p.Type = tc.Type
 			}
 			if tc.Function != nil {
@@ -612,19 +627,16 @@ func decodeStreamToolCallLeaves(chunks []string) ([]integrationToolCallLeaf, err
 	return out, nil
 }
 
-func assertNonStreamToolCallLeaves(t *testing.T, resp *http.Response, provider string) bool {
+func assertNonStreamToolCallLeaves(t *testing.T, resp *http.Response, provider string, selection toolSelection) bool {
 	t.Helper()
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("status = %d, want 200", resp.StatusCode)
 	}
-	body, err := io.ReadAll(resp.Body)
+	result, err := integrationBuffered(resp.Body, selection)
 	if err != nil {
-		t.Fatal("read body failed")
+		t.Fatal(err)
 	}
-	calls, err := decodeNonStreamToolCallLeaves(body)
-	if err != nil {
-		t.Fatal("decode non-stream tool calls failed")
-	}
+	calls := result.calls
 	if len(calls) == 0 {
 		t.Logf("%s non-stream response did not include tool calls", provider)
 		return false
@@ -634,19 +646,16 @@ func assertNonStreamToolCallLeaves(t *testing.T, resp *http.Response, provider s
 	return true
 }
 
-func assertStreamToolCallLeaves(t *testing.T, resp *http.Response, provider string) bool {
+func assertStreamToolCallLeaves(t *testing.T, resp *http.Response, provider string, selection toolSelection) bool {
 	t.Helper()
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("status = %d, want 200", resp.StatusCode)
 	}
-	chunks := readSSEChunks(t, resp.Body)
-	if len(chunks) == 0 {
-		t.Fatal("no SSE chunks received")
-	}
-	calls, err := decodeStreamToolCallLeaves(chunks)
+	result, err := integrationStream(resp.Body, selection)
 	if err != nil {
-		t.Fatal("decode stream tool calls failed")
+		t.Fatal(err)
 	}
+	calls := result.calls
 	if len(calls) == 0 {
 		t.Logf("%s stream response did not include tool calls", provider)
 		return false
@@ -654,4 +663,12 @@ func assertStreamToolCallLeaves(t *testing.T, resp *http.Response, provider stri
 	assertToolCallLeavesPlaintext(t, provider, calls)
 	t.Logf("%s stream tool calls verified: %d", provider, len(calls))
 	return true
+}
+
+func chatBodyForIntegration(model string, stream bool) string {
+	return fmt.Sprintf(`{"model":%q,"messages":[{"role":"user","content":%q}],"stream":%v,"max_tokens":64}`, model, integrationPrompt, stream)
+}
+
+func toolChatBody(model string, stream bool) string {
+	return fmt.Sprintf(`{"model":%q,"messages":[{"role":"user","content":%q}],"stream":%v,"max_tokens":128,"tool_choice":{"type":"function","function":{"name":"get_weather"}},"tools":[{"type":"function","function":{"name":"get_weather","description":"Get the weather","parameters":{"type":"object","properties":{"location":{"type":"string"}},"required":["location"]}}}]}`, model, integrationToolPrompt, stream)
 }

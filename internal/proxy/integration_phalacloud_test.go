@@ -1,16 +1,16 @@
 package proxy_test
 
 import (
-	"encoding/json"
+	"context"
+	"errors"
 	"fmt"
-	"io"
-	"net/http"
 	"os"
 	"strings"
 	"testing"
 
 	"github.com/13rac1/teep/internal/attestation"
 	"github.com/13rac1/teep/internal/config"
+	"github.com/13rac1/teep/internal/proxy"
 )
 
 // skipPhalaCloudIntegration skips the test if PHALA_API_KEY is unset or if
@@ -26,7 +26,7 @@ func skipPhalaCloudIntegration(t *testing.T) {
 }
 
 // phalaCloudIntegrationModel returns the Phala Cloud model to use, defaulting
-// to a known-good dstack-backed model if PHALA_MODEL is unset.
+// to a canonical ACI model if PHALA_MODEL is unset.
 func phalaCloudIntegrationModel() string {
 	if m := os.Getenv("PHALA_MODEL"); m != "" {
 		if strings.HasPrefix(m, "phalacloud:") {
@@ -34,7 +34,7 @@ func phalaCloudIntegrationModel() string {
 		}
 		return "phalacloud:" + m
 	}
-	return "phalacloud:phala/gemma-3-27b-it"
+	return "phalacloud:qwen/qwen4-35b-a3b"
 }
 
 func TestPhalaCloudIntegrationModel_PrefixHandling(t *testing.T) {
@@ -55,18 +55,16 @@ func TestPhalaCloudIntegrationModel_PrefixHandling(t *testing.T) {
 	}
 }
 
-// API with Offline true (skips Intel PCS, NRAS, PoC network calls).
 func integrationPhalaCloudConfig(t *testing.T) *config.Config {
 	t.Helper()
 	return &config.Config{
 		ListenAddr: "127.0.0.1:0",
-		Offline:    true,
 		Providers: map[string]*config.Provider{
 			"phalacloud": {
 				Name:    "phalacloud",
 				BaseURL: "https://tee.redpill.ai",
 				APIKey:  os.Getenv("PHALA_API_KEY"),
-				E2EE:    false,
+				E2EE:    true,
 			},
 		},
 	}
@@ -74,126 +72,90 @@ func integrationPhalaCloudConfig(t *testing.T) *config.Config {
 
 func TestIntegration_PhalaCloud(t *testing.T) {
 	skipPhalaCloudIntegration(t)
-
-	t.Run("NonStream", func(t *testing.T) {
-		proxySrv := newProxyServer(t, integrationPhalaCloudConfig(t))
-		defer proxySrv.Close()
-
-		resp := postChatIntegration(t, proxySrv.URL, phalaCloudIntegrationModel(), false)
-		defer resp.Body.Close()
-
-		if resp.StatusCode != http.StatusOK {
-			body, _ := io.ReadAll(resp.Body)
-			t.Fatalf("status = %d, want 200; body=%s", resp.StatusCode, body)
-		}
-
-		body, err := io.ReadAll(resp.Body)
-		if err != nil {
-			t.Fatalf("read body: %v", err)
-		}
-		content := extractMessageContent(t, body)
-		if !isPrintableUTF8(content) {
-			t.Errorf("content is not valid printable UTF-8: %q", content)
-		}
-		t.Logf("response: %q", content)
-	})
-
-	t.Run("Streaming", func(t *testing.T) {
-		proxySrv := newProxyServer(t, integrationPhalaCloudConfig(t))
-		defer proxySrv.Close()
-
-		resp := postChatIntegration(t, proxySrv.URL, phalaCloudIntegrationModel(), true)
-		defer resp.Body.Close()
-
-		if resp.StatusCode != http.StatusOK {
-			body, _ := io.ReadAll(resp.Body)
-			t.Fatalf("status = %d, want 200; body=%s", resp.StatusCode, body)
-		}
-
-		chunks := readSSEChunks(t, resp.Body)
-		if len(chunks) == 0 {
-			t.Fatal("no SSE chunks received")
-		}
-
-		var sb strings.Builder
-		for _, c := range chunks {
-			sb.WriteString(extractDeltaContent(t, c))
-		}
-		content := sb.String()
-		if !isPrintableUTF8(content) {
-			t.Errorf("aggregated content is not valid printable UTF-8: %q", content)
-		}
-		t.Logf("response (%d chunks): %q", len(chunks), content)
-	})
-
-	t.Run("AttestationReport", func(t *testing.T) {
-		// Online mode so the report includes Intel PCS, NRAS, and PoC results.
-		cfg := integrationPhalaCloudConfig(t)
-		cfg.Offline = false
-		proxySrv := newProxyServer(t, cfg)
-		defer proxySrv.Close()
-
-		model := phalaCloudIntegrationModel()
-		_, upstreamModel, _ := strings.Cut(model, ":")
-
-		// First chat request triggers attestation and populates the report cache.
-		chatResp := postChatIntegration(t, proxySrv.URL, model, true)
-		io.Copy(io.Discard, chatResp.Body)
-		chatResp.Body.Close()
-
-		reportURL := fmt.Sprintf("%s/v1/tee/report?provider=phalacloud&model=%s", proxySrv.URL, upstreamModel)
-		reportResp, err := integrationClient.Get(reportURL)
-		if err != nil {
-			t.Fatalf("GET report: %v", err)
-		}
-		defer reportResp.Body.Close()
-
-		if reportResp.StatusCode != http.StatusOK {
-			body, _ := io.ReadAll(reportResp.Body)
-			t.Fatalf("status = %d, want 200; body=%s", reportResp.StatusCode, body)
-		}
-
-		var report attestation.VerificationReport
-		if err := json.NewDecoder(reportResp.Body).Decode(&report); err != nil {
-			t.Fatalf("decode report: %v", err)
-		}
-
-		assertPhalaCloudReportFactors(t, &report)
-	})
+	model := phalaCloudIntegrationModel()
+	_, upstream, _ := strings.Cut(model, ":")
+	for _, tc := range []struct {
+		name   string
+		stream bool
+	}{{"NonStream", false}, {"Streaming", true}} {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := newProxyServer(t, integrationPhalaCloudConfig(t))
+			ctx, cancel := context.WithTimeout(t.Context(), integrationRequestTimeout(t))
+			defer cancel()
+			_, report, err := integrationChatAndReport(ctx, t, integrationClient, srv.URL, model, chatBodyForIntegration(model, tc.stream), tc.stream, noTools)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := checkPhalaReport(report, upstream); err != nil {
+				t.Fatal(err)
+			}
+			counts := srv.Config.Handler.(*proxy.Server).ExchangeCounts("phalacloud/" + upstream + "@tee.redpill.ai")
+			for _, factor := range []string{attestation.FactorE2EEUsable, attestation.FactorACIReceiptVerified, attestation.FactorACIRequestTransformationVerified} {
+				c := counts[factor]
+				if c.Passed+c.AllowedFailures != 1 || c.EnforcedFailures != 0 || (factor != attestation.FactorACIRequestTransformationVerified && c.Passed != 1) {
+					t.Fatalf("missing or failed exchange check %s: %+v", factor, c)
+				}
+				if c.AllowedFailures != 0 {
+					t.Logf("allowed failure: %s", factor)
+				}
+			}
+			logReportScore(t, report)
+		})
+	}
 }
 
-// assertPhalaCloudReportFactors checks the core TDX attestation factors that
-// must pass for a dstack-backed PhalaCloud model. Unlike assertReportFactors,
-// this does not require e2ee_usable because PhalaCloud does not support E2EE.
-func assertPhalaCloudReportFactors(t *testing.T, report *attestation.VerificationReport) {
-	t.Helper()
-
-	mustPass := []string{
-		"nonce_match",
-		"tee_quote_present",
-		"tee_quote_structure",
-		"tee_cert_chain",
-		"tee_quote_signature",
-		"tee_debug_disabled",
-		"signing_key_present",
-		"tee_reportdata_binding",
+func checkPhalaReport(report *attestation.VerificationReport, upstream string) error {
+	if report.Provider != "phalacloud" || report.Model != upstream || report.Blocked() {
+		return errors.New("unexpected or blocked Phala report")
 	}
-	for _, name := range mustPass {
+	// The derivation check applies only to canonical v2.1. A v2
+	// response cannot establish coverage for these tests.
+	if f, ok := findFactor(report.Factors, attestation.FactorACIX25519Derivation); !ok || (f.Status != attestation.Fail && f.Status != attestation.Pass) {
+		return errors.New("missing v2.1 derivation result")
+	}
+	for _, name := range []string{
+		"gateway_tee_quote_present", "gateway_tee_quote_structure", "gateway_tee_cert_chain",
+		"gateway_tee_quote_signature", "gateway_tee_debug_disabled", "gateway_tee_reportdata_binding",
+		"aci_key_custody", "aci_keyset_binding", "aci_session_verified", "e2ee_usable",
+	} {
 		f, ok := findFactor(report.Factors, name)
-		if !ok {
-			t.Errorf("factor %q not found in report", name)
-			continue
-		}
-		if f.Status != attestation.Pass {
-			t.Errorf("factor %q: status = %v, want Pass; detail: %s", name, f.Status, f.Detail)
+		if !ok || f.Status != attestation.Pass {
+			return fmt.Errorf("missing pass for %s", name)
 		}
 	}
+	return nil
+}
 
-	for _, f := range report.Factors {
-		if f.Status != attestation.Pass {
-			logReportFactor(t, f)
-		}
+func TestPhalaReportExpectations(t *testing.T) {
+	report := &attestation.VerificationReport{Provider: "phalacloud", Model: "model"}
+	for _, name := range []string{
+		"gateway_tee_quote_present", "gateway_tee_quote_structure", "gateway_tee_cert_chain",
+		"gateway_tee_quote_signature", "gateway_tee_debug_disabled", "gateway_tee_reportdata_binding",
+		"aci_key_custody", "aci_keyset_binding", "aci_session_verified", "e2ee_usable",
+	} {
+		report.Factors = append(report.Factors, attestation.FactorResult{Name: name, Status: attestation.Pass})
 	}
-
-	logReportScore(t, report)
+	if checkPhalaReport(report, "model") == nil {
+		t.Fatal("accepted missing suite evidence")
+	}
+	report.Factors = append(report.Factors, attestation.FactorResult{Name: attestation.FactorACIX25519Derivation, Status: attestation.Fail})
+	if err := checkPhalaReport(report, "model"); err != nil {
+		t.Fatal(err)
+	}
+	if checkPhalaReport(report, "other") == nil {
+		t.Fatal("accepted another model")
+	}
+	for i := range report.Factors {
+		f := &report.Factors[i]
+		before := f.Status
+		f.Status = attestation.NotApplicable
+		if checkPhalaReport(report, "model") == nil {
+			t.Fatalf("accepted unavailable %s", f.Name)
+		}
+		f.Status = before
+	}
+	report.Factors[len(report.Factors)-1].Enforced = true
+	if checkPhalaReport(report, "model") == nil {
+		t.Fatal("accepted enforced failure")
+	}
 }

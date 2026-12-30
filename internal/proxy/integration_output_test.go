@@ -26,6 +26,14 @@ func TestIntegrationOutputPrivacy(t *testing.T) {
 			assertNonStreamResponse(t, resp)
 		case "tool":
 			assertToolCallLeavesPlaintext(t, "test", []integrationToolCallLeaf{{ID: "id", Type: "function", Name: marker, Arguments: "{}"}})
+		case "null location", "numeric location", "blank location", "duplicate location", "repeated id":
+			args := map[string]string{"null location": `{"location":null}`, "numeric location": `{"location":2}`, "blank location": `{"location":" "}`, "duplicate location": `{"location":"a","location":"b"}`, "repeated id": `{"location":"a"}`}
+			call := integrationToolCallLeaf{ID: "one", Type: "function", Name: "get_weather", Arguments: args[mode]}
+			calls := []integrationToolCallLeaf{call}
+			if mode == "repeated id" {
+				calls = append(calls, call)
+			}
+			assertToolCallLeavesPlaintext(t, "test", calls)
 		case "arguments":
 			assertToolCallLeavesPlaintext(t, "test", []integrationToolCallLeaf{{ID: "id", Type: "function", Name: "get_weather", Arguments: marker}})
 		case "index":
@@ -38,7 +46,7 @@ func TestIntegrationOutputPrivacy(t *testing.T) {
 			resp.Body = io.NopCloser(strings.NewReader(`{"api_key":"synthetic-credential"`))
 			assertNonStreamResponse(t, resp)
 		case "no tool":
-			if !assertNonStreamToolCallLeaves(t, resp, "test") {
+			if !assertNonStreamToolCallLeaves(t, resp, "test", namedTool) {
 				t.Skip("tool coverage unavailable")
 			}
 		default:
@@ -46,11 +54,11 @@ func TestIntegrationOutputPrivacy(t *testing.T) {
 		}
 		return
 	}
-	for _, mode := range []string{"message", "stream", "status", "tool", "arguments", "index", "malformed", "no tool"} {
+	for _, mode := range []string{"message", "stream", "status", "tool", "arguments", "index", "malformed", "no tool", "null location", "numeric location", "blank location", "duplicate location", "repeated id"} {
 		cmd := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^TestIntegrationOutputPrivacy$", "-test.v")
 		cmd.Env = append(os.Environ(), child+"="+mode)
 		output, err := cmd.CombinedOutput()
-		wantFailure := mode == "status" || mode == "tool" || mode == "arguments" || mode == "index" || mode == "malformed"
+		wantFailure := mode != "message" && mode != "stream" && mode != "no tool"
 		if (err != nil) != wantFailure || !bytes.Contains(output, []byte("=== RUN   TestIntegrationOutputPrivacy")) {
 			t.Errorf("unexpected child status for %s", mode)
 		}

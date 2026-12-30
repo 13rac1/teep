@@ -320,7 +320,7 @@ func runNearDirectE2EEStreamingWithTools(t *testing.T, proxyURL string) {
 	// Validate that tool-call function leaves are surfaced as plaintext after E2EE relay decryption.
 	resp := postChatWithTools(t, proxyURL, nearDirectIntegrationModel(), true)
 	defer resp.Body.Close()
-	if !assertStreamToolCallLeaves(t, resp, "neardirect") {
+	if !assertStreamToolCallLeaves(t, resp, "neardirect", namedTool) {
 		t.Fatal("neardirect: expected at least one tool call in streaming tools integration test")
 	}
 }
@@ -329,7 +329,7 @@ func runNearDirectE2EENonStreamWithTools(t *testing.T, proxyURL string) {
 	t.Helper()
 	resp := postChatWithTools(t, proxyURL, nearDirectIntegrationModel(), false)
 	defer resp.Body.Close()
-	if !assertNonStreamToolCallLeaves(t, resp, "neardirect") {
+	if !assertNonStreamToolCallLeaves(t, resp, "neardirect", namedTool) {
 		t.Fatal("neardirect: expected at least one tool call in non-stream tools integration test")
 	}
 }

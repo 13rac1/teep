@@ -296,7 +296,7 @@ func runTinfoilAPISurface(t *testing.T, providerName string, catalog tinfoilCata
 	t.Run("ChatE2EENonStreamWithTools", func(t *testing.T) {
 		resp := postTinfoilChatWithTools(t, e2eeURL, chatModel, false)
 		defer resp.Body.Close()
-		if !assertNonStreamToolCallLeaves(t, resp, providerName) {
+		if !assertNonStreamToolCallLeaves(t, resp, providerName, automaticTools) {
 			t.Fatal("expected at least one tool call in Tinfoil tools integration test")
 		}
 	})

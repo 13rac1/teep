@@ -77,8 +77,8 @@ func integrationChutesPlaintextConfig(t *testing.T) *config.Config {
 
 // integrationChutesE2EEConfig returns a config pointing at the live Chutes API
 // with E2EE enabled and Offline true (skips Intel PCS, NRAS, PoC network
-// calls in the initial fetchAndVerify; buildUpstreamBody always fetches fresh
-// attestation for Chutes because SkipSigningKeyCache is true).
+// calls during verification; Chutes acquires fresh per-request instance/nonce
+// material via E2EEMaterialFetcher).
 func integrationChutesE2EEConfig(t *testing.T) *config.Config {
 	t.Helper()
 	return &config.Config{

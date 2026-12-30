@@ -3,10 +3,16 @@ package proxy_test
 import (
 	"encoding/json"
 	"io"
+	"net"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"strings"
+	"sync/atomic"
 	"testing"
+
+	"github.com/13rac1/teep/internal/e2ee"
+	"github.com/13rac1/teep/internal/jsonstrict"
 )
 
 // --------------------------------------------------------------------------
@@ -251,30 +257,48 @@ func phalaCloudEmbeddingsModel() string {
 }
 
 func TestIntegration_PhalaCloud_Embeddings(t *testing.T) {
-	skipPhalaCloudIntegration(t)
-
-	proxySrv := newProxyServer(t, integrationPhalaCloudConfig(t))
-	defer proxySrv.Close()
-
-	model := phalaCloudEmbeddingsModel()
-	body := `{"model":"` + model + `","input":"The quick brown fox jumps over the lazy dog"}`
-	resp, err := integrationPostJSON(t, proxySrv.URL+"/v1/embeddings", body)
+	t.Setenv("PHALA_API_KEY", "unused")
+	var connections atomic.Int32
+	upstream := httptest.NewUnstartedServer(http.NotFoundHandler())
+	upstream.Config.ConnState = func(_ net.Conn, state http.ConnState) {
+		if state == http.StateNew {
+			connections.Add(1)
+		}
+	}
+	upstream.StartTLS()
+	defer upstream.Close()
+	cfg := integrationPhalaCloudConfig(t)
+	cfg.Providers["phalacloud"].BaseURL = upstream.URL
+	srv := newProxyServer(t, cfg)
+	dataBody, err := json.Marshal(map[string]string{"model": phalaCloudEmbeddingsModel(), "input": "test"})
 	if err != nil {
-		t.Fatalf("POST embeddings: %v", err)
+		t.Fatal("encode embeddings request")
+	}
+	body := string(dataBody)
+	resp, err := integrationPostJSON(t, srv.URL+"/v1/embeddings", body)
+	if err != nil {
+		t.Fatal("embeddings request failed")
 	}
 	defer resp.Body.Close()
-
-	// PhalaCloud has no E2EE. Depending on E2EE enforcement policy, the
-	// proxy may block the request (502) or pass it through to the provider.
-	// Either outcome is valid — the important thing is the proxy does not
-	// silently claim E2EE is active when it is not.
-	t.Logf("phalacloud embeddings: status=%d", resp.StatusCode)
-	if resp.StatusCode == http.StatusOK {
-		respBody, err := io.ReadAll(resp.Body)
-		if err != nil {
-			t.Fatalf("read body: %v", err)
-		}
-		assertEmbeddingsResponse(t, respBody)
+	if resp.StatusCode != http.StatusForbidden {
+		t.Fatalf("embeddings returned %d", resp.StatusCode)
+	}
+	var reply struct {
+		Error struct {
+			Type     string `json:"type"`
+			Provider string `json:"provider"`
+			Endpoint string `json:"endpoint"`
+		} `json:"error"`
+	}
+	data, err := io.ReadAll(io.LimitReader(resp.Body, e2ee.MaxNonStreamResponseBytes+1))
+	if err != nil || len(data) > e2ee.MaxNonStreamResponseBytes {
+		t.Fatal("invalid refusal body")
+	}
+	if _, _, err := jsonstrict.Unmarshal(data, &reply); err != nil || reply.Error.Type != "e2ee_not_covered" || reply.Error.Provider != "phalacloud" || reply.Error.Endpoint != "/v1/embeddings" {
+		t.Fatal("unexpected embeddings refusal")
+	}
+	if connections.Load() != 0 {
+		t.Fatal("uncovered request contacted the gateway")
 	}
 }
 
