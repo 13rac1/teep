@@ -7,12 +7,15 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"net/http"
+	"net/http/httptest"
 	"net/http/httptrace"
 	"net/url"
 	"strings"
 	"sync"
 	"syscall"
 	"testing"
+	"time"
 )
 
 func TestInferenceRetryClassification(t *testing.T) {
@@ -159,10 +162,86 @@ func TestCTProxyFailureScope(t *testing.T) {
 		} {
 			wrapped := &url.Error{Op: "Post", Err: tc.cause}
 			for _, err := range []error{wrapped, PrivateTransportError(wrapped)} {
-				if !IsTrustFailure(err) || IsOriginTrustFailure(err) != tc.origin || TransportReason(err) != tc.reason || new(InferenceAttempt).RetryConnectionFailure(t.Context(), err) {
-					t.Errorf("expected origin=%v and reason %q, got origin=%v and reason %q", tc.origin, tc.reason, IsOriginTrustFailure(err), TransportReason(err))
+				if !IsTrustFailure(err) || IsOriginTrustFailure(err) != tc.origin || IsProxyFailure(err) == tc.origin || TransportReason(err) != tc.reason || new(InferenceAttempt).RetryConnectionFailure(t.Context(), err) {
+					t.Errorf("expected origin=%v and reason %q, got origin=%v proxy=%v and reason %q", tc.origin, tc.reason, IsOriginTrustFailure(err), IsProxyFailure(err), TransportReason(err))
 				}
 			}
+		}
+	}
+}
+
+func TestDoWithoutRedirectsReturnsMalformedLocation3xx(t *testing.T) {
+	const secretLocation = "http://[::1]:bad/secret-prompt-token"
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Location", secretLocation)
+		w.WriteHeader(http.StatusFound)
+	}))
+	defer srv.Close()
+
+	req, err := http.NewRequestWithContext(context.Background(), http.MethodPost, srv.URL+"/v1/chat/completions", http.NoBody)
+	if err != nil {
+		t.Fatal(err)
+	}
+	client := srv.Client()
+	client.CheckRedirect = RejectRedirect
+
+	resp, err := DoWithoutRedirects(client, req)
+	if err != nil {
+		t.Fatalf("DoWithoutRedirects returned error on malformed 3xx Location: %v", err)
+	}
+	defer resp.Body.Close()
+	if !IsRedirectStatus(resp.StatusCode) {
+		t.Fatalf("status = %d, want 3xx redirect", resp.StatusCode)
+	}
+
+	// Nil transport must fail closed instead of falling back to http.DefaultTransport.
+	nilResp, err := DoWithoutRedirects(&http.Client{}, req)
+	if nilResp != nil {
+		nilResp.Body.Close()
+	}
+	if err == nil {
+		t.Fatal("DoWithoutRedirects accepted nil Transport")
+	}
+
+	// Positive Timeout wraps resp.Body and preserves redirect status.
+	timedClient := srv.Client()
+	timedClient.Timeout = 5 * time.Second
+	timedResp, err := DoWithoutRedirects(timedClient, req)
+	if err != nil {
+		t.Fatalf("DoWithoutRedirects(timed) returned error: %v", err)
+	}
+	if err := timedResp.Body.Close(); err != nil {
+		t.Fatalf("timedResp.Body.Close: %v", err)
+	}
+	if !IsRedirectStatus(timedResp.StatusCode) {
+		t.Fatalf("timed status = %d, want 3xx redirect", timedResp.StatusCode)
+	}
+}
+
+func TestDoWithoutRedirectsSanitizesRawHTTPParseErrors(t *testing.T) {
+	const marker = "SUPER_SECRET_RAW_HTTP_HEADER_VALUE"
+	rawErr := errors.New(`net/http: unsupported transfer encoding: "` + marker + `"`)
+	rt := roundTripFunc(func(*http.Request) (*http.Response, error) {
+		return nil, rawErr
+	})
+	req, err := http.NewRequestWithContext(context.Background(), http.MethodPost, "https://example.test/v1/chat/completions", http.NoBody)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, timeout := range []time.Duration{0, 5 * time.Second} {
+		client := &http.Client{Transport: WrapLogging(rt), Timeout: timeout}
+		resp, err := DoWithoutRedirects(client, req)
+		if resp != nil {
+			resp.Body.Close()
+		}
+		if err == nil {
+			t.Fatalf("timeout=%v: DoWithoutRedirects returned nil error", timeout)
+		}
+		if strings.Contains(err.Error(), marker) {
+			t.Fatalf("timeout=%v: DoWithoutRedirects error leaked upstream HTTP marker: %v", timeout, err)
+		}
+		if !errors.Is(err, rawErr) {
+			t.Fatalf("timeout=%v: DoWithoutRedirects lost wrapped cause: %v", timeout, err)
 		}
 	}
 }

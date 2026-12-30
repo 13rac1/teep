@@ -4,7 +4,9 @@ import (
 	"context"
 	"crypto/tls"
 	"errors"
+	"io"
 	"net"
+	"net/http"
 	"net/http/httptrace"
 	"sync/atomic"
 	"syscall"
@@ -78,7 +80,7 @@ func PrivateTransportError(err error) error {
 	if err == nil {
 		return nil
 	}
-	failure := &privateTransportError{reason: TransportReason(err), trust: IsTrustFailure(err), origin: IsOriginTrustFailure(err)}
+	failure := &privateTransportError{reason: TransportReason(err), trust: IsTrustFailure(err), origin: IsOriginTrustFailure(err), proxy: IsProxyFailure(err)}
 	if n, ok := errors.AsType[net.Error](err); ok {
 		failure.timeout = n.Timeout()
 	}
@@ -91,9 +93,9 @@ func PrivateTransportError(err error) error {
 }
 
 type privateTransportError struct {
-	reason                 string
-	trust, origin, timeout bool
-	causes                 []error
+	reason                        string
+	trust, origin, proxy, timeout bool
+	causes                        []error
 }
 
 func (e *privateTransportError) Error() string   { return e.reason }
@@ -157,6 +159,64 @@ func TransportReason(err error) string {
 		return "TLS certificate not trusted"
 	}
 	return "connection failed"
+}
+
+// IsProxyFailure reports whether err failed while establishing a forward proxy
+// connection (not an origin trust or transport failure).
+func IsProxyFailure(err error) bool {
+	if f, ok := errors.AsType[*privateTransportError](err); ok {
+		return f.proxy
+	}
+	return isProxyFailure(err)
+}
+
+// DoWithoutRedirects executes req on client's transport without running
+// net/http.Client's redirect loop. This prevents Go from parsing an upstream
+// 3xx Location header before CheckRedirect (which would otherwise fail with an
+// error quoting the raw Location value instead of returning the 3xx response).
+// Callers must inspect IsRedirectStatus(resp.StatusCode).
+func DoWithoutRedirects(client *http.Client, req *http.Request) (*http.Response, error) {
+	if client == nil {
+		return nil, errors.New("tlsct: nil HTTP client")
+	}
+	if req == nil || req.URL == nil {
+		return nil, errors.New("tlsct: nil HTTP request or URL")
+	}
+	rt := client.Transport
+	if rt == nil {
+		return nil, errors.New("tlsct: nil HTTP client transport")
+	}
+	if client.Timeout > 0 {
+		ctx, cancel := context.WithTimeout(req.Context(), client.Timeout)
+		req = req.WithContext(ctx)
+		resp, err := rt.RoundTrip(req)
+		if err != nil {
+			cancel()
+			return nil, err
+		}
+		if resp == nil {
+			cancel()
+			return nil, errors.New("tlsct: nil HTTP response")
+		}
+		body := resp.Body
+		if body == nil {
+			body = http.NoBody
+		}
+		resp.Body = &cancelOnCloseBody{ReadCloser: body, cancel: cancel}
+		return resp, nil
+	}
+	return rt.RoundTrip(req)
+}
+
+type cancelOnCloseBody struct {
+	io.ReadCloser
+	cancel context.CancelFunc
+}
+
+func (b *cancelOnCloseBody) Close() error {
+	err := b.ReadCloser.Close()
+	b.cancel()
+	return err
 }
 
 func isProxyFailure(err error) bool {
