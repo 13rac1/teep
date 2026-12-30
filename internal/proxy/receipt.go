@@ -11,6 +11,7 @@ import (
 	"os"
 	"time"
 
+	"github.com/13rac1/teep/internal/attestation"
 	"github.com/13rac1/teep/internal/e2ee"
 	"github.com/13rac1/teep/internal/provider/aci"
 	"github.com/13rac1/teep/internal/tlsct"
@@ -250,10 +251,20 @@ func (s *Server) verifyResponseReceipt(ctx context.Context, input *authorizedReq
 		}
 		return s.receiptFailed(ctx, input, result, "receipt_fetch_failed", err, delivered || tlsct.IsOriginTrustFailure(err))
 	}
+	var keys []attestation.ACIReceiptKey
+	var keysetDigest string
+	var notAfter int64
+	var sessions []attestation.ACIPinnedSession
+	if aciState := value.report.ACI; aciState != nil {
+		keys = aciState.ReceiptKeys
+		keysetDigest = aciState.KeysetDigest
+		notAfter = aciState.KeysetNotAfter
+		sessions = aciState.PinnedSessions
+	}
 	check := &aci.ReceiptCheck{
-		Keys: value.report.ACI.ReceiptKeys, KeysetDigest: value.report.ACI.KeysetDigest, NotAfter: value.report.ACI.KeysetNotAfter,
+		Keys: keys, KeysetDigest: keysetDigest, NotAfter: notAfter,
 		Endpoint: input.path, Method: http.MethodPost, Model: input.model,
-		ResponseHash: responseHash, RequestHash: result.upstream.RequestHash, Sessions: value.report.ACI.PinnedSessions,
+		ResponseHash: responseHash, RequestHash: result.upstream.RequestHash, ForwardedHash: result.upstream.ForwardedHash, Sessions: sessions,
 	}
 	if err := aci.VerifyReceipt(receipt, check); err != nil {
 		if errors.Is(err, aci.ErrReceiptRouteMismatch) {
@@ -269,6 +280,18 @@ func (s *Server) verifyResponseReceipt(ctx context.Context, input *authorizedReq
 		}
 		return s.receiptFailed(ctx, input, result, "receipt_rejected", err, true)
 	}
+	ms := s.authorizedStats(input)
+	ms.exchange.record(attestation.FactorACIReceiptVerified, true, true)
+	const factor = attestation.FactorACIRequestTransformationVerified
+	if receipt.TransformationVerified(check) {
+		ms.exchange.record(factor, true, false)
+	} else {
+		enforced := exchangeEnforced(value.report, factor)
+		ms.exchangeFailure(ctx, s.authorizations.log(), input.provider.Name, input.key.Model(), factor, enforced)
+		if enforced {
+			return s.rejectReceipt(ctx, input, result, "receipt_transformation_failed", errors.New("cannot verify the forwarded request"), delivered)
+		}
+	}
 	// Log only the number of unknown members in a receipt
 	// that verified.
 	if len(receipt.Unknown) > 0 {
@@ -281,10 +304,15 @@ func (s *Server) verifyResponseReceipt(ctx context.Context, input *authorizedReq
 	return nil
 }
 
-// receiptFailed logs a failed receipt check at error level and returns its
-// error. When invalidate is true, the authorization generation that the
-// request used ends.
 func (s *Server) receiptFailed(ctx context.Context, input *authorizedRequest, result *authorizedResponse, reason string, err error, invalidate bool) error {
+	const factor = attestation.FactorACIReceiptVerified
+	s.authorizedStats(input).exchangeFailure(ctx, s.authorizations.log(), input.provider.Name, input.key.Model(), factor, exchangeEnforced(result.authorization.report, factor))
+	return s.rejectReceipt(ctx, input, result, reason, err, invalidate)
+}
+
+// A failed receipt or an enforced transformation failure can end only
+// the authorization generation that the request used.
+func (s *Server) rejectReceipt(ctx context.Context, input *authorizedRequest, result *authorizedResponse, reason string, err error, invalidate bool) error {
 	removed := false
 	if invalidate {
 		removed = s.authorizations.deleteGeneration(input.key, result.authorization.generation)

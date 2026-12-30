@@ -14,7 +14,7 @@ import (
 func newRoutedTestServer(t *testing.T) *Server {
 	t.Helper()
 	server, err := New(&config.Config{Offline: true, Providers: map[string]*config.Provider{
-		"venice": {Name: "venice", BaseURL: "https://venice.test", APIKey: "test-key"},
+		"venice": {Name: "venice", Routes: localRoutes(), BaseURL: "https://venice.test", APIKey: "test-key"},
 	}})
 	if err != nil {
 		t.Fatal(err)
@@ -166,7 +166,7 @@ func TestCheckHostLogsNoClientText(t *testing.T) {
 				Offline:      true,
 				AllowedHosts: []string{"allowed.test"},
 				Providers: map[string]*config.Provider{
-					"venice": {Name: "venice", BaseURL: "https://venice.test", APIKey: "test-key"},
+					"venice": {Name: "venice", Routes: localRoutes(), BaseURL: "https://venice.test", APIKey: "test-key"},
 				},
 			})
 			if err != nil {
@@ -300,7 +300,7 @@ func TestRequireAPIKeyLogsSanitizedMetadata(t *testing.T) {
 		Offline: true,
 		APIKey:  "local-proxy-secret-key",
 		Providers: map[string]*config.Provider{
-			"venice": {Name: "venice", BaseURL: "https://venice.test", APIKey: "test-key"},
+			"venice": {Name: "venice", Routes: localRoutes(), BaseURL: "https://venice.test", APIKey: "test-key"},
 		},
 	})
 	if err != nil {

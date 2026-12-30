@@ -26,21 +26,6 @@ func PrepareUpstreamHeaders(req *http.Request, prov *provider.Provider, session 
 	return provider.PrepareInferenceHeaders(req, prov, session, meta, stream, endpointPath, provider.PreparationData{})
 }
 
-// PutAttestationCache injects a report into the attestation cache as the
-// current publication, as a shared verification publishes it.
-// Exported for use in external tests that need to simulate cache hits.
-func (s *Server) PutAttestationCache(providerName, model string, report *attestation.VerificationReport) {
-	s.reportMu.Lock()
-	defer s.reportMu.Unlock()
-	s.storeReportLocked(providerModelKey{providerName, model}, report)
-}
-
-// PutSigningKeyCache injects a signing key into the signing key cache.
-// Exported for use in external tests that need to simulate key cache hits.
-func (s *Server) PutSigningKeyCache(providerName, model, key string) {
-	s.signingKeyCache.Put(providerName, model, key)
-}
-
 // ChutesRetryableError exposes chutesRetryableError for external tests.
 func ChutesRetryableError(err error, resp *http.Response) bool {
 	return chutesRetryableError(err, resp)
@@ -54,11 +39,20 @@ func RespStatusCode(resp *http.Response) int {
 // PutAuthorizationForTest installs a complete authorization through the production
 // constructor. Tests of cache/transport behavior supply their explicit factor policy.
 func (s *Server) PutAuthorizationForTest(ctx context.Context, name, model string, route provider.ResolvedRoute, report *attestation.VerificationReport, signingKey string) error {
-	key, err := route.AuthorizationKey(testCapabilityProvider(name), model)
+	prov := s.providers[name]
+	capProv := testCapabilityProvider(name)
+	policy := testKeyPolicy(name)
+	requireE2EE := false
+	if prov != nil {
+		capProv = prov
+		policy = keyPolicyOf(prov)
+		requireE2EE = prov.E2EE
+	}
+	key, err := route.AuthorizationKey(capProv, model)
 	if err != nil {
 		return err
 	}
-	value, err := newAuthorization(key, report, signingKey, s.providers[name].E2EE, false, testKeyPolicy(key.ProviderName()))
+	value, err := newAuthorization(key, report, signingKey, requireE2EE, false, policy)
 	if err != nil {
 		return err
 	}
@@ -66,4 +60,9 @@ func (s *Server) PutAuthorizationForTest(ctx context.Context, name, model string
 		return authorizationVerification{candidate: value}, nil
 	})
 	return err
+}
+
+// ExchangeCounts exposes a snapshot of completed checks for integration tests.
+func (s *Server) ExchangeCounts(model string) map[string]exchangeCounts {
+	return s.buildDashboardData().Models[model].ExchangeChecks
 }

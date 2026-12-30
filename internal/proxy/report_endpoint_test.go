@@ -14,7 +14,7 @@ import (
 // still logs the unmatched route warning.
 func TestReportEndpointNotFoundIsNotUnmatchedRoute(t *testing.T) {
 	server, err := New(&config.Config{Offline: true, Providers: map[string]*config.Provider{
-		"venice": {Name: "venice", BaseURL: "https://venice.test", APIKey: "test-key"},
+		"venice": {Name: "venice", Routes: localRoutes(), BaseURL: "https://venice.test", APIKey: "test-key"},
 	}})
 	if err != nil {
 		t.Fatal(err)

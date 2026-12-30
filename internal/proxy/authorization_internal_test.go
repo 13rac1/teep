@@ -424,3 +424,25 @@ func TestAuthorizationVerificationPanicFailsWaiters(t *testing.T) {
 		t.Fatal("store did not publish after a panicked verification")
 	}
 }
+
+func TestAuthorizationRequiresACISuite(t *testing.T) {
+	prov := testCapabilityProvider("phalacloud")
+	route, err := provider.NewResolvedRoute("https://tee.redpill.ai", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	key, err := route.AuthorizationKey(prov, "model")
+	if err != nil {
+		t.Fatal(err)
+	}
+	report := &attestation.VerificationReport{Provider: prov.Name, Model: "model", TLSAuthority: route.Authority(), TLSKeyFP: strings.Repeat("ab", 32), BackendFormat: attestation.FormatACI1, Factors: []attestation.FactorResult{{Name: attestation.FactorTEEReportData, Status: attestation.Pass}}}
+	for _, force := range []bool{true, false} {
+		got, err := newAuthorization(key, report, aciv2test.New(t).PubKeyHex(), true, force, keyPolicyOf(prov))
+		if err == nil || got != nil {
+			t.Error("encrypted authorization without eligible ACI suite")
+		}
+	}
+	if _, err := newAuthorization(key, report, "", false, false, keyPolicyOf(prov)); err != nil {
+		t.Fatalf("explicit TLS only: %v", err)
+	}
+}

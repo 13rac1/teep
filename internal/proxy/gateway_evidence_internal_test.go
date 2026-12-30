@@ -56,9 +56,9 @@ func TestFetchAndVerify_VerifiesGatewayEvidence(t *testing.T) {
 		StaticRoute: gatewaySupplyChainRoute(t),
 	}
 
-	report, gotRaw := s.fetchAndVerify(context.Background(), prov, "test-model")
-	if report == nil || gotRaw == nil {
-		t.Fatal("fetchAndVerify returned no report")
+	report, gotRaw, _, err := s.fetchVerified(context.Background(), prov, "test-model", nil)
+	if err != nil || report == nil || gotRaw == nil {
+		t.Fatalf("fetchVerified returned report=%v raw=%v err=%v", report, gotRaw, err)
 	}
 
 	// The gateway tier exists only when a verification result was produced.
@@ -110,9 +110,9 @@ func TestFetchAndVerify_GatewaySuppliesSupplyChainResult(t *testing.T) {
 		StaticRoute:          gatewaySupplyChainRoute(t),
 	}
 
-	report, _ := s.fetchAndVerify(context.Background(), prov, "test-model")
-	if report == nil {
-		t.Fatal("fetchAndVerify returned no report")
+	report, _, _, err := s.fetchVerified(context.Background(), prov, "test-model", nil)
+	if err != nil || report == nil {
+		t.Fatalf("fetchVerified returned report=%v err=%v", report, err)
 	}
 	if string(gotReportBytes) != "router-quote-bytes" {
 		t.Errorf("SEV verifier saw %q, want the gateway report", gotReportBytes)
@@ -128,9 +128,9 @@ func TestFetchAndVerify_GatewaySuppliesSupplyChainResult(t *testing.T) {
 	}
 }
 
-// E2EE for a gateway provider is authorised by the gateway REPORTDATA. Gating
-// it on the core factor leaves prov.E2EE true and the gate permanently false,
-// so buildUpstreamBody refuses every request and the provider serves nothing.
+// E2EE for a gateway provider is authorized by the gateway REPORTDATA. Checking
+// the core factor leaves prov.E2EE true while the key-binding check fails, so
+// PrepareInference refuses every request and the provider serves nothing.
 // The live proxy test that covers this needs TINFOIL_API_KEY and is skipped in
 // CI, so the decision is asserted here without a network.
 func TestFetchAndVerify_GatewayProviderActivatesE2EE(t *testing.T) {
@@ -162,9 +162,9 @@ func TestFetchAndVerify_GatewayProviderActivatesE2EE(t *testing.T) {
 		StaticRoute:          gatewaySupplyChainRoute(t),
 	}
 
-	report, _ := s.fetchAndVerify(context.Background(), prov, "test-model")
-	if report == nil {
-		t.Fatal("fetchAndVerify returned no report")
+	report, _, _, err := s.fetchVerified(context.Background(), prov, "test-model", nil)
+	if err != nil || report == nil {
+		t.Fatalf("fetchVerified returned report=%v err=%v", report, err)
 	}
 	if report.E2EEBindingFactor != attestation.FactorGWReportData {
 		t.Errorf("E2EE reads %q, want %q: the core factor never passes for a gateway provider, so every request is refused",
@@ -227,9 +227,9 @@ func TestFetchAndVerify_VerifiesGatewayTDXEvidence(t *testing.T) {
 		SupplyChainPolicy: attestation.NoSupplyChainPolicy(),
 	}
 
-	report, _ := s.fetchAndVerify(context.Background(), prov, "test-model")
-	if report == nil {
-		t.Fatal("fetchAndVerify returned no report")
+	report, _, _, err := s.fetchVerified(context.Background(), prov, "test-model", nil)
+	if err != nil || report == nil {
+		t.Fatalf("fetchVerified returned report=%v err=%v", report, err)
 	}
 	for _, f := range report.Factors {
 		if f.Name == attestation.FactorEvidenceVerified {
@@ -259,9 +259,9 @@ func TestFetchAndVerify_PreservesGatewayEventLog(t *testing.T) {
 		}},
 		SupplyChainPolicy: attestation.NoSupplyChainPolicy(),
 	}
-	report, _ := s.fetchAndVerify(context.Background(), prov, "test-model")
-	if report == nil {
-		t.Fatal("missing report")
+	report, _, _, err := s.fetchVerified(context.Background(), prov, "test-model", nil)
+	if err != nil || report == nil {
+		t.Fatalf("missing report: %v", err)
 	}
 	for _, factor := range report.Factors {
 		if factor.Name == attestation.FactorGWEventLogIntegrity {

@@ -177,7 +177,7 @@ func (f *directLifecycleFixture) installPool(value *authorization, beforeDial fu
 }
 
 func (f *directLifecycleFixture) attempt(ctx context.Context, value *authorization) error {
-	prov := &provider.Provider{Name: "neardirect", AuthorizationKey: provider.AuthorizationKeyNearModel, ReportRoute: provider.ReportRouteEstablished, BaseURL: f.route.BaseURL(), StaticRoute: f.route, UsesTLSBinding: true}
+	prov := &provider.Provider{Name: "neardirect", AllowAuthorizedRetry: true, AuthorizationKey: provider.AuthorizationKeyNearModel, ReportRoute: provider.ReportRouteEstablished, BaseURL: f.route.BaseURL(), StaticRoute: f.route, UsesTLSBinding: true}
 	input := &authorizedRequest{provider: prov, route: f.route, key: value.key, body: []byte(`{}`), path: "/inference", endpoint: e2ee.EndpointChat, contentType: "application/json"}
 	result, err := f.server.authorizedRoundtrip(ctx, input)
 	if result.upstream != nil {

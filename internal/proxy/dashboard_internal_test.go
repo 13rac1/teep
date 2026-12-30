@@ -20,12 +20,13 @@ import (
 
 func newTestServer(t *testing.T) *Server {
 	t.Helper()
+	store := newAuthorizationStore(maxAuthorizations, maxAuthorizationVerifications, authorizationVerificationTimeout)
+	t.Cleanup(store.close)
 	return &Server{
-		cfg:             &config.Config{ListenAddr: "127.0.0.1:8337"},
-		cache:           attestation.NewCache(0),
-		negCache:        attestation.NewNegativeCache(0),
-		signingKeyCache: attestation.NewSigningKeyCache(0),
-		stats:           stats{startTime: time.Now().Add(-time.Second), models: make(map[string]*modelStats)},
+		cfg:            &config.Config{ListenAddr: "127.0.0.1:8337"},
+		negCache:       attestation.NewNegativeCache(0),
+		authorizations: store,
+		stats:          stats{startTime: time.Now().Add(-time.Second), models: make(map[string]*modelStats)},
 	}
 }
 
@@ -150,18 +151,12 @@ func TestHitRateString(t *testing.T) {
 }
 
 func TestBuildDashboardData_NonZeroModelStats(t *testing.T) {
-	s := &Server{
-		cfg:             &config.Config{ListenAddr: "127.0.0.1:8337"},
-		cache:           attestation.NewCache(0),
-		negCache:        attestation.NewNegativeCache(0),
-		signingKeyCache: attestation.NewSigningKeyCache(0),
-		stats:           stats{models: make(map[string]*modelStats)},
-		providers: map[string]*provider.Provider{
-			"venice": {
-				Name:    "venice",
-				BaseURL: "https://api.venice.ai",
-				E2EE:    true,
-			},
+	s := newTestServer(t)
+	s.providers = map[string]*provider.Provider{
+		"venice": {
+			Name:    "venice",
+			BaseURL: "https://api.venice.ai",
+			E2EE:    true,
 		},
 	}
 
@@ -242,12 +237,7 @@ func TestDashboardConcurrentThroughput(t *testing.T) {
 }
 
 func TestBuildHTTPStats(t *testing.T) {
-	s := &Server{
-		cfg:      &config.Config{ListenAddr: "127.0.0.1:8337"},
-		cache:    attestation.NewCache(0),
-		negCache: attestation.NewNegativeCache(0),
-		stats:    stats{models: make(map[string]*modelStats)},
-	}
+	s := newTestServer(t)
 
 	// Zero state.
 	h := s.buildHTTPStats()
@@ -274,23 +264,17 @@ func TestBuildHTTPStats(t *testing.T) {
 }
 
 func TestBuildDashboardData_MultiProvider(t *testing.T) {
-	s := &Server{
-		cfg:             &config.Config{ListenAddr: "127.0.0.1:8337"},
-		cache:           attestation.NewCache(0),
-		negCache:        attestation.NewNegativeCache(0),
-		signingKeyCache: attestation.NewSigningKeyCache(0),
-		stats:           stats{models: make(map[string]*modelStats)},
-		providers: map[string]*provider.Provider{
-			"venice": {
-				Name:    "venice",
-				BaseURL: "https://api.venice.ai",
-				E2EE:    true,
-			},
-			"chutes": {
-				Name:    "chutes",
-				BaseURL: "https://api.chutes.ai",
-				E2EE:    false,
-			},
+	s := newTestServer(t)
+	s.providers = map[string]*provider.Provider{
+		"venice": {
+			Name:    "venice",
+			BaseURL: "https://api.venice.ai",
+			E2EE:    true,
+		},
+		"chutes": {
+			Name:    "chutes",
+			BaseURL: "https://api.chutes.ai",
+			E2EE:    false,
 		},
 	}
 
@@ -327,23 +311,19 @@ func TestBuildDashboardData_MultiProvider(t *testing.T) {
 // attestation report for HTML rendering tests.
 func newPopulatedServer(t *testing.T) *Server {
 	t.Helper()
-	s := &Server{
-		cfg:             &config.Config{ListenAddr: "127.0.0.1:8337"},
-		cache:           attestation.NewCache(10 * time.Minute),
-		negCache:        attestation.NewNegativeCache(10 * time.Minute),
-		signingKeyCache: attestation.NewSigningKeyCache(0),
-		stats:           stats{startTime: time.Now().Add(-time.Hour), models: make(map[string]*modelStats)},
-		providers: map[string]*provider.Provider{
-			"venice": {
-				Name:    "venice",
-				BaseURL: "https://api.venice.ai",
-				E2EE:    true,
-			},
-			"chutes": {
-				Name:    "chutes",
-				BaseURL: "https://api.chutes.ai",
-				E2EE:    false,
-			},
+	s := newTestServer(t)
+	s.negCache = attestation.NewNegativeCache(10 * time.Minute)
+	s.stats.startTime = time.Now().Add(-time.Hour)
+	s.providers = map[string]*provider.Provider{
+		"venice": {
+			Name:    "venice",
+			BaseURL: "https://api.venice.ai",
+			E2EE:    true,
+		},
+		"chutes": {
+			Name:    "chutes",
+			BaseURL: "https://api.chutes.ai",
+			E2EE:    false,
 		},
 	}
 	s.stats.requests.Store(42)
@@ -365,8 +345,15 @@ func newPopulatedServer(t *testing.T) *Server {
 	s.stats.models["venice/test-model"] = ms
 	s.stats.modelsMu.Unlock()
 
-	// Cache an attestation report so the dashboard has enclave data.
-	s.cache.Put("venice", "test-model", &attestation.VerificationReport{
+	route, err := provider.NewResolvedRoute("https://api.venice.ai", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	key, err := route.AuthorizationKey(testCapabilityProvider("venice"), "test-model")
+	if err != nil {
+		t.Fatal(err)
+	}
+	report := &attestation.VerificationReport{
 		Provider: "venice",
 		Model:    "test-model",
 		Passed:   8,
@@ -379,7 +366,8 @@ func newPopulatedServer(t *testing.T) *Server {
 			{Name: attestation.FactorTLSKeyBinding, Status: attestation.NotApplicable, Tier: attestation.TierSupplyChain, Enforced: false, Detail: "E2EE provider"},
 			{Name: attestation.FactorBuildTransparency, Status: attestation.Fail, Tier: attestation.TierSupplyChain, Enforced: false, Detail: "image not found"},
 		},
-	})
+	}
+	loadTestAuthorization(t, s.authorizations, key, &authorization{key: key, report: report})
 	return s
 }
 
@@ -525,8 +513,8 @@ func TestHandleIndex_AttestationData(t *testing.T) {
 	if a.Provider != "venice" {
 		t.Errorf("Provider = %q, want venice", a.Provider)
 	}
-	if a.Model != "test-model" {
-		t.Errorf("Model = %q, want test-model", a.Model)
+	if a.Model != "test-model@api.venice.ai" {
+		t.Errorf("Model = %q, want test-model@api.venice.ai", a.Model)
 	}
 	if a.Passed != 8 {
 		t.Errorf("Passed = %d, want 8", a.Passed)
@@ -662,13 +650,8 @@ func TestTimestampPtr(t *testing.T) {
 }
 
 func TestBuildDashboardData_NegBlocked(t *testing.T) {
-	s := &Server{
-		cfg:             &config.Config{ListenAddr: "127.0.0.1:8337"},
-		cache:           attestation.NewCache(0),
-		negCache:        attestation.NewNegativeCache(time.Minute),
-		signingKeyCache: attestation.NewSigningKeyCache(0),
-		stats:           stats{models: make(map[string]*modelStats)},
-	}
+	s := newTestServer(t)
+	s.negCache = attestation.NewNegativeCache(time.Minute)
 	// Record in reverse alphabetical order to verify sort.
 	s.negCache.Record("venice", "model-b")
 	s.negCache.Record("chutes", "model-a")
@@ -692,14 +675,18 @@ func TestBuildDashboardData_NegBlocked(t *testing.T) {
 }
 
 func TestBuildDashboardData_E2EEFailures(t *testing.T) {
-	s := &Server{
-		cfg:             &config.Config{ListenAddr: "127.0.0.1:8337"},
-		cache:           attestation.NewCache(0),
-		negCache:        attestation.NewNegativeCache(0),
-		signingKeyCache: attestation.NewSigningKeyCache(0),
-		stats:           stats{models: make(map[string]*modelStats)},
+	s := newTestServer(t)
+	route, err := provider.NewResolvedRoute("https://nano-gpt.com", "")
+	if err != nil {
+		t.Fatal(err)
 	}
-	s.e2eeFailed.Store(providerModelKey{provider: "chutes", model: "llama-70b"}, true)
+	key, err := route.AuthorizationKey(testCapabilityProvider("nanogpt"), "llama-70b")
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.authorizations.mu.Lock()
+	s.authorizations.stickyFailed[key.EvidenceScope()] = struct{}{}
+	s.authorizations.mu.Unlock()
 
 	data := s.buildDashboardData()
 	t.Logf("E2EEFailures = %+v", data.E2EEFailures)
@@ -708,24 +695,18 @@ func TestBuildDashboardData_E2EEFailures(t *testing.T) {
 		t.Fatalf("E2EEFailures len = %d, want 1", len(data.E2EEFailures))
 	}
 	ef := data.E2EEFailures[0]
-	if ef.Provider != "chutes" || ef.Model != "llama-70b" {
-		t.Errorf("E2EEFailures[0] = %s/%s, want chutes/llama-70b", ef.Provider, ef.Model)
+	if ef.Provider != "nanogpt" || ef.Model != "llama-70b" {
+		t.Errorf("E2EEFailures[0] = %s/%s, want nanogpt/llama-70b", ef.Provider, ef.Model)
 	}
 }
 
 func TestBuildDashboardData_ProviderErrors(t *testing.T) {
-	s := &Server{
-		cfg:             &config.Config{ListenAddr: "127.0.0.1:8337"},
-		cache:           attestation.NewCache(0),
-		negCache:        attestation.NewNegativeCache(0),
-		signingKeyCache: attestation.NewSigningKeyCache(0),
-		stats:           stats{models: make(map[string]*modelStats)},
-		providers: map[string]*provider.Provider{
-			"venice": {
-				Name:    "venice",
-				BaseURL: "https://api.venice.ai",
-				E2EE:    true,
-			},
+	s := newTestServer(t)
+	s.providers = map[string]*provider.Provider{
+		"venice": {
+			Name:    "venice",
+			BaseURL: "https://api.venice.ai",
+			E2EE:    true,
 		},
 	}
 
@@ -855,20 +836,23 @@ func TestDashboardTemplate_StatusWording(t *testing.T) {
 	for _, want := range []string{
 		`" verified · "`,
 		`" verified";`,
-		`"All enforced factors passed · requests end-to-end encrypted."`,
-		`" without end-to-end encryption."`,
-		`"No enforced factor failed."`,
-		`"All enforced factors passed · end-to-end encrypted"`,
-		`"No enforced factor failed · encryption available"`,
-		`"No enforced factor failed"`,
+		`"Cached attestations confirm prior end-to-end encryption."`,
+		`" without confirmed end-to-end encryption."`,
+		`"No enforced attestation check failed."`,
+		`"Cached attestation · end-to-end encryption confirmed"`,
+		`"No enforced attestation check failed · encryption available"`,
+		`"No enforced attestation check failed"`,
 		`" failed (allowed)"`,
+		`models[model].exchange_checks`,
+		`esc(c.allowed_failures)`,
+		`esc(c.enforced_failures)`,
 	} {
 		if !strings.Contains(body, want) {
 			t.Errorf("dashboard template missing %s", want)
 		}
 	}
 	for _, old := range []string{
-		`" sealed`, "Secure enclave", "verified hardware", "standard connections", "non-critical",
+		`"All enforced factors passed`, `" sealed`, "Secure enclave", "verified hardware", "standard connections", "non-critical",
 	} {
 		if strings.Contains(body, old) {
 			t.Errorf("dashboard template still contains %q", old)

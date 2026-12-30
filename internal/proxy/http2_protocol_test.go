@@ -19,7 +19,6 @@ import (
 	"github.com/13rac1/teep/internal/provider"
 	"github.com/13rac1/teep/internal/provider/neardirect"
 	"github.com/13rac1/teep/internal/provider/tinfoil"
-	"github.com/13rac1/teep/internal/provider/venice"
 	"github.com/13rac1/teep/internal/tlsct/testtls"
 	"golang.org/x/net/http2"
 )
@@ -128,12 +127,7 @@ func TestVeniceRelayStreamRefusal(t *testing.T) {
 			}}
 		})
 		defer ts.Close()
-		s, prov := newReportTestServer(t, keyAttester{newVeniceSigningKey(t)})
-
-		prov.E2EE = true
-		prov.Encryptor = venice.NewE2EE()
-		prov.BaseURL = ts.URL
-		bindTestEvidence(s, prov)
+		s, _, first := veniceStoreServer(t, ts.URL, attestation.FormatDstack, true)
 		base := s.upstreamClient.Transport
 		s.upstreamClient.Transport = observeRelayRequest{base, t}
 		defer func() { s.upstreamClient.Transport = base }()
@@ -148,9 +142,9 @@ func TestVeniceRelayStreamRefusal(t *testing.T) {
 			t.Fatal(err)
 		}
 		defer resp.Body.Close()
-		_, rr := relayPublicationRequest(t, s, prov)
-		if rr.status == "" || consumed.Load() != 1 {
-			t.Errorf("status=%q consumed=%d", rr.status, consumed.Load())
+		code, confirmed := veniceStoreChat(ctx, s, true)
+		if code != http.StatusBadGateway || confirmed || consumed.Load() != 1 || !s.authorizations.has(first.key) {
+			t.Errorf("status=%d confirmed=%v consumed=%d", code, confirmed, consumed.Load())
 		}
 		body, err := io.ReadAll(io.LimitReader(resp.Body, 3))
 		if err != nil || string(body) != "ok" {

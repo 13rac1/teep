@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/13rac1/teep/internal/attestation"
+	"github.com/13rac1/teep/internal/attestpipeline"
 	"github.com/13rac1/teep/internal/config"
 	"github.com/13rac1/teep/internal/e2ee"
 	"github.com/13rac1/teep/internal/provider"
@@ -135,29 +136,12 @@ func TestMonitoredListener_ThrottleLog(t *testing.T) {
 }
 
 // --------------------------------------------------------------------------
-// truncTo
-// --------------------------------------------------------------------------
-
-func TestTruncTo(t *testing.T) {
-	if got := truncTo("abcdef", 4); got != "abcd" {
-		t.Errorf("truncTo(abcdef,4) = %q, want abcd", got)
-	}
-	if got := truncTo("ab", 10); got != "ab" {
-		t.Errorf("truncTo(ab,10) = %q, want ab", got)
-	}
-	if got := truncTo("", 5); got != "" {
-		t.Errorf("truncTo('',5) = %q, want ''", got)
-	}
-}
-
-// --------------------------------------------------------------------------
 // verifyTinfoilSupplyChain — nil guard
 // --------------------------------------------------------------------------
 
 func TestVerifyTinfoilSupplyChain_NonTinfoilFormat(t *testing.T) {
-	s := &Server{}
 	raw := &attestation.RawAttestation{BackendFormat: attestation.FormatDstack}
-	result, _ := s.verifyTinfoilSupplyChain(t.Context(), raw, nil, nil, nil, "model")
+	result := attestpipeline.VerifyTinfoilSupplyChain(t.Context(), raw, nil, nil, nil, "model", false, nil, nil)
 	if result != nil {
 		t.Errorf("expected nil for non-Tinfoil format, got %v", result)
 	}
@@ -180,7 +164,7 @@ func TestAnnotateModel(t *testing.T) {
 		{"venice", json.RawMessage(`{"id":"m","teep":{"e2ee_enabled":true}}`), "venice:m"},
 	}
 	for _, tc := range tests {
-		result, err := annotateModel(tc.provName, teep, tc.model)
+		result, err := annotateModel(&provider.Provider{Name: tc.provName}, tc.model)
 		if err != nil {
 			t.Errorf("annotateModel(%q, %s): %v", tc.provName, tc.model, err)
 			continue
@@ -200,14 +184,14 @@ func TestAnnotateModel(t *testing.T) {
 }
 
 func TestAnnotateModel_MissingID(t *testing.T) {
-	_, err := annotateModel("test", json.RawMessage(`{}`), json.RawMessage(`{"object":"model"}`))
+	_, err := annotateModel(&provider.Provider{Name: "test"}, json.RawMessage(`{"object":"model"}`))
 	if err == nil {
 		t.Error("expected error for missing id field")
 	}
 }
 
 func TestAnnotateModel_InvalidJSON(t *testing.T) {
-	_, err := annotateModel("test", json.RawMessage(`{}`), json.RawMessage(`not json`))
+	_, err := annotateModel(&provider.Provider{Name: "test"}, json.RawMessage(`not json`))
 	if err == nil {
 		t.Error("expected error for invalid JSON")
 	}
@@ -219,7 +203,7 @@ func TestModelTeepMember(t *testing.T) {
 	s := newCoverageServer(t, "neardirect")
 	prov := s.providers["neardirect"]
 	var on teepModelInfo
-	if err := json.Unmarshal(modelTeepMember(prov), &on); err != nil {
+	if err := json.Unmarshal(modelTeepMember(prov, ""), &on); err != nil {
 		t.Fatal(err)
 	}
 	dash := s.buildDashboardData().Providers["neardirect"]
@@ -234,7 +218,7 @@ func TestModelTeepMember(t *testing.T) {
 	}
 	off := *prov
 	off.E2EE = false
-	if got := string(modelTeepMember(&off)); got != `{"e2ee_enabled":false,"e2ee_covers":[],"e2ee_does_not_cover":[]}` {
+	if got := string(modelTeepMember(&off, "")); got != `{"e2ee_enabled":false,"e2ee_covers":[],"e2ee_does_not_cover":[]}` {
 		t.Errorf("E2EE off: teep = %s", got)
 	}
 }
@@ -357,24 +341,21 @@ func TestRewriteModelInBody_Multipart(t *testing.T) {
 }
 
 // --------------------------------------------------------------------------
-// fetchAndVerify — nil Attester
+// fetchVerified — nil Attester
 // --------------------------------------------------------------------------
 
-func TestFetchAndVerify_NilAttester(t *testing.T) {
+func TestFetchVerified_NilAttester(t *testing.T) {
 	s := newTestServer(t)
-	s.signingKeyCache = attestation.NewSigningKeyCache(0)
 
 	prov := &provider.Provider{Name: "test"}
 	var report *attestation.VerificationReport
 	var raw *attestation.RawAttestation
+	var err error
 	logs := captureSlog(t, func() {
-		report, raw = s.fetchAndVerify(t.Context(), prov, "model")
+		report, raw, _, err = s.fetchVerified(t.Context(), prov, "model", nil)
 	})
-	if report != nil {
-		t.Errorf("expected nil report, got %v", report)
-	}
-	if raw != nil {
-		t.Errorf("expected nil raw, got %v", raw)
+	if err == nil || report != nil || raw != nil {
+		t.Errorf("expected nil report/raw and error, got report=%v raw=%v err=%v", report, raw, err)
 	}
 	for _, want := range []string{
 		"msg=\"provider has no Attester\"",
@@ -537,158 +518,6 @@ func TestEnforceReport_BlockedWritesJSONBody(t *testing.T) {
 }
 
 // --------------------------------------------------------------------------
-// attestAndCache — cache hit
-// --------------------------------------------------------------------------
-
-func TestAttestAndCache_CacheHit(t *testing.T) {
-	s := &Server{
-		cfg:             &config.Config{},
-		cache:           attestation.NewCache(time.Minute),
-		negCache:        attestation.NewNegativeCache(time.Minute),
-		signingKeyCache: attestation.NewSigningKeyCache(time.Minute),
-		stats:           stats{startTime: time.Now(), models: make(map[string]*modelStats)},
-	}
-
-	report := &attestation.VerificationReport{
-		Provider: "test",
-		Model:    "model",
-		Factors:  []attestation.FactorResult{{Name: "nonce_match", Status: attestation.Pass}},
-	}
-	s.cache.Put("test", "model", report)
-
-	prov := &provider.Provider{Name: "test", E2EE: false}
-	ms := &modelStats{}
-	rec := httptest.NewRecorder()
-
-	result, failStatus := s.attestAndCache(t.Context(), rec, prov, "model", ms)
-	if failStatus != "" {
-		t.Errorf("failStatus = %q, want empty", failStatus)
-	}
-	if result.Report == nil {
-		t.Fatal("expected non-nil report")
-	}
-	if result.E2EEActive {
-		t.Error("E2EE should not be active without binding")
-	}
-	if s.stats.cacheHits.Load() != 1 {
-		t.Errorf("cacheHits = %d, want 1", s.stats.cacheHits.Load())
-	}
-}
-
-// --------------------------------------------------------------------------
-// attestAndCache — cache miss, attestation fails
-// --------------------------------------------------------------------------
-
-func TestAttestAndCache_AttestFailed(t *testing.T) {
-	s := &Server{
-		cfg:             &config.Config{},
-		cache:           attestation.NewCache(time.Minute),
-		negCache:        attestation.NewNegativeCache(time.Minute),
-		signingKeyCache: attestation.NewSigningKeyCache(time.Minute),
-		authorizations:  newAuthorizationStore(maxAuthorizations, maxAuthorizationVerifications, authorizationVerificationTimeout),
-		reportAdmission: make(chan struct{}, maxAuthorizationVerifications),
-		stats:           stats{startTime: time.Now(), models: make(map[string]*modelStats)},
-	}
-	defer s.Close()
-
-	// Provider with nil Attester → fetchAndVerify returns nil.
-	prov := &provider.Provider{Name: "test"}
-	ms := &modelStats{}
-	rec := httptest.NewRecorder()
-
-	result, failStatus := s.attestAndCache(t.Context(), rec, prov, "model", ms)
-	if failStatus != "attest_failed" {
-		t.Errorf("failStatus = %q, want attest_failed", failStatus)
-	}
-	if result == nil {
-		t.Fatal("expected non-nil result even on failure")
-	}
-	if rec.Code != http.StatusBadGateway {
-		t.Errorf("status = %d, want 502", rec.Code)
-	}
-}
-
-// --------------------------------------------------------------------------
-// attestAndCache — cache miss, report blocked
-// --------------------------------------------------------------------------
-
-func TestAttestAndCache_ReportBlocked(t *testing.T) {
-	s := &Server{
-		cfg:             &config.Config{},
-		cache:           attestation.NewCache(time.Minute),
-		negCache:        attestation.NewNegativeCache(time.Minute),
-		signingKeyCache: attestation.NewSigningKeyCache(time.Minute),
-		stats:           stats{startTime: time.Now(), models: make(map[string]*modelStats)},
-	}
-
-	// Use a provider with a mock attester that returns a report.
-	// fetchAndVerify will run, but we need it to produce a blocked report.
-	// The easiest approach: pre-populate the cache with a blocked report (cache hit)
-	// and then call enforceReport which returns false.
-	blockedReport := &attestation.VerificationReport{
-		Provider: "test",
-		Model:    "model",
-		Factors: []attestation.FactorResult{
-			{Name: "nonce_match", Status: attestation.Fail, Enforced: true},
-		},
-	}
-	s.cache.Put("test", "model", blockedReport)
-
-	prov := &provider.Provider{Name: "test"}
-	ms := &modelStats{}
-	rec := httptest.NewRecorder()
-
-	result, failStatus := s.attestAndCache(t.Context(), rec, prov, "model", ms)
-	if failStatus != "blocked" {
-		t.Errorf("failStatus = %q, want blocked", failStatus)
-	}
-	if result == nil {
-		t.Fatal("expected non-nil result")
-	}
-	if rec.Code != http.StatusBadGateway {
-		t.Errorf("status = %d, want 502", rec.Code)
-	}
-}
-
-// --------------------------------------------------------------------------
-// attestAndCache — cache hit with E2EE active
-// --------------------------------------------------------------------------
-
-func TestAttestAndCache_E2EEActive(t *testing.T) {
-	s := &Server{
-		cfg:             &config.Config{},
-		cache:           attestation.NewCache(time.Minute),
-		negCache:        attestation.NewNegativeCache(time.Minute),
-		signingKeyCache: attestation.NewSigningKeyCache(time.Minute),
-		stats:           stats{startTime: time.Now(), models: make(map[string]*modelStats)},
-	}
-
-	report := &attestation.VerificationReport{
-		Provider: "test",
-		Model:    "model",
-		Factors: []attestation.FactorResult{
-			{Name: "tee_reportdata_binding", Status: attestation.Pass},
-		},
-	}
-	s.cache.Put("test", "model", report)
-
-	prov := &provider.Provider{Name: "test", E2EE: true}
-	ms := &modelStats{}
-	rec := httptest.NewRecorder()
-
-	result, failStatus := s.attestAndCache(t.Context(), rec, prov, "model", ms)
-	if failStatus != "" {
-		t.Errorf("failStatus = %q, want empty", failStatus)
-	}
-	if !result.E2EEActive {
-		t.Error("E2EE should be active with passing binding and E2EE enabled")
-	}
-	if s.stats.e2ee.Load() != 1 {
-		t.Errorf("e2ee stat = %d, want 1", s.stats.e2ee.Load())
-	}
-}
-
-// --------------------------------------------------------------------------
 // buildDashboardData — blocked factors path
 // --------------------------------------------------------------------------
 
@@ -696,26 +525,31 @@ func TestAttestAndCache_E2EEActive(t *testing.T) {
 // counts toward Total, so leaving it out of all three drew the remainder as
 // background and a tier teep could not check looked fully covered.
 func TestBuildDashboardData_SkipsCountAsWarned(t *testing.T) {
-	s := &Server{
-		cfg:             &config.Config{ListenAddr: "127.0.0.1:8337"},
-		cache:           attestation.NewCache(time.Minute),
-		negCache:        attestation.NewNegativeCache(time.Minute),
-		signingKeyCache: attestation.NewSigningKeyCache(time.Minute),
-		providers:       map[string]*provider.Provider{"test": {Name: "test"}},
-		stats:           stats{startTime: time.Now(), models: make(map[string]*modelStats)},
-	}
+	s := newTestServer(t)
+	s.providers = map[string]*provider.Provider{"test": {Name: "test"}}
 
+	route, err := provider.NewResolvedRoute("https://test.example", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	key, err := route.AuthorizationKey(&provider.Provider{Name: "test"}, "model")
+	if err != nil {
+		t.Fatal(err)
+	}
 	tier := attestation.TierCore
-	s.cache.Put("test", "model", &attestation.VerificationReport{
-		Provider: "test",
-		Model:    "model",
-		Factors: []attestation.FactorResult{
-			{Name: "tee_quote_present", Tier: tier, Status: attestation.Pass},
-			{Name: "tee_measurement", Tier: tier, Status: attestation.Skip},
-			{Name: "tee_boot_config", Tier: tier, Status: attestation.Skip},
-			{Name: "tee_reportdata_binding", Tier: tier, Status: attestation.Fail},
-			// N/A stays out of the denominator entirely.
-			{Name: "compose_binding", Tier: tier, Status: attestation.NotApplicable},
+	loadTestAuthorization(t, s.authorizations, key, &authorization{
+		key: key,
+		report: &attestation.VerificationReport{
+			Provider: "test",
+			Model:    "model",
+			Factors: []attestation.FactorResult{
+				{Name: "tee_quote_present", Tier: tier, Status: attestation.Pass},
+				{Name: "tee_measurement", Tier: tier, Status: attestation.Skip},
+				{Name: "tee_boot_config", Tier: tier, Status: attestation.Skip},
+				{Name: "tee_reportdata_binding", Tier: tier, Status: attestation.Fail},
+				// N/A stays out of the denominator entirely.
+				{Name: "compose_binding", Tier: tier, Status: attestation.NotApplicable},
+			},
 		},
 	})
 
@@ -745,18 +579,19 @@ func TestBuildDashboardData_SkipsCountAsWarned(t *testing.T) {
 }
 
 func TestBuildDashboardData_BlockedFactors(t *testing.T) {
-	s := &Server{
-		cfg:             &config.Config{ListenAddr: "127.0.0.1:8337"},
-		cache:           attestation.NewCache(time.Minute),
-		negCache:        attestation.NewNegativeCache(time.Minute),
-		signingKeyCache: attestation.NewSigningKeyCache(time.Minute),
-		providers: map[string]*provider.Provider{
-			"test": {Name: "test"},
-		},
-		stats: stats{startTime: time.Now(), models: make(map[string]*modelStats)},
+	s := newTestServer(t)
+	s.providers = map[string]*provider.Provider{
+		"test": {Name: "test"},
 	}
 
-	// Put a report with a blocked factor.
+	route, err := provider.NewResolvedRoute("https://test.example", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	key, err := route.AuthorizationKey(&provider.Provider{Name: "test"}, "model")
+	if err != nil {
+		t.Fatal(err)
+	}
 	report := &attestation.VerificationReport{
 		Provider: "test",
 		Model:    "model",
@@ -765,7 +600,7 @@ func TestBuildDashboardData_BlockedFactors(t *testing.T) {
 			{Name: attestation.FactorE2EECapable, Status: attestation.Pass},
 		},
 	}
-	s.cache.Put("test", "model", report)
+	loadTestAuthorization(t, s.authorizations, key, &authorization{key: key, report: report})
 
 	data := s.buildDashboardData()
 

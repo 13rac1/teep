@@ -63,6 +63,9 @@ func TestReceiptOriginTrust(t *testing.T) {
 				result := &authorizedResponse{authorization: used}
 				rr := &receiptRelay{id: "private-receipt", wire: aci.NewResponseHash(strings.NewReader("body"))}
 				err = server.checkReceipt(t.Context(), input, result, rr)
+				if got := server.authorizedStats(input).exchange.snapshot()[attestation.FactorACIReceiptVerified]; got != (exchangeCounts{EnforcedFailures: 1}) {
+					t.Errorf("receipt checks = %+v", got)
+				}
 				if err == nil || strings.Contains(err.Error(), rr.id) {
 					t.Fatal("missing or unsafe receipt error")
 				}

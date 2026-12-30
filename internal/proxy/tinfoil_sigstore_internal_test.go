@@ -10,6 +10,8 @@ import (
 	"testing"
 
 	"github.com/13rac1/teep/internal/attestation"
+	"github.com/13rac1/teep/internal/attestpipeline"
+	"github.com/13rac1/teep/internal/config"
 	"github.com/13rac1/teep/internal/provider"
 	"github.com/13rac1/teep/internal/provider/tinfoil"
 )
@@ -55,11 +57,10 @@ func TestTinfoilSigstoreHTTPDiagnostics(t *testing.T) {
 			}
 			client := ts.Client()
 			client.Transport = sigstoreTestTransport{base: client.Transport, host: ts.Listener.Addr().String()}
-			server := &Server{attestClient: client}
 			raw := &attestation.RawAttestation{BackendFormat: attestation.FormatTinfoil}
 			var sc *attestation.TinfoilSupplyChainResult
 			logs := captureSlogWithLevel(t, slog.LevelWarn, func() {
-				sc, _ = server.verifyTinfoilSupplyChain(t.Context(), raw, nil, nil, &provider.Provider{StaticRoute: route}, "test")
+				sc = attestpipeline.VerifyTinfoilSupplyChain(t.Context(), raw, nil, nil, &provider.Provider{StaticRoute: route}, "test", false, client, nil)
 			})
 			if int(calls.Load()) != failAt+1 || sc == nil || sc.SigstoreErr == nil || sc.SigstoreVerified {
 				t.Fatal("verification did not stop at the failed request")
@@ -87,5 +88,48 @@ func TestTinfoilSigstoreHTTPDiagnostics(t *testing.T) {
 				t.Error("missing Sigstore or transparency finding")
 			}
 		})
+	}
+}
+
+// TestServeOfflineSkipsTinfoilSigstore verifies that teep serve in --offline
+// mode does not make outbound Sigstore requests when verifying a Tinfoil
+// attestation through the server pipeline.
+func TestServeOfflineSkipsTinfoilSigstore(t *testing.T) {
+	var calls atomic.Int32
+	ts := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		calls.Add(1)
+		w.WriteHeader(http.StatusInternalServerError)
+	}))
+	defer ts.Close()
+	route, err := provider.NewResolvedRoute(ts.URL, "tinfoilsh/test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	client := ts.Client()
+	client.Transport = sigstoreTestTransport{base: client.Transport, host: ts.Listener.Addr().String()}
+	s := newMinimalServer()
+	s.cfg = &config.Config{Offline: true}
+	s.attestClient = client
+	prov := &provider.Provider{
+		Name:              "tinfoil_v3_cloud",
+		StaticRoute:       route,
+		SupplyChainPolicy: attestation.NoSupplyChainPolicy(),
+		Inapplicable:      tinfoil.InapplicableFactors(),
+	}
+	raw := &attestation.RawAttestation{BackendFormat: attestation.FormatTinfoil}
+	res, err := s.pipeline().Verify(t.Context(), &attestpipeline.InstanceRequest{
+		Provider: prov,
+		Model:    "test",
+		Raw:      raw,
+		Nonce:    attestation.NewNonce(),
+	})
+	if err != nil {
+		t.Fatalf("pipeline().Verify: %v", err)
+	}
+	if calls.Load() != 0 {
+		t.Fatalf("offline serve made %d outbound Sigstore requests, want 0", calls.Load())
+	}
+	if res.Report == nil {
+		t.Fatal("expected non-nil report")
 	}
 }

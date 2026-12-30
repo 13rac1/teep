@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/http"
+	"time"
 
 	"github.com/13rac1/teep/internal/attestation"
 	"github.com/13rac1/teep/internal/provider"
@@ -48,7 +50,7 @@ func (s *Server) Close() {
 func providerForRoute(prov *provider.Provider, route provider.ResolvedRoute) (*provider.Provider, error) {
 	scoped := *prov
 	scoped.StaticRoute = route
-	scoped.BaseURL = route.BaseURL()
+	scoped.BaseURL = route.BaseURL() + prov.BasePathPrefix
 	if attester, ok := prov.Attester.(provider.RouteAttester); ok {
 		var err error
 		scoped.Attester, err = provider.AttesterForRoute(attester, route)
@@ -63,23 +65,26 @@ func providerForRoute(prov *provider.Provider, route provider.ResolvedRoute) (*p
 	return &scoped, nil
 }
 
-func (s *Server) recordAuthorizationCooldown(key provider.AuthorizationKey) {
+func (s *Server) recordAuthorizationCooldown(key provider.AuthorizationKey, minimum time.Duration) time.Duration {
 	scope := key.EvidenceScope()
 	model := scope.Model()
 	if model == "" {
 		model = "router"
 	}
-	s.negCache.RecordScope(scope.ProviderName(), scope.SingleflightKey(), model+"@"+scope.Authority())
+	return s.negCache.RecordScope(scope.ProviderName(), scope.SingleflightKey(), model+"@"+scope.Authority(), minimum).TTL
 }
 
 func (s *Server) loadAuthorization(ctx context.Context, prov *provider.Provider, route provider.ResolvedRoute, key provider.AuthorizationKey) (*authorization, *attestation.VerificationReport, error) {
+	if !prov.UsesTLSBinding && prov.StaticRoute.Authority() != route.Authority() {
+		return nil, nil, errors.New("static authorization requires the configured authority")
+	}
 	derived, err := route.AuthorizationKey(prov, key.Model())
 	if err != nil || derived != key {
 		return nil, nil, errors.New("authorization route and key differ")
 	}
 	negative := func() error {
 		if _, blocked := s.negCache.ActiveInfo(key.ProviderName(), key.EvidenceScope().SingleflightKey()); blocked {
-			return &httpError{503, "neg_cached", errors.New("attestation recently failed for this route")}
+			return &httpError{http.StatusServiceUnavailable, "neg_cached", errors.New("attestation recently failed for this route")}
 		}
 		return nil
 	}
@@ -98,10 +103,11 @@ func (s *Server) loadAuthorization(ctx context.Context, prov *provider.Provider,
 			return authorizationVerification{}, err
 		}
 		recordFailure := func(action string, err error) {
+			var ttl time.Duration
 			if shouldRecordCooldown(verifyCtx, err) {
-				s.recordAuthorizationCooldown(key)
+				ttl = s.recordAuthorizationCooldown(key, scoped.AttestationCooldown(err))
 			}
-			slog.WarnContext(verifyCtx, "route attestation failed", "provider", key.ProviderName(), "model", key.Model(), "action", action, "err", err)
+			slog.WarnContext(verifyCtx, "route attestation failed", "provider", key.ProviderName(), "model", key.Model(), "action", action, "ttl", ttl, "err", err)
 		}
 		report, raw, admission, err := s.fetchVerified(withCacheModel(verifyCtx, key.Model()+"@"+key.Authority()), scoped, key.Model(), recordFailure)
 		if err != nil {
@@ -117,7 +123,17 @@ func (s *Server) loadAuthorization(ctx context.Context, prov *provider.Provider,
 			recordFailure("invalid_authorization", err)
 			return authorizationVerification{}, fmt.Errorf("construct authorization: %w", err)
 		}
-		return authorizationVerification{candidate: candidate, admission: admission}, nil
+		candidate.chuteID = raw.ChuteID
+		var initialMaterial *provider.E2EEMaterial
+		if scoped.E2EE && raw.InstanceID != "" && raw.E2ENonce != "" && raw.ChuteID != "" {
+			initialMaterial = &provider.E2EEMaterial{
+				InstanceID: raw.InstanceID,
+				E2EPubKey:  raw.SigningKey,
+				E2ENonce:   raw.E2ENonce,
+				ChuteID:    raw.ChuteID,
+			}
+		}
+		return authorizationVerification{candidate: candidate, admission: admission, initialMaterial: initialMaterial}, nil
 	})
 	if blocked != nil {
 		blocked.Model = key.Model()
@@ -138,10 +154,8 @@ func (s *authorizationStore) snapshots() []*authorization {
 			delete(s.entries, key)
 			continue
 		}
-		// An authorization past its ACI/1 keyset not_after is not shown.
-		// The next acquire removes it (lookupLocked); a snapshot does not
-		// change the store.
-		if record.value.report.ACIKeysetExpired(now) {
+		// A snapshot skips expired entries. The next acquisition removes them.
+		if record.value.expired(now) {
 			continue
 		}
 		if len(record.models) != 0 {
@@ -161,13 +175,9 @@ type cachedReportSnapshot struct {
 }
 
 func (s *Server) cachedReportSnapshots() []cachedReportSnapshot {
-	var values []cachedReportSnapshot
-	for _, info := range s.cache.Models() {
-		if report, ok := s.cache.Get(info.Provider, info.Model); ok {
-			values = append(values, cachedReportSnapshot{info, report})
-		}
-	}
-	for _, value := range s.authorizations.snapshots() {
+	snaps := s.authorizations.snapshots()
+	values := make([]cachedReportSnapshot, 0, len(snaps))
+	for _, value := range snaps {
 		info := attestation.CacheInfo{Provider: value.key.ProviderName(), Model: value.key.Model() + "@" + value.key.Authority(), FetchedAt: value.report.Timestamp}
 		values = append(values, cachedReportSnapshot{info, value.report})
 	}
@@ -182,7 +192,7 @@ func (s *authorizationStore) reportSnapshot(key provider.AuthorizationKey) (*att
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	record, ok := s.entries[key.EvidenceScope()]
-	if s.closed || !ok || record.value.report.ACIKeysetExpired(s.now()) {
+	if s.closed || !ok || record.value.expired(s.now()) {
 		return nil, false
 	}
 	return authorizationForModel(record.value, key, record.models[key]).report, true

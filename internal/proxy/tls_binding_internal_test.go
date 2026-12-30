@@ -52,9 +52,8 @@ func newTLSBindingTestServerWithHandler(t *testing.T, authority *testtls.Authori
 func newTLSBindingTestServerHandle() *Server {
 	return &Server{
 		cfg:             &config.Config{},
-		cache:           attestation.NewCache(time.Minute),
 		negCache:        attestation.NewNegativeCache(time.Minute),
-		signingKeyCache: attestation.NewSigningKeyCache(time.Minute),
+		authorizations:  newAuthorizationStore(4, 2, time.Second),
 		upstreamClient:  tlsct.NewHTTPClientWithTransport(0, newUpstreamTransport(), tlsct.CTDisabled),
 		pinnedUpstreams: newPinnedUpstreamPools(),
 		stats:           stats{startTime: time.Now(), models: make(map[string]*modelStats)},
@@ -192,13 +191,28 @@ func TestNonBindingTransportRequest(t *testing.T) {
 		upstream, _ := newTLSBindingTestServer(t, authority)
 		server := newTLSBindingTestServerHandle()
 		defer server.Close()
-		prov := &provider.Provider{Name: "venice", BaseURL: upstream.URL}
-		result, err := server.doUpstreamRoundtrip(t.Context(), prov, []byte(`{}`), "model", false, nil, false, "/inference", "application/json", e2ee.EndpointChat)
+		route, err := provider.NewResolvedRoute(upstream.URL, "")
 		if err != nil {
 			t.Fatal(err)
 		}
-		defer cleanupAuthorized(result)
-		if result.Resp.StatusCode != http.StatusOK {
+		prov := &provider.Provider{Name: "venice", BaseURL: upstream.URL, StaticRoute: route}
+		key, err := route.AuthorizationKey(prov, "model")
+		if err != nil {
+			t.Fatal(err)
+		}
+		report := &attestation.VerificationReport{Provider: prov.Name, Model: "model"}
+		candidate, err := newAuthorization(key, report, "", false, false, keyPolicyOf(prov))
+		if err != nil {
+			t.Fatal(err)
+		}
+		loadTestAuthorization(t, server.authorizations, key, candidate)
+		input := &authorizedRequest{provider: prov, route: route, key: key, body: []byte(`{}`), model: "model", path: "/inference", contentType: "application/json", endpoint: e2ee.EndpointChat}
+		result, err := server.authorizedRoundtrip(t.Context(), input)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer cleanupAuthorized(result.upstream)
+		if result.upstream.Resp.StatusCode != http.StatusOK {
 			t.Fatal("ordinary TLS inference failed")
 		}
 	})

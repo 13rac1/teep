@@ -24,6 +24,7 @@ import (
 	"time"
 
 	"github.com/13rac1/teep/internal/attestation"
+	"github.com/13rac1/teep/internal/attestpipeline"
 	"github.com/13rac1/teep/internal/config"
 	"github.com/13rac1/teep/internal/e2ee"
 	"github.com/13rac1/teep/internal/multi"
@@ -33,19 +34,19 @@ import (
 )
 
 // ---------------------------------------------------------------------------
-// responseInterceptor
+// downstreamWriter
 // ---------------------------------------------------------------------------
 
-func TestResponseInterceptor_HeaderSent(t *testing.T) {
+func TestDownstreamWriter_HeaderSent(t *testing.T) {
 	rec := httptest.NewRecorder()
-	ri := &responseInterceptor{ResponseWriter: rec}
+	dw, _ := newDownstreamWriter(rec)
 
-	if ri.headerSent {
+	if dw.headerSent {
 		t.Fatal("headerSent should be false before any writes")
 	}
 
-	ri.WriteHeader(http.StatusOK)
-	if !ri.headerSent {
+	dw.WriteHeader(http.StatusOK)
+	if !dw.headerSent {
 		t.Error("headerSent should be true after WriteHeader")
 	}
 	if rec.Code != http.StatusOK {
@@ -53,40 +54,53 @@ func TestResponseInterceptor_HeaderSent(t *testing.T) {
 	}
 }
 
-func TestResponseInterceptor_WriteSetsSent(t *testing.T) {
+func TestDownstreamWriter_WriteSetsSent(t *testing.T) {
 	rec := httptest.NewRecorder()
-	ri := &responseInterceptor{ResponseWriter: rec}
+	dw, _ := newDownstreamWriter(rec)
 
-	n, err := ri.Write([]byte("hello"))
+	n, err := dw.Write([]byte("hello"))
 	if err != nil {
 		t.Fatalf("Write: %v", err)
 	}
 	if n != 5 {
 		t.Errorf("n = %d, want 5", n)
 	}
-	if !ri.headerSent {
+	if !dw.headerSent {
 		t.Error("headerSent should be true after Write")
 	}
 }
 
-func TestResponseInterceptor_Flush(t *testing.T) {
+func TestDownstreamWriter_Flush(t *testing.T) {
 	rec := httptest.NewRecorder()
-	_, riWriter := newResponseInterceptor(rec)
+	_, dwWriter := newDownstreamWriter(rec)
 
-	// httptest.Recorder implements http.Flusher, so riWriter should too.
-	flusher, ok := riWriter.(http.Flusher)
+	// httptest.Recorder implements http.Flusher, so dwWriter should too.
+	flusher, ok := dwWriter.(http.Flusher)
 	if !ok {
-		t.Fatal("riWriter should satisfy http.Flusher when underlying writer does")
+		t.Fatal("dwWriter should satisfy http.Flusher when underlying writer does")
 	}
 	flusher.Flush()
 }
 
-func TestResponseInterceptor_NoFlusher(t *testing.T) {
+func TestDownstreamWriter_NoFlusher(t *testing.T) {
 	// A writer that does not implement http.Flusher.
-	ri, riWriter := newResponseInterceptor(nonFlushWriter{})
-	_ = ri
-	if _, ok := riWriter.(http.Flusher); ok {
-		t.Fatal("riWriter should NOT satisfy http.Flusher when underlying writer doesn't")
+	_, dwWriter := newDownstreamWriter(nonFlushWriter{})
+	if _, ok := dwWriter.(http.Flusher); ok {
+		t.Fatal("dwWriter should NOT satisfy http.Flusher when underlying writer doesn't")
+	}
+}
+
+func TestDownstreamWriter_RollbackUpstreamHeadersOnError(t *testing.T) {
+	rec := httptest.NewRecorder()
+	dw, writer := newDownstreamWriter(rec)
+	dw.stageUpstreamHeaders(http.Header{"X-Upstream": {"val"}, "Content-Type": {"audio/mpeg"}})
+	writer.Header().Set("Content-Type", "text/plain; charset=utf-8")
+	writer.WriteHeader(http.StatusBadGateway)
+	if rec.Header().Get("X-Upstream") != "" {
+		t.Errorf("unchanged upstream header leaked on 502: %q", rec.Header().Get("X-Upstream"))
+	}
+	if rec.Header().Get("Content-Type") != "text/plain; charset=utf-8" {
+		t.Errorf("caller-overridden header removed on 502: %q", rec.Header().Get("Content-Type"))
 	}
 }
 
@@ -96,53 +110,6 @@ type nonFlushWriter struct{}
 func (nonFlushWriter) Header() http.Header         { return http.Header{} }
 func (nonFlushWriter) Write(b []byte) (int, error) { return len(b), nil }
 func (nonFlushWriter) WriteHeader(int)             {}
-
-// ---------------------------------------------------------------------------
-// classifyUpstreamError
-// ---------------------------------------------------------------------------
-
-func TestClassifyUpstreamError(t *testing.T) {
-	t.Run("generic_error", func(t *testing.T) {
-		status, code, msg := classifyUpstreamError(errors.New("connection refused"))
-		if status != "upstream_failed" {
-			t.Errorf("status = %q, want upstream_failed", status)
-		}
-		if code != http.StatusBadGateway {
-			t.Errorf("code = %d, want 502", code)
-		}
-		if msg != "upstream request failed" {
-			t.Errorf("msg = %q, want 'upstream request failed'", msg)
-		}
-	})
-
-	t.Run("http_error", func(t *testing.T) {
-		he := &httpError{code: http.StatusTooManyRequests, status: "rate_limited"}
-		status, code, msg := classifyUpstreamError(he)
-		if status != "rate_limited" {
-			t.Errorf("status = %q, want rate_limited", status)
-		}
-		if code != http.StatusTooManyRequests {
-			t.Errorf("code = %d, want 429", code)
-		}
-		if msg != "upstream request failed" {
-			t.Errorf("msg = %q, want 'upstream request failed'", msg)
-		}
-	})
-
-	t.Run("e2ee_failed_error", func(t *testing.T) {
-		he := &httpError{code: http.StatusBadGateway, status: "e2ee_failed"}
-		status, code, msg := classifyUpstreamError(he)
-		if status != "e2ee_failed" {
-			t.Errorf("status = %q, want e2ee_failed", status)
-		}
-		if code != http.StatusBadGateway {
-			t.Errorf("code = %d, want 502", code)
-		}
-		if msg != "failed to prepare encrypted request" {
-			t.Errorf("msg = %q, want 'failed to prepare encrypted request'", msg)
-		}
-	})
-}
 
 // httpError.Unwrap
 // ---------------------------------------------------------------------------
@@ -196,12 +163,12 @@ func TestZeroE2EE_WithMeta(t *testing.T) {
 func TestVerifyNVIDIA_EmptyPayload(t *testing.T) {
 	ctx := context.Background()
 	raw := &attestation.RawAttestation{} // no NvidiaPayload, no GPUEvidence
-	result, dur := verifyNVIDIA(ctx, raw, attestation.Nonce{}, "test-provider")
+	result, nras := attestpipeline.VerifyNVIDIA(ctx, raw, attestation.Nonce{}, nil, true, attestation.DefaultNVIDIAVerifier())
 	if result != nil {
 		t.Errorf("expected nil result for empty raw, got %v", result)
 	}
-	if dur != 0 {
-		t.Errorf("expected 0 duration for empty raw, got %v", dur)
+	if nras != nil {
+		t.Errorf("expected nil NRAS for empty raw, got %v", nras)
 	}
 }
 
@@ -212,157 +179,10 @@ func TestVerifyNVIDIA_EmptyPayload(t *testing.T) {
 // newMinimalServer builds a Server with only the fields needed for internal unit tests.
 func newMinimalServer() *Server {
 	return &Server{
-		cfg:             &config.Config{},
-		cache:           attestation.NewCache(time.Minute),
-		negCache:        attestation.NewNegativeCache(time.Minute),
-		signingKeyCache: attestation.NewSigningKeyCache(time.Minute),
-		reportEpochs:    make(map[providerModelKey]uint64),
-		reportPubs:      make(map[providerModelKey]uint64),
-		stats:           stats{startTime: time.Now(), models: make(map[string]*modelStats)},
-		composeSources:  attestation.NewComposeSources(nil, true),
-	}
-}
-
-// ---------------------------------------------------------------------------
-// classifyRelayOutcome
-// ---------------------------------------------------------------------------
-
-func TestClassifyRelayOutcome_NilError(t *testing.T) {
-	s := newMinimalServer()
-	prov := &provider.Provider{Name: "test"}
-	ms := &modelStats{}
-	result := s.classifyRelayOutcome(context.Background(), nil, &attestResult{}, prov, "model", ms, false, "")
-	if result != "" {
-		t.Errorf("classifyRelayOutcome(nil) = %q, want empty", result)
-	}
-}
-
-func TestClassifyRelayOutcome_NonDecryptionError(t *testing.T) {
-	s := newMinimalServer()
-	prov := &provider.Provider{Name: "test"}
-	ms := &modelStats{}
-	relayErr := errors.New("upstream connection reset")
-	result := s.classifyRelayOutcome(context.Background(), relayErr, &attestResult{}, prov, "model", ms, false, "")
-	if result != "relay_failed" {
-		t.Errorf("classifyRelayOutcome(non-decryption err) = %q, want relay_failed", result)
-	}
-}
-
-func TestClassifyRelayOutcome_DecryptionErrorNotE2EEActive(t *testing.T) {
-	s := newMinimalServer()
-	prov := &provider.Provider{Name: "test"}
-	ms := &modelStats{}
-	// ErrDecryptionFailed but e2eeActive=false → should NOT call handleE2EEDecryptionFailure.
-	result := s.classifyRelayOutcome(context.Background(), e2ee.ErrDecryptionFailed, &attestResult{}, prov, "model", ms, false, "")
-	if result != "relay_failed" {
-		t.Errorf("classifyRelayOutcome(decrypt err, not e2ee active) = %q, want relay_failed", result)
-	}
-}
-
-// ---------------------------------------------------------------------------
-// checkE2EEFailure
-// ---------------------------------------------------------------------------
-
-func TestCheckE2EEFailure_NoFailure(t *testing.T) {
-	s := newMinimalServer()
-	prov := &provider.Provider{Name: "venice"}
-	ms := &modelStats{}
-	ar := &attestResult{}
-
-	w := httptest.NewRecorder()
-	proceed := s.checkE2EEFailure(context.Background(), w, prov, "model", ar, ms)
-	if !proceed {
-		t.Error("expected proceed=true when no failure recorded")
-	}
-}
-
-// A recorded failure means that the request's report predates it, also for
-// the request that holds the raw attestation. The request deletes the cache
-// entries because the cache still holds the publication that it used, also
-// after a success replaced the report with an annotated copy.
-func TestCheckE2EEFailure_DeletesReportItUsed(t *testing.T) {
-	s := newMinimalServer()
-	prov := &provider.Provider{Name: "venice"}
-	ms := &modelStats{}
-	key := providerModelKey{prov.Name, "model"}
-	s.e2eeFailed.Store(key, true)
-	used := &attestation.VerificationReport{}
-	pub := publishTestReport(s, key, used.Clone())
-	s.signingKeyCache.Put(prov.Name, "model", "used-key")
-	ar := &attestResult{Report: used, Raw: &attestation.RawAttestation{}, Publication: pub}
-
-	w := httptest.NewRecorder()
-	proceed := s.checkE2EEFailure(context.Background(), w, prov, "model", ar, ms)
-	if proceed {
-		t.Error("expected proceed=false when a failure is recorded")
-	}
-	if w.Code != http.StatusServiceUnavailable {
-		t.Errorf("status = %d, want %d", w.Code, http.StatusServiceUnavailable)
-	}
-	if _, ok := s.cache.Get(prov.Name, "model"); ok {
-		t.Error("report that the request used is still cached")
-	}
-	if _, ok := s.signingKeyCache.Get(prov.Name, "model"); ok {
-		t.Error("signing key of the report that the request used is still cached")
-	}
-	if _, still := s.e2eeFailed.Load(key); !still {
-		t.Error("request cleared the recorded failure")
-	}
-}
-
-// After the request deletes the publication that it used, that publication
-// is not current. A later decryption failure on it logs a warning and does not
-// increment the epoch, so it cannot stop a recovery verification.
-func TestCheckE2EEFailure_DeletionEndsPublication(t *testing.T) {
-	s := newMinimalServer()
-	prov := &provider.Provider{Name: "venice"}
-	key := providerModelKey{prov.Name, "model"}
-	s.e2eeFailed.Store(key, true)
-	pub := publishTestReport(s, key, &attestation.VerificationReport{})
-	ar := &attestResult{Report: &attestation.VerificationReport{}, Publication: pub}
-	if s.checkE2EEFailure(context.Background(), httptest.NewRecorder(), prov, "model", ar, &modelStats{}) {
-		t.Fatal("expected proceed=false when a failure is recorded")
-	}
-	if _, ok := s.cache.Get(prov.Name, "model"); ok {
-		t.Fatal("report that the request used is still cached")
-	}
-	logs := captureSlog(t, func() {
-		s.handleE2EEDecryptionFailure(context.Background(), prov, "model", pub, &modelStats{}, false, "", errors.New("decrypt error"))
-	})
-	if !strings.Contains(logs, "level=WARN") || !strings.Contains(logs, "current report kept") {
-		t.Fatalf("late failure diagnostic missing:\n%s", logs)
-	}
-	if s.reportEpoch(key) != 0 {
-		t.Fatal("late failure on the deleted publication incremented the epoch")
-	}
-}
-
-// A request must not delete a replacement report that it did not use.
-func TestCheckE2EEFailure_KeepsReplacementReport(t *testing.T) {
-	s := newMinimalServer()
-	prov := &provider.Provider{Name: "venice"}
-	ms := &modelStats{}
-	key := providerModelKey{prov.Name, "model"}
-	s.e2eeFailed.Store(key, true)
-	used := &attestation.VerificationReport{}
-	usedPub := publishTestReport(s, key, used)
-	replacement := &attestation.VerificationReport{}
-	publishTestReport(s, key, replacement)
-	s.signingKeyCache.Put(prov.Name, "model", "replacement-key")
-	ar := &attestResult{Report: used, Publication: usedPub}
-
-	w := httptest.NewRecorder()
-	if s.checkE2EEFailure(context.Background(), w, prov, "model", ar, ms) {
-		t.Error("expected proceed=false when a failure is recorded")
-	}
-	if w.Code != http.StatusServiceUnavailable {
-		t.Errorf("status = %d, want %d", w.Code, http.StatusServiceUnavailable)
-	}
-	if cached, ok := s.cache.Get(prov.Name, "model"); !ok || cached != replacement {
-		t.Error("request deleted a replacement report")
-	}
-	if key, ok := s.signingKeyCache.Get(prov.Name, "model"); !ok || key != "replacement-key" {
-		t.Error("request deleted the signing key of a replacement report")
+		cfg:            &config.Config{},
+		negCache:       attestation.NewNegativeCache(time.Minute),
+		stats:          stats{startTime: time.Now(), models: make(map[string]*modelStats)},
+		composeSources: attestation.NewComposeSources(nil, true),
 	}
 }
 
@@ -391,69 +211,6 @@ func TestRelayError_DecryptionVsRelay(t *testing.T) {
 		t.Error("wrapped decryption error should NOT match ErrRelayFailed")
 	}
 }
-
-// ---------------------------------------------------------------------------
-// handleE2EEDecryptionFailure
-// ---------------------------------------------------------------------------
-
-// internalMockFetcher satisfies provider.E2EEMaterialFetcher for internal tests.
-type internalMockFetcher struct {
-	invalidated string
-}
-
-func (*internalMockFetcher) FetchE2EEMaterial(_ context.Context, _ string) (*provider.E2EEMaterial, error) {
-	return nil, errors.New("mock")
-}
-func (*internalMockFetcher) MarkFailed(_, _ string)      {}
-func (m *internalMockFetcher) Invalidate(chuteID string) { m.invalidated = chuteID }
-
-func TestHandleE2EEDecryptionFailure_NonChutes(t *testing.T) {
-	s := newMinimalServer()
-	prov := &provider.Provider{Name: "venice"}
-	ms := &modelStats{}
-	result := s.handleE2EEDecryptionFailure(context.Background(), prov, "model", 0, ms, false, "", errors.New("decrypt error"))
-	t.Logf("result = %q, ms.errors = %d", result, ms.errors.Load())
-	if result != "e2ee_decrypt_failed" {
-		t.Errorf("result = %q, want %q", result, "e2ee_decrypt_failed")
-	}
-	if ms.errors.Load() != 1 {
-		t.Errorf("ms.errors = %d, want 1", ms.errors.Load())
-	}
-}
-
-func TestHandleE2EEDecryptionFailure_Chutes_WithFetcher(t *testing.T) {
-	s := newMinimalServer()
-	fetcher := &internalMockFetcher{}
-	prov := &provider.Provider{Name: "chutes", E2EEMaterialFetcher: fetcher}
-	ms := &modelStats{}
-	result := s.handleE2EEDecryptionFailure(context.Background(), prov, "model", 0, ms, true, "chute-id", errors.New("decrypt error"))
-	t.Logf("result = %q, invalidated = %v", result, fetcher.invalidated)
-	if result != "e2ee_decrypt_failed" {
-		t.Errorf("result = %q, want %q", result, "e2ee_decrypt_failed")
-	}
-	if fetcher.invalidated != "chute-id" {
-		t.Errorf("invalidated = %q, want %q", fetcher.invalidated, "chute-id")
-	}
-}
-
-func TestHandleE2EEDecryptionFailure_Chutes_NilFetcher(t *testing.T) {
-	s := newMinimalServer()
-	prov := &provider.Provider{Name: "chutes", E2EEMaterialFetcher: nil}
-	ms := &modelStats{}
-	result := s.handleE2EEDecryptionFailure(context.Background(), prov, "model", 0, ms, true, "", errors.New("decrypt error"))
-	t.Logf("result = %q", result)
-	if result != "e2ee_decrypt_failed" {
-		t.Errorf("result = %q, want %q", result, "e2ee_decrypt_failed")
-	}
-}
-
-// ---------------------------------------------------------------------------
-// pinnedPostDispatchE2EE
-// ---------------------------------------------------------------------------
-
-// ---------------------------------------------------------------------------
-// pinnedPreDispatchE2EE
-// ---------------------------------------------------------------------------
 
 // ---------------------------------------------------------------------------
 // resolveModel
@@ -624,171 +381,6 @@ func TestEnforceReport_BlockedLogsFailingFactor(t *testing.T) {
 	}
 }
 
-func TestRecordNegativeCacheLogsContext(t *testing.T) {
-	s := newMinimalServer()
-	prov := &provider.Provider{Name: "neardirect", AuthorizationKey: provider.AuthorizationKeyNearModel, ReportRoute: provider.ReportRouteEstablished}
-	report := blockedReport()
-	report.Provider = "neardirect"
-	report.Model = "z-ai/glm-5.2"
-	report.EnforcedFailed = 1
-	ctx := withCacheModel(t.Context(), "z-ai/glm-5.2@glm-5-2.completions.near.ai")
-
-	logs := captureSlog(t, func() {
-		s.recordNegativeCache(ctx, prov, "z-ai/glm-5.2", "blocked_report", report, nil)
-	})
-
-	if _, ok := s.negCache.ActiveInfo("neardirect", "z-ai/glm-5.2@glm-5-2.completions.near.ai"); !ok {
-		t.Fatal("negative cache entry was not active after recordNegativeCache")
-	}
-	for _, want := range []string{
-		"msg=\"negative cache recorded\"",
-		"action=blocked_report",
-		"provider=neardirect",
-		"model=z-ai/glm-5.2",
-		"cache_model=z-ai/glm-5.2@glm-5-2.completions.near.ai",
-		"report_provider=neardirect",
-		"report_model=z-ai/glm-5.2",
-		"blocked_factors=[tee_quote_present]",
-		"enforced_failed=1",
-	} {
-		if !strings.Contains(logs, want) {
-			t.Fatalf("log output missing %q:\n%s", want, logs)
-		}
-	}
-}
-
-func TestRecordNegativeCacheLogsCacheModelWithZeroTTL(t *testing.T) {
-	s := newMinimalServer()
-	s.negCache = attestation.NewNegativeCache(0)
-	prov := &provider.Provider{Name: "neardirect", AuthorizationKey: provider.AuthorizationKeyNearModel, ReportRoute: provider.ReportRouteEstablished}
-	ctx := withCacheModel(t.Context(), "z-ai/glm-5.2@glm-5-2.completions.near.ai")
-
-	logs := captureSlog(t, func() {
-		s.recordNegativeCache(ctx, prov, "z-ai/glm-5.2", "blocked_report", nil, nil)
-	})
-
-	for _, want := range []string{
-		"msg=\"negative cache recorded\"",
-		"provider=neardirect",
-		"model=z-ai/glm-5.2",
-		"cache_model=z-ai/glm-5.2@glm-5-2.completions.near.ai",
-		"ttl=0s",
-	} {
-		if !strings.Contains(logs, want) {
-			t.Fatalf("log output missing %q:\n%s", want, logs)
-		}
-	}
-}
-
-func TestRecordNegativeCacheNilProviderPanics(t *testing.T) {
-	s := newMinimalServer()
-	defer func() {
-		if r := recover(); r == nil {
-			t.Fatal("expected panic for nil provider")
-		}
-	}()
-	s.recordNegativeCache(t.Context(), nil, "model", "blocked_report", nil, nil)
-}
-
-func TestLogNegativeCacheHitLogsContext(t *testing.T) {
-	s := newMinimalServer()
-	prov := &provider.Provider{Name: "neardirect", AuthorizationKey: provider.AuthorizationKeyNearModel, ReportRoute: provider.ReportRouteEstablished}
-	report := blockedReport()
-	report.Provider = "neardirect"
-	report.Model = "z-ai/glm-5.2"
-	report.EnforcedFailed = 1
-	s.negCache.Record("neardirect", "z-ai/glm-5.2@glm-5-2.completions.near.ai")
-	info, ok := s.negCache.ActiveInfo("neardirect", "z-ai/glm-5.2@glm-5-2.completions.near.ai")
-	if !ok {
-		t.Fatal("negative cache entry was not active")
-	}
-
-	logs := captureSlog(t, func() {
-		s.logNegativeCacheHit(t.Context(), "chat", prov, "z-ai/glm-5.2", &info, report)
-	})
-
-	for _, want := range []string{
-		"msg=\"negative cache hit\"",
-		"endpoint=chat",
-		"action=negative_cache_block",
-		"status_code=503",
-		"err=\"attestation recently failed\"",
-		"provider=neardirect",
-		"model=z-ai/glm-5.2",
-		"cache_model=z-ai/glm-5.2@glm-5-2.completions.near.ai",
-		"report_provider=neardirect",
-		"report_model=z-ai/glm-5.2",
-		"blocked_factors=[tee_quote_present]",
-		"blocked_factor_results=",
-		"no quote",
-	} {
-		if !strings.Contains(logs, want) {
-			t.Fatalf("log output missing %q:\n%s", want, logs)
-		}
-	}
-}
-
-func TestHandleE2EEDecryptionFailure_LogsSingleError(t *testing.T) {
-	s := newMinimalServer()
-	prov := &provider.Provider{Name: "venice"}
-	ms := &modelStats{}
-	pub := publishTestReport(s, providerModelKey{prov.Name, "model"}, &attestation.VerificationReport{})
-	logs := captureSlog(t, func() {
-		_ = s.handleE2EEDecryptionFailure(t.Context(), prov, "model", pub, ms, false, "", errors.New("decrypt error"))
-	})
-
-	for _, want := range []string{
-		"level=ERROR",
-		"msg=\"E2EE decryption failed; caches invalidated\"",
-		"provider=venice",
-		"model=model",
-		"factor=e2ee_usable",
-		"tier=\"Tier 2: Binding & Crypto\"",
-		"detail=\"E2EE decryption failed",
-		"err=\"decrypt error\"",
-	} {
-		if !strings.Contains(logs, want) {
-			t.Fatalf("log output missing %q:\n%s", want, logs)
-		}
-	}
-	if strings.Contains(logs, "enforced verification factor failed") {
-		t.Fatalf("unexpected duplicate factor log:\n%s", logs)
-	}
-}
-
-func TestLogUpstreamStatusWarnsExceptRateLimit(t *testing.T) {
-	s := newMinimalServer()
-	warnLogs := captureSlog(t, func() {
-		s.logUpstreamStatus(t.Context(), "venice", "model", "/v1/chat/completions", http.StatusUnauthorized)
-	})
-	for _, want := range []string{
-		"level=WARN",
-		"msg=\"inference blocked\"",
-		"action=upstream_status",
-		"provider=venice",
-		"model=model",
-		"status=401",
-	} {
-		if !strings.Contains(warnLogs, want) {
-			t.Fatalf("401 log output missing %q:\n%s", want, warnLogs)
-		}
-	}
-
-	rateLimitLogs := captureSlog(t, func() {
-		s.logUpstreamStatus(t.Context(), "venice", "model", "/v1/chat/completions", http.StatusTooManyRequests)
-	})
-	for _, want := range []string{
-		"level=INFO",
-		"msg=\"inference blocked\"",
-		"action=upstream_status",
-		"status=429",
-	} {
-		if !strings.Contains(rateLimitLogs, want) {
-			t.Fatalf("429 log output missing %q:\n%s", want, rateLimitLogs)
-		}
-	}
-}
-
 // ---------------------------------------------------------------------------
 // extractMultipartField — missing branches
 // ---------------------------------------------------------------------------
@@ -849,37 +441,28 @@ func TestExtractMultipartField_Success(t *testing.T) {
 // ---------------------------------------------------------------------------
 
 func TestVerifyTDX_EmptyIntelQuote(t *testing.T) {
-	s := newMinimalServer()
 	raw := &attestation.RawAttestation{} // IntelQuote == ""
-	result, dur := s.verifyTDX(context.Background(), raw, attestation.Nonce{}, &provider.Provider{})
-	t.Logf("verifyTDX(empty IntelQuote): result=%v dur=%v", result, dur)
+	result := attestpipeline.VerifyTDX(context.Background(), raw, attestation.Nonce{}, nil, nil)
+	t.Logf("verifyTDX(empty IntelQuote): result=%v", result)
 	if result != nil {
 		t.Error("expected nil result for empty IntelQuote")
-	}
-	if dur != 0 {
-		t.Errorf("expected 0 duration for empty IntelQuote, got %v", dur)
 	}
 }
 
 func TestVerifyTDX_WithFakeQuote(t *testing.T) {
-	s := newMinimalServer()
 	// Use offline TDX verifier — parses the quote without network calls.
-	s.verifyQuote = attestation.NewTDXVerifier(true, nil, time.Time{})
+	verifyQuote := attestation.NewTDXVerifier(true, nil, time.Time{})
 	// Non-empty but invalid hex quote: verifyQuote parses and returns ParseErr.
 	raw := &attestation.RawAttestation{IntelQuote: "deadbeef"}
 	// nil ReportDataVerifier: skip the binding check.
-	prov := &provider.Provider{Name: "test", ReportDataVerifier: nil}
-	result, dur := s.verifyTDX(context.Background(), raw, attestation.Nonce{}, prov)
+	result := attestpipeline.VerifyTDX(context.Background(), raw, attestation.Nonce{}, nil, verifyQuote)
 	if result == nil {
 		t.Fatal("expected non-nil result for non-empty IntelQuote")
 	}
-	t.Logf("verifyTDX(fake quote): result.ParseErr=%v dur=%v", result.ParseErr, dur)
+	t.Logf("verifyTDX(fake quote): result.ParseErr=%v", result.ParseErr)
 	// ParseErr is expected since the quote is invalid.
 	if result.ParseErr == nil {
 		t.Error("expected ParseErr for fake quote")
-	}
-	if dur == 0 {
-		t.Error("expected non-zero duration for non-empty IntelQuote")
 	}
 }
 
@@ -890,12 +473,11 @@ func TestVerifyTDX_WithFakeQuote(t *testing.T) {
 func TestVerifyNVIDIA_WithPayload(t *testing.T) {
 	ctx := context.Background()
 	raw := &attestation.RawAttestation{NvidiaPayload: "not-a-real-nvidia-payload"}
-	result, dur := verifyNVIDIA(ctx, raw, attestation.Nonce{}, "test-provider")
-	t.Logf("verifyNVIDIA(payload): result=%v dur=%v", result, dur)
+	result, _ := attestpipeline.VerifyNVIDIA(ctx, raw, attestation.Nonce{}, nil, true, attestation.DefaultNVIDIAVerifier())
+	t.Logf("verifyNVIDIA(payload): result=%v", result)
 	if result == nil {
 		t.Error("expected non-nil result when NvidiaPayload is set")
 	}
-	_ = dur
 }
 
 func TestVerifyNVIDIA_GPUEvidence_BadNonce(t *testing.T) {
@@ -904,7 +486,7 @@ func TestVerifyNVIDIA_GPUEvidence_BadNonce(t *testing.T) {
 		GPUEvidence: []attestation.GPUEvidence{{Certificate: "test", Evidence: "test", Arch: "HOPPER"}},
 		Nonce:       "not-valid-hex-nonce",
 	}
-	result, _ := verifyNVIDIA(ctx, raw, attestation.Nonce{}, "test-provider")
+	result, _ := attestpipeline.VerifyNVIDIA(ctx, raw, attestation.Nonce{}, nil, true, attestation.DefaultNVIDIAVerifier())
 	if result == nil {
 		t.Fatal("expected non-nil result for GPUEvidence with bad nonce")
 	}
@@ -919,31 +501,21 @@ func TestVerifyNVIDIA_GPUEvidence_BadNonce(t *testing.T) {
 // ---------------------------------------------------------------------------
 
 func TestVerifyNVIDIAOnline_Offline(t *testing.T) {
-	s := newMinimalServer()
-	s.cfg.Offline = true
 	raw := &attestation.RawAttestation{NvidiaPayload: `{"test": true}`}
-	result, dur := s.verifyNVIDIAOnline(context.Background(), raw, attestation.NewNonce(), "test-provider")
-	t.Logf("verifyNVIDIAOnline(offline): result=%v dur=%v", result, dur)
+	_, result := attestpipeline.VerifyNVIDIA(context.Background(), raw, attestation.NewNonce(), nil, true, attestation.DefaultNVIDIAVerifier())
+	t.Logf("verifyNVIDIAOnline(offline): result=%v", result)
 	if result != nil {
 		t.Error("expected nil result in offline mode")
-	}
-	if dur != 0 {
-		t.Errorf("expected 0 duration in offline mode, got %v", dur)
 	}
 }
 
 func TestVerifyNVIDIAOnline_Empty(t *testing.T) {
-	s := newMinimalServer()
-	s.nvidiaVerifier = attestation.NewNVIDIAVerifier("http://nras.example.com", "http://jwks.example.com")
-	s.attestClient = http.DefaultClient
+	nv := attestation.NewNVIDIAVerifier("http://nras.example.com", "http://jwks.example.com")
 	raw := &attestation.RawAttestation{} // no payload, no GPUEvidence
-	result, dur := s.verifyNVIDIAOnline(context.Background(), raw, attestation.NewNonce(), "test-provider")
-	t.Logf("verifyNVIDIAOnline(empty): result=%v dur=%v", result, dur)
+	_, result := attestpipeline.VerifyNVIDIA(context.Background(), raw, attestation.NewNonce(), http.DefaultClient, false, nv)
+	t.Logf("verifyNVIDIAOnline(empty): result=%v", result)
 	if result != nil {
 		t.Error("expected nil result for empty raw")
-	}
-	if dur != 0 {
-		t.Errorf("expected 0 duration for empty raw, got %v", dur)
 	}
 }
 
@@ -954,11 +526,9 @@ func TestVerifyNVIDIAOnline_JSONPayload(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	s := newMinimalServer()
-	s.nvidiaVerifier = attestation.NewNVIDIAVerifier(srv.URL, srv.URL)
-	s.attestClient = srv.Client()
+	nv := attestation.NewNVIDIAVerifier(srv.URL, srv.URL)
 	raw := &attestation.RawAttestation{NvidiaPayload: `{"test": true}`}
-	result, _ := s.verifyNVIDIAOnline(context.Background(), raw, attestation.NewNonce(), "test-provider")
+	_, result := attestpipeline.VerifyNVIDIA(context.Background(), raw, attestation.NewNonce(), srv.Client(), false, nv)
 	t.Logf("verifyNVIDIAOnline(JSON payload): result=%v", result)
 	if result == nil {
 		t.Error("expected non-nil result when JSON payload is set")
@@ -972,14 +542,13 @@ func TestVerifyNVIDIAOnline_GPUEvidence(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	s := newMinimalServer()
-	s.nvidiaVerifier = attestation.NewNVIDIAVerifier(srv.URL, srv.URL)
-	s.attestClient = srv.Client()
+	nv := attestation.NewNVIDIAVerifier(srv.URL, srv.URL)
 	raw := &attestation.RawAttestation{
 		GPUEvidence: []attestation.GPUEvidence{{Certificate: "cert", Evidence: "ev", Arch: "HOPPER"}},
 		Nonce:       strings.Repeat("aa", 32),
+		SigningKey:  "test-e2e-pubkey",
 	}
-	result, _ := s.verifyNVIDIAOnline(context.Background(), raw, attestation.NewNonce(), "test-provider")
+	_, result := attestpipeline.VerifyNVIDIA(context.Background(), raw, attestation.NewNonce(), srv.Client(), false, nv)
 	t.Logf("verifyNVIDIAOnline(GPUEvidence): result=%v", result)
 	if result == nil {
 		t.Error("expected non-nil result when GPUEvidence is set")
@@ -993,7 +562,6 @@ func TestVerifyNVIDIAOnline_GPUEvidence(t *testing.T) {
 // ---------------------------------------------------------------------------
 
 func TestVerifySupplyChain_NilPolicyPanics(t *testing.T) {
-	s := newMinimalServer()
 	raw := &attestation.RawAttestation{AppCompose: "version: '3'\nservices:\n  app:\n    image: ubuntu:latest\n"}
 
 	defer func() {
@@ -1006,7 +574,7 @@ func TestVerifySupplyChain_NilPolicyPanics(t *testing.T) {
 			t.Errorf("panic value = %v, want message mentioning nil SupplyChainPolicy", r)
 		}
 	}()
-	s.verifySupplyChain(context.Background(), raw, nil, nil, nil, attestation.NewSupplyChainMemo())
+	attestpipeline.VerifySupplyChain(context.Background(), raw, nil, nil, nil, nil, nil, true, attestation.NewSupplyChainMemo())
 }
 
 // ---------------------------------------------------------------------------
@@ -1014,10 +582,9 @@ func TestVerifySupplyChain_NilPolicyPanics(t *testing.T) {
 // ---------------------------------------------------------------------------
 
 func TestVerifySupplyChain_EmptyAppCompose(t *testing.T) {
-	s := newMinimalServer()
 	raw := &attestation.RawAttestation{} // AppCompose == ""
-	sc, dur := s.verifySupplyChain(context.Background(), raw, nil, nil, attestation.NoSupplyChainPolicy(), attestation.NewSupplyChainMemo())
-	t.Logf("verifySupplyChain(empty AppCompose): compose=%v dur=%v", sc.Compose, dur)
+	sc := attestpipeline.VerifySupplyChain(context.Background(), raw, nil, nil, attestation.NoSupplyChainPolicy(), nil, nil, true, attestation.NewSupplyChainMemo())
+	t.Logf("verifySupplyChain(empty AppCompose): compose=%v", sc.Compose)
 	if sc.Compose != nil {
 		t.Error("expected empty supplyChainResult for empty AppCompose")
 	}
@@ -1027,10 +594,9 @@ func TestVerifySupplyChain_EmptyAppCompose(t *testing.T) {
 }
 
 func TestVerifySupplyChain_TDXParseErr(t *testing.T) {
-	s := newMinimalServer()
 	raw := &attestation.RawAttestation{AppCompose: "version: '3'\nservices:\n  app:\n    image: ubuntu:latest\n"}
 	tdxResult := &attestation.TDXVerifyResult{ParseErr: errors.New("parse failed")}
-	sc, _ := s.verifySupplyChain(context.Background(), raw, tdxResult, nil, attestation.NoSupplyChainPolicy(), attestation.NewSupplyChainMemo())
+	sc := attestpipeline.VerifySupplyChain(context.Background(), raw, tdxResult, nil, attestation.NoSupplyChainPolicy(), nil, nil, true, attestation.NewSupplyChainMemo())
 	t.Logf("verifySupplyChain(TDX ParseErr): compose=%v", sc.Compose)
 	if sc.Compose != nil {
 		t.Error("expected empty result when TDX ParseErr is set")
@@ -1038,12 +604,11 @@ func TestVerifySupplyChain_TDXParseErr(t *testing.T) {
 }
 
 func TestVerifySupplyChain_WithAppCompose(t *testing.T) {
-	s := newMinimalServer()
 	raw := &attestation.RawAttestation{AppCompose: `{"docker_compose_file":"version: '3'\n"}`}
 	// TDXVerifyResult with no ParseErr but empty MRConfigID — VerifyComposeBinding returns error.
 	tdxResult := &attestation.TDXVerifyResult{}
-	sc, dur := s.verifySupplyChain(context.Background(), raw, tdxResult, nil, attestation.NoSupplyChainPolicy(), attestation.NewSupplyChainMemo())
-	t.Logf("verifySupplyChain(AppCompose): compose=%v dur=%v", sc.Compose, dur)
+	sc := attestpipeline.VerifySupplyChain(context.Background(), raw, tdxResult, nil, attestation.NoSupplyChainPolicy(), nil, nil, true, attestation.NewSupplyChainMemo())
+	t.Logf("verifySupplyChain(AppCompose): compose=%v", sc.Compose)
 	if sc.Compose == nil {
 		t.Error("expected non-nil Compose result when AppCompose is set")
 	}
@@ -1077,55 +642,33 @@ func TestFromConfig_TinfoilDirectDisabled(t *testing.T) {
 }
 
 // ---------------------------------------------------------------------------
-// buildUpstreamBody — easy error paths
-// ---------------------------------------------------------------------------
-
-func TestBuildUpstreamBody_E2EERequiredButNotActive(t *testing.T) {
-	s := newMinimalServer()
-	prov := &provider.Provider{Name: "test-e2ee", E2EE: true}
-	_, err := s.buildUpstreamBody(context.Background(), []byte(`{}`), "model", false /* e2eeActive */, prov, nil, e2ee.EndpointChat)
-	t.Logf("buildUpstreamBody(E2EE required, not active): err=%v", err)
-	if err == nil {
-		t.Error("expected error when E2EE required but not active")
-	}
-	if !strings.Contains(err.Error(), "refusing plaintext") {
-		t.Errorf("error %q should mention 'refusing plaintext'", err)
-	}
-}
-
-func TestBuildUpstreamBody_FreshRaw_MissingSigningKey(t *testing.T) {
-	s := newMinimalServer()
-	prov := &provider.Provider{Name: "test", E2EE: false}
-	freshRaw := &attestation.RawAttestation{SigningKey: ""} // no signing key
-	_, err := s.buildUpstreamBody(context.Background(), []byte(`{}`), "model", true /* e2eeActive */, prov, freshRaw, e2ee.EndpointChat)
-	t.Logf("buildUpstreamBody(freshRaw, missing signing key): err=%v", err)
-	if err == nil {
-		t.Error("expected error for missing signing key")
-	}
-	if !strings.Contains(err.Error(), "missing signing_key") {
-		t.Errorf("error %q should mention 'missing signing_key'", err)
-	}
-}
-
-// ---------------------------------------------------------------------------
 // relayResponse — Chutes session paths
 // ---------------------------------------------------------------------------
 
 func TestRelayResponse_ChutesStream(t *testing.T) {
 	ctx := context.Background()
-	rec := httptest.NewRecorder()
 	session, err := e2ee.NewChutesSession()
 	if err != nil {
 		t.Fatalf("NewChutesSession: %v", err)
 	}
+	defer session.Zero()
 	meta := &e2ee.ChutesE2EE{Session: session}
-	// SSE body ending with [DONE] — RelayStreamChutes parses it and returns cleanly.
-	body := strings.NewReader("data: [DONE]\n\n")
+
+	rec := httptest.NewRecorder()
+	body := strings.NewReader(chutesRecoveryStream(t, session.MLKEMClientPubKeyBase64()))
 	ss, relayErr := relayResponse(ctx, rec, body, nil, meta, true /* stream */, e2ee.EndpointChat)
 	t.Logf("relayResponse(chutes stream): ss=%v err=%v status=%d", ss, relayErr, rec.Code)
-	// [DONE]-only stream succeeds with zero stats.
 	if relayErr != nil {
 		t.Errorf("unexpected error: %v", relayErr)
+	}
+	if ss.Chunks != 1 || !ss.EndMarkerSeen {
+		t.Errorf("stats = %+v, want 1 chunk and EndMarkerSeen", ss)
+	}
+
+	// Empty stream without e2e_init must fail closed.
+	emptyRec := httptest.NewRecorder()
+	if _, err := relayResponse(ctx, emptyRec, strings.NewReader(""), nil, meta, true /* stream */, e2ee.EndpointChat); !errors.Is(err, e2ee.ErrRelayFailed) {
+		t.Errorf("empty Chutes stream err = %v, want ErrRelayFailed", err)
 	}
 }
 
@@ -1155,12 +698,6 @@ type mockReportDataVerifier struct{ err error }
 
 func (m *mockReportDataVerifier) VerifyReportData(_ [64]byte, _ *attestation.RawAttestation, _ attestation.Nonce) (string, error) {
 	return "mock-detail", m.err
-}
-
-type mockRequestEncryptor struct{ err error }
-
-func (m *mockRequestEncryptor) EncryptRequest(_ []byte, _ *attestation.RawAttestation, _ e2ee.EndpointType) (e2ee.EncryptResult, error) {
-	return e2ee.EncryptResult{Body: []byte("encrypted")}, m.err
 }
 
 type mockAttester struct{ err error }
@@ -1195,20 +732,16 @@ func (m *mockE2EEMaterialFetcher) Invalidate(chuteID string) {
 // multi.ErrNoVerifier, the debug-log branch is taken and ReportDataBindingErr
 // remains nil.
 func TestVerifyTDX_WithReportDataVerifier_ErrNoVerifier(t *testing.T) {
-	s := newMinimalServer()
-	s.verifyQuote = func(_ context.Context, _ string) *attestation.TDXVerifyResult {
+	verifyQuote := func(_ context.Context, _ string) *attestation.TDXVerifyResult {
 		return &attestation.TDXVerifyResult{} // ParseErr == nil
 	}
-	prov := &provider.Provider{
-		Name:               "test",
-		ReportDataVerifier: &mockReportDataVerifier{err: fmt.Errorf("%w %q", multi.ErrNoVerifier, "test-format")},
-	}
+	rd := &mockReportDataVerifier{err: fmt.Errorf("%w %q", multi.ErrNoVerifier, "test-format")}
 	raw := &attestation.RawAttestation{IntelQuote: "fakequote"}
-	result, dur := s.verifyTDX(context.Background(), raw, attestation.Nonce{}, prov)
+	result := attestpipeline.VerifyTDX(context.Background(), raw, attestation.Nonce{}, rd, verifyQuote)
 	if result == nil {
 		t.Fatal("expected non-nil result")
 	}
-	t.Logf("verifyTDX(ErrNoVerifier): result.ReportDataBindingErr=%v dur=%v", result.ReportDataBindingErr, dur)
+	t.Logf("verifyTDX(ErrNoVerifier): result.ReportDataBindingErr=%v", result.ReportDataBindingErr)
 	// ErrNoVerifier → debug log; ReportDataBindingErr must stay nil.
 	if result.ReportDataBindingErr != nil {
 		t.Errorf("ReportDataBindingErr should be nil for ErrNoVerifier, got: %v", result.ReportDataBindingErr)
@@ -1218,21 +751,17 @@ func TestVerifyTDX_WithReportDataVerifier_ErrNoVerifier(t *testing.T) {
 // TestVerifyTDX_WithReportDataVerifier_OtherError verifies that a non-ErrNoVerifier
 // error from ReportDataVerifier is stored in result.ReportDataBindingErr.
 func TestVerifyTDX_WithReportDataVerifier_OtherError(t *testing.T) {
-	s := newMinimalServer()
-	s.verifyQuote = func(_ context.Context, _ string) *attestation.TDXVerifyResult {
+	verifyQuote := func(_ context.Context, _ string) *attestation.TDXVerifyResult {
 		return &attestation.TDXVerifyResult{} // ParseErr == nil
 	}
 	bindingErr := errors.New("reportdata binding mismatch")
-	prov := &provider.Provider{
-		Name:               "test",
-		ReportDataVerifier: &mockReportDataVerifier{err: bindingErr},
-	}
+	rd := &mockReportDataVerifier{err: bindingErr}
 	raw := &attestation.RawAttestation{IntelQuote: "fakequote"}
-	result, dur := s.verifyTDX(context.Background(), raw, attestation.Nonce{}, prov)
+	result := attestpipeline.VerifyTDX(context.Background(), raw, attestation.Nonce{}, rd, verifyQuote)
 	if result == nil {
 		t.Fatal("expected non-nil result")
 	}
-	t.Logf("verifyTDX(binding error): result.ReportDataBindingErr=%v dur=%v", result.ReportDataBindingErr, dur)
+	t.Logf("verifyTDX(binding error): result.ReportDataBindingErr=%v", result.ReportDataBindingErr)
 	if !errors.Is(result.ReportDataBindingErr, bindingErr) {
 		t.Errorf("ReportDataBindingErr = %v, want %v", result.ReportDataBindingErr, bindingErr)
 	}
@@ -1254,12 +783,11 @@ func TestVerifySupplyChain_SuccessPath(t *testing.T) {
 	mrConfigID[0] = 0x01
 	copy(mrConfigID[1:], hash[:])
 
-	s := newMinimalServer()
 	raw := &attestation.RawAttestation{AppCompose: appCompose}
 	tdxResult := &attestation.TDXVerifyResult{MRConfigID: mrConfigID}
 
-	sc, dur := s.verifySupplyChain(context.Background(), raw, tdxResult, nil, attestation.NoSupplyChainPolicy(), attestation.NewSupplyChainMemo())
-	t.Logf("verifySupplyChain(success): compose=%+v dur=%v", sc.Compose, dur)
+	sc := attestpipeline.VerifySupplyChain(context.Background(), raw, tdxResult, nil, attestation.NoSupplyChainPolicy(), nil, nil, true, attestation.NewSupplyChainMemo())
+	t.Logf("verifySupplyChain(success): compose=%+v", sc.Compose)
 	if sc.Compose == nil {
 		t.Fatal("expected non-nil Compose result")
 	}
@@ -1268,9 +796,6 @@ func TestVerifySupplyChain_SuccessPath(t *testing.T) {
 	}
 	if sc.Compose.Err != nil {
 		t.Errorf("Compose.Err should be nil for valid binding, got: %v", sc.Compose.Err)
-	}
-	if dur == 0 {
-		t.Error("expected non-zero duration for supply chain verification")
 	}
 }
 
@@ -1325,8 +850,7 @@ func TestVerifySupplyChain_UsesPolicyAwareRekorSelection(t *testing.T) {
 
 	dockerCompose := fmt.Sprintf("services:\n  app:\n    image: %s@sha256:%s\n", repo, digest)
 	appCompose := mustAppComposeJSON(t, dockerCompose)
-	s := newMinimalServer()
-	s.rekorClient = attestation.NewRekorClientWithBase(ts.URL, ts.Client())
+	rc := attestation.NewRekorClientWithBase(ts.URL, ts.Client())
 	policy := &attestation.SupplyChainPolicy{Images: []attestation.ImageProvenance{{
 		Repo:           repo,
 		ModelTier:      true,
@@ -1334,12 +858,15 @@ func TestVerifySupplyChain_UsesPolicyAwareRekorSelection(t *testing.T) {
 		KeyFingerprint: matchingKey.fingerprint,
 	}}}
 
-	sc, _ := s.verifySupplyChain(
+	sc := attestpipeline.VerifySupplyChain(
 		context.Background(),
 		&attestation.RawAttestation{AppCompose: appCompose},
 		&attestation.TDXVerifyResult{MRConfigID: mrConfigIDForAppCompose(appCompose)},
 		nil,
 		policy,
+		rc,
+		nil,
+		false,
 		attestation.NewSupplyChainMemo(),
 	)
 	if len(sc.Rekor) != 1 {
@@ -1417,159 +944,6 @@ func mrConfigIDForAppCompose(appCompose string) []byte {
 	mrConfigID[0] = 0x01
 	copy(mrConfigID[1:], hash[:])
 	return mrConfigID
-}
-
-// ---------------------------------------------------------------------------
-// buildUpstreamBody — Encryptor paths
-// ---------------------------------------------------------------------------
-
-// TestBuildUpstreamBody_FreshRaw_WithKey_EncryptorError verifies that when
-// freshRaw has a non-empty SigningKey, buildUpstreamBody delegates to
-// prov.Encryptor and returns its error.
-func TestBuildUpstreamBody_FreshRaw_WithKey_EncryptorError(t *testing.T) {
-	s := newMinimalServer()
-	mockEnc := &mockRequestEncryptor{err: errors.New("mock encrypt error")}
-	prov := &provider.Provider{Name: "test", E2EE: false, Encryptor: mockEnc}
-	freshRaw := &attestation.RawAttestation{SigningKey: "some-signing-key"}
-	_, err := s.buildUpstreamBody(context.Background(), []byte(`{}`), "model", true, prov, freshRaw, e2ee.EndpointChat)
-	t.Logf("buildUpstreamBody(fresh key, encryptor error): err=%v", err)
-	if err == nil {
-		t.Error("expected error from mock encryptor")
-	}
-	if !strings.Contains(err.Error(), "mock encrypt error") {
-		t.Errorf("error %q should mention 'mock encrypt error'", err.Error())
-	}
-}
-
-// TestBuildUpstreamBody_FreshRaw_WithKey_Success verifies that when freshRaw
-// has a non-empty SigningKey and Encryptor succeeds, buildUpstreamBody returns
-// a non-nil upstreamBody.
-func TestBuildUpstreamBody_FreshRaw_WithKey_Success(t *testing.T) {
-	s := newMinimalServer()
-	mockEnc := &mockRequestEncryptor{} // err == nil → success
-	prov := &provider.Provider{Name: "test", E2EE: false, Encryptor: mockEnc}
-	freshRaw := &attestation.RawAttestation{SigningKey: "some-signing-key"}
-	body, err := s.buildUpstreamBody(context.Background(), []byte(`{}`), "model", true, prov, freshRaw, e2ee.EndpointChat)
-	t.Logf("buildUpstreamBody(fresh key, success): body=%v err=%v", body, err)
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	if body == nil {
-		t.Error("expected non-nil upstreamBody on success")
-	}
-}
-
-// TestBuildUpstreamBody_CachedSigningKey verifies that when a passing report
-// and its signing key are cached and freshRaw is nil, buildUpstreamBody uses
-// the cached key and calls Encryptor (covering the signingKeyCache hit path).
-func TestBuildUpstreamBody_CachedSigningKey(t *testing.T) {
-	s := newMinimalServer()
-	publishTestReport(s, providerModelKey{"test", "model"}, bindingReport())
-	s.signingKeyCache.Put("test", "model", "cached-key-value")
-	mockEnc := &mockRequestEncryptor{err: errors.New("encryptor reached with cached key")}
-	prov := &provider.Provider{
-		Name:                "test",
-		E2EE:                false,
-		Encryptor:           mockEnc,
-		SkipSigningKeyCache: false,
-		E2EEMaterialFetcher: nil,
-	}
-	_, err := s.buildUpstreamBody(context.Background(), []byte(`{}`), "model", true, prov, nil, e2ee.EndpointChat)
-	t.Logf("buildUpstreamBody(cached key): err=%v", err)
-	// Encryptor was reached — it returned our sentinel error.
-	if err == nil {
-		t.Error("expected error from mock encryptor (cached key path)")
-	}
-	if !strings.Contains(err.Error(), "encryptor reached with cached key") {
-		t.Errorf("error %q should mention 'encryptor reached with cached key'", err.Error())
-	}
-}
-
-// TestBuildUpstreamBody_E2EEMaterialFetcher_FetchError verifies the log path
-// when FetchE2EEMaterial returns an error — falls through to full verification.
-func TestBuildUpstreamBody_E2EEMaterialFetcher_FetchError(t *testing.T) {
-	s := newMinimalServer()
-	publishTestReport(s, providerModelKey{"test", "model"}, bindingReport())
-	s.signingKeyCache.Put("test", "model", "some-cached-key")
-	fetcher := &mockE2EEMaterialFetcher{err: errors.New("fetch material error")}
-	mockAtt := &mockAttester{err: errors.New("attester error")}
-	prov := &provider.Provider{
-		Name:                "test",
-		Encryptor:           &mockRequestEncryptor{},
-		Attester:            mockAtt,
-		E2EEMaterialFetcher: fetcher,
-	}
-	_, err := s.buildUpstreamBody(context.Background(), []byte(`{}`), "model", true, prov, nil, e2ee.EndpointChat)
-	t.Logf("buildUpstreamBody(fetch error): err=%v", err)
-	// Falls through to full verification, which this minimal server cannot start.
-	if err == nil {
-		t.Error("expected error from full verification")
-	}
-}
-
-// TestBuildUpstreamBody_E2EEMaterialFetcher_KeyMismatch verifies that when the
-// nonce pool returns a key different from the cached key, the pool is invalidated
-// and full verification is attempted.
-func TestBuildUpstreamBody_E2EEMaterialFetcher_KeyMismatch(t *testing.T) {
-	s := newMinimalServer()
-	publishTestReport(s, providerModelKey{"test", "model"}, bindingReport())
-	s.signingKeyCache.Put("test", "model", "cached-key-ABC")
-	fetcher := &mockE2EEMaterialFetcher{
-		material: &provider.E2EEMaterial{
-			E2EPubKey:  "different-key-XYZ",
-			InstanceID: "inst-1",
-			ChuteID:    "chute-1",
-		},
-	}
-	mockAtt := &mockAttester{err: errors.New("attester after invalidation")}
-	prov := &provider.Provider{
-		Name:                "test",
-		Encryptor:           &mockRequestEncryptor{},
-		Attester:            mockAtt,
-		E2EEMaterialFetcher: fetcher,
-	}
-	_, err := s.buildUpstreamBody(context.Background(), []byte(`{}`), "model", true, prov, nil, e2ee.EndpointChat)
-	t.Logf("buildUpstreamBody(key mismatch): err=%v invalidated=%v", err, fetcher.invalidated)
-	// Pool invalidated, falls through to full verification.
-	if len(fetcher.invalidated) == 0 {
-		t.Error("expected pool to be invalidated on key mismatch")
-	}
-	if fetcher.invalidated[0] != "chute-1" {
-		t.Errorf("invalidated chuteID = %q, want %q", fetcher.invalidated[0], "chute-1")
-	}
-}
-
-// TestBuildUpstreamBody_E2EEMaterialFetcher_KeyMatch verifies that when the
-// nonce pool returns a key matching the cached key, the nonce pool data is used
-// directly (no fresh attestation) and Encryptor is called.
-func TestBuildUpstreamBody_E2EEMaterialFetcher_KeyMatch(t *testing.T) {
-	s := newMinimalServer()
-	matchKey := "matching-pub-key"
-	publishTestReport(s, providerModelKey{"test", "model"}, bindingReport())
-	s.signingKeyCache.Put("test", "model", matchKey)
-	fetcher := &mockE2EEMaterialFetcher{
-		material: &provider.E2EEMaterial{
-			E2EPubKey:  matchKey,
-			InstanceID: "inst-2",
-			E2ENonce:   "nonce-xyz",
-			ChuteID:    "chute-2",
-		},
-	}
-	mockEnc := &mockRequestEncryptor{err: errors.New("encryptor called with nonce pool key")}
-	prov := &provider.Provider{
-		Name:                "test",
-		Encryptor:           mockEnc,
-		E2EEMaterialFetcher: fetcher,
-	}
-	_, err := s.buildUpstreamBody(context.Background(), []byte(`{}`), "model", true, prov, nil, e2ee.EndpointChat)
-	t.Logf("buildUpstreamBody(key match): err=%v", err)
-	// Encryptor was reached via nonce pool path.
-	if err == nil {
-		t.Error("expected sentinel error from mock encryptor")
-	}
-	if !strings.Contains(err.Error(), "encryptor called with nonce pool key") {
-		t.Errorf("error %q should come from mock encryptor", err.Error())
-	}
 }
 
 // ---------------------------------------------------------------------------
@@ -1851,7 +1225,7 @@ func TestVerifyNVIDIA_GPUEvidence_ValidNonce(t *testing.T) {
 		GPUEvidence: []attestation.GPUEvidence{{Certificate: "test-cert", Evidence: "test-ev", Arch: "HOPPER"}},
 		Nonce:       strings.Repeat("ab", 32), // valid 64 hex chars
 	}
-	result, _ := verifyNVIDIA(ctx, raw, attestation.Nonce{}, "test-provider")
+	result, _ := attestpipeline.VerifyNVIDIA(ctx, raw, attestation.Nonce{}, nil, true, attestation.DefaultNVIDIAVerifier())
 	if result == nil {
 		t.Fatal("expected non-nil result for GPUEvidence with valid nonce")
 	}
@@ -1863,37 +1237,29 @@ func TestVerifyNVIDIA_GPUEvidence_ValidNonce(t *testing.T) {
 // ---------------------------------------------------------------------------
 
 func TestVerifySEV_WithReportDataVerifier_ErrNoVerifier(t *testing.T) {
-	s := newMinimalServer()
-	s.sevVerifier = func(_ context.Context, _ []byte) *attestation.SEVVerifyResult {
+	sevVerifier := func(_ context.Context, _ []byte) *attestation.SEVVerifyResult {
 		return &attestation.SEVVerifyResult{} // ParseErr == nil
 	}
-	prov := &provider.Provider{
-		Name:               "test",
-		ReportDataVerifier: &mockReportDataVerifier{err: fmt.Errorf("%w %q", multi.ErrNoVerifier, "test-format")},
-	}
+	rd := &mockReportDataVerifier{err: fmt.Errorf("%w %q", multi.ErrNoVerifier, "test-format")}
 	raw := &attestation.RawAttestation{SEVReportBytes: make([]byte, 100)}
-	result, dur := s.verifySEV(context.Background(), raw, attestation.Nonce{}, prov)
+	result := attestpipeline.VerifySEV(context.Background(), raw, attestation.Nonce{}, rd, sevVerifier)
 	if result == nil {
 		t.Fatal("expected non-nil result")
 	}
-	t.Logf("verifySEV(ErrNoVerifier): result.ReportDataBindingErr=%v dur=%v", result.ReportDataBindingErr, dur)
+	t.Logf("verifySEV(ErrNoVerifier): result.ReportDataBindingErr=%v", result.ReportDataBindingErr)
 	if result.ReportDataBindingErr != nil {
 		t.Errorf("ReportDataBindingErr should be nil for ErrNoVerifier, got: %v", result.ReportDataBindingErr)
 	}
 }
 
 func TestVerifySEV_WithReportDataVerifier_OtherError(t *testing.T) {
-	s := newMinimalServer()
-	s.sevVerifier = func(_ context.Context, _ []byte) *attestation.SEVVerifyResult {
+	sevVerifier := func(_ context.Context, _ []byte) *attestation.SEVVerifyResult {
 		return &attestation.SEVVerifyResult{} // ParseErr == nil
 	}
 	bindingErr := errors.New("sev reportdata binding mismatch")
-	prov := &provider.Provider{
-		Name:               "test",
-		ReportDataVerifier: &mockReportDataVerifier{err: bindingErr},
-	}
+	rd := &mockReportDataVerifier{err: bindingErr}
 	raw := &attestation.RawAttestation{SEVReportBytes: make([]byte, 100)}
-	result, _ := s.verifySEV(context.Background(), raw, attestation.Nonce{}, prov)
+	result := attestpipeline.VerifySEV(context.Background(), raw, attestation.Nonce{}, rd, sevVerifier)
 	if result == nil {
 		t.Fatal("expected non-nil result")
 	}
@@ -1906,16 +1272,12 @@ func TestVerifySEV_WithReportDataVerifier_OtherError(t *testing.T) {
 }
 
 func TestVerifySEV_WithReportDataVerifier_Success(t *testing.T) {
-	s := newMinimalServer()
-	s.sevVerifier = func(_ context.Context, _ []byte) *attestation.SEVVerifyResult {
+	sevVerifier := func(_ context.Context, _ []byte) *attestation.SEVVerifyResult {
 		return &attestation.SEVVerifyResult{} // ParseErr == nil
 	}
-	prov := &provider.Provider{
-		Name:               "test",
-		ReportDataVerifier: &mockReportDataVerifier{err: nil},
-	}
+	rd := &mockReportDataVerifier{err: nil}
 	raw := &attestation.RawAttestation{SEVReportBytes: make([]byte, 100)}
-	result, _ := s.verifySEV(context.Background(), raw, attestation.Nonce{}, prov)
+	result := attestpipeline.VerifySEV(context.Background(), raw, attestation.Nonce{}, rd, sevVerifier)
 	if result == nil {
 		t.Fatal("expected non-nil result")
 	}
@@ -1944,9 +1306,6 @@ func (m *mockAttesterWithRaw) FetchAttestation(_ context.Context, _ string, _ at
 
 // A shared digest requires independent repository policy checks.
 func TestVerifySupplyChain_GatewayDigestsMerged(t *testing.T) {
-	s := newMinimalServer()
-	s.cfg = &config.Config{Offline: true} // no Sigstore/Rekor network in this test
-
 	const sharedDigest = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
 	const gatewayDigest = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
 	modelCompose := mustAppComposeJSON(t,
@@ -1959,21 +1318,26 @@ func TestVerifySupplyChain_GatewayDigestsMerged(t *testing.T) {
 		AppCompose:        modelCompose,
 		GatewayAppCompose: gatewayCompose,
 	}
-	sc, _ := s.verifySupplyChain(
+	sc := attestpipeline.VerifySupplyChain(
 		context.Background(),
 		raw,
 		&attestation.TDXVerifyResult{MRConfigID: mrConfigIDForAppCompose(modelCompose)},
 		&attestation.ComposeBindingResult{Checked: true},
 		attestation.NoSupplyChainPolicy(),
+		nil,
+		nil,
+		true,
 		attestation.NewSupplyChainMemo(),
 	)
 
-	if len(sc.ImageRepos) != 1 || sc.ImageRepos[0] != "modelrepo/app" {
-		t.Errorf("ImageRepos = %v, want [modelrepo/app]", sc.ImageRepos)
+	modelRepos := sc.Inventory.Repos(false)
+	if len(modelRepos) != 1 || modelRepos[0] != "modelrepo/app" {
+		t.Errorf("model repos = %v, want [modelrepo/app]", modelRepos)
 	}
 	wantGW := map[string]bool{"gatewayrepo/ingress": true, "gatewayrepo/other": true}
-	if len(sc.GatewayImageRepos) != 2 || !wantGW[sc.GatewayImageRepos[0]] || !wantGW[sc.GatewayImageRepos[1]] {
-		t.Errorf("GatewayImageRepos = %v, want the two gateway repos", sc.GatewayImageRepos)
+	gwRepos := sc.Inventory.Repos(true)
+	if len(gwRepos) != 2 || !wantGW[gwRepos[0]] || !wantGW[gwRepos[1]] {
+		t.Errorf("gateway repos = %v, want the two gateway repos", gwRepos)
 	}
 	groups := sc.Inventory.Batches
 	if len(groups) != 2 || groups[0].Repositories[sharedDigest] != "modelrepo/app" || groups[0].Repositories[gatewayDigest] != "gatewayrepo/ingress" || groups[1].Repositories[sharedDigest] != "gatewayrepo/other" {
@@ -1984,9 +1348,6 @@ func TestVerifySupplyChain_GatewayDigestsMerged(t *testing.T) {
 // TestVerifySupplyChain_GatewayDigestsRequireVerifiedBinding: an unverified
 // gateway compose contributes nothing.
 func TestVerifySupplyChain_GatewayDigestsRequireVerifiedBinding(t *testing.T) {
-	s := newMinimalServer()
-	s.cfg = &config.Config{Offline: true}
-
 	gatewayCompose := mustAppComposeJSON(t,
 		"services:\n  ingress:\n    image: gatewayrepo/ingress@sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\n")
 	raw := &attestation.RawAttestation{GatewayAppCompose: gatewayCompose}
@@ -2000,8 +1361,8 @@ func TestVerifySupplyChain_GatewayDigestsRequireVerifiedBinding(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			sc, _ := s.verifySupplyChain(context.Background(), raw, nil, tt.compose, attestation.NoSupplyChainPolicy(), attestation.NewSupplyChainMemo())
-			if len(sc.GatewayImageRepos) != 0 || len(sc.Inventory.Batches) != 0 {
+			sc := attestpipeline.VerifySupplyChain(context.Background(), raw, nil, tt.compose, attestation.NoSupplyChainPolicy(), nil, nil, true, attestation.NewSupplyChainMemo())
+			if len(sc.Inventory.Repos(true)) != 0 || len(sc.Inventory.Batches) != 0 {
 				t.Errorf("unverified gateway compose contributed digests: %+v", sc)
 			}
 		})
@@ -2009,7 +1370,6 @@ func TestVerifySupplyChain_GatewayDigestsRequireVerifiedBinding(t *testing.T) {
 }
 
 // CoversE2EE covers every endpoint, so the test reaches EncryptRequest.
-func (*mockRequestEncryptor) CoversE2EE(e2ee.EndpointType) bool { return true }
 
 // verifySupplyChain looks for a signed image index when Rekor has no entry
 // for a pinned digest, and the provenance of the index counts for the digest.
@@ -2046,14 +1406,13 @@ func TestVerifySupplyChain_ResolvesSignedIndex(t *testing.T) {
 	defer ts.Close()
 
 	appCompose := mustAppComposeJSON(t, fmt.Sprintf("services:\n  app:\n    image: %s@sha256:%s\n", repo, manifest))
-	s := newMinimalServer()
-	s.rekorClient = attestation.NewRekorClientWithBase(ts.URL, ts.Client())
-	s.registryClient = attestation.NewRegistryClientWithBase(ts.URL, ts.URL, ts.URL+"/token", ts.Client())
+	rc := attestation.NewRekorClientWithBase(ts.URL, ts.Client())
+	reg := attestation.NewRegistryClientWithBase(ts.URL, ts.URL, ts.URL+"/token", ts.Client())
 	policy := &attestation.SupplyChainPolicy{Images: []attestation.ImageProvenance{{
 		Repo: repo, ModelTier: true, Provenance: attestation.SigstorePresent, KeyFingerprint: key.fingerprint,
 	}}}
-	sc, _ := s.verifySupplyChain(t.Context(), &attestation.RawAttestation{AppCompose: appCompose},
-		&attestation.TDXVerifyResult{MRConfigID: mrConfigIDForAppCompose(appCompose)}, nil, policy, attestation.NewSupplyChainMemo())
+	sc := attestpipeline.VerifySupplyChain(t.Context(), &attestation.RawAttestation{AppCompose: appCompose},
+		&attestation.TDXVerifyResult{MRConfigID: mrConfigIDForAppCompose(appCompose)}, nil, policy, rc, reg, false, attestation.NewSupplyChainMemo())
 	if len(sc.Sigstore) != 1 || !sc.Sigstore[0].OK || sc.Sigstore[0].Index != indexDigest {
 		t.Fatalf("Sigstore = %+v, want a pass through index %s", sc.Sigstore, indexDigest)
 	}

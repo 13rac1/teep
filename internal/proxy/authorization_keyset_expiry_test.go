@@ -211,14 +211,16 @@ func TestAuthorizedAttemptRefusesKeysetExpiredDuringPrep(t *testing.T) {
 
 		fp := sha256.Sum256(upstream.Certificate().RawSubjectPublicKeyInfo)
 		report := &attestation.VerificationReport{
-			Provider:          prov.Name,
-			Model:             "test-model",
-			BackendFormat:     attestation.FormatACI1,
-			ACISessionIDs:     []string{strings.Repeat("b", 64)},
-			ACIKeysetDigest:   "sha256:" + strings.Repeat("a", 64),
-			ACIKeysetNotAfter: notAfter,
-			TLSAuthority:      route.Authority(),
-			TLSKeyFP:          hex.EncodeToString(fp[:]),
+			Provider:      prov.Name,
+			Model:         "test-model",
+			BackendFormat: attestation.FormatACI1,
+			ACI: &attestation.ACIReportState{
+				SessionIDs:     []string{strings.Repeat("b", 64)},
+				KeysetDigest:   "sha256:" + strings.Repeat("a", 64),
+				KeysetNotAfter: notAfter,
+			},
+			TLSAuthority: route.Authority(),
+			TLSKeyFP:     hex.EncodeToString(fp[:]),
 		}
 		if err := srv.PutAuthorizationForTest(t.Context(), prov.Name, "test-model", route, report, ""); err != nil {
 			t.Fatal(err)
@@ -238,7 +240,7 @@ func TestAuthorizedAttemptRefusesKeysetExpiredDuringPrep(t *testing.T) {
 			endpoint:    e2ee.EndpointChat,
 			contentType: "application/json",
 		}
-		_, retry, err := srv.authorizedAttempt(t.Context(), input)
+		_, retry, err := srv.authorizedAttempt(t.Context(), input, nil)
 		if err == nil || !strings.Contains(err.Error(), "expired before dispatch") || !retry {
 			t.Fatalf("authorizedAttempt = (retry=%v, err=%v), want retryable expired-before-dispatch error", retry, err)
 		}
@@ -301,14 +303,16 @@ func TestAuthorizedAttemptAllowsInFlightStreamPastKeysetNotAfter(t *testing.T) {
 
 		fp := sha256.Sum256(upstream.Certificate().RawSubjectPublicKeyInfo)
 		report := &attestation.VerificationReport{
-			Provider:          prov.Name,
-			Model:             "test-model",
-			BackendFormat:     attestation.FormatACI1,
-			ACISessionIDs:     []string{strings.Repeat("b", 64)},
-			ACIKeysetDigest:   "sha256:" + strings.Repeat("a", 64),
-			ACIKeysetNotAfter: notAfter,
-			TLSAuthority:      route.Authority(),
-			TLSKeyFP:          hex.EncodeToString(fp[:]),
+			Provider:      prov.Name,
+			Model:         "test-model",
+			BackendFormat: attestation.FormatACI1,
+			ACI: &attestation.ACIReportState{
+				SessionIDs:     []string{strings.Repeat("b", 64)},
+				KeysetDigest:   "sha256:" + strings.Repeat("a", 64),
+				KeysetNotAfter: notAfter,
+			},
+			TLSAuthority: route.Authority(),
+			TLSKeyFP:     hex.EncodeToString(fp[:]),
 		}
 		if err := srv.PutAuthorizationForTest(t.Context(), prov.Name, "test-model", route, report, ""); err != nil {
 			t.Fatal(err)
@@ -329,7 +333,7 @@ func TestAuthorizedAttemptAllowsInFlightStreamPastKeysetNotAfter(t *testing.T) {
 			contentType: "application/json",
 			stream:      true,
 		}
-		res, retry, err := srv.authorizedAttempt(t.Context(), input)
+		res, retry, err := srv.authorizedAttempt(t.Context(), input, nil)
 		if err != nil || retry || res.upstream == nil || res.upstream.Resp == nil {
 			t.Fatalf("authorizedAttempt = (retry=%v, err=%v), want in-flight stream to succeed", retry, err)
 		}

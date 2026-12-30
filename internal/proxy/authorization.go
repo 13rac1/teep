@@ -2,11 +2,13 @@ package proxy
 
 import (
 	"context"
+	"crypto/subtle"
 	"encoding/hex"
 	"errors"
 	"fmt"
 	"log/slog"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/13rac1/teep/internal/attestation"
@@ -28,53 +30,105 @@ type authorizationGeneration uint64
 // authorization contains only immutable, verified authorization material.
 // Callers must clone its report before modifying it or returning it to a client.
 type authorization struct {
-	key         provider.AuthorizationKey
-	report      *attestation.VerificationReport
-	signingKey  string
-	modelKey    e2ee.NearModelKey
-	identity    tlsct.TransportIdentity
-	generation  authorizationGeneration
-	publishedAt time.Time
+	key               provider.AuthorizationKey
+	report            *attestation.VerificationReport
+	signingKey        string
+	chuteID           string
+	modelKey          e2ee.NearModelKey
+	identity          tlsct.TransportIdentity
+	usesTLSBinding    bool
+	stickyE2EEFailure bool
+	generation        authorizationGeneration
+	publishedAt       time.Time
+	// initialMaterial holds single-use provider E2EE material (Chutes instance
+	// and nonce) claimed by at most one caller from a fresh verification. It is
+	// never stored in authorizationStore.entries.
+	initialMaterial *provider.E2EEMaterial
+}
+
+// singleUseMaterial delivers one-time E2EE material from a fresh shared
+// verification to at most one caller that acquires the matching generation.
+type singleUseMaterial struct {
+	material   provider.E2EEMaterial
+	signingKey string
+	generation authorizationGeneration
+	claimed    atomic.Bool
 }
 
 // keyPolicy is how an authorization of a provider checks its E2EE key.
 type keyPolicy struct {
-	kind             provider.AuthorizationKeyKind
-	routesByModelKey bool
+	kind              provider.AuthorizationKeyKind
+	formats           map[attestation.BackendFormat]provider.AuthorizationKeyKind
+	routesByModelKey  bool
+	usesTLSBinding    bool
+	keyOnly           bool
+	aciSessions       bool
+	stickyE2EEFailure bool
+}
+
+func (p keyPolicy) kindFor(format attestation.BackendFormat) provider.AuthorizationKeyKind {
+	if p.kind == provider.AuthorizationKeyByFormat {
+		return p.formats[format]
+	}
+	return p.kind
 }
 
 // keyPolicyOf returns the key policy that construction set for p.
 func keyPolicyOf(p *provider.Provider) keyPolicy {
-	return keyPolicy{kind: p.AuthorizationKey, routesByModelKey: p.RoutesByModelKey}
+	return keyPolicy{
+		kind:              p.AuthorizationKey,
+		formats:           p.AuthorizationKeyFormats,
+		usesTLSBinding:    p.UsesTLSBinding,
+		keyOnly:           !p.UsesTLSBinding && p.KeyOnlyAuthorization,
+		routesByModelKey:  p.RoutesByModelKey,
+		aciSessions:       p.ACISessions,
+		stickyE2EEFailure: p.StickyE2EEFailure,
+	}
 }
 
 func newAuthorization(key provider.AuthorizationKey, report *attestation.VerificationReport, signingKey string, requireE2EE, force bool, policy keyPolicy) (*authorization, error) {
-	if report == nil || report.Provider != key.ProviderName() || report.Model != key.Model() {
-		return nil, errors.New("authorization report does not match provider and model")
-	}
-	if report.Blocked() && !force {
-		return nil, errors.New("authorization report is blocked")
-	}
-	identity, err := report.TransportIdentity()
-	if err != nil {
+	if err := attestation.Admit(report, attestation.AdmissionTime{}, attestation.AdmissionPolicy{
+		Force:              force,
+		RequireE2EE:        requireE2EE,
+		RequireKeyBinding:  requireE2EE || policy.routesByModelKey,
+		RequireACISuite:    requireE2EE && policy.aciSessions,
+		RequireTLSIdentity: policy.usesTLSBinding,
+		ExpectedProvider:   key.ProviderName(),
+		ExpectedModel:      key.Model(),
+		ExpectedAuthority:  key.Authority(),
+	}, time.Time{}); err != nil {
 		return nil, err
 	}
-	if identity.Authority() != key.Authority() {
-		return nil, errors.New("authorization authority does not match route")
+	var identity tlsct.TransportIdentity
+	var err error
+	if policy.usesTLSBinding {
+		identity, err = report.TransportIdentity()
+		if err != nil {
+			return nil, err
+		}
 	}
 	var modelKey e2ee.NearModelKey
 	if requireE2EE || policy.routesByModelKey {
-		if !report.ReportDataBindingPassed() {
-			return nil, errors.New("authorization model key is not authenticated by REPORTDATA")
+		if policy.keyOnly && key.UsesNearV4() != (report.BackendFormat == attestation.FormatNear) {
+			return nil, errors.New("authorization protocol differs from attestation")
 		}
-		modelKey, err = validateAuthorizationKey(policy.kind, signingKey)
+		kind := policy.kindFor(report.BackendFormat)
+		modelKey, err = validateAuthorizationKey(kind, signingKey)
 		if err != nil {
 			return nil, err
 		}
 	} else {
 		signingKey = ""
 	}
-	return &authorization{key: key, report: report.Clone(), signingKey: signingKey, modelKey: modelKey, identity: identity}, nil
+	return &authorization{
+		key:               key,
+		report:            report.Clone(),
+		signingKey:        signingKey,
+		modelKey:          modelKey,
+		identity:          identity,
+		usesTLSBinding:    policy.usesTLSBinding,
+		stickyE2EEFailure: policy.stickyE2EEFailure,
+	}, nil
 }
 
 func validateAuthorizationKey(kind provider.AuthorizationKeyKind, key string) (e2ee.NearModelKey, error) {
@@ -93,6 +147,12 @@ func validateAuthorizationKey(kind provider.AuthorizationKeyKind, key string) (e
 		}
 		session.Zero()
 		return e2ee.NearModelKey{}, nil
+	case provider.AuthorizationKeySecp256k1:
+		var session e2ee.VeniceSession
+		if err := session.SetModelKey(key); err != nil {
+			return e2ee.NearModelKey{}, errors.New("invalid secp256k1 public key")
+		}
+		return e2ee.NearModelKey{}, nil
 	case provider.AuthorizationKeyACIv2:
 		// Open a production E2EE v2 session to reject a key that is not an
 		// uncompressed secp256k1 point.
@@ -102,8 +162,14 @@ func validateAuthorizationKey(kind provider.AuthorizationKeyKind, key string) (e
 		}
 		session.Zero()
 		return e2ee.NearModelKey{}, nil
+	case provider.AuthorizationKeyMLKEM768:
+		var session e2ee.ChutesSession
+		if err := session.SetModelKeyMLKEM(key); err != nil {
+			return e2ee.NearModelKey{}, errors.New("invalid ML-KEM-768 public key")
+		}
+		return e2ee.NearModelKey{}, nil
 	default:
-		return e2ee.NearModelKey{}, errors.New("unsupported TLS-binding authorization provider")
+		return e2ee.NearModelKey{}, errors.New("unsupported authorization key type")
 	}
 }
 
@@ -129,6 +195,7 @@ type authorizationStore struct {
 	logger         *slog.Logger // Optional test logger. Nil uses slog.Default at call time.
 	mu             sync.Mutex
 	entries        map[provider.AuthorizationKey]authorizationRecord
+	stickyFailed   map[provider.AuthorizationKey]struct{}
 	active         map[provider.AuthorizationKey]*authorizationOperation
 	flight         singleflight.Group
 	capacity       int
@@ -146,7 +213,17 @@ func newAuthorizationStore(capacity, verifications int, timeout time.Duration) *
 		panic("authorization store requires finite positive limits")
 	}
 	ctx, cancel := context.WithCancel(context.Background())
-	return &authorizationStore{entries: make(map[provider.AuthorizationKey]authorizationRecord), active: make(map[provider.AuthorizationKey]*authorizationOperation), capacity: capacity, admission: make(chan struct{}, verifications), timeout: timeout, lifecycle: ctx, cancel: cancel, now: time.Now}
+	return &authorizationStore{
+		entries:      make(map[provider.AuthorizationKey]authorizationRecord),
+		stickyFailed: make(map[provider.AuthorizationKey]struct{}),
+		active:       make(map[provider.AuthorizationKey]*authorizationOperation),
+		capacity:     capacity,
+		admission:    make(chan struct{}, verifications),
+		timeout:      timeout,
+		lifecycle:    ctx,
+		cancel:       cancel,
+		now:          time.Now,
+	}
 }
 
 // log returns the configured test logger or the current default logger.
@@ -211,9 +288,14 @@ func (s *authorizationStore) has(key provider.AuthorizationKey) bool {
 	return ok
 }
 
-// lookupLocked returns the record for key and marks it used. A record past
-// its ACI/1 keyset not_after is not returned: lookupLocked deletes it and
-// logs that the authorization ended. s.mu must be held.
+// expired limits unpinned reuse even when the provider supplies a later
+// expiry. The compatibility quote does not bind the keyset lifetime.
+func (a *authorization) expired(now time.Time) bool {
+	return a.report.ACIKeysetExpired(now) || (!a.usesTLSBinding && !now.Before(a.publishedAt.Add(attestation.AttestationCacheTTL)))
+}
+
+// lookupLocked removes expired records and marks live records used.
+// The caller holds s.mu. Acquired attempts may finish after expiration.
 func (s *authorizationStore) lookupLocked(key provider.AuthorizationKey) (authorizationRecord, bool) {
 	key = key.EvidenceScope()
 	if s.closed {
@@ -224,15 +306,9 @@ func (s *authorizationStore) lookupLocked(key provider.AuthorizationKey) (author
 		return authorizationRecord{}, false
 	}
 	now := s.now()
-	if record.value.report.ACIKeysetExpired(now) {
-		// ACI/1 §3.1: a client sends nothing new under a keyset after its
-		// not_after. The authorization ends, and the next load verifies
-		// again. Attempts that already acquired it continue.
+	if record.value.expired(now) {
 		delete(s.entries, key)
-		s.log().Info("authorization ended at the ACI/1 keyset not_after",
-			slog.String("provider", key.ProviderName()), slog.String("model", key.Model()),
-			slog.String("authority", key.Authority()), slog.Uint64("authorization_generation", uint64(record.value.generation)),
-			slog.Int64("keyset_not_after", aciNotAfter(record.value.report)))
+		s.log().Info("authorization expired", "provider", key.ProviderName(), "model", key.Model(), "authority", key.Authority(), "authorization_generation", uint64(record.value.generation))
 		return authorizationRecord{}, false
 	}
 	record.lastUsed = now
@@ -241,11 +317,13 @@ func (s *authorizationStore) lookupLocked(key provider.AuthorizationKey) (author
 }
 
 // authorizationVerification returns a validated candidate or a blocked report.
-// It must never retain raw attestation or request-specific state in its result.
+// It must never retain raw attestation or request-specific state in the store.
 type authorizationVerification struct {
-	candidate *authorization
-	blocked   *attestation.VerificationReport
-	admission attestation.AdmissionTime
+	candidate       *authorization
+	blocked         *attestation.VerificationReport
+	admission       attestation.AdmissionTime
+	initialMaterial *provider.E2EEMaterial
+	initial         *singleUseMaterial
 }
 
 type authorizationVerifyFunc func(context.Context) (authorizationVerification, error)
@@ -253,6 +331,7 @@ type authorizationVerifyFunc func(context.Context) (authorizationVerification, e
 // load collapses verification while allowing each caller to cancel its wait.
 // Verification failures are recorded by the shared callback, once per run.
 func (s *authorizationStore) load(ctx context.Context, key provider.AuthorizationKey, negative func() error, observe func(bool), verify authorizationVerifyFunc) (*authorization, *attestation.VerificationReport, error) {
+	var initial *singleUseMaterial
 	for {
 		if err := ctx.Err(); err != nil {
 			return nil, nil, err
@@ -263,6 +342,12 @@ func (s *authorizationStore) load(ctx context.Context, key provider.Authorizatio
 			observe = nil // Count only the initial lookup, not acquisition after verification.
 		}
 		if hit {
+			if initial != nil && value.generation == initial.generation &&
+				subtle.ConstantTimeCompare([]byte(initial.signingKey), []byte(value.signingKey)) == 1 &&
+				initial.claimed.CompareAndSwap(false, true) {
+				mat := initial.material
+				value.initialMaterial = &mat
+			}
 			return value, nil, nil
 		}
 		if negative != nil {
@@ -288,6 +373,7 @@ func (s *authorizationStore) load(ctx context.Context, key provider.Authorizatio
 			if verified.blocked != nil {
 				return nil, verified.blocked.Clone(), nil
 			}
+			initial = verified.initial
 			// Receiving a shared result is not acquisition. Recheck the current
 			// generation under the state lock before preparing an attempt.
 		}
@@ -329,9 +415,19 @@ func (s *authorizationStore) verifyShared(key provider.AuthorizationKey, negativ
 	if result.candidate == nil {
 		return authorizationVerification{}, errors.New("verification did not produce authorization")
 	}
-	if err := s.publish(key, op, result.candidate, result.admission); err != nil {
+	published, err := s.publish(key, op, result.candidate, result.admission)
+	if err != nil {
 		s.log().WarnContext(op.ctx, "authorization publication failed", "provider", key.ProviderName(), "model", key.Model(), "authority", key.Authority(), "err", err)
 		return authorizationVerification{}, err
+	}
+	if result.initialMaterial != nil {
+		return authorizationVerification{
+			initial: &singleUseMaterial{
+				material:   *result.initialMaterial,
+				signingKey: published.signingKey,
+				generation: published.generation,
+			},
+		}, nil
 	}
 	return authorizationVerification{}, nil
 }
@@ -371,14 +467,19 @@ func (s *authorizationStore) finish(key provider.AuthorizationKey, op *authoriza
 	<-s.admission
 }
 
-func (s *authorizationStore) publish(key provider.AuthorizationKey, op *authorizationOperation, candidate *authorization, admission attestation.AdmissionTime) error {
+func (s *authorizationStore) publish(key provider.AuthorizationKey, op *authorizationOperation, candidate *authorization, admission attestation.AdmissionTime) (*authorization, error) {
 	value, err := s.publishValue(key, op, candidate, admission)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	key = key.EvidenceScope()
-	s.log().InfoContext(op.ctx, "authorization published", "provider", key.ProviderName(), "model", key.Model(), "authority", key.Authority(), "spki", value.identity.Fingerprint(), "authorization_generation", value.generation, "authorization_published_at", value.publishedAt)
-	return nil
+	attrs := authorizationIdentityDiagnostics(value)
+	attrs = append(attrs, slog.String("provider", key.ProviderName()), slog.String("model", key.Model()))
+	if value.usesTLSBinding {
+		attrs = append(attrs, slog.String("spki", value.identity.Fingerprint()))
+	}
+	s.log().LogAttrs(op.ctx, slog.LevelInfo, "authorization published", attrs...)
+	return value, nil
 }
 
 func (s *authorizationStore) publishValue(key provider.AuthorizationKey, op *authorizationOperation, candidate *authorization, admission attestation.AdmissionTime) (*authorization, error) {
@@ -391,14 +492,8 @@ func (s *authorizationStore) publishValue(key provider.AuthorizationKey, op *aut
 	if candidate.key.EvidenceScope() != key {
 		return nil, errors.New("authorization candidate does not match publication key")
 	}
-	if err := admission.Check(s.now()); err != nil {
+	if err := attestation.Admit(candidate.report, admission, attestation.AdmissionPolicy{Force: true}, s.now()); err != nil {
 		return nil, err
-	}
-	if candidate.report.ACIKeysetExpired(s.now()) {
-		if aciNotAfter(candidate.report) <= 0 {
-			return nil, errors.New("the ACI/1 keyset has no valid not_after")
-		}
-		return nil, fmt.Errorf("the ACI/1 keyset not_after %d passed before publication", aciNotAfter(candidate.report))
 	}
 	if s.nextGeneration == ^authorizationGeneration(0) {
 		panic("authorization generation exhausted")
@@ -408,7 +503,12 @@ func (s *authorizationStore) publishValue(key provider.AuthorizationKey, op *aut
 	value.report = candidate.report.Clone()
 	value.generation = s.nextGeneration
 	value.publishedAt = s.now()
+	value.initialMaterial = nil
 	s.entries[key] = authorizationRecord{value: &value, lastUsed: s.now()}
+	if _, failed := s.stickyFailed[key]; failed {
+		delete(s.stickyFailed, key)
+		s.log().InfoContext(op.ctx, "Cleared prior E2EE failure after successful re-attestation", "provider", key.ProviderName(), "model", key.Model())
+	}
 	s.evictLocked(key)
 	return &value, nil
 }
@@ -481,15 +581,47 @@ func (s *authorizationStore) invalidate(key provider.AuthorizationKey) {
 	}
 }
 
+func (s *authorizationStore) hasStickyFailure(key provider.AuthorizationKey) bool {
+	if s == nil {
+		return false
+	}
+	key = key.EvidenceScope()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed {
+		return false
+	}
+	_, failed := s.stickyFailed[key]
+	return failed
+}
+
+func (s *authorizationStore) stickyFailures() []provider.AuthorizationKey {
+	if s == nil {
+		return nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed || len(s.stickyFailed) == 0 {
+		return nil
+	}
+	out := make([]provider.AuthorizationKey, 0, len(s.stickyFailed))
+	for k := range s.stickyFailed {
+		out = append(out, k)
+	}
+	return out
+}
+
 func (s *authorizationStore) close() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.closed = true
 	s.cancel()
 	clear(s.entries)
+	clear(s.stickyFailed)
 }
 
-// counts returns live authorizations and retained model keys without
+// counts returns retained authorizations and model keys, including expired
+// entries until lookup or eviction removes them, without
 // copying reports or changing cache recency.
 func (s *authorizationStore) counts() (entries, signingKeys int) {
 	if s == nil {
@@ -507,11 +639,4 @@ func (s *authorizationStore) counts() (entries, signingKeys int) {
 		}
 	}
 	return entries, signingKeys
-}
-
-func aciNotAfter(r *attestation.VerificationReport) int64 {
-	if r == nil || r.ACI == nil {
-		return 0
-	}
-	return r.ACI.KeysetNotAfter
 }

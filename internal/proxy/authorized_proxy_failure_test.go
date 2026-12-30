@@ -11,6 +11,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/13rac1/teep/internal/attestation"
+	"github.com/13rac1/teep/internal/provider"
 	"github.com/13rac1/teep/internal/tlsct"
 	"github.com/13rac1/teep/internal/tlsct/testtls"
 )
@@ -97,7 +99,7 @@ func testAuthorizedProxyFailure(t *testing.T, authority *testtls.Authority, fail
 	var wg sync.WaitGroup
 	for _, input := range inputs {
 		wg.Go(func() {
-			_, retry, err := server.authorizedAttempt(ctx, input)
+			_, retry, err := server.authorizedAttempt(ctx, input, &provider.ACISuiteRequirement{})
 			if err == nil || retry || !tlsct.IsTrustFailure(err) || tlsct.IsOriginTrustFailure(err) {
 				t.Errorf("proxy failure classification: retry=%v err=%v", retry, err)
 			}
@@ -160,4 +162,49 @@ func proxyFailureAuthorizations(t *testing.T, server *Server, template *authoriz
 		}
 	}
 	return inputs, values
+}
+
+// Both peers have untrusted certificates. Only a direct handshake reaches
+// the origin. A rejected proxy must receive neither CONNECT nor inference.
+func TestKeyOnlyHandshakeFailure(t *testing.T) {
+	for _, peer := range []string{"proxy", "origin"} {
+		t.Run(peer, func(t *testing.T) {
+			var requests, dials atomic.Int32
+			handler := http.HandlerFunc(func(http.ResponseWriter, *http.Request) { requests.Add(1) })
+			origin := httptest.NewTLSServer(handler)
+			defer origin.Close()
+			s, _, first := veniceStoreServer(t, origin.URL, attestation.FormatDstack, true)
+			base := newUpstreamTransport()
+			base.Proxy = nil
+			address := origin.Listener.Addr().String()
+			if peer == "proxy" {
+				proxy := httptest.NewTLSServer(handler)
+				defer proxy.Close()
+				u, err := url.Parse(proxy.URL)
+				if err != nil {
+					t.Fatal(err)
+				}
+				base.Proxy = http.ProxyURL(u)
+				address = proxy.Listener.Addr().String()
+			}
+			dial := base.DialContext
+			base.DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
+				dials.Add(1)
+				if addr != address {
+					t.Error("unexpected connection target")
+				}
+				return dial(ctx, network, addr)
+			}
+			s.upstreamClient.CloseIdleConnections()
+			s.upstreamClient = tlsct.NewHTTPClientWithTransport(0, base, tlsct.CTLive)
+			code, confirmed := veniceStoreChat(t.Context(), s, false)
+			if code != http.StatusBadGateway || confirmed || dials.Load() != 1 || requests.Load() != 0 {
+				t.Fatalf("code=%d confirmed=%v dials=%d requests=%d", code, confirmed, dials.Load(), requests.Load())
+			}
+			current, ok := s.authorizations.acquire(first.key)
+			if ok != (peer == "proxy") || ok && current.generation != first.generation {
+				t.Errorf("authorization retained=%v after %s trust failure", ok, peer)
+			}
+		})
+	}
 }

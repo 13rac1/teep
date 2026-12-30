@@ -32,13 +32,13 @@ func authorizedFailureFixture(t *testing.T, upstream *httptest.Server, private *
 	if err != nil {
 		t.Fatal(err)
 	}
-	prov := &provider.Provider{Name: "tinfoil_v3_cloud", AuthorizationKey: provider.AuthorizationKeyEHBP, SEVCertsFromProvider: true, E2EEKeyBinding: provider.E2EEKeyBoundByGateway, RouterEvidence: true, BaseURL: upstream.URL, StaticRoute: route, UsesTLSBinding: true, E2EE: true, Encryptor: tinfoil.NewE2EE(), Preparer: tinfoil.NewPreparer("test")}
+	prov := &provider.Provider{Name: "tinfoil_v3_cloud", AllowAuthorizedRetry: true, AuthorizationKey: provider.AuthorizationKeyEHBP, ClassifyRejection: provider.EHBPRejection, SEVCertsFromProvider: true, E2EEKeyBinding: provider.E2EEKeyBoundByGateway, RouterEvidence: true, BaseURL: upstream.URL, StaticRoute: route, UsesTLSBinding: true, E2EE: true, Encryptor: tinfoil.NewE2EE(), Preparer: tinfoil.NewPreparer("test")}
 	key, err := route.AuthorizationKey(prov, "model")
 	if err != nil {
 		t.Fatal(err)
 	}
 	fp := sha256.Sum256(upstream.Certificate().RawSubjectPublicKeyInfo)
-	report := &attestation.VerificationReport{Provider: prov.Name, Model: key.Model(), TLSAuthority: route.Authority(), TLSKeyFP: hex.EncodeToString(fp[:]), Factors: []attestation.FactorResult{{Name: attestation.FactorTEEReportData, Status: attestation.Pass}, {Name: attestation.FactorE2EEUsable, Status: attestation.Skip}}}
+	report := &attestation.VerificationReport{Provider: prov.Name, Model: key.Model(), TLSAuthority: route.Authority(), TLSKeyFP: hex.EncodeToString(fp[:]), Factors: []attestation.FactorResult{{Name: attestation.FactorTEEReportData, Status: attestation.Pass}, {Name: attestation.FactorE2EEUsable, Status: attestation.Skip, Deferred: true, Enforced: true}}}
 	candidate, err := newAuthorization(key, report, hex.EncodeToString(private.PublicKey().Bytes()), true, false, testKeyPolicy(key.ProviderName()))
 	if err != nil {
 		t.Fatal(err)
@@ -275,6 +275,9 @@ func TestAuthorizedConcurrentProviderModelMetrics(t *testing.T) {
 		for _, combined := range models {
 			name, model, _ := strings.Cut(combined, ":")
 			ms := server.stats.getModelStats(name, model+"@"+input.route.Authority())
+			if len(ms.exchange.snapshot()) != 0 {
+				t.Error("upstream HTTP 503 counted as an exchange check")
+			}
 			if ms.requests.Load() != 4 || ms.errors.Load() != 4 {
 				t.Errorf("%s: requests=%d errors=%d", combined, ms.requests.Load(), ms.errors.Load())
 			}
@@ -326,6 +329,9 @@ func TestAuthorizedStreamDecryptionFailureSurvivesCallerCancellation(t *testing.
 		}
 		if !classifyAuthorizedFailure(ctx, err, &out) || out.status == "canceled" {
 			t.Fatal("caller cancellation suppressed the decryption failure")
+		}
+		if got := server.authorizedStats(input).exchange.snapshot()[attestation.FactorE2EEUsable]; got != (exchangeCounts{EnforcedFailures: 1}) {
+			t.Errorf("decryption checks = %+v", got)
 		}
 		if _, ok := server.authorizations.acquire(input.key); ok {
 			t.Fatal("decryption failure retained authorization")

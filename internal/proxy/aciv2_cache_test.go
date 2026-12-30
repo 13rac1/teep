@@ -11,6 +11,7 @@ import (
 	"github.com/13rac1/teep/internal/attestation"
 	"github.com/13rac1/teep/internal/e2ee"
 	"github.com/13rac1/teep/internal/e2ee/aciv2test"
+	"github.com/13rac1/teep/internal/provider"
 	"github.com/13rac1/teep/internal/provider/aci"
 )
 
@@ -25,35 +26,37 @@ func (e *formatRecordingEncryptor) EncryptRequest(_ []byte, raw *attestation.Raw
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	e.formats = append(e.formats, raw.BackendFormat)
-	return e2ee.EncryptResult{Body: []byte("encrypted")}, nil
+	return e2ee.EncryptResult{Body: []byte("encrypted"), Session: &noopDecryptor{}}, nil
 }
 
-// publishFormatReport publishes a passing report of format with a cached
-// signing key.
-func publishFormatReport(t *testing.T, s *Server, prov string, format attestation.BackendFormat, signingKey string) {
+// publishFormatAuthorization creates an authorization for format with signingKey.
+func publishFormatAuthorization(t *testing.T, prov *provider.Provider, format attestation.BackendFormat, signingKey string) (*authorizedRequest, *authorization) {
 	t.Helper()
 	report := bindingReport()
+	report.Provider = prov.Name
+	report.Model = "model"
 	report.BackendFormat = format
 	if format == attestation.FormatACI1 {
-		// An ACI/1 report is usable only before its keyset not_after.
-		report.ACI = &attestation.ACIReportState{KeysetNotAfter: time.Now().Add(time.Hour).Unix()}
+		report.ACI = &attestation.ACIReportState{KeysetNotAfter: time.Now().Add(time.Hour).Unix(), V2Permitted: true}
+		report.Factors = append(report.Factors, attestation.FactorResult{Name: attestation.FactorACIKeyCustody, Status: attestation.Pass})
 	}
-	key := providerModelKey{prov, "model"}
-	s.reportMu.Lock()
-	s.storeReportLocked(key, report)
-	s.reportMu.Unlock()
-	s.signingKeyCache.Put(prov, "model", signingKey)
+	route, key, err := resolveRequestRoute(t.Context(), prov, "model")
+	if err != nil {
+		t.Fatal(err)
+	}
+	input := &authorizedRequest{provider: prov, route: route, key: key, body: []byte(`{"model":"model","messages":[{"role":"user","content":"hi"}]}`), model: "model", path: "/v1/chat/completions", endpoint: e2ee.EndpointChat, contentType: "application/json"}
+	return input, &authorization{key: key, report: report, signingKey: signingKey}
 }
 
-// A request that uses a cached signing key passes the format of the report
-// that published the key to the encryptor.
-func TestBuildUpstreamBodyCachedKeyCarriesFormat(t *testing.T) {
+// A request that uses an authorization passes the format of the report that
+// published the key to the encryptor.
+func TestPrepareAuthorizedRequestCarriesFormat(t *testing.T) {
 	s, prov := newReportTestServer(t, &mockAttester{})
 	prov.E2EE = true
 	enc := &formatRecordingEncryptor{}
 	prov.Encryptor = enc
-	publishFormatReport(t, s, prov.Name, attestation.FormatACI1, "cached-key")
-	if _, err := s.buildUpstreamBody(t.Context(), []byte(`{}`), "model", true, prov, nil, e2ee.EndpointChat); err != nil {
+	input, value := publishFormatAuthorization(t, prov, attestation.FormatACI1, "cached-key")
+	if _, err := s.prepareAuthorizedRequest(t.Context(), input, value); err != nil {
 		t.Fatal(err)
 	}
 	if len(enc.formats) != 1 || enc.formats[0] != attestation.FormatACI1 {
@@ -63,9 +66,8 @@ func TestBuildUpstreamBodyCachedKeyCarriesFormat(t *testing.T) {
 
 // E2EE v2 encrypts only to a key that an ACI/1 report published: a cached
 // key of a dstack report fails before any request bytes are built.
-func TestBuildUpstreamBodyACIv2RefusesOtherFormat(t *testing.T) {
+func TestPrepareAuthorizedRequestACIv2RefusesOtherFormat(t *testing.T) {
 	gw := aciv2test.New(t)
-	body := []byte(`{"model":"model","messages":[{"role":"user","content":"hi"}]}`)
 	for _, tc := range []struct {
 		format  attestation.BackendFormat
 		wantErr string
@@ -77,8 +79,8 @@ func TestBuildUpstreamBodyACIv2RefusesOtherFormat(t *testing.T) {
 			s, prov := newReportTestServer(t, &mockAttester{})
 			prov.E2EE = true
 			prov.Encryptor = aci.NewE2EE()
-			publishFormatReport(t, s, prov.Name, tc.format, gw.PubKeyHex())
-			ub, err := s.buildUpstreamBody(t.Context(), body, "model", true, prov, nil, e2ee.EndpointChat)
+			input, value := publishFormatAuthorization(t, prov, tc.format, gw.PubKeyHex())
+			ur, err := s.prepareAuthorizedRequest(t.Context(), input, value)
 			if tc.wantErr != "" {
 				if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
 					t.Fatalf("err = %v, want %q", err, tc.wantErr)
@@ -88,9 +90,9 @@ func TestBuildUpstreamBodyACIv2RefusesOtherFormat(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			defer ub.Session.Zero()
-			if _, ok := ub.Session.(*e2ee.ACIv2Session); !ok {
-				t.Fatalf("session = %T, want *e2ee.ACIv2Session", ub.Session)
+			defer ur.Session.Zero()
+			if _, ok := ur.Session.(*e2ee.ACIv2Session); !ok {
+				t.Fatalf("session = %T, want *e2ee.ACIv2Session", ur.Session)
 			}
 		})
 	}
