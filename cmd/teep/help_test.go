@@ -466,3 +466,24 @@ func TestACIKeyCustodyHelp(t *testing.T) {
 		}
 	}
 }
+
+func TestNVSwitchBindingHelp(t *testing.T) {
+	f, ok := findFactorByName(attestation.FactorNVSwitchBinding)
+	if !ok {
+		t.Fatal("missing nvswitch_binding help")
+	}
+	for _, term := range []string{
+		"Passes when GPU evidence is bound in REPORTDATA",
+		"does not require NVSwitch",
+		"Fails when NVSwitch is expected",
+		"rejects all device evidence items",
+		"Not applicable",
+	} {
+		if !strings.Contains(f.Description, term) {
+			t.Errorf("nvswitch_binding help omits %q", term)
+		}
+	}
+	if strings.Contains(f.Description, "skips when the GPU topology does not use NVSwitch") {
+		t.Error("nvswitch_binding help retains inverted skip wording")
+	}
+}

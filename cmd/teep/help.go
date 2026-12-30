@@ -361,13 +361,14 @@ var factorRegistry = []factorInfo{
 		Name:    attestation.FactorNVSwitchBinding,
 		Tier:    3,
 		Summary: "NVSwitch fabric verification",
-		Description: "On multi-GPU nodes with NVLink (e.g. 8x Hopper), NVSwitch " +
-			"authenticates the inter-GPU communication fabric. When present, " +
-			"the NVSwitch evidence hash is verified in REPORTDATA alongside " +
-			"GPU evidence. This factor passes when NVSwitch evidence hash is " +
-			"bound in REPORTDATA, skips when the GPU topology does not use " +
-			"NVSwitch, and is N/A for providers that do not expose NVSwitch " +
-			"evidence.",
+		Description: "Tinfoil-specific check for NVSwitch inter-GPU fabric evidence. " +
+			"Passes when GPU evidence is bound in REPORTDATA and either the " +
+			"NVSwitch evidence hash matches REPORTDATA or the GPU topology " +
+			"does not require NVSwitch. Fails when NVSwitch is expected and " +
+			"its hash does not match. Skips when Tinfoil supply chain or GPU " +
+			"evidence is absent; currently skips on Tinfoil routes because " +
+			"the verifier rejects all device evidence items. Not applicable " +
+			"for other providers.",
 	},
 	{
 		Name:    attestation.FactorMeasuredWeights,
