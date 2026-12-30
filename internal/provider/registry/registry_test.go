@@ -197,3 +197,18 @@ func TestValidate(t *testing.T) {
 		})
 	}
 }
+
+func TestNew_RefusesInvalidNearOrigin(t *testing.T) {
+	for _, tc := range []struct{ name, baseURL string }{
+		{"empty URL", ""},
+		{"http scheme", "http://completions.near.ai"},
+		{"userinfo", "https://user@completions.near.ai"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p, err := New(&config.Provider{Name: "neardirect", BaseURL: tc.baseURL, APIKey: "key"}, false, attestation.MeasurementPolicy{}, attestation.MeasurementPolicy{})
+			if p != nil || err == nil || !strings.Contains(err.Error(), "expected origin-only absolute HTTPS URL") {
+				t.Fatalf("New(neardirect, %q) = %v, %v; want no provider and the origin error", tc.baseURL, p, err)
+			}
+		})
+	}
+}
