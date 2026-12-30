@@ -288,11 +288,14 @@ func TestEvidencePartsRejectsMalformedBundles(t *testing.T) {
 	}
 	good := part("<a>", digestOf("{}"), "{}")
 	for name, bundle := range map[string]string{
-		"digest mismatch":   part("<a>", digestOf("[]"), "{}") + "--b--\r\n",
-		"other algorithm":   part("<a>", "md5=mZFLkyvTelC5g8XnyQrpOw==", "{}") + "--b--\r\n",
-		"duplicate part id": good + good + "--b--\r\n",
-		"no parts":          "--b--\r\n",
-		"no Content-ID":     "--b\r\nContent-Type: application/json\r\nDigest: " + digestOf("{}") + "\r\n\r\n{}\r\n--b--\r\n",
+		"digest mismatch":            part("<a>", digestOf("[]"), "{}") + "--b--\r\n",
+		"other algorithm":            part("<a>", "md5=mZFLkyvTelC5g8XnyQrpOw==", "{}") + "--b--\r\n",
+		"duplicate part id":          good + good + "--b--\r\n",
+		"duplicate Content-Type":     "--b\r\nContent-Type: application/json\r\nContent-Type: text/plain\r\nContent-ID: <a>\r\nDigest: " + digestOf("{}") + "\r\n\r\n{}\r\n--b--\r\n",
+		"duplicate Content-ID":       "--b\r\nContent-Type: application/json\r\nContent-ID: <a>\r\nContent-ID: <b>\r\nDigest: " + digestOf("{}") + "\r\n\r\n{}\r\n--b--\r\n",
+		"duplicate Content-Location": "--b\r\nContent-Type: application/json\r\nContent-ID: <a>\r\nContent-Location: https://a.example/x\r\nContent-Location: https://b.example/y\r\nDigest: " + digestOf("{}") + "\r\n\r\n{}\r\n--b--\r\n",
+		"no parts":                   "--b--\r\n",
+		"no Content-ID":              "--b\r\nContent-Type: application/json\r\nDigest: " + digestOf("{}") + "\r\n\r\n{}\r\n--b--\r\n",
 	} {
 		e := &SessionEvidence{MediaType: "multipart/mixed", Params: map[string]string{"boundary": "b"}, Data: []byte(bundle)}
 		if _, err := e.Parts(); err == nil {

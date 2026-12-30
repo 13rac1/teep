@@ -13,6 +13,7 @@ import (
 	"maps"
 	"mime"
 	"mime/multipart"
+	"net/textproto"
 	"slices"
 	"strconv"
 	"strings"
@@ -646,10 +647,22 @@ func (e *SessionEvidence) Parts() ([]EvidencePart, error) {
 		if err != nil {
 			return nil, fmt.Errorf("evidence bundle part %d: %w", len(parts), err)
 		}
+		contentType, err := singlePartHeader(part.Header, "Content-Type")
+		if err != nil {
+			return nil, fmt.Errorf("evidence bundle part %d: %w", len(parts), err)
+		}
+		contentID, err := singlePartHeader(part.Header, "Content-ID")
+		if err != nil {
+			return nil, fmt.Errorf("evidence bundle part %d: %w", len(parts), err)
+		}
+		contentLocation, err := singlePartHeader(part.Header, "Content-Location")
+		if err != nil {
+			return nil, fmt.Errorf("evidence bundle part %d: %w", len(parts), err)
+		}
 		p := EvidencePart{
-			ContentType:     part.Header.Get("Content-Type"),
-			ContentID:       part.Header.Get("Content-ID"),
-			ContentLocation: part.Header.Get("Content-Location"),
+			ContentType:     contentType,
+			ContentID:       contentID,
+			ContentLocation: contentLocation,
 			Body:            body,
 		}
 		if p.ContentType == "" || p.ContentID == "" {
@@ -668,6 +681,17 @@ func (e *SessionEvidence) Parts() ([]EvidencePart, error) {
 		return nil, errors.New("evidence bundle has no parts")
 	}
 	return parts, nil
+}
+
+func singlePartHeader(h textproto.MIMEHeader, key string) (string, error) {
+	values := h.Values(key)
+	if len(values) > 1 {
+		return "", fmt.Errorf("duplicate %s header", key)
+	}
+	if len(values) == 0 {
+		return "", nil
+	}
+	return values[0], nil
 }
 
 func checkPartDigest(values []string, body []byte) error {
