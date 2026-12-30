@@ -38,7 +38,7 @@ func PinSessions(body []byte, ids []string) ([]byte, error) {
 		}
 		for name := range constraints {
 			if strings.HasPrefix(name, "aci_") {
-				return nil, fmt.Errorf("request sets provider.%s; teep sets the ACI serving constraints", name)
+				return nil, errors.New("request sets a reserved provider.aci_* field; teep sets the ACI serving constraints")
 			}
 		}
 	}
