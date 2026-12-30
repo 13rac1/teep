@@ -2,6 +2,8 @@ package aci
 
 import (
 	"bytes"
+	"encoding/json"
+	"maps"
 	"regexp"
 	"strings"
 	"testing"
@@ -9,19 +11,32 @@ import (
 
 func TestGPUOmissionClaim(t *testing.T) {
 	original := fixtureBody(t)
-	// The November Venice recording has no GPU evidence.
+	var base map[string]json.RawMessage
+	if err := json.Unmarshal(original, &base); err != nil {
+		t.Fatalf("decode fixture: %v", err)
+	}
 	for _, tc := range []struct {
-		claim, payload string
-		ok             bool
+		claim      string
+		hasPayload bool
+		ok         bool
 	}{
-		{"true", "", true}, {"false", "", false}, {"null", "", false}, {`"true"`, "", false}, {"0", "", false},
-		{"true", `"nvidia_payload":"present",`, false}, {"false", `"nvidia_payload":"present",`, true},
+		{"true", false, true}, {"false", false, false}, {"null", false, false}, {`"true"`, false, false}, {"0", false, false},
+		{"true", true, false}, {"false", true, true},
 	} {
-		replacement := []byte(tc.payload + `"gpu_evidence_omitted":` + tc.claim)
-		changed := regexp.MustCompile(`"gpu_evidence_omitted"\s*:\s*true`).ReplaceAll(original, replacement)
+		fields := maps.Clone(base)
+		if tc.hasPayload {
+			fields["nvidia_payload"] = json.RawMessage(`"present"`)
+		} else {
+			delete(fields, "nvidia_payload")
+		}
+		fields["gpu_evidence_omitted"] = json.RawMessage(tc.claim)
+		changed, err := json.Marshal(fields)
+		if err != nil {
+			t.Fatalf("encode mutated fixture: %v", err)
+		}
 		raw, err := Parse(t.Context(), changed, "venice")
 		if (err == nil) != tc.ok {
-			t.Errorf("claim %s with payload=%t: %v", tc.claim, tc.payload != "", err)
+			t.Errorf("claim %s with payload=%t: %v", tc.claim, tc.hasPayload, err)
 		}
 		if err == nil {
 			for _, name := range raw.UnknownFields {

@@ -81,8 +81,8 @@ integration-neardirect-fixture: ## Run NEAR Direct fixture integration test (no 
 	go test -v -race -timeout 60s -run TestIntegration_NearDirect_Fixture ./internal/integration/
 	go test -v -race -timeout 60s -run TestLauncherIndexCoverage/neardirect_near ./internal/integration/
 
-integration-venice-fixture: ## Run Venice fixture integration test (no API key needed)
-	go test -v -race -timeout 60s -run TestIntegration_Venice_Fixture ./internal/integration/
+integration-venice-fixture: ## Run Venice fixture integration tests (no API key needed)
+	go test -v -race -timeout 60s -run 'Test(Integration|VerifyRun|VerifyReplay)_.*Venice|TestVenice' ./internal/integration/
 	go test -v -race -timeout 60s -run TestLauncherIndexCoverage/venice_dstack ./internal/integration/
 
 integration-nearcloud-fixture: ## Run NearCloud fixture integration test (no API key needed)

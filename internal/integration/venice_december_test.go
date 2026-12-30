@@ -1,15 +1,12 @@
 package integration
 
 import (
-	"bytes"
 	"compress/gzip"
 	"crypto/subtle"
 	"encoding/json"
 	"io"
 	"net/http"
 	"os"
-	"slices"
-	"strings"
 	"testing"
 
 	"github.com/13rac1/teep/internal/attestation"
@@ -71,44 +68,24 @@ func glmSources(t *testing.T) []capture.RecordedEntry {
 }
 
 func TestVeniceDecemberReplay(t *testing.T) {
-	for _, mode := range []string{"aci", "invalid-gpu", "dstack", "missing-source"} {
+	for _, mode := range []string{"dstack", "missing-source"} {
 		t.Run(mode, func(t *testing.T) {
-			format := "aci"
-			if mode == "dstack" || mode == "missing-source" {
-				format = "dstack"
-			}
-			env := decemberFixture(t, format)
+			env := decemberFixture(t, "dstack")
 			cfg, cp := loadVenicePolicy(t, extractBaseURL(t, env.entries), false, false)
-			if format == "dstack" {
-				// Exercise the historical December v1 dstack capture explicitly now
-				// that default NEAR-backed Venice routes select near-v4.
-				cp.Routes = []config.VeniceRoute{
-					{Model: "e2ee-glm-5-3-flash", Upstream: "z-ai/glm-5.3-flash", Protocol: "v1", Format: attestation.FormatDstack},
-				}
+			// Exercise the historical December v1 dstack capture explicitly now
+			// that default NEAR-backed Venice routes select near-v4.
+			cp.Routes = []config.VeniceRoute{
+				{Model: "e2ee-glm-5-3-flash", Upstream: "z-ai/glm-5.3-flash", Protocol: "v1", Format: attestation.FormatDstack},
 			}
 			if mode == "dstack" {
 				env.entries = append(env.entries, glmSources(t)...)
-			}
-			if mode == "invalid-gpu" {
-				var payload struct {
-					Value json.RawMessage `json:"nvidia_payload"`
-				}
-				body := env.entries[0].Body
-				if _, _, err := jsonstrict.Unmarshal(body, &payload); err != nil || len(payload.Value) == 0 {
-					t.Fatal("missing GPU payload")
-				}
-				env.entries = slices.DeleteFunc(env.entries, func(entry capture.RecordedEntry) bool {
-					return strings.HasPrefix(entry.URL, "https://nras.attestation.nvidia.com/")
-				})
-				env.entries[0].Body = bytes.Replace(body, payload.Value, []byte(`"AAAA"`), 1)
 			}
 			client := &http.Client{Transport: capture.NewReplayTransport(env.entries)}
 			opts := &verify.Options{
 				Config: cfg, Provider: cp, ProviderName: cp.Name, ModelName: env.manifest.Model,
 				Client: client, MetadataClient: client, Nonce: env.nonce, VerificationTime: fixtureVerificationTime(&env),
 			}
-			positive := mode == "aci" || mode == "dstack"
-			if positive {
+			if mode == "dstack" {
 				opts.CapturedE2EE = fixtureE2EEResult(env.manifest.E2EE)
 			}
 			report, err := verify.Run(t.Context(), opts)
@@ -123,46 +100,14 @@ func TestVeniceDecemberReplay(t *testing.T) {
 				return
 			}
 			assertNoEnforcedFailures(t, report)
-			if positive {
-				assertMustPass(t, report, []string{"e2ee_usable"})
+			assertMustPass(t, report, []string{"e2ee_usable"})
+			if f := findFactor(t, report, "aci_keyset_binding"); f.Status != attestation.NotApplicable {
+				t.Fatal("keyset binding applied to dstack")
 			}
-			if format == "dstack" {
-				if f := findFactor(t, report, "aci_keyset_binding"); f.Status != attestation.NotApplicable {
-					t.Fatal("keyset binding applied to dstack")
-				}
-				if report.AllowedFailed != 4 {
-					t.Errorf("dstack allowed failures = %d, want 4", report.AllowedFailed)
-				}
-				assertMustPass(t, report, []string{"tee_boot_config", "tee_reportdata_binding", "compose_manager_quote", "compose_manager_tcb", "compose_manager_actions"})
-				return
+			if report.AllowedFailed != 4 {
+				t.Errorf("dstack allowed failures = %d, want 4", report.AllowedFailed)
 			}
-			assertMustPass(t, report, []string{"gateway_tee_reportdata_binding", "aci_key_custody", "gateway_tee_tcb_current", "gateway_tee_tcb_not_revoked", "nvidia_payload_present"})
-			for _, name := range []string{"aci_keyset_binding", "aci_session_verified", "aci_session_host_attested", "tee_quote_present", "tee_reportdata_binding", "cpu_gpu_chain", "build_transparency_log"} {
-				if f := findFactor(t, report, name); f.Status != attestation.Fail || f.Enforced {
-					t.Errorf("missing allowed failure for %s", name)
-				}
-			}
-			wantResponse := attestation.Skip
-			if positive {
-				wantResponse = attestation.Fail
-			}
-			for _, name := range []string{"aci_receipt_verified", "aci_request_transformation_verified"} {
-				if f := findFactor(t, report, name); f.Enforced || f.Status != wantResponse {
-					t.Errorf("%s = %v enforced %v, want %v allowed", name, f.Status, f.Enforced, wantResponse)
-				}
-			}
-			if mode == "invalid-gpu" {
-				for _, name := range []string{"nvidia_signature", "nvidia_claims", "nvidia_nonce_client_bound"} {
-					if f := findFactor(t, report, name); f.Status != attestation.Fail || f.Enforced {
-						t.Errorf("%s status=%v enforced=%v", name, f.Status, f.Enforced)
-					}
-				}
-				return
-			}
-			if report.AllowedFailed != 21 {
-				t.Errorf("ACI allowed failures = %d, want 21", report.AllowedFailed)
-			}
-			assertMustPass(t, report, []string{"nvidia_signature", "nvidia_claims", "nvidia_nonce_client_bound", "nvidia_nras_verified"})
+			assertMustPass(t, report, []string{"tee_boot_config", "tee_reportdata_binding", "compose_manager_quote", "compose_manager_tcb", "compose_manager_actions"})
 		})
 	}
 }
@@ -190,9 +135,14 @@ func parseVeniceFixtureACI(t *testing.T, body []byte) *attestation.RawAttestatio
 }
 
 func TestVeniceDecemberEpoch(t *testing.T) {
-	env := decemberFixture(t, "aci")
-	first := parseVeniceFixtureACI(t, env.entries[0].Body)
-	for _, id := range []string{"e2ee-gemma-4-26b-a4b-uncensored-p", "e2ee-glm-5-3-p", "e2ee-kimi-k3-1-pro-p", "e2ee-qwen3-vl-30b-a3b-p"} {
+	models := []string{
+		"e2ee-gemma-4-26b-a4b-uncensored-p",
+		"e2ee-glm-5-3-p",
+		"e2ee-kimi-k3-1-pro-p",
+		"e2ee-qwen3-vl-30b-a3b-p",
+	}
+	var first *attestation.RawAttestation
+	for _, id := range models {
 		data, err := os.ReadFile(decemberEvidence + "survey/" + id + ".json")
 		if err != nil {
 			t.Fatal(err)
@@ -206,6 +156,10 @@ func TestVeniceDecemberEpoch(t *testing.T) {
 		raw := parseVeniceFixtureACI(t, sample.Body)
 		if raw.Model != id || raw.NvidiaPayload == "" {
 			t.Fatal("missing expected survey evidence")
+		}
+		if first == nil {
+			first = raw
+			continue
 		}
 		compareVeniceGateway(t, first, raw, 1799951798)
 	}

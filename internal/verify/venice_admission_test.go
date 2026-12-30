@@ -23,7 +23,7 @@ import (
 func admissionRoutes() []config.VeniceRoute {
 	return []config.VeniceRoute{
 		{Model: "e2ee-qwen3-8-27b", Upstream: "Qwen/Qwen3.8-27B", Protocol: "v1", Format: attestation.FormatDstack},
-		{Model: "e2ee-gpt-oss-120b-p", Upstream: "openai/gpt-oss-120b", Protocol: "v1", Format: attestation.FormatACI1},
+		{Model: "e2ee-glm-5-3-p", Upstream: "z-ai/glm-5.3", Protocol: "v1", Format: attestation.FormatACI1},
 	}
 }
 
@@ -85,7 +85,7 @@ func testVeniceAdmission(t *testing.T, a *testtls.Authority, format, mode string
 	now := m.CapturedAt.Add(time.Duration(m.DurationMS) * time.Millisecond)
 	if mode == "expired" {
 		// The ACI fixture expires at this exact second.
-		now = time.Unix(1796530946, 0)
+		now = time.Unix(1800750057, 0)
 	}
 	client := &http.Client{Transport: capture.NewReplayTransport(entries)}
 	report, err := Run(t.Context(), &Options{
@@ -264,7 +264,7 @@ func probePolicy(cp *config.Provider, mode, format string) *config.Config {
 			f = attestation.FormatACI1
 		}
 		cfg.AllowFail = slices.DeleteFunc(config.MergedAllowFail("venice", f, cfg, false), func(name string) bool {
-			return name == attestation.FactorE2EEUsable || mode == "blocked" && name == "response_schema"
+			return name == attestation.FactorE2EEUsable || mode == "blocked" && name == attestation.FactorCPUGPUChain
 		})
 	}
 	if mode == "missing-manager" {
@@ -399,8 +399,8 @@ func TestUnpinnedCapturedE2EEDemotedOnRejectedKey(t *testing.T) {
 		replay bool
 		atTime time.Time
 	}{
-		{"run expired keyset", "expired", false, time.Unix(1796530946, 0)},
-		{"replay expired keyset", "expired", true, time.Unix(1796530946, 0)},
+		{"run expired keyset", "expired", false, time.Unix(1800750057, 0)},
+		{"replay expired keyset", "expired", true, time.Unix(1800750057, 0)},
 		{"run custody failure", "custody", false, m.CapturedAt.Add(time.Duration(m.DurationMS) * time.Millisecond)},
 		{"replay custody failure", "custody", true, m.CapturedAt.Add(time.Duration(m.DurationMS) * time.Millisecond)},
 		{"replay reportdata binding failure", "binding", true, m.CapturedAt.Add(time.Duration(m.DurationMS) * time.Millisecond)},

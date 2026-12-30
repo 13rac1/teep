@@ -1,0 +1,2806 @@
+# deepseek-ai/DeepSeek-V4.1-Flash-1017 | vLLM | P/D disaggregation, 4 prefill + 4 decode ranks
+# Prefill GPUs 0-3, decode GPUs 4-7, one router. Edit both roles together with the router and scrape jobs.
+x-logging-conf: &logging-conf
+  driver: "json-file"
+  options:
+    max-size: "100m"
+    max-file: "10"
+    labels: "com.datadoghq.ad.logs,com.docker.compose.service"
+
+x-nvidia: &nvidia
+  runtime: nvidia
+  ipc: host
+  ulimits:
+    memlock: -1
+    nofile:
+      soft: 65535
+      hard: 65535
+
+x-vllm-proxy-common: &vllm-proxy-common
+  image: nearaidev/vllm-proxy-rs@sha256:da494a7dc83f9e686d1f0d5b3d4fdf493d58e4a9bc8d7a442c74d3635c273a90
+  user: root
+  privileged: true
+  <<: *nvidia
+  extra_hosts:
+    - "compose-manager:host-gateway"
+  volumes:
+    - /var/run/dstack.sock:/var/run/dstack.sock
+    - certs:/etc/letsencrypt:ro
+  restart: unless-stopped
+  logging: *logging-conf
+
+x-dsv41-engine-common: &dsv41-engine-common
+  <<: *nvidia
+  init: true
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+  image: docker.io/nearaidev/vllm@sha256:50d68ba008bc45ee43a76f8d066554c875f67e0a4d229d4b77d24da5e13f9d19
+  shm_size: 64g
+  volumes:
+    - huggingface_cache:/root/.cache/huggingface
+    - dsv41_kernel_cache:/root/.cache/vllm
+    - humming_cache:/root/.cache/humming
+  deploy:
+    resources:
+      reservations:
+        devices:
+          - driver: nvidia
+            count: all
+            capabilities: [gpu]
+  restart: unless-stopped
+  stop_grace_period: 10m
+  logging: *logging-conf
+
+services:
+  model-downloader:
+    image: ghcr.io/astral-sh/uv:python3.11-bookworm-slim@sha256:4f5d923c9dcea037f57bda425dd209f3ec643da2f0b74227f68d09dab0b3bb36
+    container_name: model-downloader
+    restart: "no"
+    entrypoint: ["sh", "-c"]
+    command:
+      - |
+        set -e
+        echo "Downloading deepseek-ai/DeepSeek-V4.1-Flash-1017..."
+        uvx --from 'huggingface_hub[hf_xet]' hf download deepseek-ai/DeepSeek-V4.1-Flash-1017 --revision 1bae0e1088993b9b82de08f59de5be5a34e42170
+        echo "Downloading UnderTides/DeepSeek-V4.1-Flash-1017-heretic-lora..."
+        uvx --from 'huggingface_hub[hf_xet]' hf download UnderTides/DeepSeek-V4.1-Flash-1017-heretic-lora --revision 196c06e3c2aad43e9688d16fa993b4333f69358a
+        echo "Download complete."
+    volumes:
+      - huggingface_cache:/root/.cache/huggingface
+    environment:
+      - HF_TOKEN=${HUGGING_FACE_HUB_TOKEN}
+    logging: *logging-conf
+    labels:
+      com.datadoghq.ad.logs: '[{"source":"model-downloader","service":"model-downloader","tags":["model:multi","deployment:deepseek-v4.1-flash-1017-vllm-pd4","env:${ENV}","host:${CVM_HOST}","ip:${HOST_IP}","ppcie:true","config_variant:vllm0340-r13-lora2-dspark5-4p4d-dep4-nixl-router-r9-cc-engram-cpu-fg-prestage-fullgraph-lorareplay-dpcadence"]}]'
+
+  nginx:
+    image: nginx@sha256:9e596d26590907ed433eb53c83c4016038025d4e004b15922786ba85c8957264
+    container_name: nginx
+    depends_on:
+      proxy-dsv41:
+        condition: service_started
+      proxy-dsv41-abliterated:
+        condition: service_started
+    command: /bin/sh -c 'certs="/etc/letsencrypt/live/completions.near.ai/fullchain.pem"; last=$$(stat -L -c %Y $$certs 2>/dev/null); while :; do sleep 60; cur=$$(stat -L -c %Y $$certs 2>/dev/null); if [ -n "$$cur" ] && [ "$$cur" != "$$last" ]; then last=$$cur; echo "certs changed, reloading nginx"; nginx -s reload; fi; done & while :; do sleep 6h; nginx -s reload; done & nginx -g "daemon off;"'
+    ports:
+      - "8000:8000"
+      - "8001:8001"
+      - "8002:8002"
+      - "8003:8003"
+    volumes:
+      - certs:/etc/letsencrypt:ro
+    configs:
+      - source: nginx_conf
+        target: /etc/nginx/conf.d/default.conf
+        mode: 0644
+    restart: unless-stopped
+    logging: *logging-conf
+    labels:
+      com.datadoghq.ad.logs: '[{"source":"nginx","service":"nginx","tags":["model:multi","deployment:deepseek-v4.1-flash-1017-vllm-pd4","env:${ENV}","host:${CVM_HOST}","ip:${HOST_IP}","ppcie:true","config_variant:vllm0340-r13-lora2-dspark5-4p4d-dep4-nixl-router-r9-cc-engram-cpu-fg-prestage-fullgraph-lorareplay-dpcadence"]}]'
+
+  model-proxy-registrar:
+    image: curlimages/curl@sha256:d94d07ba9e7d6de898b6d96c1a072f6f8266c687af78a74f380087a0addf5d17
+    container_name: model-proxy-registrar
+    entrypoint: ["sh", "/register.sh"]
+    restart: unless-stopped
+    # Room to unregister, wait out the proxies' 30 s sync and unregister again.
+    stop_grace_period: 90s
+    # Green only while the last pass that left both ports registered is recent. The start period covers model loading.
+    healthcheck:
+      test: ["CMD-SHELL", "[ $$(( $$(date +%s) - $$(cat /tmp/registrar_registered 2>/dev/null || echo 0) )) -lt 300 ]"]
+      interval: 10s
+      timeout: 10s
+      retries: 2
+      start_period: 3600s
+    environment:
+      - HOST_IP=${HOST_IP}
+      - |-
+        ROUTES=8000 ${TLS_PORT_DSV41:-8001} deepseek-ai/DeepSeek-V4.1-Flash-1017 deepseek-v4-1-flash.completions.near.ai
+        8002 ${TLS_PORT_DSV41_ABLITERATED:-8003} deepseek-ai/DeepSeek-V4.1-Flash-1017-abliterated deepseek-v4-1-flash-abliterated.completions.near.ai
+      - MODEL_PROXY_TOKEN=${MODEL_PROXY_TOKEN}
+      - PROXY_TOKEN=${PROXY_TOKEN}
+    configs:
+      - source: registrar_script
+        target: /register.sh
+        mode: 0755
+    logging: *logging-conf
+    labels:
+      # Hash of registrar_script: compose restarts a service for a changed label, not for a changed config.
+      config-hash: 'f55d2b4a3e8d'
+      com.datadoghq.ad.logs: '[{"source":"model-proxy-registrar","service":"model-proxy-registrar","tags":["model:multi","deployment:deepseek-v4.1-flash-1017-vllm-pd4","env:${ENV}","host:${CVM_HOST}","ip:${HOST_IP}","ppcie:true","config_variant:vllm0340-r13-lora2-dspark5-4p4d-dep4-nixl-router-r9-cc-engram-cpu-fg-prestage-fullgraph-lorareplay-dpcadence"]}]'
+
+  proxy-dsv41:
+    <<: *vllm-proxy-common
+    container_name: proxy-dsv41
+    networks:
+      - default
+      - engine-dsv41-pd
+    depends_on:
+      engine-egress-probe:
+        condition: service_completed_successfully
+      pd-router-dsv41:
+        condition: service_started
+    environment:
+      - NVIDIA_VISIBLE_DEVICES=all
+      - CLOUD_API_URL=https://cloud-api.near.ai
+      - CLOUD_API_USAGE_TOKEN=${CLOUD_API_USAGE_TOKEN}
+      - COMPOSE_MANAGER_URL=http://compose-manager:8080
+      - LOG_FORMAT=json
+      - MODEL_NAME=deepseek-ai/DeepSeek-V4.1-Flash-1017
+      - VLLM_PROXY_STRICT_REQUEST_MODEL=1
+      - VLLM_PROXY_PRIORITY_LOWER_FIRST=1
+      - OHTTP_ENABLED=true
+      - TOKEN=${PROXY_TOKEN}${PROXY_TOKEN_NEXT:+,${PROXY_TOKEN_NEXT}}
+      - VLLM_BACKEND_URLS=http://pd-router-dsv41:9200
+      - VLLM_BACKEND_CONVERSATION_AFFINITY=1
+      - VLLM_BACKEND_AFFINITY_MAX_IMBALANCE=64
+      - VLLM_PROXY_MAX_REQUEST_SIZE=104857600
+      - VLLM_PROXY_POOL_IDLE_TIMEOUT_SECS=3
+      - TLS_CERT_PATH=/etc/letsencrypt/live/completions.near.ai/fullchain.pem
+      - USE_NV_ATTESTATION_SDK=true
+      - WEB_CONTEXT_SEARCH_URL=https://api.search.brave.com/res/v1/llm/context
+      - WEB_CONTEXT_SEARCH_API_KEY=${WEB_CONTEXT_SEARCH_API_KEY}
+      - VLLM_PROXY_INLINE_MEDIA=${VLLM_PROXY_INLINE_MEDIA:-1}
+      - VLLM_PROXY_REJECTED_CONTENT_PART_TYPES=${VLLM_PROXY_REJECTED_CONTENT_PART_TYPES:-video_url}
+      - VLLM_PROXY_DISABLED_ROUTES=/v1/embeddings,/v1/rerank,/v1/score,/v1/privacy/classify,/v1/images/generations,/v1/images/edits,/v1/audio/transcriptions
+    labels:
+      com.datadoghq.ad.logs: '[{"source":"vllm-proxy","service":"vllm-proxy","tags":["model:deepseek-ai/DeepSeek-V4.1-Flash-1017","port:8000","deployment:deepseek-v4.1-flash-1017-vllm-pd4","env:${ENV}","host:${CVM_HOST}","ip:${HOST_IP}","ppcie:true","config_variant:vllm0340-r13-lora2-dspark5-4p4d-dep4-nixl-router-r9-cc-engram-cpu-fg-prestage-fullgraph-lorareplay-dpcadence"]}]'
+      nearai.otel.scrape: "true"
+      nearai.otel.job: "inference-proxy"
+      nearai.otel.service: "vllm-proxy"
+      nearai.otel.source: "vllm-proxy"
+      nearai.otel.container_name: "proxy-dsv41"
+      nearai.otel.port: "8000"
+      nearai.otel.path: "/metrics"
+      nearai.otel.model: "deepseek-ai/DeepSeek-V4.1-Flash-1017"
+      nearai.otel.deployment: "deepseek-v4.1-flash-1017-vllm-pd4"
+      nearai.otel.env: "${ENV}"
+      nearai.otel.host: "${CVM_HOST}"
+      nearai.otel.host_machine: "${CVM_HOST}"
+      nearai.otel.cvm_name: "${CVM_NAME}"
+      nearai.otel.ip: "${HOST_IP}"
+      nearai.otel.ppcie: "true"
+      nearai.otel.config_variant: "vllm0340-r13-lora2-dspark5-4p4d-dep4-nixl-router-r9-cc-engram-cpu-fg-prestage-fullgraph-lorareplay-dpcadence"
+
+  proxy-dsv41-abliterated:
+    <<: *vllm-proxy-common
+    container_name: proxy-dsv41-abliterated
+    networks:
+      - default
+      - engine-dsv41-pd
+    depends_on:
+      engine-egress-probe:
+        condition: service_completed_successfully
+      pd-router-dsv41:
+        condition: service_started
+    environment:
+      - NVIDIA_VISIBLE_DEVICES=all
+      - CLOUD_API_URL=https://cloud-api.near.ai
+      - CLOUD_API_USAGE_TOKEN=${CLOUD_API_USAGE_TOKEN}
+      - COMPOSE_MANAGER_URL=http://compose-manager:8080
+      - LOG_FORMAT=json
+      - MODEL_NAME=deepseek-ai/DeepSeek-V4.1-Flash-1017-abliterated
+      - VLLM_PROXY_STRICT_REQUEST_MODEL=1
+      - VLLM_PROXY_PRIORITY_LOWER_FIRST=1
+      - VLLM_PROXY_ALLOWED_ORG_IDS=${DSV41_ABLITERATED_ALLOWED_ORG_IDS:-__no_organizations__}
+      - OHTTP_ENABLED=true
+      - TOKEN=${PROXY_TOKEN}${PROXY_TOKEN_NEXT:+,${PROXY_TOKEN_NEXT}}
+      - VLLM_BACKEND_URLS=http://pd-router-dsv41:9200
+      - VLLM_BACKEND_CONVERSATION_AFFINITY=1
+      - VLLM_BACKEND_AFFINITY_MAX_IMBALANCE=64
+      - VLLM_PROXY_MAX_REQUEST_SIZE=104857600
+      - VLLM_PROXY_POOL_IDLE_TIMEOUT_SECS=3
+      - TLS_CERT_PATH=/etc/letsencrypt/live/completions.near.ai/fullchain.pem
+      - USE_NV_ATTESTATION_SDK=true
+      - WEB_CONTEXT_SEARCH_URL=https://api.search.brave.com/res/v1/llm/context
+      - WEB_CONTEXT_SEARCH_API_KEY=${WEB_CONTEXT_SEARCH_API_KEY}
+      - VLLM_PROXY_INLINE_MEDIA=${VLLM_PROXY_INLINE_MEDIA:-1}
+      - VLLM_PROXY_REJECTED_CONTENT_PART_TYPES=${VLLM_PROXY_REJECTED_CONTENT_PART_TYPES:-video_url}
+      - VLLM_PROXY_DISABLED_ROUTES=/v1/embeddings,/v1/rerank,/v1/score,/v1/privacy/classify,/v1/images/generations,/v1/images/edits,/v1/audio/transcriptions
+    labels:
+      com.datadoghq.ad.logs: '[{"source":"vllm-proxy","service":"vllm-proxy","tags":["model:deepseek-ai/DeepSeek-V4.1-Flash-1017-abliterated","port:8002","deployment:deepseek-v4.1-flash-1017-vllm-pd4","env:${ENV}","host:${CVM_HOST}","ip:${HOST_IP}","ppcie:true","config_variant:vllm0340-r13-lora2-dspark5-4p4d-dep4-nixl-router-r9-cc-engram-cpu-fg-prestage-fullgraph-lorareplay-dpcadence"]}]'
+      nearai.otel.scrape: "true"
+      nearai.otel.job: "inference-proxy"
+      nearai.otel.service: "vllm-proxy"
+      nearai.otel.source: "vllm-proxy"
+      nearai.otel.container_name: "proxy-dsv41-abliterated"
+      nearai.otel.port: "8000"
+      nearai.otel.path: "/metrics"
+      nearai.otel.model: "deepseek-ai/DeepSeek-V4.1-Flash-1017-abliterated"
+      nearai.otel.deployment: "deepseek-v4.1-flash-1017-vllm-pd4"
+      nearai.otel.env: "${ENV}"
+      nearai.otel.host: "${CVM_HOST}"
+      nearai.otel.host_machine: "${CVM_HOST}"
+      nearai.otel.cvm_name: "${CVM_NAME}"
+      nearai.otel.ip: "${HOST_IP}"
+      nearai.otel.ppcie: "true"
+      nearai.otel.config_variant: "vllm0340-r13-lora2-dspark5-4p4d-dep4-nixl-router-r9-cc-engram-cpu-fg-prestage-fullgraph-lorareplay-dpcadence"
+
+  # Network namespace of all eight engines: they reach each other on loopback (ports differ per role),
+  # and the router, the proxies and the collector reach them by name on one internal network.
+  sidecar-dsv41-netns:
+    image: curlimages/curl@sha256:d94d07ba9e7d6de898b6d96c1a072f6f8266c687af78a74f380087a0addf5d17
+    container_name: sidecar-dsv41-netns
+    entrypoint: ["sleep", "infinity"]
+    init: true
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: "64m"
+    networks:
+      engine-dsv41-pd:
+        aliases:
+          - model-vllm-dsv41-p0
+          - model-vllm-dsv41-p1
+          - model-vllm-dsv41-p2
+          - model-vllm-dsv41-p3
+          - model-vllm-dsv41-d0
+          - model-vllm-dsv41-d1
+          - model-vllm-dsv41-d2
+          - model-vllm-dsv41-d3
+    restart: unless-stopped
+    logging: *logging-conf
+    labels:
+      com.datadoghq.ad.logs: '[{"source":"sidecar-dsv41-netns","service":"sidecar-dsv41-netns","tags":["model:deepseek-ai/DeepSeek-V4.1-Flash-1017","deployment:deepseek-v4.1-flash-1017-vllm-pd4","env:${ENV}","host:${CVM_HOST}","ip:${HOST_IP}"]}]'
+
+  model-vllm-dsv41-p0:
+    <<: *dsv41-engine-common
+    # Pid namespace leader: every engine shares it for CUDA IPC between the prefill and decode ranks.
+    container_name: model-vllm-dsv41-p0
+    network_mode: "service:sidecar-dsv41-netns"
+    depends_on:
+      model-downloader:
+        condition: service_completed_successfully
+    environment:
+      - CUDA_VISIBLE_DEVICES=0
+      - CUDA_DEVICE_ORDER=PCI_BUS_ID
+      - HF_HUB_OFFLINE=1
+      - PYTHONUNBUFFERED=1
+      - NVIDIA_DRIVER_CAPABILITIES=compute,utility
+      - NCCL_DEBUG=WARN
+      - 'VLLM_HUMMING_INPUT_QUANT_CONFIG={"dtype":"float8e4m3","quant_mode":"dynamic_token"}'
+      - VLLM_NEAR_DISABLE_UVA=1
+      - VLLM_NEAR_ENGRAM_CPU_GATHER=1
+      - VLLM_NEAR_ENGRAM_FAST_GATHER=1
+      - VLLM_NEAR_ENGRAM_PRESTAGE=1
+      - VLLM_NEAR_LORA_DECODER_REPLAY=1
+      - VLLM_USE_V2_MODEL_RUNNER=1
+      - VLLM_CONFIDENTIAL_COMPUTE=1
+      - VLLM_NEAR_ENGRAM_PEER_READS=0
+      - OMP_NUM_THREADS=4
+      - VLLM_NEAR_DP_GLOBAL_PREFILL_CADENCE=0
+      - HUMMING_COMPILER=nvcc
+      - HUMMING_CACHE_DIR=/root/.cache/humming/p0
+      - HUMMING_MAX_PARALLEL_BUILD_WORKERS=8
+      - VLLM_ENGINE_READY_TIMEOUT_S=1800
+      - VLLM_TRUST_REMOTE_PREFILL_CACHED_TOKENS=1
+      # KV moves over UCX cuda_ipc; tcp carries only UCX wireup (NIXL's peer error handling needs it).
+      - UCX_TLS=cuda_ipc,cuda_copy,tcp
+      # NIXL notifications by copy: zero-copy pins host buffers (cuMemHostRegister), unsupported in CC.
+      - UCX_ZCOPY_THRESH=inf
+      - VLLM_NIXL_SIDE_CHANNEL_PORT=5600
+      - VLLM_DP_MASTER_PORT=29700
+      - VLLM_ADMIT_ROLE=prefill
+      - VLLM_ADMIT_LONG_CUTOFF_TOKENS=32768
+      - VLLM_ADMIT_SHORT_MAX_TOKENS=81920
+      - VLLM_ADMIT_LONG_MAX_INFLIGHT=1
+      - VLLM_ADMIT_LONG_YIELD_SHORT_TOKENS=20480
+      - VLLM_ADMIT_RETRY_AFTER_SHORT_S=1
+      - VLLM_ADMIT_RETRY_AFTER_LONG_S=10
+    command: >
+      /root/.cache/huggingface/hub/models--deepseek-ai--DeepSeek-V4.1-Flash-1017/snapshots/1bae0e1088993b9b82de08f59de5be5a34e42170
+      --served-model-name deepseek-ai/DeepSeek-V4.1-Flash-1017
+      --trust-remote-code
+      --tensor-parallel-size 1
+      --data-parallel-size 4
+      --data-parallel-rank 0
+      --enable-expert-parallel
+      --data-parallel-address 127.0.0.1
+      --data-parallel-rpc-port 13345
+      --max-model-len 1048576
+      --max-num-batched-tokens 8192
+      --max-num-seqs 64
+      --max-num-queued-reqs 96
+      --long-prefill-token-threshold 4864
+      --scheduling-policy priority
+      --gpu-memory-utilization 0.90
+      --enable-prompt-tokens-details
+      --tokenizer-mode deepseek_v41
+      --reasoning-parser deepseek_v41
+      --tool-call-parser deepseek_v41
+      --enable-auto-tool-choice
+      --speculative-config '{"method":"dspark","num_speculative_tokens":5,"draft_sample_method":"probabilistic","rejection_sample_method":"block","enable_adaptive_verification":false}'
+      --enable-lora --max-loras 2 --max-cpu-loras 2 --max-lora-rank 8 --lora-target-modules wo_b
+      --lora-modules '{"name":"deepseek-ai/DeepSeek-V4.1-Flash-1017-abliterated","path":"/root/.cache/huggingface/hub/models--UnderTides--DeepSeek-V4.1-Flash-1017-heretic-lora/snapshots/196c06e3c2aad43e9688d16fa993b4333f69358a","base_model_name":"deepseek-ai/DeepSeek-V4.1-Flash-1017"}'
+      --engram-config '{"cpu_offload":true,"dp_shared_memory":true}'
+      --compilation-config '{"cudagraph_mode":"FULL_AND_PIECEWISE"}'
+      --prefill-schedule-interval 1
+      --no-disable-hybrid-kv-cache-manager
+      --kv-transfer-config '{"kv_connector":"NixlConnector","kv_role":"kv_producer","kv_connector_extra_config":{"kv_lease_duration":30,"enable_prog_thread":false}}'
+      --no-enable-log-requests
+      --host 0.0.0.0
+      --port 9100
+    labels:
+      com.datadoghq.ad.logs: '[{"source":"vllm","service":"vllm","tags":["model:deepseek-ai/DeepSeek-V4.1-Flash-1017","replica:r1","pd_role:prefill","dp_rank:0","gpu:0","deployment:deepseek-v4.1-flash-1017-vllm-pd4","env:${ENV}","host:${CVM_HOST}","ip:${HOST_IP}","ppcie:true","config_variant:vllm0340-r13-lora2-dspark5-4p4d-dep4-nixl-router-r9-cc-engram-cpu-fg-prestage-fullgraph-lorareplay-dpcadence"]}]'
+      nearai.otel.scrape: "true"
+      nearai.otel.job: "vllm"
+      nearai.otel.service: "vllm"
+      nearai.otel.source: "vllm"
+      nearai.otel.container_name: "model-vllm-dsv41-p0"
+      nearai.otel.port: "9100"
+      nearai.otel.path: "/metrics"
+      nearai.otel.model: "deepseek-ai/DeepSeek-V4.1-Flash-1017"
+      nearai.otel.deployment: "deepseek-v4.1-flash-1017-vllm-pd4"
+      nearai.otel.env: "${ENV}"
+      nearai.otel.host: "${CVM_HOST}"
+      nearai.otel.host_machine: "${CVM_HOST}"
+      nearai.otel.cvm_name: "${CVM_NAME}"
+      nearai.otel.ip: "${HOST_IP}"
+      nearai.otel.ppcie: "true"
+      nearai.otel.config_variant: "vllm0340-r13-lora2-dspark5-4p4d-dep4-nixl-router-r9-cc-engram-cpu-fg-prestage-fullgraph-lorareplay-dpcadence"
+
+  model-vllm-dsv41-p1:
+    <<: *dsv41-engine-common
+    # Shares the leader's pid namespace (CUDA IPC for the KV handoff).
+    pid: "service:model-vllm-dsv41-p0"
+    container_name: model-vllm-dsv41-p1
+    network_mode: "service:sidecar-dsv41-netns"
+    depends_on:
+      model-downloader:
+        condition: service_completed_successfully
+      model-vllm-dsv41-p0:
+        condition: service_started
+    environment:
+      - CUDA_VISIBLE_DEVICES=1
+      - CUDA_DEVICE_ORDER=PCI_BUS_ID
+      - HF_HUB_OFFLINE=1
+      - PYTHONUNBUFFERED=1
+      - NVIDIA_DRIVER_CAPABILITIES=compute,utility
+      - NCCL_DEBUG=WARN
+      - 'VLLM_HUMMING_INPUT_QUANT_CONFIG={"dtype":"float8e4m3","quant_mode":"dynamic_token"}'
+      - VLLM_NEAR_DISABLE_UVA=1
+      - VLLM_NEAR_ENGRAM_CPU_GATHER=1
+      - VLLM_NEAR_ENGRAM_FAST_GATHER=1
+      - VLLM_NEAR_ENGRAM_PRESTAGE=1
+      - VLLM_NEAR_LORA_DECODER_REPLAY=1
+      - VLLM_USE_V2_MODEL_RUNNER=1
+      - VLLM_CONFIDENTIAL_COMPUTE=1
+      - VLLM_NEAR_ENGRAM_PEER_READS=0
+      - OMP_NUM_THREADS=4
+      - VLLM_NEAR_DP_GLOBAL_PREFILL_CADENCE=0
+      - HUMMING_COMPILER=nvcc
+      - HUMMING_CACHE_DIR=/root/.cache/humming/p1
+      - HUMMING_MAX_PARALLEL_BUILD_WORKERS=8
+      - VLLM_ENGINE_READY_TIMEOUT_S=1800
+      - VLLM_TRUST_REMOTE_PREFILL_CACHED_TOKENS=1
+      # KV moves over UCX cuda_ipc; tcp carries only UCX wireup (NIXL's peer error handling needs it).
+      - UCX_TLS=cuda_ipc,cuda_copy,tcp
+      # NIXL notifications by copy: zero-copy pins host buffers (cuMemHostRegister), unsupported in CC.
+      - UCX_ZCOPY_THRESH=inf
+      - VLLM_NIXL_SIDE_CHANNEL_PORT=5600
+      - VLLM_DP_MASTER_PORT=29700
+      - VLLM_ADMIT_ROLE=prefill
+      - VLLM_ADMIT_LONG_CUTOFF_TOKENS=32768
+      - VLLM_ADMIT_SHORT_MAX_TOKENS=81920
+      - VLLM_ADMIT_LONG_MAX_INFLIGHT=1
+      - VLLM_ADMIT_LONG_YIELD_SHORT_TOKENS=20480
+      - VLLM_ADMIT_RETRY_AFTER_SHORT_S=1
+      - VLLM_ADMIT_RETRY_AFTER_LONG_S=10
+    command: >
+      /root/.cache/huggingface/hub/models--deepseek-ai--DeepSeek-V4.1-Flash-1017/snapshots/1bae0e1088993b9b82de08f59de5be5a34e42170
+      --served-model-name deepseek-ai/DeepSeek-V4.1-Flash-1017
+      --trust-remote-code
+      --tensor-parallel-size 1
+      --data-parallel-size 4
+      --data-parallel-rank 1
+      --enable-expert-parallel
+      --data-parallel-address 127.0.0.1
+      --data-parallel-rpc-port 13345
+      --max-model-len 1048576
+      --max-num-batched-tokens 8192
+      --max-num-seqs 64
+      --max-num-queued-reqs 96
+      --long-prefill-token-threshold 4864
+      --scheduling-policy priority
+      --gpu-memory-utilization 0.90
+      --enable-prompt-tokens-details
+      --tokenizer-mode deepseek_v41
+      --reasoning-parser deepseek_v41
+      --tool-call-parser deepseek_v41
+      --enable-auto-tool-choice
+      --speculative-config '{"method":"dspark","num_speculative_tokens":5,"draft_sample_method":"probabilistic","rejection_sample_method":"block","enable_adaptive_verification":false}'
+      --enable-lora --max-loras 2 --max-cpu-loras 2 --max-lora-rank 8 --lora-target-modules wo_b
+      --lora-modules '{"name":"deepseek-ai/DeepSeek-V4.1-Flash-1017-abliterated","path":"/root/.cache/huggingface/hub/models--UnderTides--DeepSeek-V4.1-Flash-1017-heretic-lora/snapshots/196c06e3c2aad43e9688d16fa993b4333f69358a","base_model_name":"deepseek-ai/DeepSeek-V4.1-Flash-1017"}'
+      --engram-config '{"cpu_offload":true,"dp_shared_memory":true}'
+      --compilation-config '{"cudagraph_mode":"FULL_AND_PIECEWISE"}'
+      --prefill-schedule-interval 1
+      --no-disable-hybrid-kv-cache-manager
+      --kv-transfer-config '{"kv_connector":"NixlConnector","kv_role":"kv_producer","kv_connector_extra_config":{"kv_lease_duration":30,"enable_prog_thread":false}}'
+      --no-enable-log-requests
+      --host 0.0.0.0
+      --port 9101
+    labels:
+      com.datadoghq.ad.logs: '[{"source":"vllm","service":"vllm","tags":["model:deepseek-ai/DeepSeek-V4.1-Flash-1017","replica:r1","pd_role:prefill","dp_rank:1","gpu:1","deployment:deepseek-v4.1-flash-1017-vllm-pd4","env:${ENV}","host:${CVM_HOST}","ip:${HOST_IP}","ppcie:true","config_variant:vllm0340-r13-lora2-dspark5-4p4d-dep4-nixl-router-r9-cc-engram-cpu-fg-prestage-fullgraph-lorareplay-dpcadence"]}]'
+      nearai.otel.scrape: "true"
+      nearai.otel.job: "vllm"
+      nearai.otel.service: "vllm"
+      nearai.otel.source: "vllm"
+      nearai.otel.container_name: "model-vllm-dsv41-p1"
+      nearai.otel.port: "9101"
+      nearai.otel.path: "/metrics"
+      nearai.otel.model: "deepseek-ai/DeepSeek-V4.1-Flash-1017"
+      nearai.otel.deployment: "deepseek-v4.1-flash-1017-vllm-pd4"
+      nearai.otel.env: "${ENV}"
+      nearai.otel.host: "${CVM_HOST}"
+      nearai.otel.host_machine: "${CVM_HOST}"
+      nearai.otel.cvm_name: "${CVM_NAME}"
+      nearai.otel.ip: "${HOST_IP}"
+      nearai.otel.ppcie: "true"
+      nearai.otel.config_variant: "vllm0340-r13-lora2-dspark5-4p4d-dep4-nixl-router-r9-cc-engram-cpu-fg-prestage-fullgraph-lorareplay-dpcadence"
+
+  model-vllm-dsv41-p2:
+    <<: *dsv41-engine-common
+    pid: "service:model-vllm-dsv41-p0"
+    container_name: model-vllm-dsv41-p2
+    network_mode: "service:sidecar-dsv41-netns"
+    depends_on:
+      model-downloader:
+        condition: service_completed_successfully
+      model-vllm-dsv41-p0:
+        condition: service_started
+    environment:
+      - CUDA_VISIBLE_DEVICES=2
+      - CUDA_DEVICE_ORDER=PCI_BUS_ID
+      - HF_HUB_OFFLINE=1
+      - PYTHONUNBUFFERED=1
+      - NVIDIA_DRIVER_CAPABILITIES=compute,utility
+      - NCCL_DEBUG=WARN
+      - 'VLLM_HUMMING_INPUT_QUANT_CONFIG={"dtype":"float8e4m3","quant_mode":"dynamic_token"}'
+      - VLLM_NEAR_DISABLE_UVA=1
+      - VLLM_NEAR_ENGRAM_CPU_GATHER=1
+      - VLLM_NEAR_ENGRAM_FAST_GATHER=1
+      - VLLM_NEAR_ENGRAM_PRESTAGE=1
+      - VLLM_NEAR_LORA_DECODER_REPLAY=1
+      - VLLM_USE_V2_MODEL_RUNNER=1
+      - VLLM_CONFIDENTIAL_COMPUTE=1
+      - VLLM_NEAR_ENGRAM_PEER_READS=0
+      - OMP_NUM_THREADS=4
+      - VLLM_NEAR_DP_GLOBAL_PREFILL_CADENCE=0
+      - HUMMING_COMPILER=nvcc
+      - HUMMING_CACHE_DIR=/root/.cache/humming/p2
+      - HUMMING_MAX_PARALLEL_BUILD_WORKERS=8
+      - VLLM_ENGINE_READY_TIMEOUT_S=1800
+      - VLLM_TRUST_REMOTE_PREFILL_CACHED_TOKENS=1
+      # KV moves over UCX cuda_ipc; tcp carries only UCX wireup (NIXL's peer error handling needs it).
+      - UCX_TLS=cuda_ipc,cuda_copy,tcp
+      # NIXL notifications by copy: zero-copy pins host buffers (cuMemHostRegister), unsupported in CC.
+      - UCX_ZCOPY_THRESH=inf
+      - VLLM_NIXL_SIDE_CHANNEL_PORT=5600
+      - VLLM_DP_MASTER_PORT=29700
+      - VLLM_ADMIT_ROLE=prefill
+      - VLLM_ADMIT_LONG_CUTOFF_TOKENS=32768
+      - VLLM_ADMIT_SHORT_MAX_TOKENS=81920
+      - VLLM_ADMIT_LONG_MAX_INFLIGHT=1
+      - VLLM_ADMIT_LONG_YIELD_SHORT_TOKENS=20480
+      - VLLM_ADMIT_RETRY_AFTER_SHORT_S=1
+      - VLLM_ADMIT_RETRY_AFTER_LONG_S=10
+    command: >
+      /root/.cache/huggingface/hub/models--deepseek-ai--DeepSeek-V4.1-Flash-1017/snapshots/1bae0e1088993b9b82de08f59de5be5a34e42170
+      --served-model-name deepseek-ai/DeepSeek-V4.1-Flash-1017
+      --trust-remote-code
+      --tensor-parallel-size 1
+      --data-parallel-size 4
+      --data-parallel-rank 2
+      --enable-expert-parallel
+      --data-parallel-address 127.0.0.1
+      --data-parallel-rpc-port 13345
+      --max-model-len 1048576
+      --max-num-batched-tokens 8192
+      --max-num-seqs 64
+      --max-num-queued-reqs 96
+      --long-prefill-token-threshold 4864
+      --scheduling-policy priority
+      --gpu-memory-utilization 0.90
+      --enable-prompt-tokens-details
+      --tokenizer-mode deepseek_v41
+      --reasoning-parser deepseek_v41
+      --tool-call-parser deepseek_v41
+      --enable-auto-tool-choice
+      --speculative-config '{"method":"dspark","num_speculative_tokens":5,"draft_sample_method":"probabilistic","rejection_sample_method":"block","enable_adaptive_verification":false}'
+      --enable-lora --max-loras 2 --max-cpu-loras 2 --max-lora-rank 8 --lora-target-modules wo_b
+      --lora-modules '{"name":"deepseek-ai/DeepSeek-V4.1-Flash-1017-abliterated","path":"/root/.cache/huggingface/hub/models--UnderTides--DeepSeek-V4.1-Flash-1017-heretic-lora/snapshots/196c06e3c2aad43e9688d16fa993b4333f69358a","base_model_name":"deepseek-ai/DeepSeek-V4.1-Flash-1017"}'
+      --engram-config '{"cpu_offload":true,"dp_shared_memory":true}'
+      --compilation-config '{"cudagraph_mode":"FULL_AND_PIECEWISE"}'
+      --prefill-schedule-interval 1
+      --no-disable-hybrid-kv-cache-manager
+      --kv-transfer-config '{"kv_connector":"NixlConnector","kv_role":"kv_producer","kv_connector_extra_config":{"kv_lease_duration":30,"enable_prog_thread":false}}'
+      --no-enable-log-requests
+      --host 0.0.0.0
+      --port 9102
+    labels:
+      com.datadoghq.ad.logs: '[{"source":"vllm","service":"vllm","tags":["model:deepseek-ai/DeepSeek-V4.1-Flash-1017","replica:r1","pd_role:prefill","dp_rank:2","gpu:2","deployment:deepseek-v4.1-flash-1017-vllm-pd4","env:${ENV}","host:${CVM_HOST}","ip:${HOST_IP}","ppcie:true","config_variant:vllm0340-r13-lora2-dspark5-4p4d-dep4-nixl-router-r9-cc-engram-cpu-fg-prestage-fullgraph-lorareplay-dpcadence"]}]'
+      nearai.otel.scrape: "true"
+      nearai.otel.job: "vllm"
+      nearai.otel.service: "vllm"
+      nearai.otel.source: "vllm"
+      nearai.otel.container_name: "model-vllm-dsv41-p2"
+      nearai.otel.port: "9102"
+      nearai.otel.path: "/metrics"
+      nearai.otel.model: "deepseek-ai/DeepSeek-V4.1-Flash-1017"
+      nearai.otel.deployment: "deepseek-v4.1-flash-1017-vllm-pd4"
+      nearai.otel.env: "${ENV}"
+      nearai.otel.host: "${CVM_HOST}"
+      nearai.otel.host_machine: "${CVM_HOST}"
+      nearai.otel.cvm_name: "${CVM_NAME}"
+      nearai.otel.ip: "${HOST_IP}"
+      nearai.otel.ppcie: "true"
+      nearai.otel.config_variant: "vllm0340-r13-lora2-dspark5-4p4d-dep4-nixl-router-r9-cc-engram-cpu-fg-prestage-fullgraph-lorareplay-dpcadence"
+
+  model-vllm-dsv41-p3:
+    <<: *dsv41-engine-common
+    pid: "service:model-vllm-dsv41-p0"
+    container_name: model-vllm-dsv41-p3
+    network_mode: "service:sidecar-dsv41-netns"
+    depends_on:
+      model-downloader:
+        condition: service_completed_successfully
+      model-vllm-dsv41-p0:
+        condition: service_started
+    environment:
+      - CUDA_VISIBLE_DEVICES=3
+      - CUDA_DEVICE_ORDER=PCI_BUS_ID
+      - HF_HUB_OFFLINE=1
+      - PYTHONUNBUFFERED=1
+      - NVIDIA_DRIVER_CAPABILITIES=compute,utility
+      - NCCL_DEBUG=WARN
+      - 'VLLM_HUMMING_INPUT_QUANT_CONFIG={"dtype":"float8e4m3","quant_mode":"dynamic_token"}'
+      - VLLM_NEAR_DISABLE_UVA=1
+      - VLLM_NEAR_ENGRAM_CPU_GATHER=1
+      - VLLM_NEAR_ENGRAM_FAST_GATHER=1
+      - VLLM_NEAR_ENGRAM_PRESTAGE=1
+      - VLLM_NEAR_LORA_DECODER_REPLAY=1
+      - VLLM_USE_V2_MODEL_RUNNER=1
+      - VLLM_CONFIDENTIAL_COMPUTE=1
+      - VLLM_NEAR_ENGRAM_PEER_READS=0
+      - OMP_NUM_THREADS=4
+      - VLLM_NEAR_DP_GLOBAL_PREFILL_CADENCE=0
+      - HUMMING_COMPILER=nvcc
+      - HUMMING_CACHE_DIR=/root/.cache/humming/p3
+      - HUMMING_MAX_PARALLEL_BUILD_WORKERS=8
+      - VLLM_ENGINE_READY_TIMEOUT_S=1800
+      - VLLM_TRUST_REMOTE_PREFILL_CACHED_TOKENS=1
+      # KV moves over UCX cuda_ipc; tcp carries only UCX wireup (NIXL's peer error handling needs it).
+      - UCX_TLS=cuda_ipc,cuda_copy,tcp
+      # NIXL notifications by copy: zero-copy pins host buffers (cuMemHostRegister), unsupported in CC.
+      - UCX_ZCOPY_THRESH=inf
+      - VLLM_NIXL_SIDE_CHANNEL_PORT=5600
+      - VLLM_DP_MASTER_PORT=29700
+      - VLLM_ADMIT_ROLE=prefill
+      - VLLM_ADMIT_LONG_CUTOFF_TOKENS=32768
+      - VLLM_ADMIT_SHORT_MAX_TOKENS=81920
+      - VLLM_ADMIT_LONG_MAX_INFLIGHT=1
+      - VLLM_ADMIT_LONG_YIELD_SHORT_TOKENS=20480
+      - VLLM_ADMIT_RETRY_AFTER_SHORT_S=1
+      - VLLM_ADMIT_RETRY_AFTER_LONG_S=10
+    command: >
+      /root/.cache/huggingface/hub/models--deepseek-ai--DeepSeek-V4.1-Flash-1017/snapshots/1bae0e1088993b9b82de08f59de5be5a34e42170
+      --served-model-name deepseek-ai/DeepSeek-V4.1-Flash-1017
+      --trust-remote-code
+      --tensor-parallel-size 1
+      --data-parallel-size 4
+      --data-parallel-rank 3
+      --enable-expert-parallel
+      --data-parallel-address 127.0.0.1
+      --data-parallel-rpc-port 13345
+      --max-model-len 1048576
+      --max-num-batched-tokens 8192
+      --max-num-seqs 64
+      --max-num-queued-reqs 96
+      --long-prefill-token-threshold 4864
+      --scheduling-policy priority
+      --gpu-memory-utilization 0.90
+      --enable-prompt-tokens-details
+      --tokenizer-mode deepseek_v41
+      --reasoning-parser deepseek_v41
+      --tool-call-parser deepseek_v41
+      --enable-auto-tool-choice
+      --speculative-config '{"method":"dspark","num_speculative_tokens":5,"draft_sample_method":"probabilistic","rejection_sample_method":"block","enable_adaptive_verification":false}'
+      --enable-lora --max-loras 2 --max-cpu-loras 2 --max-lora-rank 8 --lora-target-modules wo_b
+      --lora-modules '{"name":"deepseek-ai/DeepSeek-V4.1-Flash-1017-abliterated","path":"/root/.cache/huggingface/hub/models--UnderTides--DeepSeek-V4.1-Flash-1017-heretic-lora/snapshots/196c06e3c2aad43e9688d16fa993b4333f69358a","base_model_name":"deepseek-ai/DeepSeek-V4.1-Flash-1017"}'
+      --engram-config '{"cpu_offload":true,"dp_shared_memory":true}'
+      --compilation-config '{"cudagraph_mode":"FULL_AND_PIECEWISE"}'
+      --prefill-schedule-interval 1
+      --no-disable-hybrid-kv-cache-manager
+      --kv-transfer-config '{"kv_connector":"NixlConnector","kv_role":"kv_producer","kv_connector_extra_config":{"kv_lease_duration":30,"enable_prog_thread":false}}'
+      --no-enable-log-requests
+      --host 0.0.0.0
+      --port 9103
+    labels:
+      com.datadoghq.ad.logs: '[{"source":"vllm","service":"vllm","tags":["model:deepseek-ai/DeepSeek-V4.1-Flash-1017","replica:r1","pd_role:prefill","dp_rank:3","gpu:3","deployment:deepseek-v4.1-flash-1017-vllm-pd4","env:${ENV}","host:${CVM_HOST}","ip:${HOST_IP}","ppcie:true","config_variant:vllm0340-r13-lora2-dspark5-4p4d-dep4-nixl-router-r9-cc-engram-cpu-fg-prestage-fullgraph-lorareplay-dpcadence"]}]'
+      nearai.otel.scrape: "true"
+      nearai.otel.job: "vllm"
+      nearai.otel.service: "vllm"
+      nearai.otel.source: "vllm"
+      nearai.otel.container_name: "model-vllm-dsv41-p3"
+      nearai.otel.port: "9103"
+      nearai.otel.path: "/metrics"
+      nearai.otel.model: "deepseek-ai/DeepSeek-V4.1-Flash-1017"
+      nearai.otel.deployment: "deepseek-v4.1-flash-1017-vllm-pd4"
+      nearai.otel.env: "${ENV}"
+      nearai.otel.host: "${CVM_HOST}"
+      nearai.otel.host_machine: "${CVM_HOST}"
+      nearai.otel.cvm_name: "${CVM_NAME}"
+      nearai.otel.ip: "${HOST_IP}"
+      nearai.otel.ppcie: "true"
+      nearai.otel.config_variant: "vllm0340-r13-lora2-dspark5-4p4d-dep4-nixl-router-r9-cc-engram-cpu-fg-prestage-fullgraph-lorareplay-dpcadence"
+
+  model-vllm-dsv41-d0:
+    <<: *dsv41-engine-common
+    pid: "service:model-vllm-dsv41-p0"
+    container_name: model-vllm-dsv41-d0
+    network_mode: "service:sidecar-dsv41-netns"
+    depends_on:
+      model-downloader:
+        condition: service_completed_successfully
+      model-vllm-dsv41-p0:
+        condition: service_started
+    environment:
+      - CUDA_VISIBLE_DEVICES=4
+      - CUDA_DEVICE_ORDER=PCI_BUS_ID
+      - HF_HUB_OFFLINE=1
+      - PYTHONUNBUFFERED=1
+      - NVIDIA_DRIVER_CAPABILITIES=compute,utility
+      - NCCL_DEBUG=WARN
+      - 'VLLM_HUMMING_INPUT_QUANT_CONFIG={"dtype":"float8e4m3","quant_mode":"dynamic_token"}'
+      - VLLM_NEAR_DISABLE_UVA=1
+      - VLLM_NEAR_ENGRAM_CPU_GATHER=1
+      - VLLM_NEAR_ENGRAM_FAST_GATHER=1
+      - VLLM_NEAR_ENGRAM_PRESTAGE=1
+      - VLLM_NEAR_LORA_DECODER_REPLAY=1
+      - VLLM_USE_V2_MODEL_RUNNER=1
+      - VLLM_CONFIDENTIAL_COMPUTE=1
+      - VLLM_NEAR_ENGRAM_PEER_READS=0
+      - OMP_NUM_THREADS=4
+      - VLLM_NEAR_DP_GLOBAL_PREFILL_CADENCE=1
+      - HUMMING_COMPILER=nvcc
+      - HUMMING_CACHE_DIR=/root/.cache/humming/d0
+      - HUMMING_MAX_PARALLEL_BUILD_WORKERS=8
+      - VLLM_ENGINE_READY_TIMEOUT_S=1800
+      - VLLM_TRUST_REMOTE_PREFILL_CACHED_TOKENS=1
+      # KV moves over UCX cuda_ipc; tcp carries only UCX wireup (NIXL's peer error handling needs it).
+      - UCX_TLS=cuda_ipc,cuda_copy,tcp
+      # NIXL notifications by copy: zero-copy pins host buffers (cuMemHostRegister), unsupported in CC.
+      - UCX_ZCOPY_THRESH=inf
+      - VLLM_NIXL_SIDE_CHANNEL_PORT=5700
+      - VLLM_DP_MASTER_PORT=29710
+      # Decode ranks use the prefill-role gate with every long request refused.
+      - VLLM_ADMIT_ROLE=prefill
+      - VLLM_ADMIT_LONG_CUTOFF_TOKENS=2048
+      - VLLM_ADMIT_LONG_REJECT_ALL=1
+      - VLLM_ADMIT_SHORT_MAX_TOKENS=4096
+      - VLLM_ADMIT_RETRY_AFTER_SHORT_S=1
+      - VLLM_ADMIT_RETRY_AFTER_LONG_S=1
+    command: >
+      /root/.cache/huggingface/hub/models--deepseek-ai--DeepSeek-V4.1-Flash-1017/snapshots/1bae0e1088993b9b82de08f59de5be5a34e42170
+      --served-model-name deepseek-ai/DeepSeek-V4.1-Flash-1017
+      --trust-remote-code
+      --tensor-parallel-size 1
+      --data-parallel-size 4
+      --data-parallel-rank 0
+      --enable-expert-parallel
+      --data-parallel-address 127.0.0.1
+      --data-parallel-rpc-port 13346
+      --max-model-len 1048576
+      --max-num-batched-tokens 8192
+      --max-num-seqs 128
+      --max-num-queued-reqs 96
+      --max-cudagraph-capture-size 768
+      --scheduling-policy priority
+      --gpu-memory-utilization 0.90
+      --enable-prompt-tokens-details
+      --tokenizer-mode deepseek_v41
+      --reasoning-parser deepseek_v41
+      --tool-call-parser deepseek_v41
+      --enable-auto-tool-choice
+      --speculative-config '{"method":"dspark","num_speculative_tokens":5,"draft_sample_method":"probabilistic","rejection_sample_method":"block","enable_adaptive_verification":false}'
+      --enable-lora --max-loras 2 --max-cpu-loras 2 --max-lora-rank 8 --lora-target-modules wo_b
+      --lora-modules '{"name":"deepseek-ai/DeepSeek-V4.1-Flash-1017-abliterated","path":"/root/.cache/huggingface/hub/models--UnderTides--DeepSeek-V4.1-Flash-1017-heretic-lora/snapshots/196c06e3c2aad43e9688d16fa993b4333f69358a","base_model_name":"deepseek-ai/DeepSeek-V4.1-Flash-1017"}'
+      --engram-config '{"cpu_offload":true,"dp_shared_memory":true}'
+      --compilation-config '{"cudagraph_mode":"FULL_AND_PIECEWISE"}'
+      --prefill-schedule-interval 8
+      --no-disable-hybrid-kv-cache-manager
+      --kv-transfer-config '{"kv_connector":"NixlConnector","kv_role":"kv_consumer","kv_connector_extra_config":{"kv_lease_duration":30,"enable_prog_thread":false}}'
+      --no-enable-log-requests
+      --host 0.0.0.0
+      --port 9104
+    labels:
+      com.datadoghq.ad.logs: '[{"source":"vllm","service":"vllm","tags":["model:deepseek-ai/DeepSeek-V4.1-Flash-1017","replica:r1","pd_role:decode","dp_rank:0","gpu:4","deployment:deepseek-v4.1-flash-1017-vllm-pd4","env:${ENV}","host:${CVM_HOST}","ip:${HOST_IP}","ppcie:true","config_variant:vllm0340-r13-lora2-dspark5-4p4d-dep4-nixl-router-r9-cc-engram-cpu-fg-prestage-fullgraph-lorareplay-dpcadence"]}]'
+      nearai.otel.scrape: "true"
+      nearai.otel.job: "vllm"
+      nearai.otel.service: "vllm"
+      nearai.otel.source: "vllm"
+      nearai.otel.container_name: "model-vllm-dsv41-d0"
+      nearai.otel.port: "9104"
+      nearai.otel.path: "/metrics"
+      nearai.otel.model: "deepseek-ai/DeepSeek-V4.1-Flash-1017"
+      nearai.otel.deployment: "deepseek-v4.1-flash-1017-vllm-pd4"
+      nearai.otel.env: "${ENV}"
+      nearai.otel.host: "${CVM_HOST}"
+      nearai.otel.host_machine: "${CVM_HOST}"
+      nearai.otel.cvm_name: "${CVM_NAME}"
+      nearai.otel.ip: "${HOST_IP}"
+      nearai.otel.ppcie: "true"
+      nearai.otel.config_variant: "vllm0340-r13-lora2-dspark5-4p4d-dep4-nixl-router-r9-cc-engram-cpu-fg-prestage-fullgraph-lorareplay-dpcadence"
+
+  model-vllm-dsv41-d1:
+    <<: *dsv41-engine-common
+    pid: "service:model-vllm-dsv41-p0"
+    container_name: model-vllm-dsv41-d1
+    network_mode: "service:sidecar-dsv41-netns"
+    depends_on:
+      model-downloader:
+        condition: service_completed_successfully
+      model-vllm-dsv41-p0:
+        condition: service_started
+    environment:
+      - CUDA_VISIBLE_DEVICES=5
+      - CUDA_DEVICE_ORDER=PCI_BUS_ID
+      - HF_HUB_OFFLINE=1
+      - PYTHONUNBUFFERED=1
+      - NVIDIA_DRIVER_CAPABILITIES=compute,utility
+      - NCCL_DEBUG=WARN
+      - 'VLLM_HUMMING_INPUT_QUANT_CONFIG={"dtype":"float8e4m3","quant_mode":"dynamic_token"}'
+      - VLLM_NEAR_DISABLE_UVA=1
+      - VLLM_NEAR_ENGRAM_CPU_GATHER=1
+      - VLLM_NEAR_ENGRAM_FAST_GATHER=1
+      - VLLM_NEAR_ENGRAM_PRESTAGE=1
+      - VLLM_NEAR_LORA_DECODER_REPLAY=1
+      - VLLM_USE_V2_MODEL_RUNNER=1
+      - VLLM_CONFIDENTIAL_COMPUTE=1
+      - VLLM_NEAR_ENGRAM_PEER_READS=0
+      - OMP_NUM_THREADS=4
+      - VLLM_NEAR_DP_GLOBAL_PREFILL_CADENCE=1
+      - HUMMING_COMPILER=nvcc
+      - HUMMING_CACHE_DIR=/root/.cache/humming/d1
+      - HUMMING_MAX_PARALLEL_BUILD_WORKERS=8
+      - VLLM_ENGINE_READY_TIMEOUT_S=1800
+      - VLLM_TRUST_REMOTE_PREFILL_CACHED_TOKENS=1
+      # KV moves over UCX cuda_ipc; tcp carries only UCX wireup (NIXL's peer error handling needs it).
+      - UCX_TLS=cuda_ipc,cuda_copy,tcp
+      # NIXL notifications by copy: zero-copy pins host buffers (cuMemHostRegister), unsupported in CC.
+      - UCX_ZCOPY_THRESH=inf
+      - VLLM_NIXL_SIDE_CHANNEL_PORT=5700
+      - VLLM_DP_MASTER_PORT=29710
+      # Decode ranks use the prefill-role gate with every long request refused.
+      - VLLM_ADMIT_ROLE=prefill
+      - VLLM_ADMIT_LONG_CUTOFF_TOKENS=2048
+      - VLLM_ADMIT_LONG_REJECT_ALL=1
+      - VLLM_ADMIT_SHORT_MAX_TOKENS=4096
+      - VLLM_ADMIT_RETRY_AFTER_SHORT_S=1
+      - VLLM_ADMIT_RETRY_AFTER_LONG_S=1
+    command: >
+      /root/.cache/huggingface/hub/models--deepseek-ai--DeepSeek-V4.1-Flash-1017/snapshots/1bae0e1088993b9b82de08f59de5be5a34e42170
+      --served-model-name deepseek-ai/DeepSeek-V4.1-Flash-1017
+      --trust-remote-code
+      --tensor-parallel-size 1
+      --data-parallel-size 4
+      --data-parallel-rank 1
+      --enable-expert-parallel
+      --data-parallel-address 127.0.0.1
+      --data-parallel-rpc-port 13346
+      --max-model-len 1048576
+      --max-num-batched-tokens 8192
+      --max-num-seqs 128
+      --max-num-queued-reqs 96
+      --max-cudagraph-capture-size 768
+      --scheduling-policy priority
+      --gpu-memory-utilization 0.90
+      --enable-prompt-tokens-details
+      --tokenizer-mode deepseek_v41
+      --reasoning-parser deepseek_v41
+      --tool-call-parser deepseek_v41
+      --enable-auto-tool-choice
+      --speculative-config '{"method":"dspark","num_speculative_tokens":5,"draft_sample_method":"probabilistic","rejection_sample_method":"block","enable_adaptive_verification":false}'
+      --enable-lora --max-loras 2 --max-cpu-loras 2 --max-lora-rank 8 --lora-target-modules wo_b
+      --lora-modules '{"name":"deepseek-ai/DeepSeek-V4.1-Flash-1017-abliterated","path":"/root/.cache/huggingface/hub/models--UnderTides--DeepSeek-V4.1-Flash-1017-heretic-lora/snapshots/196c06e3c2aad43e9688d16fa993b4333f69358a","base_model_name":"deepseek-ai/DeepSeek-V4.1-Flash-1017"}'
+      --engram-config '{"cpu_offload":true,"dp_shared_memory":true}'
+      --compilation-config '{"cudagraph_mode":"FULL_AND_PIECEWISE"}'
+      --prefill-schedule-interval 8
+      --no-disable-hybrid-kv-cache-manager
+      --kv-transfer-config '{"kv_connector":"NixlConnector","kv_role":"kv_consumer","kv_connector_extra_config":{"kv_lease_duration":30,"enable_prog_thread":false}}'
+      --no-enable-log-requests
+      --host 0.0.0.0
+      --port 9105
+    labels:
+      com.datadoghq.ad.logs: '[{"source":"vllm","service":"vllm","tags":["model:deepseek-ai/DeepSeek-V4.1-Flash-1017","replica:r1","pd_role:decode","dp_rank:1","gpu:5","deployment:deepseek-v4.1-flash-1017-vllm-pd4","env:${ENV}","host:${CVM_HOST}","ip:${HOST_IP}","ppcie:true","config_variant:vllm0340-r13-lora2-dspark5-4p4d-dep4-nixl-router-r9-cc-engram-cpu-fg-prestage-fullgraph-lorareplay-dpcadence"]}]'
+      nearai.otel.scrape: "true"
+      nearai.otel.job: "vllm"
+      nearai.otel.service: "vllm"
+      nearai.otel.source: "vllm"
+      nearai.otel.container_name: "model-vllm-dsv41-d1"
+      nearai.otel.port: "9105"
+      nearai.otel.path: "/metrics"
+      nearai.otel.model: "deepseek-ai/DeepSeek-V4.1-Flash-1017"
+      nearai.otel.deployment: "deepseek-v4.1-flash-1017-vllm-pd4"
+      nearai.otel.env: "${ENV}"
+      nearai.otel.host: "${CVM_HOST}"
+      nearai.otel.host_machine: "${CVM_HOST}"
+      nearai.otel.cvm_name: "${CVM_NAME}"
+      nearai.otel.ip: "${HOST_IP}"
+      nearai.otel.ppcie: "true"
+      nearai.otel.config_variant: "vllm0340-r13-lora2-dspark5-4p4d-dep4-nixl-router-r9-cc-engram-cpu-fg-prestage-fullgraph-lorareplay-dpcadence"
+
+  model-vllm-dsv41-d2:
+    <<: *dsv41-engine-common
+    pid: "service:model-vllm-dsv41-p0"
+    container_name: model-vllm-dsv41-d2
+    network_mode: "service:sidecar-dsv41-netns"
+    depends_on:
+      model-downloader:
+        condition: service_completed_successfully
+      model-vllm-dsv41-p0:
+        condition: service_started
+    environment:
+      - CUDA_VISIBLE_DEVICES=6
+      - CUDA_DEVICE_ORDER=PCI_BUS_ID
+      - HF_HUB_OFFLINE=1
+      - PYTHONUNBUFFERED=1
+      - NVIDIA_DRIVER_CAPABILITIES=compute,utility
+      - NCCL_DEBUG=WARN
+      - 'VLLM_HUMMING_INPUT_QUANT_CONFIG={"dtype":"float8e4m3","quant_mode":"dynamic_token"}'
+      - VLLM_NEAR_DISABLE_UVA=1
+      - VLLM_NEAR_ENGRAM_CPU_GATHER=1
+      - VLLM_NEAR_ENGRAM_FAST_GATHER=1
+      - VLLM_NEAR_ENGRAM_PRESTAGE=1
+      - VLLM_NEAR_LORA_DECODER_REPLAY=1
+      - VLLM_USE_V2_MODEL_RUNNER=1
+      - VLLM_CONFIDENTIAL_COMPUTE=1
+      - VLLM_NEAR_ENGRAM_PEER_READS=0
+      - OMP_NUM_THREADS=4
+      - VLLM_NEAR_DP_GLOBAL_PREFILL_CADENCE=1
+      - HUMMING_COMPILER=nvcc
+      - HUMMING_CACHE_DIR=/root/.cache/humming/d2
+      - HUMMING_MAX_PARALLEL_BUILD_WORKERS=8
+      - VLLM_ENGINE_READY_TIMEOUT_S=1800
+      - VLLM_TRUST_REMOTE_PREFILL_CACHED_TOKENS=1
+      # KV moves over UCX cuda_ipc; tcp carries only UCX wireup (NIXL's peer error handling needs it).
+      - UCX_TLS=cuda_ipc,cuda_copy,tcp
+      # NIXL notifications by copy: zero-copy pins host buffers (cuMemHostRegister), unsupported in CC.
+      - UCX_ZCOPY_THRESH=inf
+      - VLLM_NIXL_SIDE_CHANNEL_PORT=5700
+      - VLLM_DP_MASTER_PORT=29710
+      # Decode ranks use the prefill-role gate with every long request refused.
+      - VLLM_ADMIT_ROLE=prefill
+      - VLLM_ADMIT_LONG_CUTOFF_TOKENS=2048
+      - VLLM_ADMIT_LONG_REJECT_ALL=1
+      - VLLM_ADMIT_SHORT_MAX_TOKENS=4096
+      - VLLM_ADMIT_RETRY_AFTER_SHORT_S=1
+      - VLLM_ADMIT_RETRY_AFTER_LONG_S=1
+    command: >
+      /root/.cache/huggingface/hub/models--deepseek-ai--DeepSeek-V4.1-Flash-1017/snapshots/1bae0e1088993b9b82de08f59de5be5a34e42170
+      --served-model-name deepseek-ai/DeepSeek-V4.1-Flash-1017
+      --trust-remote-code
+      --tensor-parallel-size 1
+      --data-parallel-size 4
+      --data-parallel-rank 2
+      --enable-expert-parallel
+      --data-parallel-address 127.0.0.1
+      --data-parallel-rpc-port 13346
+      --max-model-len 1048576
+      --max-num-batched-tokens 8192
+      --max-num-seqs 128
+      --max-num-queued-reqs 96
+      --max-cudagraph-capture-size 768
+      --scheduling-policy priority
+      --gpu-memory-utilization 0.90
+      --enable-prompt-tokens-details
+      --tokenizer-mode deepseek_v41
+      --reasoning-parser deepseek_v41
+      --tool-call-parser deepseek_v41
+      --enable-auto-tool-choice
+      --speculative-config '{"method":"dspark","num_speculative_tokens":5,"draft_sample_method":"probabilistic","rejection_sample_method":"block","enable_adaptive_verification":false}'
+      --enable-lora --max-loras 2 --max-cpu-loras 2 --max-lora-rank 8 --lora-target-modules wo_b
+      --lora-modules '{"name":"deepseek-ai/DeepSeek-V4.1-Flash-1017-abliterated","path":"/root/.cache/huggingface/hub/models--UnderTides--DeepSeek-V4.1-Flash-1017-heretic-lora/snapshots/196c06e3c2aad43e9688d16fa993b4333f69358a","base_model_name":"deepseek-ai/DeepSeek-V4.1-Flash-1017"}'
+      --engram-config '{"cpu_offload":true,"dp_shared_memory":true}'
+      --compilation-config '{"cudagraph_mode":"FULL_AND_PIECEWISE"}'
+      --prefill-schedule-interval 8
+      --no-disable-hybrid-kv-cache-manager
+      --kv-transfer-config '{"kv_connector":"NixlConnector","kv_role":"kv_consumer","kv_connector_extra_config":{"kv_lease_duration":30,"enable_prog_thread":false}}'
+      --no-enable-log-requests
+      --host 0.0.0.0
+      --port 9106
+    labels:
+      com.datadoghq.ad.logs: '[{"source":"vllm","service":"vllm","tags":["model:deepseek-ai/DeepSeek-V4.1-Flash-1017","replica:r1","pd_role:decode","dp_rank:2","gpu:6","deployment:deepseek-v4.1-flash-1017-vllm-pd4","env:${ENV}","host:${CVM_HOST}","ip:${HOST_IP}","ppcie:true","config_variant:vllm0340-r13-lora2-dspark5-4p4d-dep4-nixl-router-r9-cc-engram-cpu-fg-prestage-fullgraph-lorareplay-dpcadence"]}]'
+      nearai.otel.scrape: "true"
+      nearai.otel.job: "vllm"
+      nearai.otel.service: "vllm"
+      nearai.otel.source: "vllm"
+      nearai.otel.container_name: "model-vllm-dsv41-d2"
+      nearai.otel.port: "9106"
+      nearai.otel.path: "/metrics"
+      nearai.otel.model: "deepseek-ai/DeepSeek-V4.1-Flash-1017"
+      nearai.otel.deployment: "deepseek-v4.1-flash-1017-vllm-pd4"
+      nearai.otel.env: "${ENV}"
+      nearai.otel.host: "${CVM_HOST}"
+      nearai.otel.host_machine: "${CVM_HOST}"
+      nearai.otel.cvm_name: "${CVM_NAME}"
+      nearai.otel.ip: "${HOST_IP}"
+      nearai.otel.ppcie: "true"
+      nearai.otel.config_variant: "vllm0340-r13-lora2-dspark5-4p4d-dep4-nixl-router-r9-cc-engram-cpu-fg-prestage-fullgraph-lorareplay-dpcadence"
+
+  model-vllm-dsv41-d3:
+    <<: *dsv41-engine-common
+    pid: "service:model-vllm-dsv41-p0"
+    container_name: model-vllm-dsv41-d3
+    network_mode: "service:sidecar-dsv41-netns"
+    depends_on:
+      model-downloader:
+        condition: service_completed_successfully
+      model-vllm-dsv41-p0:
+        condition: service_started
+    environment:
+      - CUDA_VISIBLE_DEVICES=7
+      - CUDA_DEVICE_ORDER=PCI_BUS_ID
+      - HF_HUB_OFFLINE=1
+      - PYTHONUNBUFFERED=1
+      - NVIDIA_DRIVER_CAPABILITIES=compute,utility
+      - NCCL_DEBUG=WARN
+      - 'VLLM_HUMMING_INPUT_QUANT_CONFIG={"dtype":"float8e4m3","quant_mode":"dynamic_token"}'
+      - VLLM_NEAR_DISABLE_UVA=1
+      - VLLM_NEAR_ENGRAM_CPU_GATHER=1
+      - VLLM_NEAR_ENGRAM_FAST_GATHER=1
+      - VLLM_NEAR_ENGRAM_PRESTAGE=1
+      - VLLM_NEAR_LORA_DECODER_REPLAY=1
+      - VLLM_USE_V2_MODEL_RUNNER=1
+      - VLLM_CONFIDENTIAL_COMPUTE=1
+      - VLLM_NEAR_ENGRAM_PEER_READS=0
+      - OMP_NUM_THREADS=4
+      - VLLM_NEAR_DP_GLOBAL_PREFILL_CADENCE=1
+      - HUMMING_COMPILER=nvcc
+      - HUMMING_CACHE_DIR=/root/.cache/humming/d3
+      - HUMMING_MAX_PARALLEL_BUILD_WORKERS=8
+      - VLLM_ENGINE_READY_TIMEOUT_S=1800
+      - VLLM_TRUST_REMOTE_PREFILL_CACHED_TOKENS=1
+      # KV moves over UCX cuda_ipc; tcp carries only UCX wireup (NIXL's peer error handling needs it).
+      - UCX_TLS=cuda_ipc,cuda_copy,tcp
+      # NIXL notifications by copy: zero-copy pins host buffers (cuMemHostRegister), unsupported in CC.
+      - UCX_ZCOPY_THRESH=inf
+      - VLLM_NIXL_SIDE_CHANNEL_PORT=5700
+      - VLLM_DP_MASTER_PORT=29710
+      # Decode ranks use the prefill-role gate with every long request refused.
+      - VLLM_ADMIT_ROLE=prefill
+      - VLLM_ADMIT_LONG_CUTOFF_TOKENS=2048
+      - VLLM_ADMIT_LONG_REJECT_ALL=1
+      - VLLM_ADMIT_SHORT_MAX_TOKENS=4096
+      - VLLM_ADMIT_RETRY_AFTER_SHORT_S=1
+      - VLLM_ADMIT_RETRY_AFTER_LONG_S=1
+    command: >
+      /root/.cache/huggingface/hub/models--deepseek-ai--DeepSeek-V4.1-Flash-1017/snapshots/1bae0e1088993b9b82de08f59de5be5a34e42170
+      --served-model-name deepseek-ai/DeepSeek-V4.1-Flash-1017
+      --trust-remote-code
+      --tensor-parallel-size 1
+      --data-parallel-size 4
+      --data-parallel-rank 3
+      --enable-expert-parallel
+      --data-parallel-address 127.0.0.1
+      --data-parallel-rpc-port 13346
+      --max-model-len 1048576
+      --max-num-batched-tokens 8192
+      --max-num-seqs 128
+      --max-num-queued-reqs 96
+      --max-cudagraph-capture-size 768
+      --scheduling-policy priority
+      --gpu-memory-utilization 0.90
+      --enable-prompt-tokens-details
+      --tokenizer-mode deepseek_v41
+      --reasoning-parser deepseek_v41
+      --tool-call-parser deepseek_v41
+      --enable-auto-tool-choice
+      --speculative-config '{"method":"dspark","num_speculative_tokens":5,"draft_sample_method":"probabilistic","rejection_sample_method":"block","enable_adaptive_verification":false}'
+      --enable-lora --max-loras 2 --max-cpu-loras 2 --max-lora-rank 8 --lora-target-modules wo_b
+      --lora-modules '{"name":"deepseek-ai/DeepSeek-V4.1-Flash-1017-abliterated","path":"/root/.cache/huggingface/hub/models--UnderTides--DeepSeek-V4.1-Flash-1017-heretic-lora/snapshots/196c06e3c2aad43e9688d16fa993b4333f69358a","base_model_name":"deepseek-ai/DeepSeek-V4.1-Flash-1017"}'
+      --engram-config '{"cpu_offload":true,"dp_shared_memory":true}'
+      --compilation-config '{"cudagraph_mode":"FULL_AND_PIECEWISE"}'
+      --prefill-schedule-interval 8
+      --no-disable-hybrid-kv-cache-manager
+      --kv-transfer-config '{"kv_connector":"NixlConnector","kv_role":"kv_consumer","kv_connector_extra_config":{"kv_lease_duration":30,"enable_prog_thread":false}}'
+      --no-enable-log-requests
+      --host 0.0.0.0
+      --port 9107
+    labels:
+      com.datadoghq.ad.logs: '[{"source":"vllm","service":"vllm","tags":["model:deepseek-ai/DeepSeek-V4.1-Flash-1017","replica:r1","pd_role:decode","dp_rank:3","gpu:7","deployment:deepseek-v4.1-flash-1017-vllm-pd4","env:${ENV}","host:${CVM_HOST}","ip:${HOST_IP}","ppcie:true","config_variant:vllm0340-r13-lora2-dspark5-4p4d-dep4-nixl-router-r9-cc-engram-cpu-fg-prestage-fullgraph-lorareplay-dpcadence"]}]'
+      nearai.otel.scrape: "true"
+      nearai.otel.job: "vllm"
+      nearai.otel.service: "vllm"
+      nearai.otel.source: "vllm"
+      nearai.otel.container_name: "model-vllm-dsv41-d3"
+      nearai.otel.port: "9107"
+      nearai.otel.path: "/metrics"
+      nearai.otel.model: "deepseek-ai/DeepSeek-V4.1-Flash-1017"
+      nearai.otel.deployment: "deepseek-v4.1-flash-1017-vllm-pd4"
+      nearai.otel.env: "${ENV}"
+      nearai.otel.host: "${CVM_HOST}"
+      nearai.otel.host_machine: "${CVM_HOST}"
+      nearai.otel.cvm_name: "${CVM_NAME}"
+      nearai.otel.ip: "${HOST_IP}"
+      nearai.otel.ppcie: "true"
+      nearai.otel.config_variant: "vllm0340-r13-lora2-dspark5-4p4d-dep4-nixl-router-r9-cc-engram-cpu-fg-prestage-fullgraph-lorareplay-dpcadence"
+
+  pd-router-dsv41:
+    image: docker.io/nearaidev/vllm@sha256:8546fff84d0c8acfd3c3f1dbbc8167f68ea51178fd18e2bdb85087abe29d21ea
+    container_name: pd-router-dsv41
+    init: true
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: "8g"
+    command:
+      - --prefill
+      - model-vllm-dsv41-p0:9100
+      - model-vllm-dsv41-p1:9101
+      - model-vllm-dsv41-p2:9102
+      - model-vllm-dsv41-p3:9103
+      - --decode
+      - model-vllm-dsv41-d0:9104
+      - model-vllm-dsv41-d1:9105
+      - model-vllm-dsv41-d2:9106
+      - model-vllm-dsv41-d3:9107
+      - --host
+      - 0.0.0.0
+      - --port
+      - "9200"
+    depends_on:
+      model-vllm-dsv41-p0:
+        condition: service_started
+      model-vllm-dsv41-d0:
+        condition: service_started
+    networks:
+      - engine-dsv41-pd
+    environment:
+      - HF_HUB_OFFLINE=1
+      - PYTHONDONTWRITEBYTECODE=1
+      # Must equal kv_lease_duration in every engine's --kv-transfer-config; the router
+      # refuses a timeout >= lease - 5.
+      - PD_KV_LEASE_S=30
+      - PD_KV_TIMEOUT_S=20
+      - PD_HEALTH_TIMEOUT_S=2
+      - PD_MAX_IMBALANCE=64
+      - PD_MAX_IMBALANCE_DECODE=2
+      - PD_STATS_LOG_S=60
+      - ROUTER_DDIRECT=0
+      # Pass prefill prompt token ids to decode so the prompt is tokenized once.
+      - ROUTER_REUSE_PROMPT_IDS=1
+    healthcheck:
+      test: ["CMD", "python3", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:9200/health', timeout=5)"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 1800s
+    restart: unless-stopped
+    logging: *logging-conf
+    labels:
+      com.datadoghq.ad.logs: '[{"source":"pd-router","service":"pd-router","tags":["model:deepseek-ai/DeepSeek-V4.1-Flash-1017","deployment:deepseek-v4.1-flash-1017-vllm-pd4","env:${ENV}","host:${CVM_HOST}","ip:${HOST_IP}","ppcie:true","config_variant:vllm0340-r13-lora2-dspark5-4p4d-dep4-nixl-router-r11-reuse-ids-cc-engram-cpu-fg-prestage-fullgraph-lorareplay-dpcadence"]}]'
+      nearai.otel.scrape: "true"
+      nearai.otel.job: "pd-router"
+      nearai.otel.service: "pd-router"
+      nearai.otel.source: "pd-router"
+      nearai.otel.container_name: "pd-router-dsv41"
+      nearai.otel.port: "9200"
+      nearai.otel.path: "/metrics"
+      nearai.otel.model: "deepseek-ai/DeepSeek-V4.1-Flash-1017"
+      nearai.otel.deployment: "deepseek-v4.1-flash-1017-vllm-pd4"
+      nearai.otel.env: "${ENV}"
+      nearai.otel.host: "${CVM_HOST}"
+      nearai.otel.host_machine: "${CVM_HOST}"
+      nearai.otel.cvm_name: "${CVM_NAME}"
+      nearai.otel.ip: "${HOST_IP}"
+      nearai.otel.ppcie: "true"
+      nearai.otel.config_variant: "vllm0340-r13-lora2-dspark5-4p4d-dep4-nixl-router-r11-reuse-ids-cc-engram-cpu-fg-prestage-fullgraph-lorareplay-dpcadence"
+
+  dcgm-dsv41:
+    image: nvcr.io/nvidia/k8s/dcgm-exporter@sha256:ed594cf53fe6942e84b07b0740cdcbb249fa4b39cb21feeebf93881ae51f0b5e
+    container_name: dcgm-dsv41
+    command: ["-f", "/etc/dcgm-exporter/nearai-counters.csv"]
+    configs:
+      - source: dcgm_counters
+        target: /etc/dcgm-exporter/nearai-counters.csv
+        mode: 0444
+    runtime: nvidia
+    cap_add:
+      - SYS_ADMIN
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              device_ids: ["0","1","2","3","4","5","6","7"]
+              capabilities: [gpu]
+    restart: unless-stopped
+    logging: *logging-conf
+    labels:
+      com.datadoghq.ad.logs: '[{"source":"dcgm-exporter","service":"dcgm-exporter","tags":["model:deepseek-ai/DeepSeek-V4.1-Flash-1017","deployment:deepseek-v4.1-flash-1017-vllm-pd4","env:${ENV}","host:${CVM_HOST}","ip:${HOST_IP}","ppcie:true","config_variant:vllm0340-r13-lora2-dspark5-4p4d-dep4-nixl-router-r9-cc-engram-cpu-fg-prestage-fullgraph-lorareplay-dpcadence"]}]'
+      nearai.otel.scrape: "true"
+      nearai.otel.job: "dcgm"
+      nearai.otel.service: "dcgm-exporter"
+      nearai.otel.source: "dcgm-exporter"
+      nearai.otel.container_name: "dcgm-dsv41"
+      nearai.otel.port: "9400"
+      nearai.otel.path: "/metrics"
+      nearai.otel.model: "deepseek-ai/DeepSeek-V4.1-Flash-1017"
+      nearai.otel.deployment: "deepseek-v4.1-flash-1017-vllm-pd4"
+      nearai.otel.env: "${ENV}"
+      nearai.otel.host: "${CVM_HOST}"
+      nearai.otel.host_machine: "${CVM_HOST}"
+      nearai.otel.cvm_name: "${CVM_NAME}"
+      nearai.otel.ip: "${HOST_IP}"
+      nearai.otel.ppcie: "true"
+      nearai.otel.config_variant: "vllm0340-r13-lora2-dspark5-4p4d-dep4-nixl-router-r9-cc-engram-cpu-fg-prestage-fullgraph-lorareplay-dpcadence"
+
+  node-exporter-dsv41:
+    image: prom/node-exporter@sha256:7296504d4ada44b7d7ab4431e27e9f9900d8488f8d55842f4b12ae2704e16dfe
+    container_name: node-exporter-dsv41
+    command:
+      - --collector.disable-defaults
+      - --collector.cpu
+      - --collector.stat
+      - --collector.loadavg
+      - --collector.meminfo
+      - --collector.vmstat
+      - --collector.pressure
+      - '--collector.vmstat.fields=^(oom_kill|pgmajfault)$$'
+      - --web.disable-exporter-metrics
+    user: "65534"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: "64m"
+    environment:
+      - GOMAXPROCS=2
+    restart: unless-stopped
+    logging: *logging-conf
+    labels:
+      com.datadoghq.ad.logs: '[{"source":"node-exporter","service":"node-exporter","tags":["model:deepseek-ai/DeepSeek-V4.1-Flash-1017","deployment:deepseek-v4.1-flash-1017-vllm-pd4","env:${ENV}","host:${CVM_HOST}","ip:${HOST_IP}"]}]'
+      nearai.otel.scrape: "true"
+      nearai.otel.job: "node-exporter"
+      nearai.otel.service: "node-exporter"
+      nearai.otel.source: "node-exporter"
+      nearai.otel.container_name: "node-exporter-dsv41"
+      nearai.otel.port: "9100"
+      nearai.otel.path: "/metrics"
+      nearai.otel.model: "deepseek-ai/DeepSeek-V4.1-Flash-1017"
+      nearai.otel.deployment: "deepseek-v4.1-flash-1017-vllm-pd4"
+      nearai.otel.env: "${ENV}"
+      nearai.otel.host: "${CVM_HOST}"
+      nearai.otel.host_machine: "${CVM_HOST}"
+      nearai.otel.cvm_name: "${CVM_NAME}"
+      nearai.otel.ip: "${HOST_IP}"
+      nearai.otel.ppcie: "true"
+      nearai.otel.config_variant: "vllm0340-r13-lora2-dspark5-4p4d-dep4-nixl-router-r9-cc-engram-cpu-fg-prestage-fullgraph-lorareplay-dpcadence"
+
+  engine-egress-probe:
+    image: curlimages/curl@sha256:d94d07ba9e7d6de898b6d96c1a072f6f8266c687af78a74f380087a0addf5d17
+    container_name: engine-egress-probe
+    restart: "no"
+    networks:
+      - engine-dsv41-pd
+    extra_hosts:
+      - "compose-manager:host-gateway"
+    entrypoint:
+      - sh
+      - -c
+      - |
+        fail=0
+        reached() { echo "engine-egress-probe reached $$1"; fail=1; }
+        if ip -4 route | grep -q '^default'; then echo "engine-egress-probe found a default route"; fail=1; fi
+        subnets=$$(ip -4 route | awk '$$1 ~ "/" {print $$1}')
+        if [ -z "$$subnets" ]; then echo "engine-egress-probe found no network to test"; fail=1; fi
+        hosts=compose-manager
+        for subnet in $$subnets; do
+          base=$${subnet%/*}
+          hosts="$$hosts $${base%.*}.$$(( $${base##*.} + 1 ))"
+        done
+        hits=$$(mktemp)
+        for host in $$hosts; do
+          ( for port in 22 80 8000 8001 8080 8444; do
+              if nc -z -w 2 "$$host" "$$port" 2>/dev/null; then echo "$$host:$$port" >> "$$hits"; fi
+            done ) &
+        done
+        wait
+        while read -r hit; do reached "$$hit"; done < "$$hits"
+        for target in "1.1.1.1 443" "1.1.1.1 53" "169.254.169.254 80"; do
+          if nc -z -w 3 $$target 2>/dev/null; then reached "$$target"; fi
+        done
+        if curl -s -o /dev/null -m 5 https://huggingface.co; then reached https://huggingface.co; fi
+        if nslookup huggingface.co >/dev/null 2>&1; then echo "engine-egress-probe resolved an outside name"; fail=1; fi
+        count=$$(echo "$$subnets" | wc -w)
+        if [ "$$fail" = 0 ]; then echo "engine-egress-probe PASS: no route out of $$count networks"; else echo "engine-egress-probe FAIL"; fi
+        exit "$$fail"
+    logging: *logging-conf
+    labels:
+      com.datadoghq.ad.logs: '[{"source":"engine-egress-probe","service":"engine-egress-probe","tags":["model:deepseek-ai/DeepSeek-V4.1-Flash-1017","deployment:deepseek-v4.1-flash-1017-vllm-pd4","env:${ENV}","host:${CVM_HOST}","ip:${HOST_IP}"]}]'
+
+  otelcol-contrib:
+    image: otel/opentelemetry-collector-contrib@sha256:e40d61f10c9a617cca1ffd1be4d7e2b3a4b0f0001798ff07e58cabe82e618cea
+    container_name: otelcol-contrib
+    command: ["--config=/etc/otelcol-contrib/config.yaml"]
+    user: "0:0"
+    networks:
+      - default
+      - engine-dsv41-pd
+    mem_limit: "768m"
+    environment:
+      - MONITORING_INGEST_TOKEN=${MONITORING_INGEST_TOKEN:-}
+      - CVM_NAME=${CVM_NAME:-unknown}
+      - CVM_HOST=${CVM_HOST:-unknown}
+      - DD_HOSTNAME=${DD_HOSTNAME:-unknown}
+      - ENV=${ENV:-unknown}
+      - HOST_IP=${HOST_IP:-unknown}
+    volumes:
+      - /var/lib/docker/containers:/var/lib/docker/containers:ro
+      - otelcol_app_storage:/var/lib/otelcol-contrib
+    configs:
+      - source: otelcol_app_config
+        target: /etc/otelcol-contrib/config.yaml
+        mode: 0444
+    restart: unless-stopped
+    logging:
+      driver: "local"
+      options:
+        max-size: "20m"
+        max-file: "3"
+    labels:
+      com.datadoghq.ad.logs: '[{"source":"otelcol-contrib","service":"otelcol-contrib","tags":["model:multi","deployment:deepseek-v4.1-flash-1017-vllm-pd4","env:${ENV}","host:${CVM_HOST}","ip:${HOST_IP}","ppcie:true","config_variant:vllm0340-r13-lora2-dspark5-4p4d-dep4-nixl-router-r9-cc-engram-cpu-fg-prestage-fullgraph-lorareplay-dpcadence"]}]'
+
+networks:
+  default:
+    external: true
+    name: dstack_default
+  engine-dsv41-pd:
+    name: engine_dsv41_pd
+    internal: true
+
+volumes:
+  otelcol_app_storage:
+  huggingface_cache:
+  dsv41_kernel_cache:
+  humming_cache:
+  certs:
+    external: true
+    name: certs
+
+configs:
+  dcgm_counters:
+    content: |
+      DCGM_FI_DEV_SM_CLOCK, gauge, SM clock frequency (in MHz).
+      DCGM_FI_DEV_MEM_CLOCK, gauge, Memory clock frequency (in MHz).
+      DCGM_FI_DEV_GPU_TEMP, gauge, GPU temperature (in C).
+      DCGM_FI_DEV_MEMORY_TEMP, gauge, Memory temperature (in C).
+      DCGM_FI_DEV_POWER_USAGE, gauge, Power draw (in W).
+      DCGM_FI_DEV_TOTAL_ENERGY_CONSUMPTION, counter, Total energy consumption since boot (in mJ).
+      DCGM_FI_DEV_PCIE_REPLAY_COUNTER, counter, Total number of PCIe retries.
+      DCGM_FI_DEV_GPU_UTIL, gauge, GPU utilization (in %).
+      DCGM_FI_DEV_MEM_COPY_UTIL, gauge, Memory utilization (in %).
+      DCGM_FI_DEV_XID_ERRORS, gauge, Value of the last XID error encountered.
+      DCGM_FI_DEV_CLOCKS_EVENT_REASONS, gauge, Bitmask of the active clock event (throttle) reasons.
+      DCGM_FI_DEV_POWER_VIOLATION, counter, Throttling duration due to power constraints (in ns).
+      DCGM_FI_DEV_THERMAL_VIOLATION, counter, Throttling duration due to thermal constraints (in ns).
+      DCGM_FI_DEV_FB_FREE, gauge, Framebuffer memory free (in MiB).
+      DCGM_FI_DEV_FB_USED, gauge, Framebuffer memory used (in MiB).
+      DCGM_FI_DEV_FB_RESERVED, gauge, Framebuffer memory reserved (in MiB).
+      DCGM_FI_DEV_NVLINK_BANDWIDTH_TOTAL, counter, Total number of NVLink bandwidth counters for all lanes.
+      DCGM_FI_DEV_VGPU_LICENSE_STATUS, gauge, vGPU License status
+      DCGM_FI_DEV_UNCORRECTABLE_REMAPPED_ROWS, counter, Number of remapped rows for uncorrectable errors
+      DCGM_FI_DEV_CORRECTABLE_REMAPPED_ROWS, counter, Number of remapped rows for correctable errors
+      DCGM_FI_DEV_ROW_REMAP_FAILURE, gauge, Whether remapping of rows has failed
+      DCGM_FI_DEV_ROW_REMAP_PENDING, gauge, Whether remapping of rows is pending
+      DCGM_FI_DEV_ECC_DBE_VOL_TOTAL, counter, Total number of double-bit volatile ECC errors.
+      DCGM_FI_DEV_CC_MODE, gauge, Confidential compute mode of the GPU
+      DCGM_FI_DEV_NVLINK_REPLAY_ERROR_COUNT_TOTAL, counter, Total number of NVLink retries.
+      DCGM_FI_DEV_NVLINK_RECOVERY_ERROR_COUNT_TOTAL, counter, Total number of NVLink recovery errors.
+      DCGM_FI_DRIVER_VERSION, label, Driver Version
+  otelcol_app_config:
+    content: |
+      receivers:
+        otlp:
+          protocols:
+            grpc:
+              endpoint: 127.0.0.1:4317
+            http:
+              endpoint: 127.0.0.1:4318
+
+        filelog/docker_containers:
+          include: [/var/lib/docker/containers/*/*-json.log]
+          start_at: end
+          storage: file_storage
+          include_file_path: true
+          operators:
+            - type: json_parser
+              parse_from: body
+              parse_to: attributes
+              timestamp:
+                parse_from: attributes.time
+                layout_type: gotime
+                layout: '2006-01-02T15:04:05.999999999Z07:00'
+              on_error: send_quiet
+            - type: move
+              from: attributes.log
+              to: body
+              if: 'attributes.log != nil'
+            - type: move
+              from: attributes.stream
+              to: attributes["log.iostream"]
+              if: 'attributes.stream != nil'
+            - type: remove
+              field: attributes.time
+              if: 'attributes.time != nil'
+            - type: regex_parser
+              parse_from: attributes["log.file.path"]
+              regex: '/var/lib/docker/containers/(?P<container_id>[a-f0-9]{12})[a-f0-9]*/'
+              on_error: send_quiet
+            - type: regex_parser
+              parse_from: attributes["attrs"]["com.datadoghq.ad.logs"]
+              regex: 'model:(?P<model>[^",\]]+)'
+              on_error: send_quiet
+            - type: regex_parser
+              parse_from: attributes["attrs"]["com.datadoghq.ad.logs"]
+              regex: 'served_model:(?P<served_model>[^",\]]+)'
+              on_error: send_quiet
+            - type: regex_parser
+              parse_from: attributes["attrs"]["com.datadoghq.ad.logs"]
+              regex: 'deployment:(?P<deployment>[^",\]]+)'
+              on_error: send_quiet
+            - type: regex_parser
+              parse_from: attributes["attrs"]["com.datadoghq.ad.logs"]
+              regex: 'ip:(?P<ip>[^",\]]+)'
+              on_error: send_quiet
+            - type: regex_parser
+              parse_from: attributes["attrs"]["com.datadoghq.ad.logs"]
+              regex: 'port:(?P<port>[^",\]]+)'
+              on_error: send_quiet
+            - type: regex_parser
+              parse_from: attributes["attrs"]["com.datadoghq.ad.logs"]
+              regex: 'env:(?P<env>[^",\]]+)'
+              on_error: send_quiet
+            - type: regex_parser
+              parse_from: attributes["attrs"]["com.datadoghq.ad.logs"]
+              regex: 'host:(?P<host>[^",\]]+)'
+              on_error: send_quiet
+            - type: regex_parser
+              parse_from: attributes["attrs"]["com.datadoghq.ad.logs"]
+              regex: 'instance:(?P<instance>[^",\]]+)'
+              on_error: send_quiet
+            - type: regex_parser
+              parse_from: attributes["attrs"]["com.datadoghq.ad.logs"]
+              regex: 'gpu_pair:(?P<gpu_pair>[^",\]]+)'
+              on_error: send_quiet
+            - type: regex_parser
+              parse_from: attributes["attrs"]["com.datadoghq.ad.logs"]
+              regex: 'ppcie:(?P<ppcie>[^",\]]+)'
+              on_error: send_quiet
+            - type: regex_parser
+              parse_from: attributes["attrs"]["com.datadoghq.ad.logs"]
+              regex: 'config_variant:(?P<config_variant>[^",\]]+)'
+              on_error: send_quiet
+            - type: regex_parser
+              parse_from: attributes["attrs"]["com.datadoghq.ad.logs"]
+              regex: 'quantization:(?P<quantization>[^",\]]+)'
+              on_error: send_quiet
+            - type: regex_parser
+              parse_from: attributes["attrs"]["com.datadoghq.ad.logs"]
+              regex: 'eagle:(?P<eagle>[^",\]]+)'
+              on_error: send_quiet
+            - type: regex_parser
+              parse_from: attributes["attrs"]["com.datadoghq.ad.logs"]
+              regex: 'eagle_prefill_fairness:(?P<eagle_prefill_fairness>[^",\]]+)'
+              on_error: send_quiet
+            - type: regex_parser
+              parse_from: attributes["attrs"]["com.datadoghq.ad.logs"]
+              regex: 'sglang_revision:(?P<sglang_revision>[^",\]]+)'
+              on_error: send_quiet
+            - type: regex_parser
+              parse_from: attributes["attrs"]["com.datadoghq.ad.logs"]
+              regex: 'engine_image:(?P<engine_image>[^",\]]+)'
+              on_error: send_quiet
+            - type: add
+              field: attributes["service.name"]
+              value: cvm-docker
+
+        prometheus/apps:
+          config:
+            scrape_configs:
+              - job_name: vllm-model-vllm-dsv41-p0
+                scrape_interval: 15s
+                metrics_path: /metrics
+                metric_relabel_configs:
+                  - source_labels: [__name__]
+                    regex: '.*_created|python_gc_.*|python_info|process_(open_fds|max_fds|virtual_memory_bytes|virtual_memory_max_bytes|start_time_seconds)'
+                    action: drop
+                  - source_labels: [__name__]
+                    regex: 'vllm:request_time_per_output_token_seconds.*|vllm:estimated_.*_per_gpu_total|.*lora.*'
+                    action: drop
+                  - source_labels: [__name__]
+                    regex: 'vllm:(request_generation_tokens|request_max_num_generation_tokens|request_params_n|request_params_max_tokens|iteration_tokens_total|inter_token_latency_seconds|e2e_request_latency_seconds|request_decode_time_seconds)_bucket'
+                    action: drop
+                  - source_labels: [__name__, le]
+                    regex: '(vllm:time_to_first_token_seconds_bucket);((0\.25|0\.5|1|2\.5|5|10|20)(\.0)?|\+Inf)'
+                    target_label: __tmp_keep
+                    replacement: '1'
+                    action: replace
+                  - source_labels: [__name__, le]
+                    regex: '(vllm:request_queue_time_seconds_bucket);((0\.5|1|2\.5|10|40)(\.0)?|\+Inf)'
+                    target_label: __tmp_keep
+                    replacement: '1'
+                    action: replace
+                  - source_labels: [__name__, le]
+                    regex: '(vllm:request_prefill_time_seconds_bucket);((0\.5|1|2\.5|5|10|20|40)(\.0)?|\+Inf)'
+                    target_label: __tmp_keep
+                    replacement: '1'
+                    action: replace
+                  - source_labels: [__name__, le]
+                    regex: '(vllm:request_inference_time_seconds_bucket);((1|5|15|60|240)(\.0)?|\+Inf)'
+                    target_label: __tmp_keep
+                    replacement: '1'
+                    action: replace
+                  - source_labels: [__name__, le]
+                    regex: '(vllm:request_prefill_kv_computed_tokens_bucket);((100|500|2000|10000|50000)(\.0)?|\+Inf)'
+                    target_label: __tmp_keep
+                    replacement: '1'
+                    action: replace
+                  - source_labels: [__name__, le]
+                    regex: '(vllm:request_prompt_tokens_bucket);((500|2000|5000|20000|50000|100000)(\.0)?|\+Inf)'
+                    target_label: __tmp_keep
+                    replacement: '1'
+                    action: replace
+                  - source_labels: [__name__]
+                    regex: 'vllm:nixl_(xfer_time_seconds|post_time_seconds|bytes_transferred|num_descriptors)_(bucket|sum|count)'
+                    action: drop
+                  - source_labels: [__name__, __tmp_keep]
+                    regex: 'vllm:(time_to_first_token_seconds|request_queue_time_seconds|request_prefill_time_seconds|request_inference_time_seconds|request_prefill_kv_computed_tokens|request_prompt_tokens)_bucket;'
+                    action: drop
+                  - source_labels: [__name__, ip]
+                    regex: 'vllm:num_requests_running;(.+)'
+                    target_label: __tmp_ip
+                    action: replace
+                  - regex: 'ip|__tmp_keep'
+                    action: labeldrop
+                  - source_labels: [__tmp_ip]
+                    regex: '(.+)'
+                    target_label: ip
+                    action: replace
+                  - regex: '__tmp_ip'
+                    action: labeldrop
+                static_configs:
+                  - targets: ['model-vllm-dsv41-p0:9100']
+                    labels:
+                      service: "vllm"
+                      source: "vllm"
+                      container_name: "model-vllm-dsv41-p0"
+                      model: "deepseek-ai/DeepSeek-V4.1-Flash-1017"
+                      served_model: "deepseek-ai/DeepSeek-V4.1-Flash-1017"
+                      model_revision: "1bae0e1088993b9b82de08f59de5be5a34e42170"
+                      replica: "r1"
+                      pd_role: "prefill"
+                      dp_rank: "0"
+                      gpu: "0"
+                      port: "9100"
+                      env: "${ENV}"
+                      host: "${CVM_HOST}"
+                      host_machine: "${CVM_HOST}"
+                      cvm_name: "${CVM_NAME}"
+                      ip: "${HOST_IP}"
+                      ppcie: "true"
+                      deployment: "deepseek-v4.1-flash-1017-vllm-pd4"
+                      config_variant: "vllm0340-r13-lora2-dspark5-4p4d-dep4-nixl-router-r9-cc-engram-cpu-fg-prestage-fullgraph-lorareplay-dpcadence"
+              - job_name: vllm-model-vllm-dsv41-p1
+                scrape_interval: 15s
+                metrics_path: /metrics
+                metric_relabel_configs:
+                  - source_labels: [__name__]
+                    regex: '.*_created|python_gc_.*|python_info|process_(open_fds|max_fds|virtual_memory_bytes|virtual_memory_max_bytes|start_time_seconds)'
+                    action: drop
+                  - source_labels: [__name__]
+                    regex: 'vllm:request_time_per_output_token_seconds.*|vllm:estimated_.*_per_gpu_total|.*lora.*'
+                    action: drop
+                  - source_labels: [__name__]
+                    regex: 'vllm:(request_generation_tokens|request_max_num_generation_tokens|request_params_n|request_params_max_tokens|iteration_tokens_total|inter_token_latency_seconds|e2e_request_latency_seconds|request_decode_time_seconds)_bucket'
+                    action: drop
+                  - source_labels: [__name__, le]
+                    regex: '(vllm:time_to_first_token_seconds_bucket);((0\.25|0\.5|1|2\.5|5|10|20)(\.0)?|\+Inf)'
+                    target_label: __tmp_keep
+                    replacement: '1'
+                    action: replace
+                  - source_labels: [__name__, le]
+                    regex: '(vllm:request_queue_time_seconds_bucket);((0\.5|1|2\.5|10|40)(\.0)?|\+Inf)'
+                    target_label: __tmp_keep
+                    replacement: '1'
+                    action: replace
+                  - source_labels: [__name__, le]
+                    regex: '(vllm:request_prefill_time_seconds_bucket);((0\.5|1|2\.5|5|10|20|40)(\.0)?|\+Inf)'
+                    target_label: __tmp_keep
+                    replacement: '1'
+                    action: replace
+                  - source_labels: [__name__, le]
+                    regex: '(vllm:request_inference_time_seconds_bucket);((1|5|15|60|240)(\.0)?|\+Inf)'
+                    target_label: __tmp_keep
+                    replacement: '1'
+                    action: replace
+                  - source_labels: [__name__, le]
+                    regex: '(vllm:request_prefill_kv_computed_tokens_bucket);((100|500|2000|10000|50000)(\.0)?|\+Inf)'
+                    target_label: __tmp_keep
+                    replacement: '1'
+                    action: replace
+                  - source_labels: [__name__, le]
+                    regex: '(vllm:request_prompt_tokens_bucket);((500|2000|5000|20000|50000|100000)(\.0)?|\+Inf)'
+                    target_label: __tmp_keep
+                    replacement: '1'
+                    action: replace
+                  - source_labels: [__name__]
+                    regex: 'vllm:nixl_(xfer_time_seconds|post_time_seconds|bytes_transferred|num_descriptors)_(bucket|sum|count)'
+                    action: drop
+                  - source_labels: [__name__, __tmp_keep]
+                    regex: 'vllm:(time_to_first_token_seconds|request_queue_time_seconds|request_prefill_time_seconds|request_inference_time_seconds|request_prefill_kv_computed_tokens|request_prompt_tokens)_bucket;'
+                    action: drop
+                  - source_labels: [__name__, ip]
+                    regex: 'vllm:num_requests_running;(.+)'
+                    target_label: __tmp_ip
+                    action: replace
+                  - regex: 'ip|__tmp_keep'
+                    action: labeldrop
+                  - source_labels: [__tmp_ip]
+                    regex: '(.+)'
+                    target_label: ip
+                    action: replace
+                  - regex: '__tmp_ip'
+                    action: labeldrop
+                static_configs:
+                  - targets: ['model-vllm-dsv41-p1:9101']
+                    labels:
+                      service: "vllm"
+                      source: "vllm"
+                      container_name: "model-vllm-dsv41-p1"
+                      model: "deepseek-ai/DeepSeek-V4.1-Flash-1017"
+                      served_model: "deepseek-ai/DeepSeek-V4.1-Flash-1017"
+                      model_revision: "1bae0e1088993b9b82de08f59de5be5a34e42170"
+                      replica: "r1"
+                      pd_role: "prefill"
+                      dp_rank: "1"
+                      gpu: "1"
+                      port: "9101"
+                      env: "${ENV}"
+                      host: "${CVM_HOST}"
+                      host_machine: "${CVM_HOST}"
+                      cvm_name: "${CVM_NAME}"
+                      ip: "${HOST_IP}"
+                      ppcie: "true"
+                      deployment: "deepseek-v4.1-flash-1017-vllm-pd4"
+                      config_variant: "vllm0340-r13-lora2-dspark5-4p4d-dep4-nixl-router-r9-cc-engram-cpu-fg-prestage-fullgraph-lorareplay-dpcadence"
+              - job_name: vllm-model-vllm-dsv41-p2
+                scrape_interval: 15s
+                metrics_path: /metrics
+                metric_relabel_configs:
+                  - source_labels: [__name__]
+                    regex: '.*_created|python_gc_.*|python_info|process_(open_fds|max_fds|virtual_memory_bytes|virtual_memory_max_bytes|start_time_seconds)'
+                    action: drop
+                  - source_labels: [__name__]
+                    regex: 'vllm:request_time_per_output_token_seconds.*|vllm:estimated_.*_per_gpu_total|.*lora.*'
+                    action: drop
+                  - source_labels: [__name__]
+                    regex: 'vllm:(request_generation_tokens|request_max_num_generation_tokens|request_params_n|request_params_max_tokens|iteration_tokens_total|inter_token_latency_seconds|e2e_request_latency_seconds|request_decode_time_seconds)_bucket'
+                    action: drop
+                  - source_labels: [__name__, le]
+                    regex: '(vllm:time_to_first_token_seconds_bucket);((0\.25|0\.5|1|2\.5|5|10|20)(\.0)?|\+Inf)'
+                    target_label: __tmp_keep
+                    replacement: '1'
+                    action: replace
+                  - source_labels: [__name__, le]
+                    regex: '(vllm:request_queue_time_seconds_bucket);((0\.5|1|2\.5|10|40)(\.0)?|\+Inf)'
+                    target_label: __tmp_keep
+                    replacement: '1'
+                    action: replace
+                  - source_labels: [__name__, le]
+                    regex: '(vllm:request_prefill_time_seconds_bucket);((0\.5|1|2\.5|5|10|20|40)(\.0)?|\+Inf)'
+                    target_label: __tmp_keep
+                    replacement: '1'
+                    action: replace
+                  - source_labels: [__name__, le]
+                    regex: '(vllm:request_inference_time_seconds_bucket);((1|5|15|60|240)(\.0)?|\+Inf)'
+                    target_label: __tmp_keep
+                    replacement: '1'
+                    action: replace
+                  - source_labels: [__name__, le]
+                    regex: '(vllm:request_prefill_kv_computed_tokens_bucket);((100|500|2000|10000|50000)(\.0)?|\+Inf)'
+                    target_label: __tmp_keep
+                    replacement: '1'
+                    action: replace
+                  - source_labels: [__name__, le]
+                    regex: '(vllm:request_prompt_tokens_bucket);((500|2000|5000|20000|50000|100000)(\.0)?|\+Inf)'
+                    target_label: __tmp_keep
+                    replacement: '1'
+                    action: replace
+                  - source_labels: [__name__]
+                    regex: 'vllm:nixl_(xfer_time_seconds|post_time_seconds|bytes_transferred|num_descriptors)_(bucket|sum|count)'
+                    action: drop
+                  - source_labels: [__name__, __tmp_keep]
+                    regex: 'vllm:(time_to_first_token_seconds|request_queue_time_seconds|request_prefill_time_seconds|request_inference_time_seconds|request_prefill_kv_computed_tokens|request_prompt_tokens)_bucket;'
+                    action: drop
+                  - source_labels: [__name__, ip]
+                    regex: 'vllm:num_requests_running;(.+)'
+                    target_label: __tmp_ip
+                    action: replace
+                  - regex: 'ip|__tmp_keep'
+                    action: labeldrop
+                  - source_labels: [__tmp_ip]
+                    regex: '(.+)'
+                    target_label: ip
+                    action: replace
+                  - regex: '__tmp_ip'
+                    action: labeldrop
+                static_configs:
+                  - targets: ['model-vllm-dsv41-p2:9102']
+                    labels:
+                      service: "vllm"
+                      source: "vllm"
+                      container_name: "model-vllm-dsv41-p2"
+                      model: "deepseek-ai/DeepSeek-V4.1-Flash-1017"
+                      served_model: "deepseek-ai/DeepSeek-V4.1-Flash-1017"
+                      model_revision: "1bae0e1088993b9b82de08f59de5be5a34e42170"
+                      replica: "r1"
+                      pd_role: "prefill"
+                      dp_rank: "2"
+                      gpu: "2"
+                      port: "9102"
+                      env: "${ENV}"
+                      host: "${CVM_HOST}"
+                      host_machine: "${CVM_HOST}"
+                      cvm_name: "${CVM_NAME}"
+                      ip: "${HOST_IP}"
+                      ppcie: "true"
+                      deployment: "deepseek-v4.1-flash-1017-vllm-pd4"
+                      config_variant: "vllm0340-r13-lora2-dspark5-4p4d-dep4-nixl-router-r9-cc-engram-cpu-fg-prestage-fullgraph-lorareplay-dpcadence"
+              - job_name: vllm-model-vllm-dsv41-p3
+                scrape_interval: 15s
+                metrics_path: /metrics
+                metric_relabel_configs:
+                  - source_labels: [__name__]
+                    regex: '.*_created|python_gc_.*|python_info|process_(open_fds|max_fds|virtual_memory_bytes|virtual_memory_max_bytes|start_time_seconds)'
+                    action: drop
+                  - source_labels: [__name__]
+                    regex: 'vllm:request_time_per_output_token_seconds.*|vllm:estimated_.*_per_gpu_total|.*lora.*'
+                    action: drop
+                  - source_labels: [__name__]
+                    regex: 'vllm:(request_generation_tokens|request_max_num_generation_tokens|request_params_n|request_params_max_tokens|iteration_tokens_total|inter_token_latency_seconds|e2e_request_latency_seconds|request_decode_time_seconds)_bucket'
+                    action: drop
+                  - source_labels: [__name__, le]
+                    regex: '(vllm:time_to_first_token_seconds_bucket);((0\.25|0\.5|1|2\.5|5|10|20)(\.0)?|\+Inf)'
+                    target_label: __tmp_keep
+                    replacement: '1'
+                    action: replace
+                  - source_labels: [__name__, le]
+                    regex: '(vllm:request_queue_time_seconds_bucket);((0\.5|1|2\.5|10|40)(\.0)?|\+Inf)'
+                    target_label: __tmp_keep
+                    replacement: '1'
+                    action: replace
+                  - source_labels: [__name__, le]
+                    regex: '(vllm:request_prefill_time_seconds_bucket);((0\.5|1|2\.5|5|10|20|40)(\.0)?|\+Inf)'
+                    target_label: __tmp_keep
+                    replacement: '1'
+                    action: replace
+                  - source_labels: [__name__, le]
+                    regex: '(vllm:request_inference_time_seconds_bucket);((1|5|15|60|240)(\.0)?|\+Inf)'
+                    target_label: __tmp_keep
+                    replacement: '1'
+                    action: replace
+                  - source_labels: [__name__, le]
+                    regex: '(vllm:request_prefill_kv_computed_tokens_bucket);((100|500|2000|10000|50000)(\.0)?|\+Inf)'
+                    target_label: __tmp_keep
+                    replacement: '1'
+                    action: replace
+                  - source_labels: [__name__, le]
+                    regex: '(vllm:request_prompt_tokens_bucket);((500|2000|5000|20000|50000|100000)(\.0)?|\+Inf)'
+                    target_label: __tmp_keep
+                    replacement: '1'
+                    action: replace
+                  - source_labels: [__name__]
+                    regex: 'vllm:nixl_(xfer_time_seconds|post_time_seconds|bytes_transferred|num_descriptors)_(bucket|sum|count)'
+                    action: drop
+                  - source_labels: [__name__, __tmp_keep]
+                    regex: 'vllm:(time_to_first_token_seconds|request_queue_time_seconds|request_prefill_time_seconds|request_inference_time_seconds|request_prefill_kv_computed_tokens|request_prompt_tokens)_bucket;'
+                    action: drop
+                  - source_labels: [__name__, ip]
+                    regex: 'vllm:num_requests_running;(.+)'
+                    target_label: __tmp_ip
+                    action: replace
+                  - regex: 'ip|__tmp_keep'
+                    action: labeldrop
+                  - source_labels: [__tmp_ip]
+                    regex: '(.+)'
+                    target_label: ip
+                    action: replace
+                  - regex: '__tmp_ip'
+                    action: labeldrop
+                static_configs:
+                  - targets: ['model-vllm-dsv41-p3:9103']
+                    labels:
+                      service: "vllm"
+                      source: "vllm"
+                      container_name: "model-vllm-dsv41-p3"
+                      model: "deepseek-ai/DeepSeek-V4.1-Flash-1017"
+                      served_model: "deepseek-ai/DeepSeek-V4.1-Flash-1017"
+                      model_revision: "1bae0e1088993b9b82de08f59de5be5a34e42170"
+                      replica: "r1"
+                      pd_role: "prefill"
+                      dp_rank: "3"
+                      gpu: "3"
+                      port: "9103"
+                      env: "${ENV}"
+                      host: "${CVM_HOST}"
+                      host_machine: "${CVM_HOST}"
+                      cvm_name: "${CVM_NAME}"
+                      ip: "${HOST_IP}"
+                      ppcie: "true"
+                      deployment: "deepseek-v4.1-flash-1017-vllm-pd4"
+                      config_variant: "vllm0340-r13-lora2-dspark5-4p4d-dep4-nixl-router-r9-cc-engram-cpu-fg-prestage-fullgraph-lorareplay-dpcadence"
+              - job_name: vllm-model-vllm-dsv41-d0
+                scrape_interval: 15s
+                metrics_path: /metrics
+                metric_relabel_configs:
+                  - source_labels: [__name__]
+                    regex: '.*_created|python_gc_.*|python_info|process_(open_fds|max_fds|virtual_memory_bytes|virtual_memory_max_bytes|start_time_seconds)'
+                    action: drop
+                  - source_labels: [__name__]
+                    regex: 'vllm:request_time_per_output_token_seconds.*|vllm:estimated_.*_per_gpu_total|.*lora.*'
+                    action: drop
+                  - source_labels: [__name__]
+                    regex: 'vllm:(request_prompt_tokens|request_max_num_generation_tokens|request_params_n|request_params_max_tokens|iteration_tokens_total|time_to_first_token_seconds|request_prefill_kv_computed_tokens)_bucket'
+                    action: drop
+                  - source_labels: [__name__, le]
+                    regex: '(vllm:inter_token_latency_seconds_bucket);((0\.025|0\.05|0\.1|0\.2|0\.3|0\.5|2\.5)(\.0)?|\+Inf)'
+                    target_label: __tmp_keep
+                    replacement: '1'
+                    action: replace
+                  - source_labels: [__name__, le]
+                    regex: '(vllm:request_queue_time_seconds_bucket);((0\.5|1|2\.5|10|40)(\.0)?|\+Inf)'
+                    target_label: __tmp_keep
+                    replacement: '1'
+                    action: replace
+                  - source_labels: [__name__, le]
+                    regex: '(vllm:request_prefill_time_seconds_bucket);((0\.3|0\.5)(\.0)?|\+Inf)'
+                    target_label: __tmp_keep
+                    replacement: '1'
+                    action: replace
+                  - source_labels: [__name__, le]
+                    regex: '(vllm:e2e_request_latency_seconds_bucket|vllm:request_decode_time_seconds_bucket|vllm:request_inference_time_seconds_bucket);((1|5|15|60|240)(\.0)?|\+Inf)'
+                    target_label: __tmp_keep
+                    replacement: '1'
+                    action: replace
+                  - source_labels: [__name__, le]
+                    regex: '(vllm:request_generation_tokens_bucket);((10|50|200|1000|5000|20000)(\.0)?|\+Inf)'
+                    target_label: __tmp_keep
+                    replacement: '1'
+                    action: replace
+                  - source_labels: [__name__, le]
+                    regex: '(vllm:nixl_xfer_time_seconds_bucket);((0\.025|0\.05|0\.1|0\.2|0\.5|1)(\.0)?|\+Inf)'
+                    target_label: __tmp_keep
+                    replacement: '1'
+                    action: replace
+                  - source_labels: [__name__, le]
+                    regex: '(vllm:nixl_post_time_seconds_bucket);((0\.01|0\.05|0\.2|0\.5|5)(\.0)?|\+Inf)'
+                    target_label: __tmp_keep
+                    replacement: '1'
+                    action: replace
+                  - source_labels: [__name__]
+                    regex: 'vllm:nixl_(bytes_transferred|num_descriptors)_bucket'
+                    action: drop
+                  - source_labels: [__name__, __tmp_keep]
+                    regex: 'vllm:(inter_token_latency_seconds|request_queue_time_seconds|request_prefill_time_seconds|e2e_request_latency_seconds|request_decode_time_seconds|request_inference_time_seconds|request_generation_tokens|nixl_xfer_time_seconds|nixl_post_time_seconds)_bucket;'
+                    action: drop
+                  - source_labels: [__name__, ip]
+                    regex: 'vllm:num_requests_running;(.+)'
+                    target_label: __tmp_ip
+                    action: replace
+                  - regex: 'ip|__tmp_keep'
+                    action: labeldrop
+                  - source_labels: [__tmp_ip]
+                    regex: '(.+)'
+                    target_label: ip
+                    action: replace
+                  - regex: '__tmp_ip'
+                    action: labeldrop
+                static_configs:
+                  - targets: ['model-vllm-dsv41-d0:9104']
+                    labels:
+                      service: "vllm"
+                      source: "vllm"
+                      container_name: "model-vllm-dsv41-d0"
+                      model: "deepseek-ai/DeepSeek-V4.1-Flash-1017"
+                      served_model: "deepseek-ai/DeepSeek-V4.1-Flash-1017"
+                      model_revision: "1bae0e1088993b9b82de08f59de5be5a34e42170"
+                      replica: "r1"
+                      pd_role: "decode"
+                      dp_rank: "0"
+                      gpu: "4"
+                      port: "9104"
+                      env: "${ENV}"
+                      host: "${CVM_HOST}"
+                      host_machine: "${CVM_HOST}"
+                      cvm_name: "${CVM_NAME}"
+                      ip: "${HOST_IP}"
+                      ppcie: "true"
+                      deployment: "deepseek-v4.1-flash-1017-vllm-pd4"
+                      config_variant: "vllm0340-r13-lora2-dspark5-4p4d-dep4-nixl-router-r9-cc-engram-cpu-fg-prestage-fullgraph-lorareplay-dpcadence"
+              - job_name: vllm-model-vllm-dsv41-d1
+                scrape_interval: 15s
+                metrics_path: /metrics
+                metric_relabel_configs:
+                  - source_labels: [__name__]
+                    regex: '.*_created|python_gc_.*|python_info|process_(open_fds|max_fds|virtual_memory_bytes|virtual_memory_max_bytes|start_time_seconds)'
+                    action: drop
+                  - source_labels: [__name__]
+                    regex: 'vllm:request_time_per_output_token_seconds.*|vllm:estimated_.*_per_gpu_total|.*lora.*'
+                    action: drop
+                  - source_labels: [__name__]
+                    regex: 'vllm:(request_prompt_tokens|request_max_num_generation_tokens|request_params_n|request_params_max_tokens|iteration_tokens_total|time_to_first_token_seconds|request_prefill_kv_computed_tokens)_bucket'
+                    action: drop
+                  - source_labels: [__name__, le]
+                    regex: '(vllm:inter_token_latency_seconds_bucket);((0\.025|0\.05|0\.1|0\.2|0\.3|0\.5|2\.5)(\.0)?|\+Inf)'
+                    target_label: __tmp_keep
+                    replacement: '1'
+                    action: replace
+                  - source_labels: [__name__, le]
+                    regex: '(vllm:request_queue_time_seconds_bucket);((0\.5|1|2\.5|10|40)(\.0)?|\+Inf)'
+                    target_label: __tmp_keep
+                    replacement: '1'
+                    action: replace
+                  - source_labels: [__name__, le]
+                    regex: '(vllm:request_prefill_time_seconds_bucket);((0\.3|0\.5)(\.0)?|\+Inf)'
+                    target_label: __tmp_keep
+                    replacement: '1'
+                    action: replace
+                  - source_labels: [__name__, le]
+                    regex: '(vllm:e2e_request_latency_seconds_bucket|vllm:request_decode_time_seconds_bucket|vllm:request_inference_time_seconds_bucket);((1|5|15|60|240)(\.0)?|\+Inf)'
+                    target_label: __tmp_keep
+                    replacement: '1'
+                    action: replace
+                  - source_labels: [__name__, le]
+                    regex: '(vllm:request_generation_tokens_bucket);((10|50|200|1000|5000|20000)(\.0)?|\+Inf)'
+                    target_label: __tmp_keep
+                    replacement: '1'
+                    action: replace
+                  - source_labels: [__name__, le]
+                    regex: '(vllm:nixl_xfer_time_seconds_bucket);((0\.025|0\.05|0\.1|0\.2|0\.5|1)(\.0)?|\+Inf)'
+                    target_label: __tmp_keep
+                    replacement: '1'
+                    action: replace
+                  - source_labels: [__name__, le]
+                    regex: '(vllm:nixl_post_time_seconds_bucket);((0\.01|0\.05|0\.2|0\.5|5)(\.0)?|\+Inf)'
+                    target_label: __tmp_keep
+                    replacement: '1'
+                    action: replace
+                  - source_labels: [__name__]
+                    regex: 'vllm:nixl_(bytes_transferred|num_descriptors)_bucket'
+                    action: drop
+                  - source_labels: [__name__, __tmp_keep]
+                    regex: 'vllm:(inter_token_latency_seconds|request_queue_time_seconds|request_prefill_time_seconds|e2e_request_latency_seconds|request_decode_time_seconds|request_inference_time_seconds|request_generation_tokens|nixl_xfer_time_seconds|nixl_post_time_seconds)_bucket;'
+                    action: drop
+                  - source_labels: [__name__, ip]
+                    regex: 'vllm:num_requests_running;(.+)'
+                    target_label: __tmp_ip
+                    action: replace
+                  - regex: 'ip|__tmp_keep'
+                    action: labeldrop
+                  - source_labels: [__tmp_ip]
+                    regex: '(.+)'
+                    target_label: ip
+                    action: replace
+                  - regex: '__tmp_ip'
+                    action: labeldrop
+                static_configs:
+                  - targets: ['model-vllm-dsv41-d1:9105']
+                    labels:
+                      service: "vllm"
+                      source: "vllm"
+                      container_name: "model-vllm-dsv41-d1"
+                      model: "deepseek-ai/DeepSeek-V4.1-Flash-1017"
+                      served_model: "deepseek-ai/DeepSeek-V4.1-Flash-1017"
+                      model_revision: "1bae0e1088993b9b82de08f59de5be5a34e42170"
+                      replica: "r1"
+                      pd_role: "decode"
+                      dp_rank: "1"
+                      gpu: "5"
+                      port: "9105"
+                      env: "${ENV}"
+                      host: "${CVM_HOST}"
+                      host_machine: "${CVM_HOST}"
+                      cvm_name: "${CVM_NAME}"
+                      ip: "${HOST_IP}"
+                      ppcie: "true"
+                      deployment: "deepseek-v4.1-flash-1017-vllm-pd4"
+                      config_variant: "vllm0340-r13-lora2-dspark5-4p4d-dep4-nixl-router-r9-cc-engram-cpu-fg-prestage-fullgraph-lorareplay-dpcadence"
+              - job_name: vllm-model-vllm-dsv41-d2
+                scrape_interval: 15s
+                metrics_path: /metrics
+                metric_relabel_configs:
+                  - source_labels: [__name__]
+                    regex: '.*_created|python_gc_.*|python_info|process_(open_fds|max_fds|virtual_memory_bytes|virtual_memory_max_bytes|start_time_seconds)'
+                    action: drop
+                  - source_labels: [__name__]
+                    regex: 'vllm:request_time_per_output_token_seconds.*|vllm:estimated_.*_per_gpu_total|.*lora.*'
+                    action: drop
+                  - source_labels: [__name__]
+                    regex: 'vllm:(request_prompt_tokens|request_max_num_generation_tokens|request_params_n|request_params_max_tokens|iteration_tokens_total|time_to_first_token_seconds|request_prefill_kv_computed_tokens)_bucket'
+                    action: drop
+                  - source_labels: [__name__, le]
+                    regex: '(vllm:inter_token_latency_seconds_bucket);((0\.025|0\.05|0\.1|0\.2|0\.3|0\.5|2\.5)(\.0)?|\+Inf)'
+                    target_label: __tmp_keep
+                    replacement: '1'
+                    action: replace
+                  - source_labels: [__name__, le]
+                    regex: '(vllm:request_queue_time_seconds_bucket);((0\.5|1|2\.5|10|40)(\.0)?|\+Inf)'
+                    target_label: __tmp_keep
+                    replacement: '1'
+                    action: replace
+                  - source_labels: [__name__, le]
+                    regex: '(vllm:request_prefill_time_seconds_bucket);((0\.3|0\.5)(\.0)?|\+Inf)'
+                    target_label: __tmp_keep
+                    replacement: '1'
+                    action: replace
+                  - source_labels: [__name__, le]
+                    regex: '(vllm:e2e_request_latency_seconds_bucket|vllm:request_decode_time_seconds_bucket|vllm:request_inference_time_seconds_bucket);((1|5|15|60|240)(\.0)?|\+Inf)'
+                    target_label: __tmp_keep
+                    replacement: '1'
+                    action: replace
+                  - source_labels: [__name__, le]
+                    regex: '(vllm:request_generation_tokens_bucket);((10|50|200|1000|5000|20000)(\.0)?|\+Inf)'
+                    target_label: __tmp_keep
+                    replacement: '1'
+                    action: replace
+                  - source_labels: [__name__, le]
+                    regex: '(vllm:nixl_xfer_time_seconds_bucket);((0\.025|0\.05|0\.1|0\.2|0\.5|1)(\.0)?|\+Inf)'
+                    target_label: __tmp_keep
+                    replacement: '1'
+                    action: replace
+                  - source_labels: [__name__, le]
+                    regex: '(vllm:nixl_post_time_seconds_bucket);((0\.01|0\.05|0\.2|0\.5|5)(\.0)?|\+Inf)'
+                    target_label: __tmp_keep
+                    replacement: '1'
+                    action: replace
+                  - source_labels: [__name__]
+                    regex: 'vllm:nixl_(bytes_transferred|num_descriptors)_bucket'
+                    action: drop
+                  - source_labels: [__name__, __tmp_keep]
+                    regex: 'vllm:(inter_token_latency_seconds|request_queue_time_seconds|request_prefill_time_seconds|e2e_request_latency_seconds|request_decode_time_seconds|request_inference_time_seconds|request_generation_tokens|nixl_xfer_time_seconds|nixl_post_time_seconds)_bucket;'
+                    action: drop
+                  - source_labels: [__name__, ip]
+                    regex: 'vllm:num_requests_running;(.+)'
+                    target_label: __tmp_ip
+                    action: replace
+                  - regex: 'ip|__tmp_keep'
+                    action: labeldrop
+                  - source_labels: [__tmp_ip]
+                    regex: '(.+)'
+                    target_label: ip
+                    action: replace
+                  - regex: '__tmp_ip'
+                    action: labeldrop
+                static_configs:
+                  - targets: ['model-vllm-dsv41-d2:9106']
+                    labels:
+                      service: "vllm"
+                      source: "vllm"
+                      container_name: "model-vllm-dsv41-d2"
+                      model: "deepseek-ai/DeepSeek-V4.1-Flash-1017"
+                      served_model: "deepseek-ai/DeepSeek-V4.1-Flash-1017"
+                      model_revision: "1bae0e1088993b9b82de08f59de5be5a34e42170"
+                      replica: "r1"
+                      pd_role: "decode"
+                      dp_rank: "2"
+                      gpu: "6"
+                      port: "9106"
+                      env: "${ENV}"
+                      host: "${CVM_HOST}"
+                      host_machine: "${CVM_HOST}"
+                      cvm_name: "${CVM_NAME}"
+                      ip: "${HOST_IP}"
+                      ppcie: "true"
+                      deployment: "deepseek-v4.1-flash-1017-vllm-pd4"
+                      config_variant: "vllm0340-r13-lora2-dspark5-4p4d-dep4-nixl-router-r9-cc-engram-cpu-fg-prestage-fullgraph-lorareplay-dpcadence"
+              - job_name: vllm-model-vllm-dsv41-d3
+                scrape_interval: 15s
+                metrics_path: /metrics
+                metric_relabel_configs:
+                  - source_labels: [__name__]
+                    regex: '.*_created|python_gc_.*|python_info|process_(open_fds|max_fds|virtual_memory_bytes|virtual_memory_max_bytes|start_time_seconds)'
+                    action: drop
+                  - source_labels: [__name__]
+                    regex: 'vllm:request_time_per_output_token_seconds.*|vllm:estimated_.*_per_gpu_total|.*lora.*'
+                    action: drop
+                  - source_labels: [__name__]
+                    regex: 'vllm:(request_prompt_tokens|request_max_num_generation_tokens|request_params_n|request_params_max_tokens|iteration_tokens_total|time_to_first_token_seconds|request_prefill_kv_computed_tokens)_bucket'
+                    action: drop
+                  - source_labels: [__name__, le]
+                    regex: '(vllm:inter_token_latency_seconds_bucket);((0\.025|0\.05|0\.1|0\.2|0\.3|0\.5|2\.5)(\.0)?|\+Inf)'
+                    target_label: __tmp_keep
+                    replacement: '1'
+                    action: replace
+                  - source_labels: [__name__, le]
+                    regex: '(vllm:request_queue_time_seconds_bucket);((0\.5|1|2\.5|10|40)(\.0)?|\+Inf)'
+                    target_label: __tmp_keep
+                    replacement: '1'
+                    action: replace
+                  - source_labels: [__name__, le]
+                    regex: '(vllm:request_prefill_time_seconds_bucket);((0\.3|0\.5)(\.0)?|\+Inf)'
+                    target_label: __tmp_keep
+                    replacement: '1'
+                    action: replace
+                  - source_labels: [__name__, le]
+                    regex: '(vllm:e2e_request_latency_seconds_bucket|vllm:request_decode_time_seconds_bucket|vllm:request_inference_time_seconds_bucket);((1|5|15|60|240)(\.0)?|\+Inf)'
+                    target_label: __tmp_keep
+                    replacement: '1'
+                    action: replace
+                  - source_labels: [__name__, le]
+                    regex: '(vllm:request_generation_tokens_bucket);((10|50|200|1000|5000|20000)(\.0)?|\+Inf)'
+                    target_label: __tmp_keep
+                    replacement: '1'
+                    action: replace
+                  - source_labels: [__name__, le]
+                    regex: '(vllm:nixl_xfer_time_seconds_bucket);((0\.025|0\.05|0\.1|0\.2|0\.5|1)(\.0)?|\+Inf)'
+                    target_label: __tmp_keep
+                    replacement: '1'
+                    action: replace
+                  - source_labels: [__name__, le]
+                    regex: '(vllm:nixl_post_time_seconds_bucket);((0\.01|0\.05|0\.2|0\.5|5)(\.0)?|\+Inf)'
+                    target_label: __tmp_keep
+                    replacement: '1'
+                    action: replace
+                  - source_labels: [__name__]
+                    regex: 'vllm:nixl_(bytes_transferred|num_descriptors)_bucket'
+                    action: drop
+                  - source_labels: [__name__, __tmp_keep]
+                    regex: 'vllm:(inter_token_latency_seconds|request_queue_time_seconds|request_prefill_time_seconds|e2e_request_latency_seconds|request_decode_time_seconds|request_inference_time_seconds|request_generation_tokens|nixl_xfer_time_seconds|nixl_post_time_seconds)_bucket;'
+                    action: drop
+                  - source_labels: [__name__, ip]
+                    regex: 'vllm:num_requests_running;(.+)'
+                    target_label: __tmp_ip
+                    action: replace
+                  - regex: 'ip|__tmp_keep'
+                    action: labeldrop
+                  - source_labels: [__tmp_ip]
+                    regex: '(.+)'
+                    target_label: ip
+                    action: replace
+                  - regex: '__tmp_ip'
+                    action: labeldrop
+                static_configs:
+                  - targets: ['model-vllm-dsv41-d3:9107']
+                    labels:
+                      service: "vllm"
+                      source: "vllm"
+                      container_name: "model-vllm-dsv41-d3"
+                      model: "deepseek-ai/DeepSeek-V4.1-Flash-1017"
+                      served_model: "deepseek-ai/DeepSeek-V4.1-Flash-1017"
+                      model_revision: "1bae0e1088993b9b82de08f59de5be5a34e42170"
+                      replica: "r1"
+                      pd_role: "decode"
+                      dp_rank: "3"
+                      gpu: "7"
+                      port: "9107"
+                      env: "${ENV}"
+                      host: "${CVM_HOST}"
+                      host_machine: "${CVM_HOST}"
+                      cvm_name: "${CVM_NAME}"
+                      ip: "${HOST_IP}"
+                      ppcie: "true"
+                      deployment: "deepseek-v4.1-flash-1017-vllm-pd4"
+                      config_variant: "vllm0340-r13-lora2-dspark5-4p4d-dep4-nixl-router-r9-cc-engram-cpu-fg-prestage-fullgraph-lorareplay-dpcadence"
+              - job_name: dcgm-dcgm-dsv41
+                scrape_interval: 30s
+                metrics_path: /metrics
+                metric_relabel_configs:
+                  - regex: 'ip'
+                    action: labeldrop
+                static_configs:
+                  - targets: ['dcgm-dsv41:9400']
+                    labels:
+                      service: "dcgm-exporter"
+                      source: "dcgm-exporter"
+                      container_name: "dcgm-dsv41"
+                      model: "deepseek-ai/DeepSeek-V4.1-Flash-1017"
+                      port: "9400"
+                      env: "${ENV}"
+                      host: "${CVM_HOST}"
+                      host_machine: "${CVM_HOST}"
+                      cvm_name: "${CVM_NAME}"
+                      ip: "${HOST_IP}"
+                      ppcie: "true"
+                      deployment: "deepseek-v4.1-flash-1017-vllm-pd4"
+                      config_variant: "vllm0340-r13-lora2-dspark5-4p4d-dep4-nixl-router-r9-cc-engram-cpu-fg-prestage-fullgraph-lorareplay-dpcadence"
+              - job_name: node-exporter-dsv41
+                scrape_interval: 30s
+                metrics_path: /metrics
+                metric_relabel_configs:
+                  - source_labels: [__name__]
+                    regex: 'node_cpu_seconds_total|node_procs_(running|blocked)|node_load1|node_context_switches_total|node_pressure_(cpu_waiting|memory_waiting|memory_stalled|io_waiting|io_stalled)_seconds_total|node_memory_(MemTotal|MemAvailable|Shmem)_bytes|node_vmstat_(oom_kill|pgmajfault)'
+                    action: keep
+                  - source_labels: [__name__, mode]
+                    regex: 'node_cpu_seconds_total;(idle|nice|irq|guest|guest_nice)'
+                    action: drop
+                  - regex: 'ip'
+                    action: labeldrop
+                static_configs:
+                  - targets: ['node-exporter-dsv41:9100']
+                    labels:
+                      service: "node-exporter"
+                      source: "node-exporter"
+                      container_name: "node-exporter-dsv41"
+                      model: "deepseek-ai/DeepSeek-V4.1-Flash-1017"
+                      port: "9100"
+                      env: "${ENV}"
+                      host: "${CVM_HOST}"
+                      host_machine: "${CVM_HOST}"
+                      cvm_name: "${CVM_NAME}"
+                      ip: "${HOST_IP}"
+                      ppcie: "true"
+                      deployment: "deepseek-v4.1-flash-1017-vllm-pd4"
+                      config_variant: "vllm0340-r13-lora2-dspark5-4p4d-dep4-nixl-router-r9-cc-engram-cpu-fg-prestage-fullgraph-lorareplay-dpcadence"
+              - job_name: inference-proxy-proxy-dsv41
+                scrape_interval: 15s
+                metrics_path: /metrics
+                metric_relabel_configs:
+                  - source_labels: [__name__]
+                    regex: 'inference_proxy_(input_tokens|request_duration_seconds)(_sum|_count)?'
+                    action: drop
+                  - source_labels: [method]
+                    regex: '(GET|POST|HEAD|OPTIONS|PUT|DELETE|PATCH)'
+                    target_label: __tmp_m
+                    replacement: 'ok'
+                    action: replace
+                  - source_labels: [__name__, __tmp_m]
+                    regex: 'http_requests?_[a-z_]+;'
+                    action: drop
+                  - regex: 'ip|__tmp_m'
+                    action: labeldrop
+                static_configs:
+                  - targets: ['proxy-dsv41:8000']
+                    labels:
+                      service: "vllm-proxy"
+                      source: "vllm-proxy"
+                      container_name: "proxy-dsv41"
+                      model: "deepseek-ai/DeepSeek-V4.1-Flash-1017"
+                      port: "8000"
+                      env: "${ENV}"
+                      host: "${CVM_HOST}"
+                      host_machine: "${CVM_HOST}"
+                      cvm_name: "${CVM_NAME}"
+                      ip: "${HOST_IP}"
+                      ppcie: "true"
+                      deployment: "deepseek-v4.1-flash-1017-vllm-pd4"
+                      config_variant: "vllm0340-r13-lora2-dspark5-4p4d-dep4-nixl-router-r9-cc-engram-cpu-fg-prestage-fullgraph-lorareplay-dpcadence"
+              - job_name: inference-proxy-proxy-dsv41-abliterated
+                scrape_interval: 15s
+                metrics_path: /metrics
+                metric_relabel_configs:
+                  - source_labels: [__name__]
+                    regex: 'inference_proxy_(input_tokens|request_duration_seconds)(_sum|_count)?'
+                    action: drop
+                  - source_labels: [method]
+                    regex: '(GET|POST|HEAD|OPTIONS|PUT|DELETE|PATCH)'
+                    target_label: __tmp_m
+                    replacement: 'ok'
+                    action: replace
+                  - source_labels: [__name__, __tmp_m]
+                    regex: 'http_requests?_[a-z_]+;'
+                    action: drop
+                  - regex: 'ip|__tmp_m'
+                    action: labeldrop
+                static_configs:
+                  - targets: ['proxy-dsv41-abliterated:8000']
+                    labels:
+                      service: "vllm-proxy"
+                      source: "vllm-proxy"
+                      container_name: "proxy-dsv41-abliterated"
+                      model: "deepseek-ai/DeepSeek-V4.1-Flash-1017-abliterated"
+                      port: "8002"
+                      env: "${ENV}"
+                      host: "${CVM_HOST}"
+                      host_machine: "${CVM_HOST}"
+                      cvm_name: "${CVM_NAME}"
+                      ip: "${HOST_IP}"
+                      ppcie: "true"
+                      deployment: "deepseek-v4.1-flash-1017-vllm-pd4"
+                      config_variant: "vllm0340-r13-lora2-dspark5-4p4d-dep4-nixl-router-r9-cc-engram-cpu-fg-prestage-fullgraph-lorareplay-dpcadence"
+              - job_name: pd-router-pd-router-dsv41
+                scrape_interval: 15s
+                metrics_path: /metrics
+                metric_relabel_configs:
+                  - source_labels: [__name__]
+                    regex: 'pd_router_(prefill_inflight|decode_inflight|decode_waiting_first_byte|backends_(up|total)|requests_total|prefill_failures_total|decode_failures_total|decode_first_byte_timeouts_total|client_disconnects_total|decode_requests_total|responses_total|ddirect_rejected_fallback_total|ddirect_fallback_reason_total|reuse_prompt_ids_total|(first_byte_seconds|prefill_leg_seconds|decode_first_byte_seconds|event_loop_lag_seconds)_(bucket|sum|count))|process_cpu_seconds_total'
+                    action: keep
+                  - regex: 'ip'
+                    action: labeldrop
+                static_configs:
+                  - targets: ['pd-router-dsv41:9200']
+                    labels:
+                      service: "pd-router"
+                      source: "pd-router"
+                      container_name: "pd-router-dsv41"
+                      model: "deepseek-ai/DeepSeek-V4.1-Flash-1017"
+                      served_model: "deepseek-ai/DeepSeek-V4.1-Flash-1017"
+                      port: "8000"
+                      env: "${ENV}"
+                      host: "${CVM_HOST}"
+                      host_machine: "${CVM_HOST}"
+                      cvm_name: "${CVM_NAME}"
+                      ip: "${HOST_IP}"
+                      ppcie: "true"
+                      deployment: "deepseek-v4.1-flash-1017-vllm-pd4"
+                      config_variant: "vllm0340-r13-lora2-dspark5-4p4d-dep4-nixl-router-r11-reuse-ids-cc-engram-cpu-fg-prestage-fullgraph-lorareplay-dpcadence"
+
+        prometheus/self:
+          config:
+            scrape_configs:
+              - job_name: otelcol-app
+                scrape_interval: 60s
+                metric_relabel_configs:
+                  - source_labels: [__name__]
+                    regex: 'go_.*|promhttp_.*|.*_created|otelcol_process_runtime_.*'
+                    action: drop
+                static_configs:
+                  - targets: ['localhost:8888']
+
+      processors:
+        metricstransform/proxy_caller:
+          transforms:
+            - include: ^inference_proxy_(completed_requests|input_tokens)(_total)?$$
+              match_type: regexp
+              action: update
+              operations:
+                - action: aggregate_labels
+                  label_set: [auth_path, ingress_route, tenant_context, request_id_origin, mode, service, source, container_name, model, exported_model, port, env, host, host_machine, cvm_name, ppcie, deployment, config_variant]
+                  aggregation_type: sum
+            - include: ^inference_proxy_requests_without_tenant(_total)?$$
+              match_type: regexp
+              action: update
+              operations:
+                - action: aggregate_labels
+                  label_set: [route, ingress_route, service, source, container_name, model, exported_model, port, env, host, host_machine, cvm_name, ppcie, deployment, config_variant]
+                  aggregation_type: sum
+
+        metricstransform/node_cpu:
+          transforms:
+            - include: ^node_cpu_seconds(_total)?$$
+              match_type: regexp
+              action: update
+              operations:
+                - action: aggregate_labels
+                  label_set: [mode]
+                  aggregation_type: sum
+
+        memory_limiter:
+          check_interval: 1s
+          limit_mib: 512
+          spike_limit_mib: 128
+
+        resource:
+          attributes:
+            - key: host.name
+              value: $${env:DD_HOSTNAME}
+              action: upsert
+            - key: cvm.name
+              value: $${env:CVM_NAME}
+              action: upsert
+            - key: host.machine
+              value: $${env:CVM_HOST}
+              action: insert
+            - key: deployment.environment
+              value: $${env:ENV}
+              action: upsert
+            - key: service.namespace
+              value: near-ai
+              action: insert
+
+        transform/docker_metadata:
+          error_mode: ignore
+          log_statements:
+            - context: log
+              statements:
+                - set(attributes["service.name"], attributes["attrs"]["com.docker.compose.service"]) where attributes["attrs"] != nil and attributes["attrs"]["com.docker.compose.service"] != nil
+                - set(attributes["service.name"], ParseJSON(attributes["attrs"]["com.datadoghq.ad.logs"])[0]["service"]) where attributes["attrs"] != nil and attributes["attrs"]["com.datadoghq.ad.logs"] != nil
+                - set(attributes["log.source"], ParseJSON(attributes["attrs"]["com.datadoghq.ad.logs"])[0]["source"]) where attributes["attrs"] != nil and attributes["attrs"]["com.datadoghq.ad.logs"] != nil
+                - set(attributes["service"], attributes["service.name"]) where attributes["attrs"] != nil and attributes["attrs"]["com.datadoghq.ad.logs"] != nil and attributes["service.name"] != nil
+                - set(attributes["source"], attributes["log.source"]) where attributes["attrs"] != nil and attributes["attrs"]["com.datadoghq.ad.logs"] != nil and attributes["log.source"] != nil
+                - set(attributes["container.name"], attributes["attrs"]["com.docker.compose.service"]) where attributes["attrs"] != nil and attributes["attrs"]["com.docker.compose.service"] != nil
+
+        filter/app_logs:
+          error_mode: ignore
+          logs:
+            log_record:
+              - 'attributes["model"] == nil and attributes["deployment"] == nil'
+              - 'attributes["service.name"] == "compose-manager"'
+              - 'attributes["service.name"] == "compose-manager-launcher"'
+              - 'attributes["service.name"] == "otelcol-management"'
+              - 'attributes["service.name"] == "otelcol-contrib"'
+              - 'attributes["service.name"] == "datadog-agent"'
+
+        groupbyattrs/docker_service:
+          keys:
+            - service.name
+            - service
+            - container.name
+            - log.source
+            - source
+            - log.iostream
+            - model
+            - served_model
+            - deployment
+            - env
+            - host
+            - ip
+            - port
+            - instance
+            - gpu_pair
+            - ppcie
+            - config_variant
+            - quantization
+            - eagle
+            - eagle_prefill_fairness
+            - sglang_revision
+            - engine_image
+
+        batch:
+          send_batch_size: 1024
+          send_batch_max_size: 2048
+          timeout: 5s
+
+      exporters:
+        otlphttp/gateway:
+          endpoint: https://telemetry.infra.near.ai
+          headers:
+            Authorization: "Bearer $${env:MONITORING_INGEST_TOKEN}"
+          sending_queue:
+            num_consumers: 1
+            queue_size: 128
+            storage: file_storage
+
+      extensions:
+        file_storage:
+          directory: /var/lib/otelcol-contrib/storage
+          create_directory: true
+
+      service:
+        extensions: [file_storage]
+        pipelines:
+          logs/app:
+            receivers: [filelog/docker_containers]
+            processors: [memory_limiter, resource, transform/docker_metadata, filter/app_logs, groupbyattrs/docker_service, batch]
+            exporters: [otlphttp/gateway]
+          metrics/app:
+            receivers: [prometheus/apps]
+            processors: [memory_limiter, resource, metricstransform/node_cpu, metricstransform/proxy_caller, batch]
+            exporters: [otlphttp/gateway]
+          metrics/otlp:
+            receivers: [otlp]
+            processors: [memory_limiter, resource, batch]
+            exporters: [otlphttp/gateway]
+          metrics/self:
+            receivers: [prometheus/self]
+            processors: [memory_limiter, resource, batch]
+            exporters: [otlphttp/gateway]
+          traces:
+            receivers: [otlp]
+            processors: [memory_limiter, resource, batch]
+            exporters: [otlphttp/gateway]
+        telemetry:
+          metrics:
+            readers:
+              - pull:
+                  exporter:
+                    prometheus:
+                      host: localhost
+                      port: 8888
+                      with_resource_constant_labels:
+                        included: [service.name, service.instance.id, service.version]
+          logs:
+            level: info
+
+  registrar_script:
+    content: |
+      #!/bin/sh
+      # Registers the ports of one serving instance with model-proxy while they answer, and unregisters them on stop.
+      # ROUTES has one route per line: `port tls_port model domain`. All routes are one instance.
+      PROXY_URL="https://completions.near.ai"
+      TOKEN="$${MODEL_PROXY_TOKEN}"
+      INFERENCE_TOKEN="$${PROXY_TOKEN}"
+
+      if [ -z "$$TOKEN" ] || [ -z "$$INFERENCE_TOKEN" ]; then
+        echo "ERROR: MODEL_PROXY_TOKEN and PROXY_TOKEN are required for model-proxy registration"
+        exit 1
+      fi
+
+      invalid_routes() {
+        echo "ERROR: ROUTES: $$1"
+        exit 1
+      }
+
+      is_port() {
+        case "$$1" in
+          "" | 0* | *[!0-9]* | ??????*) return 1 ;;
+        esac
+        [ "$$1" -le 65535 ]
+      }
+
+      # The values go into JSON bodies, URLs and variable names, so each field has a fixed character set.
+      PORTS=
+      TLS_PORTS=
+      line=0
+      while read -r port tls_port model domain extra; do
+        line=$$((line + 1))
+        [ -n "$$port" ] || continue
+        if [ -z "$$domain" ] || [ -n "$$extra" ]; then
+          invalid_routes "line $$line does not have four fields"
+        fi
+        if ! is_port "$$port" || ! is_port "$$tls_port"; then
+          invalid_routes "line $$line: ports must be numbers from 1 to 65535"
+        fi
+        case "$$model" in
+          *[!A-Za-z0-9._:/-]*) invalid_routes "line $$line: the model has a character that is not allowed" ;;
+        esac
+        case "$$domain" in
+          *[!A-Za-z0-9.-]*) invalid_routes "line $$line: the domain has a character that is not allowed" ;;
+        esac
+        case " $$PORTS " in
+          *" $$port "*) invalid_routes "line $$line repeats a port" ;;
+        esac
+        case " $$TLS_PORTS " in
+          *" $$tls_port "*) invalid_routes "line $$line repeats a TLS port" ;;
+        esac
+        PORTS="$${PORTS:+$$PORTS }$$port"
+        TLS_PORTS="$${TLS_PORTS:+$$TLS_PORTS }$$tls_port"
+        eval "TLS_$$port=\$$tls_port MODEL_$$port=\$$model DOMAIN_$$port=\$$domain"
+      done <<EOF
+      $$ROUTES
+      EOF
+      [ -n "$$PORTS" ] || invalid_routes "no route"
+
+      # Time of the last pass that left every port registered, 0 when there is none; the health check reads it.
+      STAMP=/tmp/registrar_registered
+      STATUS_FILE=/tmp/registrar_status
+      MAX_RETRIES=3
+      CHILD=
+      # /tmp survives a container restart.
+      echo 0 > "$$STAMP"
+
+      for port in $$PORTS; do
+        eval "REG_$$port=false; DROP_$$port=0; FAILS_$$port=0"
+      done
+      # Copies of one port's variables, filled by eval.
+      was=
+      registered=
+      drop=
+
+      routing_port_for() {
+        eval "echo \"\$$TLS_$$1\""
+      }
+
+      model_for() {
+        eval "echo \"\$$MODEL_$$1\""
+      }
+
+      domain_for() {
+        eval "echo \"\$$DOMAIN_$$1\""
+      }
+
+      # Long commands run in the background so that a stop signal interrupts the wait at once.
+      run() {
+        "$$@" &
+        CHILD=$$!
+        wait "$$CHILD"
+        run_status=$$?
+        CHILD=
+        return "$$run_status"
+      }
+
+      register_endpoint() {
+        run curl -fsS --max-time 10 -X POST "$$PROXY_URL/register/endpoint" \
+          -H "Authorization: Bearer $$TOKEN" \
+          -H "Content-Type: application/json" \
+          -d "{\"endpoint\":\"$$1\",\"routing_port\":$$2}"
+      }
+
+      unregister_endpoint() {
+        echo "Unregistering endpoint $$1"
+        run curl -fsS --max-time 5 -X POST "$$PROXY_URL/unregister/endpoint" \
+          -H "Authorization: Bearer $$TOKEN" \
+          -H "Content-Type: application/json" \
+          -d "{\"endpoint\":\"$$1\"}"
+      }
+
+      register_model() {
+        run curl -fsS --max-time 10 -X POST "$$PROXY_URL/register/model" \
+          -H "Authorization: Bearer $$TOKEN" \
+          -H "Content-Type: application/json" \
+          -d "{\"model\":\"$$1\",\"domain\":\"$$2\"}"
+      }
+
+      # Retries until every port is unregistered or the given epoch second.
+      unregister_all_until() {
+        left="$$PORTS"
+        while true; do
+          failed=
+          for port in $$left; do
+            unregister_endpoint "$${HOST_IP}:$$port" || failed="$$failed $$port"
+          done
+          left="$$failed"
+          [ -z "$$left" ] && return 0
+          echo "Unregister failed for ports$$left"
+          [ "$$(date +%s)" -ge "$$1" ] && return 1
+          sleep 2
+        done
+      }
+
+      # The second unregister follows one 30 s sync interval of the proxies.
+      cleanup() {
+        trap '' TERM INT
+        [ -n "$$CHILD" ] && kill "$$CHILD" 2>/dev/null
+        echo 0 > "$$STAMP"
+        stopped_at=$$(date +%s)
+        echo "Stop requested, unregistering every port"
+        unregister_all_until $$((stopped_at + 20))
+        sleep 35
+        unregister_all_until $$((stopped_at + 75))
+        exit 0
+      }
+      trap cleanup TERM INT
+
+      # /healthz asks the proxy, and through it the router, whether the engines are up. It takes no place in the queue, so
+      # it tells a busy engine set from a dead one.
+      busy_or_down() {
+        if run curl -fsS --connect-timeout 5 --max-time 10 -o /dev/null "http://$${HOST_IP}:$$1/healthz"; then
+          echo "$$2; /healthz is good, treating port $$1 as alive but saturated"
+          return 2
+        fi
+        echo "$$2; /healthz of port $$1 is not good"
+        return 1
+      }
+
+      # 0: answers, 1: failing, 2: alive but saturated.
+      check_chat() {
+        run curl -sS --connect-timeout 10 --max-time 45 -o /dev/null -w "%{http_code}" \
+          -X POST "http://$${HOST_IP}:$$1/v1/chat/completions" \
+          -H "Authorization: Bearer $$INFERENCE_TOKEN" \
+          -H "Content-Type: application/json" \
+          -d "{\"model\":\"$$(model_for "$$1")\",\"messages\":[{\"role\":\"user\",\"content\":\"hi\"}],\"max_tokens\":1}" > "$$STATUS_FILE"
+        curl_status=$$?
+        status=$$(cat "$$STATUS_FILE")
+        if [ "$$curl_status" -ne 0 ]; then
+          case "$$curl_status" in
+            28|52|56)
+              busy_or_down "$$1" "Health probe hit backpressure (curl $$curl_status)"
+              return
+              ;;
+          esac
+          echo "Health probe of port $$1 failed with curl status $$curl_status"
+          return 1
+        fi
+        case "$$status" in
+          2*) return 0 ;;
+          503)
+            busy_or_down "$$1" "Backend returned 503"
+            return
+            ;;
+          *)
+            echo "Backend of port $$1 returned HTTP $$status"
+            return 1
+            ;;
+        esac
+      }
+
+      check_tls_route() {
+        domain=$$(domain_for "$$1")
+        tls_port=$$(routing_port_for "$$1")
+        run curl -skS --connect-timeout 10 --max-time 20 -o /dev/null -w "%{http_code}" \
+          --resolve "$$domain:$$tls_port:$${HOST_IP}" \
+          -H "Authorization: Bearer $$INFERENCE_TOKEN" \
+          "https://$$domain:$$tls_port/v1/models" > "$$STATUS_FILE"
+        case "$$(cat "$$STATUS_FILE")" in
+          2*) return 0 ;;
+          *)
+            echo "TLS routing-port check failed for :$$tls_port"
+            return 1
+            ;;
+        esac
+      }
+
+      # Registers the port and its model. The endpoint counts as registered once model-proxy has it.
+      mark_registered() {
+        if ! register_endpoint "$${HOST_IP}:$$1" "$$(routing_port_for "$$1")"; then
+          echo "Endpoint registration of port $$1 failed; retrying on the next loop"
+          return 1
+        fi
+        eval "was=\$$REG_$$1; REG_$$1=true"
+        if ! register_model "$$(model_for "$$1")" "$$(domain_for "$$1")"; then
+          echo "Model registration of port $$1 failed; retrying on the next loop"
+          return 1
+        fi
+        if [ "$$was" = false ]; then
+          echo "Registered $${HOST_IP}:$$1"
+        fi
+      }
+
+      # One look at a port. Succeeds when the port is registered after it.
+      tend() {
+        check_chat "$$1"
+        answer=$$?
+        if [ "$$answer" -ne 1 ] && ! check_tls_route "$$1"; then
+          answer=1
+        fi
+        eval "registered=\$$REG_$$1; fails=\$$FAILS_$$1"
+        case "$$answer" in
+          0)
+            eval "FAILS_$$1=0; DROP_$$1=0"
+            mark_registered "$$1"
+            return
+            ;;
+          2)
+            # Saturation keeps a registration and never starts one.
+            eval "FAILS_$$1=0"
+            [ "$$registered" = true ] || return 1
+            echo "Keeping port $$1 registered while its backend is saturated"
+            mark_registered "$$1"
+            return
+            ;;
+        esac
+        fails=$$((fails + 1))
+        eval "FAILS_$$1=$$fails"
+        echo "Health check of port $$1 failed ($$fails in a row)"
+        if [ "$$registered" = true ] && [ "$$fails" -ge "$$MAX_RETRIES" ]; then
+          echo "Retry limit reached for port $$1"
+          eval "REG_$$1=false; DROP_$$1=3"
+          echo 0 > "$$STAMP"
+        fi
+        return 1
+      }
+
+      echo "Probing ports $$PORTS until they answer"
+      while true; do
+        all=true
+        for port in $$PORTS; do
+          tend "$$port" || all=false
+          eval "drop=\$$DROP_$$port"
+          # Proxies copy endpoints from each other every 30 s, so one of them can bring a dropped port back.
+          if [ "$$drop" -gt 0 ]; then
+            if unregister_endpoint "$${HOST_IP}:$$port"; then
+              eval "DROP_$$port=$$((drop - 1))"
+            else
+              echo "Unregister of port $$port failed; retrying on the next loop"
+            fi
+          fi
+        done
+        if [ "$$all" = true ]; then
+          date +%s > "$$STAMP"
+          run sleep 60
+        else
+          run sleep 30
+        fi
+      done
+
+  nginx_conf:
+    content: |
+      map $$request_method $$method_label {
+        GET GET;
+        HEAD HEAD;
+        POST POST;
+        PUT PUT;
+        PATCH PATCH;
+        DELETE DELETE;
+        OPTIONS OPTIONS;
+        default other;
+      }
+
+      log_format json_combined escape=json
+        '{'  '"time":"$$time_iso8601"'
+        ',"request_id":"$$request_id"'
+        ',"method":"$$method_label"'
+        ',"status":$$status'
+        ',"request_length":$$request_length'
+        ',"bytes_sent":$$bytes_sent'
+        ',"request_time":$$request_time'
+        ',"upstream_addr":"$$upstream_addr"'
+        '}';
+
+      access_log off;
+      error_log /dev/null;
+
+      proxy_http_version 1.1;
+      proxy_set_header Host $$host;
+      proxy_set_header X-Real-IP $$remote_addr;
+      proxy_set_header X-Forwarded-For $$proxy_add_x_forwarded_for;
+      proxy_set_header X-Forwarded-Proto $$scheme;
+      proxy_set_header Connection '';
+      proxy_buffering off;
+      proxy_cache off;
+      proxy_read_timeout 3600s;
+      client_max_body_size 100m;
+      client_body_buffer_size 1m;
+
+      # Upstreams resolve per request through the container network's DNS, so a
+      # recreated proxy is reached without an nginx reload.
+      resolver 127.0.0.11 valid=5s ipv6=off;
+
+      server {
+        listen 8000;
+        access_log /var/log/nginx/access.log json_combined;
+        location = /v1/models { default_type application/json; add_header x-nearai-verbatim-request 1 always; return 200 '{"object":"list","data":[{"id":"deepseek-ai/DeepSeek-V4.1-Flash-1017","object":"model","owned_by":"vllm","max_model_len":1048576}]}'; }
+        location / {
+          set $$proxy_dsv41 http://proxy-dsv41:8000;
+          proxy_pass $$proxy_dsv41;
+        }
+      }
+
+      server {
+        listen 8002;
+        access_log /var/log/nginx/access.log json_combined;
+        location = /v1/models { default_type application/json; add_header x-nearai-verbatim-request 1 always; return 200 '{"object":"list","data":[{"id":"deepseek-ai/DeepSeek-V4.1-Flash-1017-abliterated","object":"model","owned_by":"vllm","max_model_len":1048576}]}'; }
+        location / {
+          set $$proxy_dsv41_abliterated http://proxy-dsv41-abliterated:8000;
+          proxy_pass $$proxy_dsv41_abliterated;
+        }
+      }
+
+      server_names_hash_bucket_size 128;
+      ssl_certificate /etc/letsencrypt/live/completions.near.ai/fullchain.pem;
+      ssl_certificate_key /etc/letsencrypt/live/completions.near.ai/privkey.pem;
+      ssl_protocols TLSv1.2 TLSv1.3;
+
+      server {
+        listen 8001 ssl http2;
+        access_log /var/log/nginx/access.log json_combined;
+        server_name deepseek-v4-1-flash.completions.near.ai
+                    deepseek-v4-1-flash.completions-stg.near.ai
+                    ~^deepseek-v4-1-flash-i\d+\.completions(-stg)?\.near\.ai$$;
+        keepalive_timeout 1h;
+        keepalive_requests 1000000;
+        location ^~ /metrics { return 404; }
+        location ^~ /v1/metrics { return 404; }
+        location = /v1/models { default_type application/json; add_header x-nearai-verbatim-request 1 always; return 200 '{"object":"list","data":[{"id":"deepseek-ai/DeepSeek-V4.1-Flash-1017","object":"model","owned_by":"vllm","max_model_len":1048576}]}'; }
+        location / {
+          set $$proxy_dsv41 http://proxy-dsv41:8000;
+          proxy_pass $$proxy_dsv41;
+        }
+      }
+
+      server {
+        listen 8003 ssl http2;
+        access_log /var/log/nginx/access.log json_combined;
+        server_name deepseek-v4-1-flash-abliterated.completions.near.ai
+                    deepseek-v4-1-flash-abliterated.completions-stg.near.ai
+                    ~^deepseek-v4-1-flash-abliterated-i\d+\.completions(-stg)?\.near\.ai$$;
+        keepalive_timeout 1h;
+        keepalive_requests 1000000;
+        location ^~ /metrics { return 404; }
+        location ^~ /v1/metrics { return 404; }
+        location = /v1/models { default_type application/json; add_header x-nearai-verbatim-request 1 always; return 200 '{"object":"list","data":[{"id":"deepseek-ai/DeepSeek-V4.1-Flash-1017-abliterated","object":"model","owned_by":"vllm","max_model_len":1048576}]}'; }
+        location / {
+          set $$proxy_dsv41_abliterated http://proxy-dsv41-abliterated:8000;
+          proxy_pass $$proxy_dsv41_abliterated;
+        }
+      }

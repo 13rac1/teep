@@ -1,0 +1,13 @@
+{
+  "near_v4": true,
+  "provider": "venice",
+  "model": "e2ee-deepseek-v4-1-flash-1017",
+  "nonce_hex": "a40bce7b5eb7b7f918a54b41a6cffe79f03c02505a16904738e93bffbe583041",
+  "captured_at": "2026-12-29T21:53:39.323761Z",
+  "duration_ms": 35051,
+  "e2ee": {
+    "attempted": true,
+    "detail": "NEAR v4 verified the sealed chat stream",
+    "key_type": "ed25519"
+  }
+}

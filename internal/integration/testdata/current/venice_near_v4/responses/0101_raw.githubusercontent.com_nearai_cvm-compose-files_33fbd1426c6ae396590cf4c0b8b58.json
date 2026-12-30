@@ -1,0 +1,11 @@
+{
+  "method": "GET",
+  "url": "https://raw.githubusercontent.com/nearai/cvm-compose-files/33fbd1426c6ae396590cf4c0b8b58ef290dd859b/prod/deepseek-v4.1-flash-1017-vllm-pd4.yaml",
+  "status": 200,
+  "proto": "HTTP/2.0",
+  "tls_version": "TLS 1.3",
+  "tls_cipher": "TLS_AES_128_GCM_SHA256",
+  "peer_spki_der_base64": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAmMYkialQKHIUWuakSshTtpA9DMkgtD81BZwLvjaYYTWCi3Ywe3EEMbqiVtp72Mvl+MIpeBP/EAif9T6tmOYu5Xj8ERVa5NjSici0ALeI8n+L7RZOPsMh33aA+G/ijVbjyUF1EiiYmwDbAQe8p3HZ1XZ4Umm41PAe/vQ4JqMKcg4+Gzf6urNXSmXxpRzDgJaraQSZgDyGnqsfoN8LPfjSeJ14+ifWXPoo/DDfujpyQD6oVJJPBBefJirny2LnhKgFkP4lmXzd1lM3IZWFvCLVThH9cAdYkI3pAYNnHdDdyy8y5iKbtwYEAVQXklAs49dwW4sYbyo5Iz/oVstyo1hwJwIDAQAB",
+  "headers": {},
+  "duration_ms": 72
+}

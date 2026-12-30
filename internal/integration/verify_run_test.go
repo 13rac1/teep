@@ -52,13 +52,8 @@ upstream_model="Qwen/Qwen3.8-27B"
 protocol="v1"
 format="dstack"
 [[providers.venice.routes]]
-model="e2ee-gpt-oss-120b-p"
-upstream_model="openai/gpt-oss-120b"
-protocol="v1"
-format="aci/1"
-[[providers.venice.routes]]
-model="e2ee-glm-5-2-p"
-upstream_model="z-ai/glm-5.2"
+model="e2ee-glm-5-3-p"
+upstream_model="z-ai/glm-5.3"
 protocol="v1"
 format="aci/1"
 `

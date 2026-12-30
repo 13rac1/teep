@@ -50,7 +50,7 @@ type publicationFixture struct {
 
 func loadPublication(t *testing.T, env *fixtureEnv) publicationFixture {
 	t.Helper()
-	raw := loadAllACIRaws(t)[0].raw
+	raw := loadACIRaw(t)
 	template, err := attestation.ParseGatewayComposeTemplate(raw.GatewayAppCompose)
 	if err != nil {
 		t.Fatal(err)

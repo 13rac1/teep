@@ -1,11 +1,14 @@
 package integration
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -18,8 +21,9 @@ import (
 	"github.com/13rac1/teep/internal/verify"
 )
 
-// TestVerifyRun_VeniceACI_Fixture replays a captured Venice ACI/1
-// attestation through the full verify.Run production code path (GH #113).
+// TestVerifyRun_VeniceACI_Fixture replays the current Venice ACI/1
+// attestation through the full verify.Run production code path (GH #113),
+// including in-test mutations for omitted and invalid GPU evidence.
 // ACI/1 attests the private-ai-gateway CVM, not the machine serving
 // inference, so the report puts the quote in the gateway tier: the gateway
 // chain, the key custody factor, and the gateway compose binding are
@@ -28,19 +32,59 @@ import (
 // prefix, which the bare "venice" (dstack) fixture lookup excludes — SEE:
 // findFixtureDir.
 func TestVerifyRun_VeniceACI_Fixture(t *testing.T) {
-	for _, name := range []string{"venice_aci", "venice_aci_2"} {
-		t.Run(name, func(t *testing.T) { testHistoricalVeniceACI(t, name) })
+	for _, mode := range []string{"default", "no-gpu", "invalid-gpu"} {
+		t.Run(mode, func(t *testing.T) { testVeniceACIFixture(t, mode) })
 	}
 }
-func testHistoricalVeniceACI(t *testing.T, name string) {
+
+func mutateVeniceACIGPU(t *testing.T, env *fixtureEnv, mode string) {
 	t.Helper()
-	env := loadFixture(t, name)
+	if mode == "default" {
+		return
+	}
+	env.entries = slices.DeleteFunc(env.entries, func(entry capture.RecordedEntry) bool {
+		return strings.HasPrefix(entry.URL, "https://nras.attestation.nvidia.com/")
+	})
+	body := env.entries[0].Body
+	switch mode {
+	case "no-gpu":
+		var fields map[string]json.RawMessage
+		if err := json.Unmarshal(body, &fields); err != nil {
+			t.Fatalf("decode fixture body: %v", err)
+		}
+		if _, ok := fields["nvidia_payload"]; !ok {
+			t.Fatal("fixture missing nvidia_payload")
+		}
+		delete(fields, "nvidia_payload")
+		fields["gpu_evidence_omitted"] = json.RawMessage("true")
+		mutated, err := json.Marshal(fields)
+		if err != nil {
+			t.Fatalf("encode mutated fixture body: %v", err)
+		}
+		env.entries[0].Body = mutated
+	case "invalid-gpu":
+		var payload struct {
+			Value json.RawMessage `json:"nvidia_payload"`
+		}
+		if _, _, err := jsonstrict.Unmarshal(body, &payload); err != nil || len(payload.Value) == 0 {
+			t.Fatal("fixture missing nvidia_payload")
+		}
+		env.entries[0].Body = bytes.Replace(body, payload.Value, []byte(`"AAAA"`), 1)
+	default:
+		t.Fatalf("unknown mode %q", mode)
+	}
+	env.client = &http.Client{Transport: capture.NewReplayTransport(env.entries)}
+}
+
+func testVeniceACIFixture(t *testing.T, mode string) {
+	t.Helper()
+	env := loadFixture(t, "venice_aci")
+	mutateVeniceACIGPU(t, &env, mode)
 	baseURL := extractBaseURL(t, env.entries)
 	t.Logf("base URL: %s", baseURL)
 
 	cfg, cp := veniceReplayConfig(t, baseURL, false)
-
-	report, err := verify.Run(context.Background(), &verify.Options{
+	opts := &verify.Options{
 		Config:           cfg,
 		Provider:         cp,
 		ProviderName:     env.manifest.Provider,
@@ -48,9 +92,13 @@ func testHistoricalVeniceACI(t *testing.T, name string) {
 		Offline:          false,
 		Client:           env.client,
 		Nonce:            env.nonce,
-		CapturedE2EE:     fixtureE2EEResult(env.manifest.E2EE),
 		VerificationTime: fixtureVerificationTime(&env),
-	})
+	}
+	if mode != "invalid-gpu" {
+		opts.CapturedE2EE = fixtureE2EEResult(env.manifest.E2EE)
+	}
+
+	report, err := verify.Run(context.Background(), opts)
 	if err != nil {
 		t.Fatalf("verify.Run: %v", err)
 	}
@@ -80,14 +128,36 @@ func testHistoricalVeniceACI(t *testing.T, name string) {
 		"gateway_compose_binding",
 		"gateway_event_log_integrity",
 	})
-	// The November capture has no GPU evidence.
-	// The payload check fails and dependent checks skip.
-	if f := findFactor(t, report, "nvidia_payload_present"); f.Status != attestation.Fail || f.Enforced {
-		t.Error("missing allowed payload failure")
-	}
-	for _, name := range []string{"nvidia_signature", "nvidia_claims", "nvidia_nonce_client_bound", "nvidia_nras_verified"} {
-		if f := findFactor(t, report, name); f.Status != attestation.Skip || f.Enforced {
-			t.Errorf("%s: status=%s enforced=%v, want an allowed Skip without GPU evidence", name, f.Status, f.Enforced)
+
+	switch mode {
+	case "default":
+		assertMustPass(t, report, []string{
+			"e2ee_usable",
+			"nvidia_payload_present",
+			"nvidia_signature",
+			"nvidia_claims",
+			"nvidia_nonce_client_bound",
+			"nvidia_nras_verified",
+		})
+		if report.AllowedFailed != 21 {
+			t.Errorf("ACI allowed failures = %d, want 21", report.AllowedFailed)
+		}
+	case "no-gpu":
+		// When GPU evidence is omitted, the payload check fails and dependent checks skip.
+		if f := findFactor(t, report, "nvidia_payload_present"); f.Status != attestation.Fail || f.Enforced {
+			t.Error("missing allowed payload failure")
+		}
+		for _, name := range []string{"nvidia_signature", "nvidia_claims", "nvidia_nonce_client_bound", "nvidia_nras_verified"} {
+			if f := findFactor(t, report, name); f.Status != attestation.Skip || f.Enforced {
+				t.Errorf("%s: status=%s enforced=%v, want an allowed Skip without GPU evidence", name, f.Status, f.Enforced)
+			}
+		}
+	case "invalid-gpu":
+		assertMustPass(t, report, []string{"nvidia_payload_present"})
+		for _, name := range []string{"nvidia_signature", "nvidia_claims", "nvidia_nonce_client_bound"} {
+			if f := findFactor(t, report, name); f.Status != attestation.Fail || f.Enforced {
+				t.Errorf("%s: status=%s enforced=%v, want an allowed Fail on invalid GPU evidence", name, f.Status, f.Enforced)
+			}
 		}
 	}
 
@@ -97,13 +167,31 @@ func testHistoricalVeniceACI(t *testing.T, name string) {
 		t.Errorf("E2EEBindingFactor = %q, want %q", report.E2EEBindingFactor, attestation.FactorGWReportData)
 	}
 
-	// The core factors that describe the unattested inference host must
-	// fail visibly (waived, never hidden as NotApplicable or passing).
-	for _, name := range []string{"tee_quote_present", "tee_reportdata_binding", "compose_binding"} {
+	// The core factors that describe the unattested inference host and
+	// missing compatibility session/keyset bindings must fail visibly
+	// (allowed, never hidden as NotApplicable or passing).
+	for _, name := range []string{
+		"aci_keyset_binding",
+		"aci_session_verified",
+		"aci_session_host_attested",
+		"tee_quote_present",
+		"tee_reportdata_binding",
+		"compose_binding",
+		"cpu_gpu_chain",
+		"build_transparency_log",
+	} {
 		f := findFactor(t, report, name)
 		if f.Status != attestation.Fail || f.Enforced {
-			t.Errorf("%s: status=%s enforced=%v, want a waived Fail — teep has no evidence about the inference host",
-				name, f.Status, f.Enforced)
+			t.Errorf("%s: status=%s enforced=%v, want an allowed Fail", name, f.Status, f.Enforced)
+		}
+	}
+	wantResponse := attestation.Fail
+	if mode == "invalid-gpu" {
+		wantResponse = attestation.Skip
+	}
+	for _, name := range []string{"aci_receipt_verified", "aci_request_transformation_verified"} {
+		if f := findFactor(t, report, name); f.Enforced || f.Status != wantResponse {
+			t.Errorf("%s = %v enforced %v, want %v allowed", name, f.Status, f.Enforced, wantResponse)
 		}
 	}
 
@@ -117,52 +205,37 @@ func testHistoricalVeniceACI(t *testing.T, name string) {
 	}
 }
 
-// Compare only the two historical models from the same key epoch.
-func TestVeniceACI_GatewayIdentityAcrossModels(t *testing.T) {
-	raws := loadAllACIRaws(t)
-	compareVeniceGateway(t, raws[0].raw, raws[1].raw, 1796530946)
-}
-
-type aciFixtureRaw struct {
-	raw *attestation.RawAttestation
-}
-
-// loadAllACIRaws parses the attestation response body of the two current
-// Venice ACI/1 fixtures, two models behind the same gateway.
-func loadAllACIRaws(t *testing.T) []aciFixtureRaw {
+// loadACIRaw parses the attestation response body of the current
+// Venice ACI/1 fixture.
+func loadACIRaw(t *testing.T) *attestation.RawAttestation {
 	t.Helper()
-	names := []string{"venice_aci", "venice_aci_2"}
-	raws := make([]aciFixtureRaw, 0, len(names))
-	for _, name := range names {
-		dir := findFixtureDir(t, name)
-		body, err := os.ReadFile(filepath.Join(dir,
-			"responses", "0001_api.venice.ai_api_v1_tee_attestation.body"))
-		if err != nil {
-			t.Fatalf("read fixture attestation body: %v", err)
-		}
-		var meta struct {
-			Model    string `json:"model"`
-			Upstream string `json:"upstream_model"`
-			Nonce    string `json:"nonce"`
-		}
-		if _, _, err := jsonstrict.Unmarshal(body, &meta); err != nil {
-			t.Fatalf("extract %s metadata: %v", name, err)
-		}
-		nonce, err := attestation.ParseNonce(meta.Nonce)
-		if err != nil {
-			t.Fatalf("parse %s nonce: %v", name, err)
-		}
-		route := config.VeniceRoute{Model: meta.Model, Upstream: meta.Upstream, Protocol: "v1", Format: attestation.FormatACI1}
-		raw, err := venice.ParseAttestationResponse(context.Background(), body, route, nonce)
-		if err != nil {
-			t.Fatalf("parse %s: %v", name, err)
-		}
-		if raw.BackendFormat != attestation.FormatACI1 {
-			t.Fatalf("%s parsed as %q, want aci/1", name, raw.BackendFormat)
-		}
-		raws = append(raws, aciFixtureRaw{raw: raw})
+	dir := findFixtureDir(t, "venice_aci")
+	body, err := os.ReadFile(filepath.Join(dir,
+		"responses", "0001_api.venice.ai_api_v1_tee_attestation.body"))
+	if err != nil {
+		t.Fatalf("read fixture attestation body: %v", err)
 	}
-	return raws
+	var meta struct {
+		Model    string `json:"model"`
+		Upstream string `json:"upstream_model"`
+		Nonce    string `json:"nonce"`
+	}
+	if _, _, err := jsonstrict.Unmarshal(body, &meta); err != nil {
+		t.Fatalf("extract venice_aci metadata: %v", err)
+	}
+	nonce, err := attestation.ParseNonce(meta.Nonce)
+	if err != nil {
+		t.Fatalf("parse venice_aci nonce: %v", err)
+	}
+	route := config.VeniceRoute{Model: meta.Model, Upstream: meta.Upstream, Protocol: "v1", Format: attestation.FormatACI1}
+	raw, err := venice.ParseAttestationResponse(context.Background(), body, route, nonce)
+	if err != nil {
+		t.Fatalf("parse venice_aci: %v", err)
+	}
+	if raw.BackendFormat != attestation.FormatACI1 {
+		t.Fatalf("venice_aci parsed as %q, want aci/1", raw.BackendFormat)
+	}
+	return raw
 }
 
 // trustServerFailure fails every request to one Proof of Cloud trust server

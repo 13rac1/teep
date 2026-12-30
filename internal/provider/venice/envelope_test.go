@@ -16,7 +16,7 @@ func TestRouteEnvelope(t *testing.T) {
 		route config.VeniceRoute
 	}{
 		{"venice_dstack", config.VeniceRoute{Model: "e2ee-qwen3-8-27b", Upstream: "Qwen/Qwen3.8-27B", Protocol: "v1", Format: attestation.FormatDstack}},
-		{"venice_aci", config.VeniceRoute{Model: "e2ee-gpt-oss-120b-p", Upstream: "openai/gpt-oss-120b", Protocol: "v1", Format: attestation.FormatACI1}},
+		{"venice_aci", config.VeniceRoute{Model: "e2ee-glm-5-3-p", Upstream: "z-ai/glm-5.3", Protocol: "v1", Format: attestation.FormatACI1}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			body, err := os.ReadFile("../../integration/testdata/current/" + tc.name + "/responses/0001_api.venice.ai_api_v1_tee_attestation.body")
